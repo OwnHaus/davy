@@ -143,6 +143,8 @@ pub async fn checks(data: &Path, defaults: retention::Defaults) -> Vec<Check> {
                 checks.push(tls(&url, &settings.listen, &d));
                 checks.extend(server(&url, token.as_deref(), &d).await);
                 checks.push(smtp(data, &settings, &d).await);
+                let env = crate::serve::env(data, |key| std::env::var(key).ok());
+                checks.extend(oidc::oidc(data, &url, env, &d).await);
             }
         },
     }
@@ -666,6 +668,9 @@ mod davy;
 
 #[path = "doctor_store.rs"]
 mod store;
+
+#[path = "doctor_oidc.rs"]
+mod oidc;
 
 #[path = "doctor_quota.rs"]
 mod quota;
