@@ -423,7 +423,8 @@ fn a_cold_scan_read_whole_tells_the_page_nothing() {
             unscanned_to: Some(AT.to_string()),
             corrupt_rows: 0,
             corrupt_blocks: 0,
-            corrupt_files: 0
+            corrupt_files: 0,
+            store_failed: false,
         })
     );
     let corrupt = ColdScan {
@@ -437,7 +438,8 @@ fn a_cold_scan_read_whole_tells_the_page_nothing() {
             unscanned_to: None,
             corrupt_rows: 14,
             corrupt_blocks: 1,
-            corrupt_files: 0
+            corrupt_files: 0,
+            store_failed: false,
         })
     );
 }

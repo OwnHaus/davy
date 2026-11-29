@@ -162,6 +162,8 @@ pub struct ColdCut {
     pub corrupt_rows: u64,
     pub corrupt_blocks: u64,
     pub corrupt_files: u64,
+    /// Whether the object store, not the time, stopped the read.
+    pub store_failed: bool,
 }
 
 impl ColdCut {
@@ -174,6 +176,7 @@ impl ColdCut {
             corrupt_rows: s.corrupt_rows,
             corrupt_blocks: s.corrupt_blocks,
             corrupt_files: s.corrupt_files,
+            store_failed: s.store_failed,
         })
     }
 }

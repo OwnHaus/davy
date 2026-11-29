@@ -14,6 +14,7 @@ export function joinCuts(cuts: (ColdCut | null)[]): ColdCut | null {
     corrupt_rows: some.reduce((n, c) => n + c.corrupt_rows, 0),
     corrupt_blocks: some.reduce((n, c) => n + c.corrupt_blocks, 0),
     corrupt_files: some.reduce((n, c) => n + c.corrupt_files, 0),
+    store_failed: some.some((c) => c.store_failed),
   };
 }
 
@@ -23,7 +24,11 @@ export function cutText(cut: ColdCut | null | undefined, read: string): string |
   const parts: string[] = [];
   if (cut.unscanned_to !== null) {
     const to = stamp(new Date(msOf(cut.unscanned_to)).toISOString());
-    parts.push(`${read} stopped after 5 s in cold logs, so logs up to ${to} may be missing. Narrow the range to read them.`);
+    parts.push(
+      cut.store_failed
+        ? `${read} stopped in cold logs because the cold store did not answer, so logs up to ${to} may be missing. davy doctor checks the store.`
+        : `${read} stopped after 5 s in cold logs, so logs up to ${to} may be missing. Narrow the range to read them.`,
+    );
   }
   if (cut.corrupt_blocks + cut.corrupt_files > 0) {
     const what = [

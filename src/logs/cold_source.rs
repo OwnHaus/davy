@@ -1,0 +1,180 @@
+//! Where a search reads a cold file from: the local disk, or the object
+//! store by byte range behind its stub. See "Reads" under "Object storage"
+//! in docs/design.md.
+
+use super::{
+    file::{ColdFile, Source},
+    format::HEAD,
+    layout,
+    remote::Remote,
+    stub::Stub,
+};
+use crate::cold_store::{Kind, StoreError};
+use anyhow::Result;
+use std::{
+    cell::RefCell,
+    fs::File,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// The most a remote file reads in one request: the block asked for and
+/// those before it, which a scan reads next.
+pub(in crate::logs::store) const WINDOW: u64 = 4 << 20;
+/// A request that failed for a reason that may pass is sent once more when
+/// at least this much of the budget is left.
+const RETRY_LEFT: Duration = Duration::from_millis(250);
+
+/// A cold file as a reader sees it.
+pub(in crate::logs::store) enum Seg {
+    Local(File),
+    Remote(RemoteSource),
+}
+
+impl Source for Seg {
+    fn size(&self) -> Result<u64> {
+        match self {
+            Self::Local(f) => f.size(),
+            Self::Remote(r) => r.size(),
+        }
+    }
+
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<()> {
+        match self {
+            Self::Local(f) => f.read_at(buf, at),
+            Self::Remote(r) => r.read_at(buf, at),
+        }
+    }
+
+    fn forget(&self) {
+        if let Self::Remote(r) = self {
+            r.forget();
+        }
+    }
+}
+
+/// The store a remote file is read from, or why there is none.
+pub(in crate::logs::store) type Store = Result<Arc<Remote>, String>;
+
+/// A remote file: the head and the tail from its stub, its blocks by
+/// range, each request within `deadline`.
+pub(in crate::logs::store) struct RemoteSource {
+    store: Store,
+    key: String,
+    stub: Stub,
+    deadline: Instant,
+    /// The last bytes fetched and where they start.
+    window: RefCell<Option<(u64, Vec<u8>)>>,
+}
+
+impl RemoteSource {
+    fn fetch(&self, at: u64, len: u64) -> Result<(), StoreError> {
+        let remote = self
+            .store
+            .as_ref()
+            .map_err(|why| StoreError::new(Kind::Unavailable, why.clone()))?;
+        let end = at + len;
+        let start = end.saturating_sub(WINDOW).max(HEAD).min(at);
+        let mut again = true;
+        loop {
+            let got =
+                remote
+                    .client
+                    .range(&self.key, start, end - start, self.stub.size, self.deadline);
+            match got {
+                Ok(bytes) => {
+                    *self.window.borrow_mut() = Some((start, bytes));
+                    return Ok(());
+                }
+                Err(e) if again && e.again() && self.left() >= RETRY_LEFT => again = false,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Copies the bytes at `at` from the window, if it holds them all.
+    fn windowed(&self, buf: &mut [u8], at: u64) -> bool {
+        let window = self.window.borrow();
+        let Some((start, bytes)) = window.as_ref() else {
+            return false;
+        };
+        let Some(from) = at.checked_sub(*start).and_then(|f| usize::try_from(f).ok()) else {
+            return false;
+        };
+        match from
+            .checked_add(buf.len())
+            .and_then(|end| bytes.get(from..end))
+        {
+            Some(b) => {
+                buf.copy_from_slice(b);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Source for RemoteSource {
+    fn size(&self) -> Result<u64> {
+        Ok(self.stub.size)
+    }
+
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<()> {
+        if let Some(b) = self.stub.bytes(at, buf.len()) {
+            buf.copy_from_slice(b);
+            return Ok(());
+        }
+        if !self.windowed(buf, at) {
+            self.fetch(at, buf.len() as u64)?;
+            anyhow::ensure!(self.windowed(buf, at), "a read outside the object");
+        }
+        Ok(())
+    }
+
+    fn forget(&self) {
+        self.window.borrow_mut().take();
+    }
+}
+
+/// Opens the cold file or stub at `path`, `project`'s in segment `seq` of
+/// `day`. A stub costs no request; its blocks are fetched from `store`,
+/// each request ending by `deadline`.
+pub(in crate::logs::store) fn open(
+    path: &Path,
+    (day, seq, project): (jiff::civil::Date, u32, u64),
+    store: impl FnOnce() -> Store,
+    deadline: Instant,
+) -> Result<ColdFile<Seg>> {
+    if !layout::is_stub(path) {
+        return ColdFile::open_as(path, Seg::Local);
+    }
+    let stub = Stub::read(path)?;
+    let store = store();
+    let key = store
+        .as_ref()
+        .map(|r| r.object(day, seq, project))
+        .unwrap_or_default();
+    ColdFile::read(Seg::Remote(RemoteSource {
+        store,
+        key,
+        stub,
+        deadline,
+        window: RefCell::new(None),
+    }))
+}
+
+/// The kind of the store's failure behind `e`, if one is.
+pub(in crate::logs::store) fn store_kind(e: &anyhow::Error) -> Option<Kind> {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<StoreError>())
+        .map(StoreError::kind)
+}
+
+#[cfg(test)]
+#[path = "cold_source_tests.rs"]
+mod tests;

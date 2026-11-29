@@ -3,6 +3,7 @@
 //! ```text
 //! logs/cold/YYYY-MM-DD/N/              segment N of the day, from 1 up
 //!     <project>.dlc                    a project's logs, see `format`
+//!     <project>.dlr                    or its stub, its bytes in the store
 //!     patterns-<project>.json          its pattern counters
 //! logs/cold/YYYY-MM-DD/.N.tmp/         segment N while it is written
 //! logs/YYYY-MM-DD/cold-seal            N, while the hot day turns into N
@@ -33,6 +34,8 @@ pub const DIR: &str = "cold";
 pub(in crate::logs::store) const SEAL: &str = "cold-seal";
 /// The extension of a cold file.
 pub(in crate::logs::store) const EXT: &str = "dlc";
+/// The extension of the stub of a cold file in the object store.
+pub(in crate::logs::store) const STUB: &str = "dlr";
 
 pub(in crate::logs::store) fn cold_root(root: &Path) -> PathBuf {
     root.join(DIR)
@@ -67,10 +70,23 @@ pub(in crate::logs::store) fn temp_of(name: &str) -> Option<u32> {
     seq_of(name.strip_prefix('.')?.strip_suffix(".tmp")?)
 }
 
-/// The project of a cold file, from its name `<project>.dlc`.
-pub(in crate::logs::store) fn project_of(name: &str) -> Option<u64> {
-    let p: u64 = name.strip_suffix(".dlc")?.parse().ok()?;
-    (p.to_string() == name[..name.len() - 4]).then_some(p)
+/// The path of the stub of `project`'s cold file in the segment at `dir`.
+#[expect(dead_code, reason = "the uploader of the next commit uses it")]
+pub(in crate::logs::store) fn stub(dir: &Path, project: u64) -> PathBuf {
+    dir.join(format!("{project}.{STUB}"))
+}
+
+/// The project of a cold file or a stub, from its name `<project>.dlc` or
+/// `<project>.dlr`, and whether it is a stub.
+pub(in crate::logs::store) fn project_of(name: &str) -> Option<(u64, bool)> {
+    let (stem, ext) = name.split_once('.')?;
+    let p: u64 = stem.parse().ok()?;
+    let remote = match ext {
+        EXT => false,
+        STUB => true,
+        _ => return None,
+    };
+    (p.to_string() == stem).then_some((p, remote))
 }
 
 /// The names in `dir` with the type of each entry, not of a symlink's
@@ -124,15 +140,64 @@ pub(in crate::logs::store) fn temps(root: &Path, day: Date) -> Result<Vec<u32>> 
         .collect())
 }
 
-/// The cold files of the segment at `dir`, by project.
+/// The cold files of the segment at `dir`, by project: the local file
+/// where there is one, its stub otherwise. Between steps 6 and 7 of an
+/// upload a project has both, and the two hold the same logs.
 pub(in crate::logs::store) fn files(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    let mut files: Vec<(u64, bool, PathBuf)> = entries(dir)?
+        .into_iter()
+        .filter(|(_, t)| t.is_file())
+        .filter_map(|(name, _)| project_of(&name).map(|(p, r)| (p, r, dir.join(name))))
+        .collect();
+    files.sort_unstable();
+    files.dedup_by_key(|(p, _, _)| *p);
+    Ok(files.into_iter().map(|(p, _, path)| (p, path)).collect())
+}
+
+/// The local cold files of the segment at `dir`, by project, also those
+/// that have a stub.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the uploader of the next commit uses it")
+)]
+pub(in crate::logs::store) fn local_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    of_kind(dir, false)
+}
+
+fn of_kind(dir: &Path, remote: bool) -> Result<Vec<(u64, PathBuf)>> {
     let mut files: Vec<(u64, PathBuf)> = entries(dir)?
         .into_iter()
         .filter(|(_, t)| t.is_file())
-        .filter_map(|(name, _)| project_of(&name).map(|p| (p, dir.join(name))))
+        .filter_map(|(name, _)| match project_of(&name) {
+            Some((p, r)) if r == remote => Some((p, dir.join(name))),
+            _ => None,
+        })
         .collect();
     files.sort_unstable();
     Ok(files)
+}
+
+/// Whether `path` is a stub, by its name.
+pub(in crate::logs::store) fn is_stub(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == STUB)
+}
+
+/// Writes `bytes` as `name` in `dir` durably: as `.name.tmp` first,
+/// synced, renamed into place and the directory synced. A crash leaves
+/// the old file or the new one, and perhaps the `.tmp`.
+pub(in crate::logs::store) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let aside = dir.join(format!(".{name}.tmp"));
+    remove_file(&aside)?;
+    let mut f = File::options()
+        .write(true)
+        .create_new(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(&aside)
+        .with_context(|| format!("creating {}", aside.display()))?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&aside, dir.join(name))?;
+    sync_dir(dir)
 }
 
 /// The segment the hot day at `hot` is sealed for, if it is. A seal that

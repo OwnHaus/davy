@@ -27,6 +27,10 @@ pub struct ColdNote {
     pub corrupt_blocks: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub corrupt_rows: u64,
+    /// True when the object store failed or could not be reached and
+    /// stopped the read at `unscanned_to`, not the time budget.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub store_failed: bool,
 }
 
 #[expect(
@@ -48,6 +52,7 @@ impl From<&ColdScan> for ColdNote {
             corrupt_files: s.corrupt_files,
             corrupt_blocks: s.corrupt_blocks,
             corrupt_rows: s.corrupt_rows,
+            store_failed: s.store_failed,
         }
     }
 }
@@ -60,9 +65,12 @@ impl ColdNote {
             self.cold_from, self.cold_to, self.rows_read, self.scan_ms
         )];
         if let Some(to) = &self.unscanned_to {
-            parts.push(format!(
-                "the time budget ran out, so logs up to {to} may be missing"
-            ));
+            let why = if self.store_failed {
+                "the cold store did not answer"
+            } else {
+                "the time budget ran out"
+            };
+            parts.push(format!("{why}, so logs up to {to} may be missing"));
         }
         if self.corrupt_blocks + self.corrupt_files > 0 {
             parts.push(format!(

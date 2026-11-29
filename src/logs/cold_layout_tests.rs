@@ -1,13 +1,16 @@
 use super::{
-    days, files, project_of, remove_seal, seal, segment_dir, segments, temp_dir, temp_of, temps,
-    write_seal,
+    days, files, local_files, project_of, remove_seal, seal, segment_dir, segments, temp_dir,
+    temp_of, temps, write_atomic, write_seal,
 };
 use crate::test_support::scratch;
 use jiff::civil::date;
 
 #[test]
 fn names_are_read_one_way_only() {
-    assert_eq!(project_of("42.dlc"), Some(42));
+    assert_eq!(project_of("42.dlc"), Some((42, false)));
+    assert_eq!(project_of("42.dlr"), Some((42, true)));
+    assert_eq!(project_of(".42.dlr.tmp"), None);
+    assert_eq!(project_of("42.dlx"), None);
     assert_eq!(project_of("042.dlc"), None);
     assert_eq!(project_of("+42.dlc"), None);
     assert_eq!(project_of("42.dlc.tmp"), None);
@@ -45,6 +48,15 @@ fn days_segments_and_files_are_listed_without_strays() {
     );
     assert_eq!(temps(&root, day).unwrap(), vec![11]);
     assert_eq!(files(&seg).unwrap(), vec![(7, seg.join("7.dlc"))]);
+    // A stub stands for its file when the file is gone, never beside it.
+    std::fs::write(seg.join("7.dlr"), b"x").unwrap();
+    write_atomic(&seg, "5.dlr", b"stub").unwrap();
+    assert_eq!(
+        files(&seg).unwrap(),
+        vec![(5, seg.join("5.dlr")), (7, seg.join("7.dlc"))]
+    );
+    assert_eq!(local_files(&seg).unwrap(), vec![(7, seg.join("7.dlc"))]);
+    assert!(!seg.join(".5.dlr.tmp").exists());
     assert!(segments(&root, date(2026, 11, 24)).is_err());
     std::fs::remove_dir_all(&root).unwrap();
 }

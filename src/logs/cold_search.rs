@@ -16,6 +16,11 @@
 //! A count takes a block whose rows all fall in one bucket and all match
 //! from its header, after checking its checksum, so a corrupt block is
 //! left out of a count as it is out of a search.
+//!
+//! A file in the object store is read through its stub, by range. The
+//! store failing stops the pass as the budget does; an answer that fails
+//! a check is a corrupt block. See "Reads" under "Object storage" in
+//! docs/design.md.
 
 use super::{
     super::{LogQuery, days, hit::Row},
@@ -23,7 +28,9 @@ use super::{
     format::Header,
     layout,
     query::Matcher,
+    source::{self, Seg, Store},
 };
+use crate::cold_store::Kind;
 use anyhow::{Result, bail};
 use jiff::civil::Date;
 use serde::Serialize;
@@ -54,6 +61,9 @@ pub struct ColdScan {
     pub corrupt_files: u64,
     pub corrupt_blocks: u64,
     pub corrupt_rows: u64,
+    /// Whether the object store failed or could not be reached, which
+    /// stopped the pass at `unscanned_to_ns` as the budget would have.
+    pub store_failed: bool,
 }
 
 /// Text a pass fails with when a day changed tier while it was read, so
@@ -110,9 +120,12 @@ impl Parts {
 
 /// One file of a day, open, with what matches in it.
 struct Open {
-    file: ColdFile,
+    file: ColdFile<Seg>,
+    path: std::path::PathBuf,
     project: u64,
     matcher: usize,
+    /// Whether its object is gone, so its blocks are left out.
+    gone: bool,
 }
 
 /// A block a pass may read: its file, its number and its header.
@@ -132,6 +145,8 @@ pub(in crate::logs::store) struct Scan<'q> {
     /// `pattern`.
     matchers: Vec<((bool, bool), Matcher)>,
     info: ColdScan,
+    /// The object store, looked up when a stub is first met.
+    store: Option<Store>,
 }
 
 impl<'q> Scan<'q> {
@@ -142,6 +157,7 @@ impl<'q> Scan<'q> {
             started: None,
             matchers: Vec::new(),
             info: ColdScan::default(),
+            store: None,
         }
     }
 
@@ -218,11 +234,17 @@ impl<'q> Scan<'q> {
                 if self.spent(c) {
                     break;
                 }
-                let open = &files[c.file];
-                if let Err(e) = open.file.checked(c.block) {
-                    self.left_out(open.project, c, &e);
-                } else if let Some(n) = counts.get_mut(b) {
-                    *n += u64::from(h.rows);
+                if files[c.file].gone {
+                    continue;
+                }
+                match files[c.file].file.checked(c.block) {
+                    Err(e) if self.failed(&mut files[c.file], c, &e)? => break,
+                    Err(_) => {}
+                    Ok(_) => {
+                        if let Some(n) = counts.get_mut(b) {
+                            *n += u64::from(h.rows);
+                        }
+                    }
                 }
                 continue;
             }
@@ -250,13 +272,19 @@ impl<'q> Scan<'q> {
         self.info.to_ns = self.info.to_ns.max(last);
         let mut files = Vec::new();
         let mut candidates = Vec::new();
+        let started = self.started.unwrap_or_else(Instant::now);
+        // A budget too large to add means none: a day from now will do.
+        let deadline = started
+            .checked_add(self.budget)
+            .unwrap_or_else(|| started + Duration::from_hours(24));
         for seq in &parts.segments {
             let dir = layout::segment_dir(root, parts.day, *seq);
             for (project, path) in layout::files(&dir)? {
                 if self.q.project.is_some_and(|p| p.cast_unsigned() != project) {
                     continue;
                 }
-                let opened = ColdFile::open(&path);
+                let store = || self.store_of(root);
+                let opened = source::open(&path, (parts.day, *seq, project), store, deadline);
                 let file = match opened.and_then(|f| f.belongs(parts.day, project).map(|()| f)) {
                     Ok(f) => f,
                     Err(e) if missing(&e) => return Err(e),
@@ -281,12 +309,30 @@ impl<'q> Scan<'q> {
                 }
                 files.push(Open {
                     file,
+                    path,
                     project,
                     matcher,
+                    gone: false,
                 });
             }
         }
         Ok((files, candidates))
+    }
+
+    /// The store of `root`, looked up once a pass.
+    fn store_of(&mut self, root: &Path) -> Store {
+        self.store
+            .get_or_insert_with(|| match super::remote::of(root) {
+                Ok(Some(r)) => Ok(r),
+                Ok(None) => Err(format!(
+                    "a cold file is in the object store, but {} names no store",
+                    layout::cold_root(root)
+                        .join(super::remote::RECORD)
+                        .display()
+                )),
+                Err(e) => Err(format!("{e:#}")),
+            })
+            .clone()
     }
 
     fn matcher(&mut self, values: bool, pattern: bool) -> Result<usize> {
@@ -305,17 +351,17 @@ impl<'q> Scan<'q> {
     /// The rows of block `c` that match. `None` once the budget ran out;
     /// an empty list for a block that fails its checks, reported.
     fn read(&mut self, files: &mut [Open], c: Candidate) -> Result<Option<Vec<Row>>> {
+        if files[c.file].gone {
+            return Ok(Some(Vec::new()));
+        }
         if self.spent(c) {
             return Ok(None);
         }
         let open = &mut files[c.file];
         let block = match open.file.block(c.block) {
             Ok(b) => b,
-            Err(e) => {
-                let project = open.project;
-                self.left_out(project, c, &e);
-                return Ok(Some(Vec::new()));
-            }
+            Err(e) if self.failed(open, c, &e)? => return Ok(None),
+            Err(_) => return Ok(Some(Vec::new())),
         };
         self.info.rows += block.len() as u64;
         let matcher = &self.matchers[open.matcher].1;
@@ -334,6 +380,44 @@ impl<'q> Scan<'q> {
             return true;
         }
         false
+    }
+
+    /// Takes in a failure to read block `c` of `open`, and returns whether
+    /// the pass stops there. The store failing stops it, as the budget
+    /// does; a request the budget cut short is the budget's, not the
+    /// store's. An object gone with its stub still there leaves its file
+    /// out; with the stub gone too retention took it, and the pass starts
+    /// over. Anything else leaves the block out.
+    fn failed(&mut self, open: &mut Open, c: Candidate, e: &anyhow::Error) -> Result<bool> {
+        match source::store_kind(e) {
+            Some(Kind::Unavailable) => {
+                self.info.unscanned_to_ns = Some(c.header.max_ts.min(self.q.until));
+                if self.started.is_some_and(|s| s.elapsed() >= self.budget) {
+                    return Ok(true);
+                }
+                if !self.info.store_failed {
+                    crate::self_report::warn(
+                        "log search",
+                        format_args!("the cold store failed, the search stopped there: {e:#}"),
+                    );
+                }
+                self.info.store_failed = true;
+                Ok(true)
+            }
+            Some(Kind::NotFound) => {
+                if std::fs::symlink_metadata(&open.path).is_err() {
+                    bail!(CHANGED);
+                }
+                open.gone = true;
+                self.info.corrupt_files += 1;
+                corrupt(format_args!("{}: its object is gone", open.path.display()));
+                Ok(false)
+            }
+            _ => {
+                self.left_out(open.project, c, e);
+                Ok(false)
+            }
+        }
     }
 
     /// Counts block `c`, which failed a check, and reports it.

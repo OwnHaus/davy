@@ -402,14 +402,13 @@ async fn read(mut response: reqwest::Response, cap: usize) -> Result<Sent, Store
 }
 
 fn transport(e: &reqwest::Error) -> StoreError {
-    let what = if e.is_timeout() {
-        "the store did not answer in time"
+    if e.is_timeout() {
+        StoreError::new(Kind::Unavailable, "the store did not answer in time")
     } else if e.is_connect() {
-        "the store refused the connection"
+        StoreError::new(Kind::Unavailable, "the store refused the connection").transient()
     } else {
-        "the request to the store failed"
-    };
-    StoreError::new(Kind::Unavailable, what)
+        StoreError::new(Kind::Unavailable, "the request to the store failed").transient()
+    }
 }
 
 fn expect(sent: &Sent, ok: &[StatusCode]) -> Result<(), StoreError> {
@@ -433,10 +432,15 @@ pub(super) fn status_error(sent: &Sent) -> StoreError {
     } else {
         Kind::Unavailable
     };
-    StoreError::new(
+    let e = StoreError::new(
         kind,
         format!("the store answered {}{code}", sent.status.as_u16()),
-    )
+    );
+    if sent.status.is_server_error() {
+        e.transient()
+    } else {
+        e
+    }
 }
 
 #[cfg(test)]

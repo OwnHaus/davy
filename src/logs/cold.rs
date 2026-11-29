@@ -14,8 +14,14 @@ mod format;
 mod layout;
 #[path = "cold_query.rs"]
 mod query;
+#[path = "cold_remote.rs"]
+pub mod remote;
 #[path = "cold_retention.rs"]
 mod retention;
+#[path = "cold_source.rs"]
+mod source;
+#[path = "cold_stub.rs"]
+mod stub;
 #[path = "cold_turn.rs"]
 mod turn;
 pub(super) use turn::Cold;

@@ -112,7 +112,11 @@ unscanned_to: string | null,
 /**
  * Rows, blocks and files left out because they failed a check.
  */
-corrupt_rows: number, corrupt_blocks: number, corrupt_files: number, };
+corrupt_rows: number, corrupt_blocks: number, corrupt_files: number, 
+/**
+ * Whether the object store, not the time, stopped the read.
+ */
+store_failed: boolean, };
 
 export type Logs = { 
 /**

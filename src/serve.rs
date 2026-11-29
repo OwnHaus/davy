@@ -85,13 +85,17 @@ pub fn resolve(args: &Args) -> anyhow::Result<Resolved> {
     })
 }
 
-/// The environment, where `DAVY_TOKEN_FILE` and `DAVY_SMTP_URL_FILE` default
-/// to the files `davy setup` keeps in `data` when they exist and neither the
-/// variable nor its `_FILE` form is set.
+/// The environment, where `DAVY_TOKEN_FILE`, `DAVY_SMTP_URL_FILE` and
+/// `DAVY_COLD_STORE_KEY_FILE` default to the files in `data` when they
+/// exist and neither the variable nor its `_FILE` form is set.
 pub fn env(data: &Path, var: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> {
     let defaults = [
         ("DAVY_TOKEN", data.join(TOKEN_FILE)),
         ("DAVY_SMTP_URL", data.join(SMTP_FILE)),
+        (
+            crate::cold_store::KEY_VAR,
+            data.join(crate::cold_store::KEY_FILE),
+        ),
     ];
     move |key: &str| {
         let set = |k: &str| var(k).filter(|v| !v.is_empty());

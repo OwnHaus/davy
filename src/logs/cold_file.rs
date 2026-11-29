@@ -144,6 +144,9 @@ impl Writer {
 pub(super) trait Source {
     fn size(&self) -> Result<u64>;
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<()>;
+    /// Drops what the source kept of bytes it read: some failed a check,
+    /// and the next read should fetch them again.
+    fn forget(&self) {}
 }
 
 impl Source for File {
@@ -185,17 +188,23 @@ impl ColdFile {
     /// Opens the file at `path`. Only a regular file is read: a symlink is
     /// not followed and a FIFO does not hold up the reader.
     pub(super) fn open(path: &Path) -> Result<Self> {
+        Self::open_as(path, |f| f)
+    }
+}
+
+impl<S: Source> ColdFile<S> {
+    /// As [`ColdFile::open`], reading through the source `wrap` makes of
+    /// the file.
+    pub(super) fn open_as(path: &Path, wrap: impl FnOnce(File) -> S) -> Result<Self> {
         let file = File::options()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
             .open(path)
             .with_context(|| format!("opening {}", path.display()))?;
         ensure!(file.metadata()?.is_file(), "not a regular file");
-        Self::read(file)
+        Self::read(wrap(file))
     }
-}
 
-impl<S: Source> ColdFile<S> {
     /// Reads the head, trailer and footer of `source`.
     pub(super) fn read(source: S) -> Result<Self> {
         let len = source.size()?;
@@ -311,10 +320,11 @@ impl<S: Source> ColdFile<S> {
         let mut bytes = vec![0; usize::try_from(e.len)?];
         self.source.read_at(&mut bytes, e.offset)?;
         let (head, frame) = bytes.split_at(HEADER);
-        ensure!(
-            Header::decode(&mut Reader::new(head))? == e.header,
-            "block {i}'s header differs from the footer"
-        );
+        let same = Header::decode(&mut Reader::new(head)).is_ok_and(|h| h == e.header);
+        if !same || checksum(frame) != e.checksum {
+            self.source.forget();
+        }
+        ensure!(same, "block {i}'s header differs from the footer");
         ensure!(
             checksum(frame) == e.checksum,
             "block {i}'s checksum does not match"

@@ -19,6 +19,9 @@ pub enum Kind {
 pub struct StoreError {
     kind: Kind,
     text: String,
+    /// Whether the same request may work at once: a `5xx`, or a
+    /// connection that failed.
+    again: bool,
 }
 
 impl StoreError {
@@ -26,7 +29,20 @@ impl StoreError {
         Self {
             kind,
             text: text.into(),
+            again: false,
         }
+    }
+
+    /// The same error, marked as one worth trying again at once.
+    #[must_use]
+    pub fn transient(mut self) -> Self {
+        self.again = true;
+        self
+    }
+
+    /// Whether the request may work if sent again at once.
+    pub fn again(&self) -> bool {
+        self.again
     }
 
     pub fn kind(&self) -> Kind {

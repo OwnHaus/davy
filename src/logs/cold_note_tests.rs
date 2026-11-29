@@ -11,6 +11,7 @@ fn a_note_gives_times_in_rfc_3339_and_failures_only_when_some() {
         corrupt_files: 0,
         corrupt_blocks: 0,
         corrupt_rows: 0,
+        store_failed: false,
     };
     let note = ColdNote::from(&scan);
     assert_eq!(
@@ -26,7 +27,7 @@ fn a_note_gives_times_in_rfc_3339_and_failures_only_when_some() {
         unscanned_to_ns: Some(1_795_040_000_000_000_000),
         corrupt_blocks: 1,
         corrupt_rows: 900,
-        ..scan
+        ..scan.clone()
     });
     assert_eq!(
         serde_json::to_value(&short).unwrap()["unscanned_to"],
@@ -35,5 +36,17 @@ fn a_note_gives_times_in_rfc_3339_and_failures_only_when_some() {
     assert_eq!(serde_json::to_value(&short).unwrap()["corrupt_rows"], 900);
     assert!(short.line().ends_with(
         "; the time budget ran out, so logs up to 2026-11-18T22:13:20Z may be missing; 900 rows of 1 blocks and 0 files left out, as they failed a check (davy doctor names them)"
+    ));
+    let stopped = ColdNote::from(&ColdScan {
+        unscanned_to_ns: Some(1_795_040_000_000_000_000),
+        store_failed: true,
+        ..scan
+    });
+    assert_eq!(
+        serde_json::to_value(&stopped).unwrap()["store_failed"],
+        true
+    );
+    assert!(stopped.line().ends_with(
+        "; the cold store did not answer, so logs up to 2026-11-18T22:13:20Z may be missing"
     ));
 }
