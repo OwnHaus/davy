@@ -1997,7 +1997,7 @@ Schema version 24 adds both tables in one entry, so a branch that takes the same
 
 ## Cold tier
 
-Agents search the last days most, and want old logs kept long and still searchable. Day indexes are fast but take 0.55× to 1.03× of the raw bytes. So a closed day older than the hot days turns into cold files: compressed, read by the same queries, slower to search, and 0.05× to 0.16× the size of the index. Recent days stay as they are. The format is ready for object storage (9b): a file is immutable, says what it is and its version, and has a footer from which a reader fetches one block by its byte range.
+Agents search the last days most, and want old logs kept long and still searchable. Day indexes are fast but take 0.55× to 1.03× of the raw bytes. So a closed day older than the hot days turns into cold files: compressed, read by the same queries, slower to search, and 0.05× to 0.16× the size of the index. Recent days stay as they are. A file is immutable, says what it is and its version, and has a footer from which a reader fetches one block by its byte range, so cold files can live in object storage (see Object storage).
 
 ### Files
 
@@ -2049,9 +2049,67 @@ Agents search the last days most, and want old logs kept long and still searchab
 - A block's rows must lie within the times its header gives and be of exactly the levels it gives, with info's bit for a block of no known level, or the block fails, so a count or a skip by header never disagrees with a read (`a_block_with_a_row_outside_its_header_is_refused`, `a_block_whose_rows_are_of_other_levels_than_its_header_gives_is_refused`).
 - `fuzz/fuzz_targets/cold_file.rs` reads arbitrary bytes as a cold file: the footer, then every block checked, decompressed and matched against a query.
 
+### Object storage
+
+A small server keeps months to years of logs when its cold files live in a bucket and its disk keeps only what a search needs to find a block. `davy serve --cold-store s3://BUCKET/PREFIX` moves every cold file there once it is written; without the flag nothing changes. The store is any that speaks the S3 API: Cloudflare R2, AWS S3, Hetzner Object Storage, Backblaze B2, MinIO.
+
+#### Configuration
+
+- `--cold-store s3://BUCKET/PREFIX`, `--cold-store-endpoint https://HOST[:PORT]` and `--cold-store-region NAME` (`auto` on R2, `fsn1` on Hetzner, `us-east-1` on MinIO), the last two required with the first: every store but AWS needs its endpoint, and the region is part of every signature. `--cold-store-style path|virtual`, path by default: R2, B2, Hetzner and MinIO serve `https://HOST/BUCKET/KEY`, and AWS still serves it for every bucket; `virtual` sends `https://BUCKET.HOST/KEY` for a store that wants it. A bucket name is 3 to 63 lowercase letters, digits, dots and hyphens; a prefix is up to 200 bytes of letters, digits, `.`, `_`, `-` and `/`, with no empty part, no `.` or `..` part and no slash at either end. `https` is required, except to a loopback address, for MinIO on the same host and for the tests.
+- The key is one secret, `ACCESS_KEY_ID:SECRET`, read like the admin token: `DAVY_COLD_STORE_KEY`, or the file `DAVY_COLD_STORE_KEY_FILE` names, by default `DATA/cold-store-key`. Never a flag, which `ps` shows to every user of the host. No key id holds a colon, so the first one splits it. It is held in a type whose `Debug` prints `<redacted>`, sent only inside the signature, which is a hash of it, and never in a URL: requests are signed in headers, not as presigned links. An error names the operation, the status and the store's error code, never the URL, the key or a header. The doctor says where the key came from, never what it is.
+- `logs/cold/remote.json` records the store: the bucket, the prefix, the endpoint, the region, the style and a store id of 16 random hex digits made when it is first written. No secret. A server that finds it and no `--cold-store` refuses to start, as its stubs would point nowhere; one whose flag names another bucket or prefix refuses too, saying which. The endpoint, region and style may change, for a store that moved its address, and the record follows. `davy logs`, `davy usage` and `davy doctor` read the record and the key from the same places, so they search, count and check what the server put there without a flag.
+
+#### Lifecycle
+
+Three steps follow the four of a day turning cold, for each file of a finished segment, oldest day first, one segment at a time, on a thread of its own as the conversion is:
+
+5. The uploader sends the file with one PUT, signed with the SHA-256 of its body, which the store checks against the bytes it got, and then checks the object: a HEAD for its size and a ranged GET of its last bytes (dictionary, footer and trailer), compared byte for byte with the file.
+6. The writer, under the retention lock, checks that the file is still there and writes its stub, `<project>.dlr`, beside it: written as `.<project>.dlr.tmp`, synced, renamed and the directory synced.
+7. The writer removes the `.dlc` and syncs the directory.
+
+- Exactly once, through a crash. A reader takes a project's `.dlc` when it is there and its `.dlr` otherwise, so before step 7 it reads the local file and after it the object, which holds the same bytes, checked in step 5. A crash after step 5 leaves no trace on disk: the next pass uploads the file again, and a PUT of the same key with the same bytes changes nothing. A crash after step 6 leaves both: recovery removes the `.dlc` once the stub decodes and its checksum holds, and removes a stub that does not so the file is uploaded again. A `.dlr.tmp` is removed. `a_crash_after_any_upload_step_loses_and_doubles_nothing` stops a file after each of the three steps, starts a writer, and checks that the same logs, counts and pattern totals come back, with one object for each file and no file both local and remote once recovery ran.
+- The stub records that a file is remote, and holds what a reader needs before it fetches a block: the object's size, the file's head, and its tail from the dictionary on, so the footer is on the local disk, durable and checked, and opening a remote file costs no request. It is `DAVYSTUB`, a version, the size, where the tail starts, the head, the tail and a checksum (64 bits of BLAKE3) of all that, with the tail capped at the footer's and the dictionary's caps. Pattern counters stay local beside it; they are small and read by every report.
+- The key is never stored: it follows from the path, `PREFIX/STORE_ID/YYYY-MM-DD/N/<project>.dlc`. So a stub cannot point a reader, or a delete, anywhere else.
+- A file over 5 GiB, the largest one PUT takes, stays local with a warning. A day of one project would need about 40 GiB of raw logs to reach that.
+- The local disk keeps the stubs and the pattern counters. A footer takes 45 bytes per block of about 1 MiB of rows, so a year of 1 GB of raw logs a day keeps about 16 MB of stubs, where its cold files take 18 to 44 GB.
+
+#### Reads
+
+- A remote file reads its blocks by ranged GET. Blocks are read newest first and a file's newer blocks come after its older ones, so a read fetches a window of up to 4 MiB that ends at the block it needs, and the blocks before it come from memory: a scan of a whole day costs one request per 4 MiB of compressed logs, not one per block. The window is per file and per pass, so a pass holds at most 4 MiB for each remote file it opened, and no cache outlives it.
+- What comes back passes the checks a local file's bytes pass, and more. The answer must be `206` with a `Content-Range` of exactly the bytes asked for and the object's size from the stub, and a length to match; the body is read into the size asked for and no more. Every block is then checked against the footer, header and checksum, before it is decompressed under the same caps. A wrong, short or longer answer, or one of the wrong object, fails its block, which is left out and counted in `corrupt_blocks`, as a corrupt local block is.
+- A `404` means the object is gone. When the stub is gone too, retention took the file during the pass, which starts over as it does for a local file; when the stub is still there, the file is left out and counted in `corrupt_files`.
+- The 5 s budget and `unscanned_to` hold as for local files. Each request may take what is left of the budget and at most 10 s; one that times out, a refused connection, a `403` or a `5xx` stops the pass as the budget does, with `unscanned_to` at the block it was reading and `store_failed: true` in the note, so the caller knows the store, not the clock, stopped it. A `5xx` or a connection error is tried once more when at least 250 ms of the budget is left. A search over hot days never touches the store.
+
+#### Failures
+
+- Ingest, hot search and the conversion never wait for the store: only the uploader, on its own thread, and a search that reaches a remote file send requests. With the store down or the key revoked, cold files stay on the local disk, readable as before, and each failed pass is a warning on stderr and in Davy's own project. The uploader tries again after a minute, then twice as long each time up to an hour, and from the first minute after a success.
+- A full disk. A cold file stays on the disk until its object is checked, so with the store down the disk fills as fast as it would without a store, never faster, and retention frees it on the same schedule. The doctor says how many cold files wait for their upload and since when, and the disk forecast counts them.
+- Two servers on one prefix. The prefix holds one marker, `PREFIX/davy-store.json`: the format, the store id and the holder, a random id each server makes on start and keeps in `logs/cold/.holder`. The uploader writes the marker before its first upload or delete, with `If-None-Match: *` so it never overwrites one, and reads it back. A marker with another store id means the prefix belongs to another Davy: nothing is written or deleted there, with a warning and a failing doctor check, and reads go on. A marker with this store id and another holder is the same store restored onto another machine, or copied: this server waits until that holder has not renewed it for 15 min, by the store's own clock (the `Date` of the answer against the marker's `Last-Modified`), then takes it. A holder renews the marker before it writes when it last did more than 5 min ago, so two holders never write in the same 10 min. The holder's dot name keeps it out of backups, so a restored server takes over from the old machine once that one stops.
+
+#### Retention
+
+- A cut file of a server with a store leaves a tombstone, `logs/cold/deletes/YYYY-MM-DD.N.<project>`, written and synced under the retention lock before the `.dlc` or `.dlr` goes. The uploader deletes the object the tombstone names, then the tombstone. A crash between leaves the tombstone, and a DELETE of an object that is gone succeeds, so the delete is done again and once. A tombstone whose file is back on disk was written by a cut a crash stopped, and is dropped: the next pass cuts again if it still should.
+- A tombstone is written for a file that was never uploaded too, as its upload may have finished before the cut and its stub not been written. Retention runs on the writer thread and the uploader on its own, but uploads and deletes run in one queue on one thread, so a delete never runs before an upload of the same key it follows.
+- Davy deletes nothing it did not write. It writes only the marker, objects under `PREFIX/STORE_ID/` and the doctor's probes, and deletes only keys of exactly the segment shape that follow from a tombstone's name, checked again before the request, and its own probes; it never lists a prefix to delete what it finds.
+
+#### Usage, doctor, backup and restore
+
+- The disk walk counts what is on the disk: `logs_cold` holds the local cold files and the stubs. `logs_cold_remote` is what the store holds, the sum of the stubs' object sizes, read without a request. `davy usage` prints both, and the forecast counts a cold day at the size of its stubs on the disk, and its full size in the store in a line of its own. The cold ratio is measured on what the cold days hold wherever they are.
+- `davy doctor` checks the stubs as it checks local files: the checksum, the footer and the day and project. A check `cold store` reads the record and the key, writes, reads, lists and deletes a probe under `PREFIX/STORE_ID/doctor/`, reads the marker and says who holds it, and counts the cold files waiting for upload and the tombstones waiting for a delete. It fails when the key cannot do one of the four, or the prefix is another Davy's, and warns when a file waited more than a day.
+- A backup holds the record, the stubs, the tombstones and the key file, as it holds the admin token, but no object: the bucket is the backup of the cold files, and copying it into every backup would make a backup as big as the store. Restored onto a new machine with the same flags, the server reads the stubs, searches the same objects and takes the marker over once the old machine stops. A restore from an older backup holds stubs for objects retention deleted since; their files are counted as corrupt until retention, which the restore brought back too, cuts them.
+
+#### Cost
+
+Measured below for latency. At 1 GB of raw logs a day kept a year the store holds 18 to 44 GB (cold ratio 0.05 to 0.12). Each day turning cold costs one PUT, one HEAD and one GET per project, a year later one DELETE per project, and a marker read and write when the marker is due, so 10 projects take about 1,000 requests a month. A search costs one GET per 4 MiB window it reads: none when hot days fill it, one or two for a recent cold hour, about 25 for a full day. List prices when written, without VAT: on R2 the 44 GB cost about $0.51 a month after the free 10 GB, every request above stays in the free million writes and ten million reads, and nothing is charged for traffic. On Hetzner Object Storage the base price of about €5 a month covers 1 TB stored and 1 TB of traffic, and requests are free. The same 44 GB on a Hetzner volume cost about €2.20 a month and live on one machine.
+
+#### The client
+
+- reqwest is already a dependency, with rustls, so the store adds no TLS stack and no HTTP client. Requests run on a runtime of two threads that the store owns, so a caller on any thread, inside the server's runtime or not, waits on a channel with its deadline and never blocks a runtime it is in. No redirect is followed.
+- SigV4 is about 150 lines over `hmac` and `sha2`, both already dependencies, tested against the published test vectors of the AWS signature suite and the S3 examples, so no new crate is needed. An SDK would bring hundreds of crates to sign five requests, and the small signers take their own HTTP types and still leave the client, the retries and the checks to write.
+- An object store in memory, `src/cold_store/fake.rs`, serves the tests and `examples/fake_s3.rs` serves e2e: PUT, ranged GET, HEAD, DELETE and ListObjectsV2, with the signature checked, and latency, errors, wrong bytes and short reads injected on demand. No test needs Docker or a cloud account.
+
 ### Left for 9b
 
-- Segments in object storage, fetched by byte range with the footer cached locally, and the same checks on what comes back.
 - Compaction of a day's segments into one, for days with many late logs.
 - Paging past the budget in the web UI: a time cursor at `unscanned_to` can repeat or skip logs where blocks overlap in time, so the page only says where it stopped.
 
