@@ -405,3 +405,32 @@ fn a_first_log_line_does_not_clear_a_failing_errors_forecast() {
         );
     }
 }
+
+#[test]
+fn the_forecast_takes_the_servers_maximum_error_retention() {
+    #[derive(clap::Parser)]
+    struct Doctor {
+        #[command(flatten)]
+        args: Args,
+    }
+    let parse = |extra: &[&str]| {
+        let base = ["doctor", "--data", "/nowhere"];
+        <Doctor as clap::Parser>::try_parse_from(base.iter().chain(extra))
+            .unwrap()
+            .args
+            .defaults()
+            .unwrap()
+    };
+    let capped = parse(&["--max-error-retention-days", "30"]);
+    assert_eq!(
+        capped.error_days().of(retention::Days::new(100).ok()).get(),
+        30
+    );
+    assert_eq!(
+        parse(&[])
+            .error_days()
+            .of(retention::Days::new(100).ok())
+            .get(),
+        100
+    );
+}

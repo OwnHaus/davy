@@ -247,7 +247,7 @@ fn a_sweep_job_samples_and_prunes() {
     let sweep = store::Write {
         job: store::Job::Sweep {
             at: NOV_23,
-            error_days: crate::retention::Days::new(30).unwrap(),
+            error_days: crate::retention::Days::new(30).unwrap().into(),
         },
         done: tokio::sync::oneshot::channel().0,
     };
@@ -265,7 +265,7 @@ fn a_failed_sample_fails_neither_the_sweep_nor_its_batch() {
     let batch = [
         store::Job::Sweep {
             at: NOV_23,
-            error_days: crate::retention::Days::new(30).unwrap(),
+            error_days: crate::retention::Days::new(30).unwrap().into(),
         },
         store::Job::First {
             what: crate::firsts::First::Log,

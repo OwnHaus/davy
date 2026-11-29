@@ -216,7 +216,7 @@ pub async fn queue_and_wait(sender: &Sender, mut job: Job) {
 pub async fn sweep_every(
     sender: Sender,
     period: std::time::Duration,
-    error_days: crate::retention::Days,
+    error_days: crate::retention::ErrorDays,
 ) {
     let mut ticks = tokio::time::interval(period);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

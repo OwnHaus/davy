@@ -120,7 +120,7 @@ fn tasks(
     usage: &crate::usage::Counter,
     log_writer: &LogWriter,
 ) -> anyhow::Result<(Tasks, Flusher)> {
-    let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.errors);
+    let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
     let checker = monitor::check::run(
         store::open(data)?,
         monitor::check::client(net::Reach::Any)?,

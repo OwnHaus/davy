@@ -174,6 +174,7 @@ fn an_agent_may_only_keep_data_longer() {
     let defaults = Defaults {
         logs: Days::new(30).unwrap(),
         errors: Days::new(365).unwrap(),
+        max_errors: None,
         hot_days: HotDays::default(),
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
@@ -231,6 +232,7 @@ fn an_agent_cannot_return_a_projects_own_retention_to_the_default() {
     let defaults = Defaults {
         logs: Days::new(30).unwrap(),
         errors: Days::new(365).unwrap(),
+        max_errors: None,
         hot_days: HotDays::default(),
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
@@ -256,6 +258,52 @@ fn an_agent_cannot_return_a_projects_own_retention_to_the_default() {
     );
 }
 #[test]
+fn a_refusal_names_the_days_the_server_maximum_keeps() {
+    let c = memory();
+    store::create_project(&c, "api").unwrap();
+    let own = change("api", None, Some(Setting::Days(100)));
+    set(&c, &own, By::Person).unwrap().unwrap();
+    let defaults = Defaults {
+        max_errors: Some(Days::new(30).unwrap()),
+        ..Defaults::default()
+    };
+    let agent = |n| set(&c, &change("api", None, Some(n)), By::Agent(defaults)).unwrap();
+    let default = Setting::Default(ServerDefault::Default);
+    assert_eq!(
+        agent(Setting::Days(50)),
+        Err("an agent may only keep data longer: errors are kept 30 days (the server's maximum, below the 100 the project set) and 50 would lower the days a person set. A person shortens it with `davy project retention` or in the web UI".into())
+    );
+    assert_eq!(
+        agent(Setting::Days(7)),
+        Err("an agent may only keep data longer: errors are kept 30 days (the server's maximum, below the 100 the project set) and 7 would delete what is older for good. A person shortens it with `davy project retention` or in the web UI".into())
+    );
+    assert_eq!(
+        agent(default),
+        Err("an agent may not return errors to the server default: the project keeps them 30 days of its own (the server's maximum, below the 100 the project set), and a lower default would delete what it keeps. A person does it with `davy project retention` or in the web UI".into())
+    );
+}
+
+#[test]
+fn a_refusal_for_a_project_without_days_of_its_own_names_the_server_default() {
+    let c = memory();
+    store::create_project(&c, "api").unwrap();
+    let defaults = Defaults {
+        errors: Days::new(100).unwrap(),
+        max_errors: Some(Days::new(30).unwrap()),
+        ..Defaults::default()
+    };
+    let agent = |n| set(&c, &change("api", None, Some(n)), By::Agent(defaults)).unwrap();
+    assert_eq!(
+        agent(Setting::Days(50)),
+        Err("an agent may only keep data longer: errors are kept 30 days (the server's maximum, below its default of 100) and 50 would lower the server default the project follows. A person shortens it with `davy project retention` or in the web UI".into())
+    );
+    assert_eq!(
+        agent(Setting::Days(7)),
+        Err("an agent may only keep data longer: errors are kept 30 days (the server's maximum, below its default of 100) and 7 would delete what is older for good. A person shortens it with `davy project retention` or in the web UI".into())
+    );
+}
+
+#[test]
 fn what_a_project_keeps_falls_back_to_the_server_default() {
     let c = memory();
     store::create_project(&c, "web").unwrap();
@@ -266,6 +314,7 @@ fn what_a_project_keeps_falls_back_to_the_server_default() {
     let defaults = Defaults {
         logs: Days::new(30).unwrap(),
         errors: Days::new(400).unwrap(),
+        max_errors: None,
         hot_days: HotDays::default(),
     };
     let now = 1_000 * DAY_MS;
@@ -290,8 +339,44 @@ fn what_a_project_keeps_falls_back_to_the_server_default() {
     let shown = serde_json::to_value(api_kept).unwrap();
     assert_eq!(shown["logs"]["days"], 7);
     assert_eq!(shown["errors"]["server_default"], true);
+    assert_eq!(shown["errors"].get("server_max"), None);
     let logs = log_days(&c).unwrap();
     assert_eq!(logs, HashMap::from([(api.cast_unsigned(), 7)]));
+}
+
+#[test]
+fn the_server_maximum_caps_what_a_project_and_the_default_keep() {
+    let c = memory();
+    for slug in ["api", "web", "short"] {
+        store::create_project(&c, slug).unwrap();
+    }
+    for (slug, days) in [("api", 400), ("short", 7)] {
+        let errors = Some(Setting::Days(days));
+        set(&c, &change(slug, None, errors), By::Person)
+            .unwrap()
+            .unwrap();
+    }
+    let defaults = Defaults {
+        max_errors: Some(Days::new(90).unwrap()),
+        ..Defaults::default()
+    };
+    let now = 1_000 * DAY_MS;
+    let kept: Vec<(u32, bool)> = all(&c, defaults, now)
+        .unwrap()
+        .iter()
+        .map(|r| (r.errors.days.get(), r.errors.server_default))
+        .collect();
+    assert_eq!(kept, [(90, false), (7, false), (90, true)]);
+    let api = one(&c, "api", defaults, now).unwrap().unwrap();
+    assert_eq!(
+        api.errors.deletes_before,
+        crate::time::rfc3339_ms(910 * DAY_MS)
+    );
+    let shown = serde_json::to_value(&api).unwrap();
+    assert_eq!(shown["errors"]["server_max"], 90);
+    assert_eq!(shown["logs"].get("server_max"), None);
+    // The setting stays as the person stored it.
+    assert_eq!(stored_of(&c, "api").errors_days, Days::new(400).ok());
 }
 
 #[test]

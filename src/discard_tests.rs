@@ -138,7 +138,8 @@ fn retention_keeps_a_discarded_issue_after_its_last_event_expires() {
     set(&mut c, 1, false, NOON_MS).unwrap();
     let later = NOON_MS + 10 * DAY_MS;
     let one_day = crate::retention::Days::new(1).unwrap();
-    crate::retention::errors::sweep(&c, later, one_day, crate::retention::errors::BUDGET).unwrap();
+    crate::retention::errors::sweep(&c, later, one_day.into(), crate::retention::errors::BUDGET)
+        .unwrap();
     assert_eq!(number(&c, "SELECT count(*) FROM events"), 0);
     assert_eq!(number(&c, "SELECT event_count FROM issues WHERE id=1"), 0);
     // Still discarded: the same error a day later is counted, not stored.
@@ -273,7 +274,8 @@ fn an_event_of_a_discarded_issue_sends_no_alert() {
     // With no event left, an event would start the issue anew and alert.
     let later = NOON_MS + 10 * DAY_MS;
     let one_day = crate::retention::Days::new(1).unwrap();
-    crate::retention::errors::sweep(&c, later, one_day, crate::retention::errors::BUDGET).unwrap();
+    crate::retention::errors::sweep(&c, later, one_day.into(), crate::retention::errors::BUDGET)
+        .unwrap();
     store::insert(&c, 1, &event("f2000000000000000000000000000003", later)).unwrap();
     assert_eq!(number(&c, "SELECT count(*) FROM notifications"), 1);
     assert_eq!(number(&c, "SELECT sum(records) FROM discarded_daily"), 2);
@@ -293,7 +295,8 @@ fn undo_forgets_an_issue_with_no_event_and_no_feedback() {
     set(&mut c, 2, false, NOON_MS).unwrap();
     let later = NOON_MS + 10 * DAY_MS;
     let one_day = crate::retention::Days::new(1).unwrap();
-    crate::retention::errors::sweep(&c, later, one_day, crate::retention::errors::BUDGET).unwrap();
+    crate::retention::errors::sweep(&c, later, one_day.into(), crate::retention::errors::BUDGET)
+        .unwrap();
     assert_eq!(
         number(&c, "SELECT count(*) FROM issues WHERE event_count=0"),
         2

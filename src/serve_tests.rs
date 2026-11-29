@@ -15,6 +15,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         public_url: public_url.map(|u| Url::parse(u).unwrap()),
         log_retention_days: 30,
         error_retention_days: 36_500,
+        max_error_retention_days: None,
         hot_days: HotDays::default(),
         mail_from: None,
         cold_store: None,
@@ -198,4 +199,39 @@ fn a_server_finishes_a_stopped_restore_before_it_reads_its_settings() {
         "short"
     );
     assert!(!ready.exists());
+}
+
+#[test]
+fn the_maximum_error_retention_holds_a_longer_setting_and_default() {
+    #[derive(clap::Parser)]
+    struct Serve {
+        #[command(flatten)]
+        args: Args,
+    }
+    let defaults = |extra: &[&str]| {
+        let base = [
+            "serve",
+            "--data",
+            "/nowhere",
+            "--error-retention-days",
+            "400",
+        ];
+        let parsed = <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra));
+        retention_defaults(&parsed.unwrap().args)
+            .unwrap()
+            .error_days()
+    };
+    let own = retention::Days::new(100).ok();
+    let capped = defaults(&["--max-error-retention-days", "30"]);
+    assert_eq!((capped.of(own).get(), capped.of(None).get()), (30, 30));
+    let free = defaults(&[]);
+    assert_eq!((free.of(own).get(), free.of(None).get()), (100, 400));
+    let refused = <Serve as clap::Parser>::try_parse_from([
+        "serve",
+        "--data",
+        "/nowhere",
+        "--max-error-retention-days",
+        "36501",
+    ]);
+    assert!(refused.is_err());
 }

@@ -3,10 +3,13 @@
 //!
 //! A project's own setting wins, and a project without one keeps what the
 //! server default says: `davy serve --log-retention-days` and
-//! `--error-retention-days`. The errors are swept by [`errors::sweep`] on
+//! `--error-retention-days`, and no project keeps errors longer than
+//! `--max-error-retention-days` when the server has one. The errors are swept by [`errors::sweep`] on
 //! the writer thread, the logs by the log writer, see `src/logs/retention.rs`.
 
 pub mod errors;
+
+pub use errors::ErrorDays;
 
 use anyhow::Result;
 use rmcp::schemars::JsonSchema;
@@ -175,7 +178,7 @@ ALTER TABLE issue_tags DROP COLUMN last_at;
 CREATE TRIGGER events_tags AFTER INSERT ON events BEGIN INSERT OR IGNORE INTO issue_tags SELECT 'environment', new.environment, new.issue_id WHERE new.environment IS NOT NULL; INSERT OR IGNORE INTO issue_tags SELECT 'release', new.release, new.issue_id WHERE new.release IS NOT NULL; END;";
 
 /// A number of days to keep, 1 to [`MAX_DAYS`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Days(u32);
 
@@ -195,6 +198,17 @@ impl Days {
     /// The first instant, in ms, that is still kept at `at`.
     pub fn cutoff_ms(self, at: i64) -> i64 {
         at - i64::from(self.0) * DAY_MS
+    }
+}
+
+impl std::str::FromStr for Days {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let days = s
+            .parse()
+            .map_err(|e| format!("retention is 1 to {MAX_DAYS} days, not {s:?}: {e}"))?;
+        Self::new(days)
     }
 }
 
@@ -250,11 +264,14 @@ impl std::fmt::Display for HotDays {
 }
 
 /// The server's defaults, for projects without a setting of their own,
-/// and the days its logs stay hot.
+/// the most days any project keeps its errors, and the days its logs stay
+/// hot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Defaults {
     pub logs: Days,
     pub errors: Days,
+    /// `--max-error-retention-days`, None without it.
+    pub max_errors: Option<Days>,
     pub hot_days: HotDays,
 }
 
@@ -263,7 +280,17 @@ impl Default for Defaults {
         Self {
             logs: Days(DEFAULT_LOG_DAYS),
             errors: Days(DEFAULT_ERROR_DAYS),
+            max_errors: None,
             hot_days: HotDays::default(),
+        }
+    }
+}
+
+impl Defaults {
+    pub fn error_days(self) -> ErrorDays {
+        ErrorDays {
+            default: self.errors,
+            max: self.max_errors.unwrap_or(Days(MAX_DAYS)),
         }
     }
 }
@@ -355,6 +382,12 @@ pub struct Kept {
     /// RFC 3339. What is older is deleted: logs by their timestamp, errors
     /// by when Davy received them.
     pub deletes_before: String,
+    /// The server's maximum, which `days` never exceeds, whatever the
+    /// project set. Only errors have one, and only when the server was
+    /// given `--max-error-retention-days`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, type = "number"))]
+    pub server_max: Option<Days>,
 }
 
 /// How long a project keeps its logs and errors.
@@ -368,18 +401,18 @@ pub struct Retention {
 
 impl Retention {
     fn new(project: String, stored: Stored, defaults: Defaults, now_ms: i64) -> Self {
-        let kept = |own: Option<Days>, default: Days| {
-            let days = own.unwrap_or(default);
-            Kept {
-                days,
-                server_default: own.is_none(),
-                deletes_before: crate::time::rfc3339_ms(days.cutoff_ms(now_ms)),
-            }
+        let kept = |own: Option<Days>, days: Days, server_max: Option<Days>| Kept {
+            days,
+            server_default: own.is_none(),
+            deletes_before: crate::time::rfc3339_ms(days.cutoff_ms(now_ms)),
+            server_max,
         };
+        let logs = stored.logs_days.unwrap_or(defaults.logs);
+        let errors = defaults.error_days().of(stored.errors_days);
         Self {
             project,
-            logs: kept(stored.logs_days, defaults.logs),
-            errors: kept(stored.errors_days, defaults.errors),
+            logs: kept(stored.logs_days, logs, None),
+            errors: kept(stored.errors_days, errors, defaults.max_errors),
         }
     }
 }
@@ -543,27 +576,47 @@ fn report(by: By, project: &str, now: Stored) {
 /// lowered tomorrow, and the project would lose the floor a person set.
 fn refused(change: &Change, before: Stored, defaults: Defaults) -> Option<String> {
     let kinds = [
-        ("logs", change.logs_days, before.logs_days, defaults.logs),
+        (
+            "logs",
+            change.logs_days,
+            before.logs_days,
+            defaults.logs,
+            None,
+        ),
         (
             "errors",
             change.errors_days,
             before.errors_days,
             defaults.errors,
+            defaults.max_errors,
         ),
     ];
-    kinds.into_iter().find_map(|(kind, asked, own, default)| {
-        let now = own.unwrap_or(default).get();
+    kinds.into_iter().find_map(|(kind, asked, own, default, max)| {
+        let set = own.unwrap_or(default);
+        let kept = max.map_or(set, |max| set.min(max));
+        let held = match own {
+            _ if kept >= set => String::new(),
+            Some(_) => format!(" (the server's maximum, below the {} the project set)", set.get()),
+            None => format!(" (the server's maximum, below its default of {})", set.get()),
+        };
         let asked = asked?.stored().ok()?;
-        if let (None, Some(own)) = (asked, own) {
+        if let (None, Some(_)) = (asked, own) {
             return Some(format!(
-                "an agent may not return {kind} to the server default: the project keeps them {} days of its own, and a lower default would delete what it keeps. A person does it with `davy project retention` or in the web UI",
-                own.get()
+                "an agent may not return {kind} to the server default: the project keeps them {} days of its own{held}, and a lower default would delete what it keeps. A person does it with `davy project retention` or in the web UI",
+                kept.get()
             ));
         }
-        let asked = asked.unwrap_or(default).get();
-        (asked < now).then(|| {
+        let asked = asked.unwrap_or(default);
+        let loses = match own {
+            _ if asked < kept => "would delete what is older for good",
+            Some(_) => "would lower the days a person set",
+            None => "would lower the server default the project follows",
+        };
+        (asked < set).then(|| {
             format!(
-                "an agent may only keep data longer: {kind} are kept {now} days and {asked} would delete what is older for good. A person shortens it with `davy project retention` or in the web UI"
+                "an agent may only keep data longer: {kind} are kept {} days{held} and {} {loses}. A person shortens it with `davy project retention` or in the web UI",
+                kept.get(),
+                asked.get()
             )
         })
     })

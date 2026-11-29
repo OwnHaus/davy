@@ -338,6 +338,20 @@ fn project_retention_prints_and_changes_a_projects_own_settings() {
         assert!(run(&["--logs", bad]).is_err(), "{bad}");
     }
     assert_eq!(run(&[]).unwrap(), shown("7", "null"));
+    let kept = |extra: &[&str]| {
+        let max = ["--max-error-retention-days", "90"];
+        let shown: serde_json::Value =
+            serde_json::from_str(&run(&[extra, &max].concat()).unwrap()).unwrap();
+        (
+            shown["errors_days"].clone(),
+            shown["errors_kept_days"].clone(),
+        )
+    };
+    let (n, null) = (|d: u32| serde_json::json!(d), serde_json::Value::Null);
+    assert_eq!(kept(&["--errors", "400"]), (n(400), n(90)));
+    assert_eq!(kept(&["--errors", "30"]), (n(30), n(30)));
+    assert_eq!(kept(&["--errors", "default"]), (null.clone(), null));
+    assert_eq!(run(&[]).unwrap(), shown("7", "null"));
     let args = [
         "davy",
         "project",

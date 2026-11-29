@@ -5,7 +5,7 @@ fn job(n: i64) -> (Write, oneshot::Receiver<Outcome>) {
     let (done, outcome) = oneshot::channel();
     let job = Job::Sweep {
         at: n,
-        error_days: crate::retention::Defaults::default().errors,
+        error_days: crate::retention::Defaults::default().error_days(),
     };
     (Write { job, done }, outcome)
 }

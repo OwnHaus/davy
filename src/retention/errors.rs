@@ -19,13 +19,40 @@
 //! reopens. Release health counts sessions, not events, and has a
 //! retention of its own.
 
-use super::{Days, turns};
+use super::{Days, MAX_DAYS, turns};
 use anyhow::Result;
 use rusqlite::{Connection, ErrorCode, params};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
     time::Duration,
 };
+
+/// How long errors are kept: `default` by a project without a setting of
+/// its own, and never longer than `max`, whatever a project set. A setting
+/// above `max` stays stored: the CLI stores it without asking the server,
+/// and it applies again if the server's maximum goes up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorDays {
+    pub default: Days,
+    pub max: Days,
+}
+
+impl ErrorDays {
+    /// The days a project whose own setting is `own` keeps its errors.
+    pub fn of(self, own: Option<Days>) -> Days {
+        own.unwrap_or(self.default).min(self.max)
+    }
+}
+
+impl From<Days> for ErrorDays {
+    /// `default` with no maximum but [`MAX_DAYS`].
+    fn from(default: Days) -> Self {
+        Self {
+            default,
+            max: Days(MAX_DAYS),
+        }
+    }
+}
 
 /// How long one sweep may spend deleting errors. The sweep runs on the
 /// writer thread every 10 s, and ingest waits while it runs, so 100 ms costs
@@ -58,13 +85,13 @@ const ISSUE_WORK: i64 = 50;
 /// The payload bytes that cost one unit of [`WORK`].
 const PAGE: i64 = 4_096;
 
-/// The events of a project's own or the server's `default` retention
-/// deleted first, then user feedback, then the feedback links of issues
-/// with no event left, as classes that take turns.
-pub fn sweep(c: &Connection, at: i64, default: Days, budget: Duration) -> Result<()> {
+/// The events past a project's own or the server's default retention, or
+/// past the server's maximum, deleted first, then user feedback, then the
+/// feedback links of issues with no event left, as classes that take turns.
+pub fn sweep(c: &Connection, at: i64, days: ErrorDays, budget: Duration) -> Result<()> {
     turns(3, budget, |class| match class {
-        0 => events(c, at, default),
-        1 => feedback(c, at, default),
+        0 => events(c, at, days),
+        1 => feedback(c, at, days),
         _ => unlink(c),
     })
 }
@@ -91,7 +118,7 @@ const PICK: &str = "SELECT e.id, e.issue_id, coalesce(length(e.payload), (SELECT
          + coalesce(octet_length(e.user_id), 0)
          + coalesce(octet_length(e.release), 0) + coalesce(octet_length(e.environment), 0)
          FROM projects p CROSS JOIN events e
-         ON e.project_id=p.id AND e.received_at<?1-coalesce(p.error_retention_days,?2)*?3
+         ON e.project_id=p.id AND e.received_at<?1-min(coalesce(p.error_retention_days,?2),?5)*?3
          ORDER BY p.id, e.received_at, e.id LIMIT ?4";
 /// Drops a tag of an issue that no event left carries, see [`untag`].
 const UNTAG: &str =
@@ -120,8 +147,8 @@ struct Taken {
 
 /// Deletes one batch of expired events, see [`pick`], and fixes what
 /// counted them. Returns whether more may wait.
-fn events(c: &Connection, at: i64, default: Days) -> Result<bool> {
-    let (ids, more) = pick(c, at, default)?;
+fn events(c: &Connection, at: i64, days: ErrorDays) -> Result<bool> {
+    let (ids, more) = pick(c, at, days)?;
     let mut delete = c.prepare_cached(
         "DELETE FROM events WHERE id=?1
          RETURNING project_id, issue_id, timestamp, received_at, environment, release",
@@ -170,15 +197,18 @@ fn events(c: &Connection, at: i64, default: Days) -> Result<bool> {
 /// The expired events one batch deletes: the oldest of each project
 /// first, up to [`BATCH`] events and about [`WORK`] of work, and at least
 /// one. Returns their ids, and whether more may wait.
-fn pick(c: &Connection, at: i64, default: Days) -> Result<(Vec<i64>, bool)> {
+fn pick(c: &Connection, at: i64, days: ErrorDays) -> Result<(Vec<i64>, bool)> {
     let mut q = c.prepare_cached(PICK)?;
-    let rows = q.query_map(params![at, default.get(), super::DAY_MS, BATCH], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-        ))
-    })?;
+    let rows = q.query_map(
+        params![at, days.default.get(), super::DAY_MS, BATCH, days.max.get()],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
     let mut ids = Vec::new();
     let mut issues = HashSet::new();
     let mut work = 0;
@@ -318,14 +348,14 @@ fn unlink(c: &Connection) -> Result<bool> {
 /// Deletes up to [`BATCH`] expired user feedback, and each issue with no
 /// event left that the feedback was the last to point at. Returns whether
 /// the batch was full.
-fn feedback(c: &Connection, at: i64, default: Days) -> Result<bool> {
+fn feedback(c: &Connection, at: i64, days: ErrorDays) -> Result<bool> {
     let linked: Vec<Option<i64>> = c
         .prepare_cached(
             "DELETE FROM user_feedback WHERE id IN (SELECT f.id FROM projects p CROSS JOIN user_feedback f
-             ON f.project_id=p.id AND f.received_at<?1-coalesce(p.error_retention_days,?2)*?3 LIMIT ?4)
+             ON f.project_id=p.id AND f.received_at<?1-min(coalesce(p.error_retention_days,?2),?5)*?3 LIMIT ?4)
              RETURNING issue_id",
         )?
-        .query_map(params![at, default.get(), super::DAY_MS, BATCH], |r| {
+        .query_map(params![at, days.default.get(), super::DAY_MS, BATCH, days.max.get()], |r| {
             r.get(0)
         })?
         .collect::<rusqlite::Result<_>>()?;

@@ -311,7 +311,7 @@ impl Target for Real {
         loop {
             self.send(store::Job::Sweep {
                 at: before + DAY_MS,
-                error_days: Days::new(1).map_err(anyhow::Error::msg)?,
+                error_days: Days::new(1).map_err(anyhow::Error::msg)?.into(),
             })?;
             let now = count(&self.c)?;
             if now == left {

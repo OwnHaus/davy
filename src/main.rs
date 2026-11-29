@@ -233,9 +233,9 @@ enum Project {
     },
     /// Sets how many days a project keeps its logs and errors, and prints
     /// its own settings as JSON, null where it follows the server's
-    /// --log-retention-days or --error-retention-days. With no flag it only
-    /// prints them. A running server deletes what is older within a minute,
-    /// and an issue goes with its last event.
+    /// --log-retention-days or --error-retention-days. With no setting it
+    /// only prints them. A running server deletes what is older within a
+    /// minute, and an issue goes with its last event.
     Retention {
         /// The project's slug.
         slug: String,
@@ -248,6 +248,11 @@ enum Project {
         /// their issues and user feedback. 1 to 36500, or `default`.
         #[arg(long, value_parser = retention::Setting::parse)]
         errors: Option<retention::Setting>,
+        /// The server's --max-error-retention-days, if it has one. The
+        /// output then adds errors_kept_days: the days the server keeps
+        /// the project's errors, null where it follows the server default.
+        #[arg(long)]
+        max_error_retention_days: Option<retention::Days>,
     },
 }
 #[derive(Subcommand)]
@@ -417,6 +422,7 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
             data,
             logs,
             errors,
+            max_error_retention_days,
         } => {
             let c = store::open(&data)?;
             let change = retention::Change {
@@ -441,11 +447,15 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
                 })?
             };
             let stored = stored.map_err(anyhow::Error::msg)?;
-            let shown = serde_json::json!({
+            let mut shown = serde_json::json!({
                 "project": change.project,
                 "logs_days": stored.logs_days,
                 "errors_days": stored.errors_days,
             });
+            if let Some(max) = max_error_retention_days {
+                shown["errors_kept_days"] =
+                    serde_json::json!(stored.errors_days.map(|d| d.min(max)));
+            }
             writeln!(out, "{shown}")?;
         }
     }

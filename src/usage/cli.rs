@@ -36,6 +36,10 @@ pub struct Args {
     /// this command cannot read from a running server.
     #[arg(long, default_value_t = retention::DEFAULT_LOG_DAYS)]
     pub log_retention_days: u32,
+    /// The server's `--max-error-retention-days`, which this command cannot read from a running server. A
+    /// project's own error retention above it counts as that maximum.
+    #[arg(long)]
+    pub max_error_retention_days: Option<retention::Days>,
     /// The server's `--hot-days`, which the forecast needs for the days
     /// that turn cold.
     #[arg(long, default_value_t = retention::HotDays::default())]
@@ -68,6 +72,7 @@ pub fn run(out: &mut impl Write, args: &Args) -> Result<()> {
         },
         defaults: retention::Defaults {
             logs: retention::Days::new(args.log_retention_days).map_err(anyhow::Error::msg)?,
+            max_errors: args.max_error_retention_days,
             hot_days: args.hot_days,
             ..retention::Defaults::default()
         },

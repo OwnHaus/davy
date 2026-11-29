@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     event::{ErrorEvent, EventId},
     items::{SdkItem, user_feedback::UserFeedback},
-    retention::{By, Change, DAY_MS, Defaults, ServerDefault, Setting},
+    retention::{By, Change, DAY_MS, Days, Defaults, ServerDefault, Setting},
     store::{self, Job, Write, Writer},
 };
 use serde_json::json;
@@ -50,7 +50,7 @@ impl Server {
     }
 
     fn sweep(&self, at: i64, error_days: u32) {
-        let error_days = Days::new(error_days).unwrap();
+        let error_days = Days::new(error_days).unwrap().into();
         self.run(Job::Sweep { at, error_days }).unwrap();
     }
 
@@ -284,6 +284,35 @@ fn the_server_default_keeps_errors_until_a_project_says_otherwise() {
 }
 
 #[test]
+fn the_server_maximum_deletes_what_a_longer_setting_or_default_would_keep() {
+    let s = Server::new("errors-max", &["api", "web"]);
+    for project in [1, 2] {
+        s.ingest(project, vec![error("timeout", day(1), "prod", "v1")]);
+    }
+    let change = Change {
+        project: "api".into(),
+        logs_days: None,
+        errors_days: Some(Setting::Days(400)),
+    };
+    s.run(Job::SetRetention(change, By::Person)).unwrap();
+    let mut error_days = Defaults::default().error_days();
+    s.run(Job::Sweep {
+        at: day(100),
+        error_days,
+    })
+    .unwrap();
+    assert_eq!(s.number("SELECT count(*) FROM events"), 2);
+    error_days.max = Days::new(90).unwrap();
+    s.run(Job::Sweep {
+        at: day(100),
+        error_days,
+    })
+    .unwrap();
+    assert_eq!(s.number("SELECT count(*) FROM events"), 0);
+    assert_eq!(s.number("SELECT count(*) FROM issues"), 0);
+}
+
+#[test]
 fn a_sweep_deletes_one_batch_per_class_then_goes_on_within_its_budget() {
     let s = Server::new("errors-budget", &["api"]);
     for chunk in 0..3 {
@@ -293,10 +322,10 @@ fn a_sweep_deletes_one_batch_per_class_then_goes_on_within_its_budget() {
         s.ingest(1, events);
     }
     let days = Days::new(10).unwrap();
-    sweep(&s.c, day(20), days, Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::ZERO).unwrap();
     assert_eq!(s.number("SELECT count(*) FROM events"), 1200 - BATCH);
     assert_eq!(s.number("SELECT event_count FROM issues"), 1200 - BATCH);
-    sweep(&s.c, day(20), days, Duration::from_secs(60)).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::from_secs(60)).unwrap();
     assert_eq!(s.number("SELECT count(*) FROM events"), 0);
     assert_eq!(s.number("SELECT count(*) FROM issues"), 0);
 }
@@ -313,13 +342,13 @@ fn a_tag_stays_while_an_event_that_arrived_with_the_last_deleted_carries_it() {
             .collect(),
     );
     let days = Days::new(10).unwrap();
-    sweep(&s.c, day(20), days, Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::ZERO).unwrap();
     assert_eq!(s.number("SELECT count(*) FROM events"), 250 - BATCH);
     assert_eq!(
         s.rows("SELECT key || '=' || value FROM issue_tags ORDER BY key"),
         ["environment=prod", "release=v1"]
     );
-    sweep(&s.c, day(20), days, Duration::from_secs(60)).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::from_secs(60)).unwrap();
     assert_eq!(s.number("SELECT count(*) FROM issue_tags"), 0);
 }
 
@@ -360,12 +389,12 @@ fn a_batch_stops_at_its_work_however_its_events_spread_over_issues() {
     s.ingest(1, events);
     assert_eq!(s.number("SELECT count(*) FROM issues"), 200);
     let days = Days::new(10).unwrap();
-    sweep(&s.c, day(20), days, Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::ZERO).unwrap();
     // Each event is the first of its issue in the batch.
     let left = 200 - WORK / (ISSUE_WORK + 1);
     assert_eq!(s.number("SELECT count(*) FROM events"), left);
     assert_eq!(s.number("SELECT count(*) FROM issues"), left);
-    sweep(&s.c, day(20), days, Duration::from_secs(60)).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::from_secs(60)).unwrap();
     assert_eq!(s.number("SELECT count(*) FROM issues"), 0);
 }
 
@@ -407,6 +436,32 @@ fn feedback_on(s: &Server, event: &str, n: usize, at: i64) {
 }
 
 #[test]
+fn the_server_maximum_deletes_feedback_a_longer_setting_would_keep() {
+    let s = Server::new("errors-max-feedback", &["api"]);
+    let thrown = error("timeout", day(80), "prod", "v1");
+    let event_id = thrown.event_id.0.clone();
+    s.ingest(1, vec![thrown]);
+    feedback_on(&s, &event_id, 1, day(1));
+    let change = Change {
+        project: "api".into(),
+        logs_days: None,
+        errors_days: Some(Setting::Days(400)),
+    };
+    s.run(Job::SetRetention(change, By::Person)).unwrap();
+    let mut error_days = Defaults::default().error_days();
+    let at = day(100);
+    let sweep = |error_days| {
+        s.run(Job::Sweep { at, error_days }).unwrap();
+        let count = |table| s.number(&format!("SELECT count(*) FROM {table}"));
+        (count("events"), count("user_feedback"))
+    };
+    assert_eq!(sweep(error_days), (1, 1));
+    // The feedback is 99 days old and its event 20.
+    error_days.max = Days::new(90).unwrap();
+    assert_eq!(sweep(error_days), (1, 0));
+}
+
+#[test]
 fn an_issue_with_much_feedback_is_unlinked_a_batch_at_a_time_then_goes() {
     let s = Server::new("errors-unlink", &["api"]);
     let thrown = error("timeout", day(1), "prod", "v1");
@@ -424,11 +479,11 @@ fn an_issue_with_much_feedback_is_unlinked_a_batch_at_a_time_then_goes() {
     // Each sweep with no budget does one batch of each class, so one batch
     // unlinks at most UNLINK, and the issue stays with no events till the
     // last goes.
-    sweep(&s.c, day(20), days, Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::ZERO).unwrap();
     assert_eq!((linked(), issue()), (70, (1, Some(0))));
-    sweep(&s.c, day(20), days, Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::ZERO).unwrap();
     assert_eq!((linked(), issue()), (20, (1, Some(0))));
-    sweep(&s.c, day(20), days, Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::ZERO).unwrap();
     assert_eq!((linked(), issue()), (0, (0, None)));
     assert_eq!(s.number("SELECT count(*) FROM user_feedback"), 120);
     assert_eq!(s.number("SELECT id FROM id_floor WHERE name='issues'"), 1);
@@ -469,7 +524,7 @@ fn an_issue_whose_feedback_expires_with_its_last_event_goes_and_returns_new() {
     sweep(
         &s.c,
         day(20),
-        Days::new(10).unwrap(),
+        Days::new(10).unwrap().into(),
         Duration::from_secs(60),
     )
     .unwrap();
@@ -491,11 +546,11 @@ fn an_issue_with_no_events_but_new_ones_keeps_its_feedback() {
     s.ingest(1, vec![thrown]);
     feedback_on(&s, &event_id, 60, day(15));
     let days = Days::new(10).unwrap();
-    sweep(&s.c, day(20), days, Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::ZERO).unwrap();
     // The error comes back before the last feedback is unlinked, so the
     // issue is no longer empty and keeps what is still linked.
     s.ingest(1, vec![error("timeout", day(20), "prod", "v1")]);
-    sweep(&s.c, day(20), days, Duration::from_secs(60)).unwrap();
+    sweep(&s.c, day(20), days.into(), Duration::from_secs(60)).unwrap();
     let left = s.number("SELECT count(*) FROM user_feedback WHERE issue_id=1");
     assert_eq!(
         (left, s.number("SELECT event_count FROM issues WHERE id=1")),
@@ -513,7 +568,7 @@ fn an_error_back_before_its_feedback_is_unlinked_starts_its_issue_again() {
     s.c.execute("UPDATE issues SET status='ignored'", [])
         .unwrap();
     feedback_on(&s, &event_id, 60, day(15));
-    sweep(&s.c, day(20), Days::new(10).unwrap(), Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), Days::new(10).unwrap().into(), Duration::ZERO).unwrap();
     let mut back = error("timeout", day(20), "prod", "v2");
     back.timestamp = day(19);
     s.ingest(1, vec![back]);
@@ -607,7 +662,7 @@ fn a_batch_prices_the_user_id_of_an_event_stored_before_its_cap() {
     s.ingest(1, events);
     s.c.execute("UPDATE events SET user_id=hex(zeroblob(32768))", [])
         .unwrap();
-    sweep(&s.c, day(20), Days::new(10).unwrap(), Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), Days::new(10).unwrap().into(), Duration::ZERO).unwrap();
     // 64 KiB of user id costs 16 units more, so the first event costs
     // 1 + 16 + ISSUE_WORK and each one after it 17, and 91 fit in WORK.
     assert_eq!(s.number("SELECT count(*) FROM events"), 109);
@@ -625,7 +680,7 @@ fn plan(c: &Connection, sql: &str, params: impl rusqlite::Params) -> Vec<String>
 #[test]
 fn picking_expired_events_and_untagging_read_the_index_by_project_and_time() {
     let s = Server::new("errors-pick-plan", &["api"]);
-    let pick = plan(&s.c, PICK, params![day(20), 10, DAY_MS, BATCH]);
+    let pick = plan(&s.c, PICK, params![day(20), 10, DAY_MS, BATCH, 36_500]);
     let untag = plan(&s.c, UNTAG, params!["release", "v1", 1, day(1), 1]);
     let has = |plan: &[String], step: &str| plan.iter().any(|d| d.contains(step));
     // No sort of the whole range, and no scan of events or issue_tags.

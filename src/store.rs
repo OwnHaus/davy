@@ -329,11 +329,11 @@ pub enum Job {
         at: Timestamp,
         failed: bool,
     },
-    /// Alerts for late monitors, and deleting what expired by `at`. A
-    /// project without a retention of its own keeps errors `error_days`.
+    /// Alerts for late monitors, and deleting what expired by `at`, errors
+    /// by `error_days`.
     Sweep {
         at: Timestamp,
-        error_days: crate::retention::Days,
+        error_days: crate::retention::ErrorDays,
     },
     /// New retention settings for one project, asked by a person or an
     /// agent.
@@ -420,7 +420,7 @@ pub struct Write {
     pub done: oneshot::Sender<Outcome>,
 }
 /// Alerts for late monitors, and deletes what expired by `at`.
-fn sweep(c: &Connection, at: Timestamp, error_days: crate::retention::Days) -> Result<()> {
+fn sweep(c: &Connection, at: Timestamp, error_days: crate::retention::ErrorDays) -> Result<()> {
     crate::monitor::store::sweep(c, at)?;
     crate::retention::errors::sweep(c, at, error_days, crate::retention::errors::BUDGET)?;
     crate::accounts::store::sweep(c, at)?;

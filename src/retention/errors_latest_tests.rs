@@ -19,7 +19,7 @@ fn ingest_and_sweep(s: &Server, late: Vec<ErrorEvent>) -> Vec<store::Outcome> {
         }),
         write(Job::Sweep {
             at: day(20),
-            error_days: Days::new(10).unwrap(),
+            error_days: Days::new(10).unwrap().into(),
         }),
     ];
     store::write_batch(&mut store::open(&s.root).unwrap(), &batch)
@@ -95,7 +95,7 @@ fn a_batch_counts_the_newest_payload_in_its_work() {
     timeouts[50].raw["extra"] = json!({ "noise": noise });
     s.ingest(1, timeouts);
     assert_eq!(s.number("SELECT count(*) FROM latest_payloads"), 1);
-    sweep(&s.c, day(20), Days::new(10).unwrap(), Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), Days::new(10).unwrap().into(), Duration::ZERO).unwrap();
     // Counted, the newest payload takes the batch past 1,600, so it waits
     // for the next one.
     assert_eq!(s.number("SELECT count(*) FROM events"), 1);
@@ -122,7 +122,7 @@ fn an_id_given_again_in_the_same_batch_keeps_the_newest_payload() {
         }),
         write(Job::Sweep {
             at: day(20),
-            error_days: Days::new(10).unwrap(),
+            error_days: Days::new(10).unwrap().into(),
         }),
         write(Job::Ingest {
             project: 1,
@@ -154,7 +154,7 @@ fn a_batch_counts_only_its_own_issues_newest_payload() {
         [],
     )
     .unwrap();
-    sweep(&s.c, day(20), Days::new(10).unwrap(), Duration::ZERO).unwrap();
+    sweep(&s.c, day(20), Days::new(10).unwrap().into(), Duration::ZERO).unwrap();
     assert_eq!(s.rows("SELECT title FROM issues"), ["hang"]);
     let rows = s.rows("SELECT issue_id || ':' || event FROM latest_payloads");
     assert_eq!(rows, ["2:55"]);
@@ -198,7 +198,7 @@ fn a_sampled_event_swept_and_its_id_given_to_another_issue_keeps_the_row() {
         }),
         write(Job::Sweep {
             at: day(20),
-            error_days: Days::new(10).unwrap(),
+            error_days: Days::new(10).unwrap().into(),
         }),
         write(Job::Ingest {
             project: 1,

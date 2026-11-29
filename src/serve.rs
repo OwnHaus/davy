@@ -33,6 +33,13 @@ pub struct Args {
     /// setting of its own, within 10 s and for good.
     #[arg(long, default_value_t = retention::DEFAULT_ERROR_DAYS)]
     pub error_retention_days: u32,
+    /// The most days of errors any project keeps, 1 to 36,500, whatever
+    /// its own setting or --error-retention-days says. A setting above it
+    /// stays stored and shows the days kept. Without it a project may keep
+    /// errors 36,500 days. Lowering it deletes the older errors within 10 s
+    /// and for good.
+    #[arg(long)]
+    pub max_error_retention_days: Option<retention::Days>,
     /// Closed days of logs kept as day indexes, searched fastest, 1 to
     /// 36,500, or `off`. An older day turns into compressed cold files of
     /// a tenth of its size or less, which the same searches read, slower.
@@ -128,6 +135,19 @@ pub fn env(data: &Path, var: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -
     }
 }
 
+/// The retention every project without a setting of its own keeps, and
+/// the most days any keeps its errors.
+fn retention_defaults(args: &Args) -> anyhow::Result<retention::Defaults> {
+    let days =
+        |flag: &str, n| retention::Days::new(n).map_err(|e| anyhow::anyhow!("--{flag}: {e}"));
+    Ok(retention::Defaults {
+        logs: days("log-retention-days", args.log_retention_days)?,
+        errors: days("error-retention-days", args.error_retention_days)?,
+        max_errors: args.max_error_retention_days,
+        hot_days: args.hot_days,
+    })
+}
+
 pub async fn run(args: Args) -> anyhow::Result<()> {
     // Before anything reads the data directory: a restore stopped halfway
     // finishes here, so the settings and token below are the restored ones.
@@ -136,13 +156,7 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         crate::self_report::crash::install_hook(&args.data);
     }
     let settings = resolve(&args)?;
-    let days =
-        |flag: &str, n| retention::Days::new(n).map_err(|e| anyhow::anyhow!("--{flag}: {e}"));
-    let retention = retention::Defaults {
-        logs: days("log-retention-days", args.log_retention_days)?,
-        errors: days("error-retention-days", args.error_retention_days)?,
-        hot_days: args.hot_days,
-    };
+    let retention = retention_defaults(&args)?;
     let env = env(&args.data, |key| std::env::var(key).ok());
     let token = secret::admin_token(&env)?;
     cold_store(&args, &env)?;

@@ -470,7 +470,7 @@ async fn the_sweep_task_queues_a_sweep_every_period_until_the_writer_stops() {
     let task = tokio::spawn(store::sweep_every(
         sender,
         std::time::Duration::from_secs(10),
-        crate::retention::Defaults::default().errors,
+        crate::retention::Defaults::default().error_days(),
     ));
     tokio::time::sleep(std::time::Duration::from_secs(25)).await;
     let sweeps = inbox

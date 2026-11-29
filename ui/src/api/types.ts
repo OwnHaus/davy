@@ -351,7 +351,13 @@ server_default: boolean,
  * RFC 3339. What is older is deleted: logs by their timestamp, errors
  * by when Davy received them.
  */
-deletes_before: string, };
+deletes_before: string, 
+/**
+ * The server's maximum, which `days` never exceeds, whatever the
+ * project set. Only errors have one, and only when the server was
+ * given `--max-error-retention-days`.
+ */
+server_max?: number, };
 
 export type Retention = { project: string, logs: Kept, errors: Kept, };
 

@@ -415,6 +415,12 @@ The server holds a marker in the bucket while it uploads and deletes, so two ser
 
 A restored copy shares the bucket with the server it came from. So does a copy of the data directory made file by file, with `rsync`, `cp -a`, a volume or VM snapshot or a copied Docker volume: unlike `davy backup` it carries `logs/cold/.holder`, the data directory's id in the marker, and each process adds an id of its own, so the two servers still tell each other apart. Start `davy serve` on a copy only to replace that server for good, and stop the old one first. The copy takes the marker over once the old server stopped: at once when it stopped cleanly, 15 minutes after its last renewal otherwise. A server that started while the other still renews waits, and tries again as soon as 15 minutes passed since the other's last renewal, and one that finds its renewal refused stops writing, with a warning under "cold store" in Davy's own project. From then on it uploads into the same prefix and deletes the object of each file its own retention cuts, objects the old server may still read. The old server, started again, uploads and deletes nothing while the copy holds the marker. As `davy serve` refuses the copy without the flags or with another bucket or prefix, a restore drill serves nothing: [A restore drill](#a-restore-drill) checks a copy with commands that leave the bucket alone.
 
+## Limits for senders you do not trust
+
+A server only your own apps and people send to needs none of this. When others you do not control send to it, these flags of `davy serve` bound what they can cost. Add them to the `ExecStart` line with `sudo systemctl edit --full davy`, then `sudo systemctl restart davy`. `davy serve --help` lists every flag.
+
+- `--max-error-retention-days N`, 1 to 36,500: no project keeps errors longer, whatever its own setting or `--error-retention-days` says. A setting above it stays stored, and `project_status`, the web UI and `davy project retention --max-error-retention-days N` show the days kept; give `davy usage` and `davy doctor` the same flag. Without the flag a project may keep errors 36,500 days. Lowering it deletes the older errors within 10 s and for good.
+
 ## Updating
 
 Repeat steps 1 and 2 with the new version, then `sudo systemctl restart davy` and step 8. On a Mac, restart with `launchctl kickstart -k "gui/$(id -u)/davy"`. The data directory and the token stay.
