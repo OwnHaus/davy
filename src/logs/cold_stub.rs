@@ -48,10 +48,6 @@ pub(in crate::logs::store) struct Stub {
 impl Stub {
     /// The stub of the local cold file at `path`, whose footer is read and
     /// checked first.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the uploader of the next commit uses it")
-    )]
     pub(in crate::logs::store) fn of(path: &Path) -> Result<Self> {
         let cold = ColdFile::open(path)?;
         let file = open(path)?;
@@ -98,10 +94,6 @@ impl Stub {
             && check_head(&self.head).is_ok()
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the uploader of the next commit uses it")
-    )]
     pub(in crate::logs::store) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(FIXED + self.tail.len() + 8);
         out.extend_from_slice(&MAGIC);

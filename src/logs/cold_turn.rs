@@ -64,6 +64,10 @@ pub(in crate::logs::store) enum Step {
     Written,
     Renamed,
     Trashed,
+    /// Upload step 5, see `settle`.
+    Uploaded,
+    /// Upload step 6.
+    Stubbed,
 }
 
 /// What the writer knows of the cold tier.
@@ -86,6 +90,9 @@ pub(in crate::logs::store) struct Cold {
     pub(in crate::logs::store) crash: Option<Step>,
     /// Where to hold the next conversion, for a test.
     pub(in crate::logs::store) pause: Option<Pause>,
+    /// The object store cold files move to, if the root has one.
+    pub(in crate::logs::store) remote: Option<Arc<super::remote::Remote>>,
+    pub(in crate::logs::store) upload: Option<super::upload::Link>,
 }
 
 /// A hold on a conversion, for a test: once its files are written, the
@@ -119,6 +126,8 @@ impl Cold {
             next_scan: Instant::now(),
             crash: None,
             pause: None,
+            remote: None,
+            upload: None,
         }
     }
 
@@ -173,6 +182,7 @@ impl State {
                 }
             }
         }
+        self.recover_uploads()?;
         // A `.N.tmp` left is only space: the next job for its day starts
         // by removing it.
         for day in layout::days(&self.root)? {
@@ -231,6 +241,7 @@ impl State {
     /// Ends a job that finished and starts the next. Called on each
     /// commit tick.
     pub(in crate::logs::store) fn cold_tick(&mut self, now: i64) -> Result<()> {
+        self.settle_uploads()?;
         if self
             .cold
             .job
@@ -387,6 +398,9 @@ impl State {
         };
         let ended = self.join(job);
         let pause = if ended.is_ok() {
+            if let Some(link) = &self.cold.upload {
+                link.nudge();
+            }
             Duration::ZERO
         } else {
             RETENTION_EVERY
@@ -605,7 +619,7 @@ pub(in crate::logs::store) fn report(day: Date, e: &anyhow::Error) {
 
 #[cfg(test)]
 #[path = "cold_turn_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "cold_turn_fail_tests.rs"]

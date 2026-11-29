@@ -1,0 +1,341 @@
+//! The uploader: on a thread of its own, it sends each finished cold file
+//! to the object store and checks it (step 5), and deletes the objects of
+//! cut files, in one queue so a delete never runs before an upload of the
+//! same key it follows. Steps 6 and 7, which change the log root, are the
+//! writer's, see `settle`. See "Lifecycle" under "Object storage" in
+//! docs/design.md.
+
+use super::{layout, marker::Lease, remote::Remote, stub::Stub};
+use crate::{cold_store::client::REQUEST_CAP, retention::Lock, self_report};
+use anyhow::{Context, Result, bail, ensure};
+use jiff::civil::Date;
+use std::{
+    collections::HashSet,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+/// How often the uploader looks for work, and how long it waits after the
+/// first failure; the wait doubles with each failure after.
+const EVERY: Duration = Duration::from_mins(1);
+const MAX_WAIT: Duration = Duration::from_hours(1);
+/// The largest object one PUT sends.
+const MAX_PUT: u64 = 5 << 30;
+/// How long a stopping server waits for a request in flight.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// A file the store holds and checked, for the writer's steps 6 and 7.
+pub(in crate::logs::store) struct Uploaded {
+    /// The local file, `<project>.dlc`.
+    pub(in crate::logs::store) path: PathBuf,
+    /// Its stub, encoded.
+    pub(in crate::logs::store) stub: Vec<u8>,
+}
+
+/// The uploader's side: what it needs to work, apart from the writer.
+pub(in crate::logs::store) struct Uploader {
+    root: PathBuf,
+    remote: Arc<Remote>,
+    lock: Lock,
+    lease: Lease,
+    done: mpsc::Sender<Uploaded>,
+    /// Files sent to the writer whose `.dlc` may still be there.
+    handed: HashSet<PathBuf>,
+    /// Files that cannot be uploaded, warned of once.
+    skipped: HashSet<PathBuf>,
+    stop: Arc<AtomicBool>,
+}
+
+/// The writer's side of the uploader.
+pub(in crate::logs::store) struct Link {
+    pub(in crate::logs::store) done: mpsc::Receiver<Uploaded>,
+    /// What the writer could not settle yet, for the lock.
+    pub(in crate::logs::store) waiting: Vec<Uploaded>,
+    thread: Option<Running>,
+}
+
+struct Running {
+    stop: Arc<AtomicBool>,
+    wake: mpsc::Sender<()>,
+    ended: mpsc::Receiver<()>,
+    thread: JoinHandle<()>,
+}
+
+impl Link {
+    /// Starts the uploader of the log root `root`.
+    pub(in crate::logs::store) fn start(
+        root: &Path,
+        remote: Arc<Remote>,
+        lock: Lock,
+    ) -> Result<Self> {
+        let (mut link, mut uploader) = Self::inline(root, remote, lock)?;
+        let stop = uploader.stop.clone();
+        let (wake, woken) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("davy-cold-upload".into())
+            .spawn(move || {
+                uploader.run(&woken);
+                let _gone = end.send(());
+            })?;
+        link.thread = Some(Running {
+            stop,
+            wake,
+            ended,
+            thread,
+        });
+        Ok(link)
+    }
+
+    /// The two sides with no thread: a test runs passes itself.
+    pub(in crate::logs::store) fn inline(
+        root: &Path,
+        remote: Arc<Remote>,
+        lock: Lock,
+    ) -> Result<(Self, Uploader)> {
+        let (done, rx) = mpsc::channel();
+        let uploader = Uploader {
+            root: root.to_path_buf(),
+            remote,
+            lock,
+            lease: Lease::new(root)?,
+            done,
+            handed: HashSet::new(),
+            skipped: HashSet::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let link = Self {
+            done: rx,
+            waiting: Vec::new(),
+            thread: None,
+        };
+        Ok((link, uploader))
+    }
+
+    /// Starts a pass now rather than at the next minute.
+    pub(in crate::logs::store) fn nudge(&self) {
+        if let Some(r) = &self.thread {
+            let _gone = r.wake.send(());
+        }
+    }
+
+    /// Stops the uploader. A request in flight gets a few seconds; past
+    /// them the thread is left to end on its own, which loses nothing: a
+    /// file is local until the writer settles it.
+    pub(in crate::logs::store) fn stop(&mut self) {
+        let Some(r) = self.thread.take() else {
+            return;
+        };
+        r.stop.store(true, Ordering::Relaxed);
+        drop(r.wake);
+        if r.ended.recv_timeout(STOP_WAIT).is_ok() {
+            let _panic = r.thread.join();
+        }
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Uploader {
+    /// Passes until the link stops: each minute, and after a failure a
+    /// minute, then twice as long each time up to an hour.
+    fn run(&mut self, wake: &mpsc::Receiver<()>) {
+        let mut retry = EVERY;
+        loop {
+            let wait = match self.pass() {
+                Ok(()) => {
+                    retry = EVERY;
+                    EVERY
+                }
+                Err(e) => {
+                    let wait = retry;
+                    retry = (retry * 2).min(MAX_WAIT);
+                    self_report::warn(
+                        "cold store",
+                        format_args!("{e:#}; tried again in {} min", wait.as_secs() / 60),
+                    );
+                    wait
+                }
+            };
+            if self.stopped() {
+                return;
+            }
+            match wake.recv_timeout(wait) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// One pass: the deletes the tombstones ask for, then the uploads,
+    /// oldest day first. Stops at the first failure of the store.
+    pub(in crate::logs::store) fn pass(&mut self) -> Result<()> {
+        self.deletes()?;
+        self.uploads()
+    }
+
+    /// Deletes the object of each tombstone whose file is not back, then
+    /// the tombstone.
+    fn deletes(&mut self) -> Result<()> {
+        let dir = layout::deletes_dir(&self.root);
+        let mut removed = false;
+        for (name, (day, seq, project)) in layout::tombstones(&self.root)? {
+            if self.stopped() {
+                break;
+            }
+            if !self.back(day, seq, project) {
+                self.lease.hold(&self.remote)?;
+                let key = self.remote.object(day, seq, project);
+                self.remote
+                    .client
+                    .delete(&key, Instant::now() + REQUEST_CAP)
+                    .with_context(|| format!("deleting the object of {day}/{seq}/{project}"))?;
+            }
+            layout::remove_file(&dir.join(name))?;
+            removed = true;
+        }
+        if removed {
+            layout::sync_dir(&dir)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `project`'s file in segment `seq` of `day` is on the disk,
+    /// local or as a stub: a cut a crash stopped wrote its tombstone, and
+    /// the next cut writes it again if it still should. Asked under the
+    /// lock, as retention writes a tombstone and removes the file under it.
+    fn back(&self, day: Date, seq: u32, project: u64) -> bool {
+        let _held = self.lock.hold();
+        let seg = layout::segment_dir(&self.root, day, seq);
+        let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+        there(&layout::file(&seg, project)) || there(&layout::stub(&seg, project))
+    }
+
+    /// Sends each local file that has no stub, oldest day first.
+    fn uploads(&mut self) -> Result<()> {
+        self.handed.retain(|p| p.exists());
+        for day in layout::days(&self.root)? {
+            for seq in layout::segments(&self.root, day)? {
+                let seg = layout::segment_dir(&self.root, day, seq);
+                for (project, path) in layout::local_files(&seg)? {
+                    if self.stopped() {
+                        return Ok(());
+                    }
+                    let skip = self.handed.contains(&path)
+                        || self.skipped.contains(&path)
+                        || layout::stub(&seg, project).exists();
+                    if !skip {
+                        self.upload((day, seq, project), &path)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Step 5 for one file. A file that cannot be read as a cold file, or
+    /// is too big for one PUT, stays local with a warning.
+    fn upload(&mut self, (day, seq, project): (Date, u32, u64), path: &Path) -> Result<()> {
+        let stub = match Stub::of(path) {
+            Ok(stub) if stub.size <= MAX_PUT => stub,
+            Ok(stub) => {
+                let e = anyhow::anyhow!("{} bytes, over the 5 GiB of one PUT", stub.size);
+                self.skip(path, &e);
+                return Ok(());
+            }
+            // Cut since it was listed: its tombstone says what to do.
+            Err(_) if !path.exists() => return Ok(()),
+            Err(e) => {
+                self.skip(path, &e);
+                return Ok(());
+            }
+        };
+        self.lease.hold(&self.remote)?;
+        let key = self.remote.object(day, seq, project);
+        let sent = send(&self.remote, &key, path, &stub);
+        match sent {
+            Ok(()) => {}
+            Err(_) if !path.exists() => return Ok(()),
+            Err(e) => return Err(e.context(format!("uploading {day}/{seq}/{project}"))),
+        }
+        let done = Uploaded {
+            path: path.to_path_buf(),
+            stub: stub.encode(),
+        };
+        // A writer that stopped settles nothing: the file is sent again.
+        if self.done.send(done).is_ok() {
+            self.handed.insert(path.to_path_buf());
+        }
+        Ok(())
+    }
+
+    fn skip(&mut self, path: &Path, e: &anyhow::Error) {
+        self_report::warn(
+            "cold store",
+            format_args!("{} stays on the disk: {e:#}", path.display()),
+        );
+        self.skipped.insert(path.to_path_buf());
+    }
+}
+
+/// Sends the file at `path` as `key`, signed with its SHA-256, then
+/// checks the object: its size, and its tail byte for byte.
+fn send(remote: &Remote, key: &str, path: &Path, stub: &Stub) -> Result<()> {
+    let sha256 = file_sha256(path)?;
+    let client = &remote.client;
+    let deadline = Instant::now() + REQUEST_CAP + Duration::from_secs(stub.size / (256 << 10));
+    client.put_file(key, path.to_path_buf(), stub.size, &sha256, deadline)?;
+    let deadline = Instant::now() + REQUEST_CAP;
+    match client.head(key, deadline)? {
+        Some(size) if size == stub.size => {}
+        Some(size) => bail!("the store holds {size} bytes of {} sent", stub.size),
+        None => bail!("the store does not hold the object it took"),
+    }
+    let tail = client.range(
+        key,
+        stub.tail_at,
+        stub.tail.len() as u64,
+        stub.size,
+        deadline,
+    )?;
+    ensure!(
+        tail == stub.tail,
+        "the store holds other bytes than were sent"
+    );
+    Ok(())
+}
+
+/// The SHA-256 of the file at `path`, in hex.
+fn file_sha256(path: &Path) -> Result<String> {
+    use sha2::{Digest as _, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(crate::text::hex(&hash.finalize()))
+}
+
+#[cfg(test)]
+#[path = "cold_upload_tests.rs"]
+mod tests;

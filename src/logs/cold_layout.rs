@@ -6,6 +6,8 @@
 //!     <project>.dlr                    or its stub, its bytes in the store
 //!     patterns-<project>.json          its pattern counters
 //! logs/cold/YYYY-MM-DD/.N.tmp/         segment N while it is written
+//! logs/cold/deletes/YYYY-MM-DD.N.<project>
+//!                                      a cut file whose object goes
 //! logs/YYYY-MM-DD/cold-seal            N, while the hot day turns into N
 //! ```
 //!
@@ -71,7 +73,6 @@ pub(in crate::logs::store) fn temp_of(name: &str) -> Option<u32> {
 }
 
 /// The path of the stub of `project`'s cold file in the segment at `dir`.
-#[expect(dead_code, reason = "the uploader of the next commit uses it")]
 pub(in crate::logs::store) fn stub(dir: &Path, project: u64) -> PathBuf {
     dir.join(format!("{project}.{STUB}"))
 }
@@ -156,12 +157,13 @@ pub(in crate::logs::store) fn files(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
 
 /// The local cold files of the segment at `dir`, by project, also those
 /// that have a stub.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the uploader of the next commit uses it")
-)]
 pub(in crate::logs::store) fn local_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
     of_kind(dir, false)
+}
+
+/// The stubs of the segment at `dir`, by project.
+pub(in crate::logs::store) fn stubs(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    of_kind(dir, true)
 }
 
 fn of_kind(dir: &Path, remote: bool) -> Result<Vec<(u64, PathBuf)>> {
@@ -175,6 +177,52 @@ fn of_kind(dir: &Path, remote: bool) -> Result<Vec<(u64, PathBuf)>> {
         .collect();
     files.sort_unstable();
     Ok(files)
+}
+
+/// The stubs a crash left half written in the segment at `dir`.
+pub(in crate::logs::store) fn stub_temps(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(entries(dir)?
+        .into_iter()
+        .filter(|(name, _)| {
+            let stub = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp"));
+            stub.and_then(project_of).is_some_and(|(_, r)| r)
+        })
+        .map(|(name, _)| dir.join(name))
+        .collect())
+}
+
+/// Where the tombstones of cut files wait for their objects' delete.
+pub(in crate::logs::store) fn deletes_dir(root: &Path) -> PathBuf {
+    cold_root(root).join("deletes")
+}
+
+/// The tombstone name of `project`'s file in segment `seq` of `day`.
+pub(in crate::logs::store) fn tombstone(day: Date, seq: u32, project: u64) -> String {
+    format!("{day}.{seq}.{project}")
+}
+
+/// The file a tombstone names, from its name; only a name
+/// [`tombstone`] writes.
+pub(in crate::logs::store) fn tombstone_of(name: &str) -> Option<(Date, u32, u64)> {
+    let mut parts = name.splitn(3, '.');
+    let day = parse_day(parts.next()?)?;
+    let seq = seq_of(parts.next()?)?;
+    let project: u64 = parts.next()?.parse().ok()?;
+    (tombstone(day, seq, project) == name).then_some((day, seq, project))
+}
+
+/// A tombstone's name and the day, segment and project of its file.
+pub(in crate::logs::store) type Tombstone = (String, (Date, u32, u64));
+
+/// The tombstones in `root`, by name, and the file each names.
+pub(in crate::logs::store) fn tombstones(root: &Path) -> Result<Vec<Tombstone>> {
+    let mut out: Vec<_> = entries(&deletes_dir(root))?
+        .into_iter()
+        .filter(|(_, t)| t.is_file())
+        .filter_map(|(name, _)| tombstone_of(&name).map(|f| (name, f)))
+        .collect();
+    out.sort_unstable();
+    Ok(out)
 }
 
 /// Whether `path` is a stub, by its name.

@@ -99,6 +99,29 @@ A newer Davy migrates the data of an older one. It waits up to 10 s for other pr
 
 An upgrade that migrates runs in one transaction before the server answers, so ingest waits until it is done. The release that adds retention per project builds two indexes over every stored event: a database with tens of millions of events waits about a minute or more. Each index takes about 20 bytes per stored event, and SQLite writes it to its write-ahead log first, so leave free disk of about 80 bytes per stored event, next to the backup.
 
+## Cold logs in a bucket
+
+Davy can move cold log files to an S3-compatible bucket, such as Cloudflare R2 or Hetzner Object Storage, and search them there. [Cold logs in a bucket](install.md#cold-logs-in-a-bucket) in the install guide says how to make the bucket and its key. The image has no shell to write the key into the volume, so keep it in an environment file on the host that only root reads, and pass the flags to `serve`:
+
+<!-- e2e: skip, the test has no bucket -->
+```sh
+sudo sh -c 'umask 077 && mkdir -p /etc/davy && cat > /etc/davy/cold-store.env'
+```
+
+Paste `DAVY_COLD_STORE_KEY=ACCESS_KEY_ID:SECRET`, press Enter and then Ctrl-D. Then start the container with it, here for R2:
+
+<!-- e2e: skip, the test has no bucket -->
+```sh
+docker run -d --name davy --restart unless-stopped \
+  -p 127.0.0.1:8000:8000 -v davy:/data --env-file /etc/davy/cold-store.env \
+  ghcr.io/ownhaus/davy:VERSION serve --data /data \
+  --cold-store s3://davy-logs/davy \
+  --cold-store-endpoint https://ACCOUNT_ID.r2.cloudflarestorage.com --cold-store-region auto
+docker exec davy /davy doctor --data /data
+```
+
+`docker exec` runs with the container's environment, so the doctor and `davy logs` find the key too. Anyone who can run `docker inspect` sees it, as they can read the volume. A backup of the volume holds the stubs but not the key, so keep the environment file with the backup. Every later `docker run` of `serve` on this volume, such as an upgrade, needs the same flags and file: the server refuses to start without them once files are in the bucket.
+
 ## Verify the image
 
 ```sh

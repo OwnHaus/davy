@@ -11,7 +11,7 @@ use crate::time::{DAY_NS, day_of, midnight, now_ns};
 use jiff::civil::Date;
 use std::path::Path;
 
-pub(super) fn record(project_id: i64, timestamp: i64, message: &str) -> LogRecord {
+pub(in crate::logs::store) fn record(project_id: i64, timestamp: i64, message: &str) -> LogRecord {
     let mut attributes = serde_json::Map::new();
     attributes.insert("n".into(), timestamp.rem_euclid(7).into());
     attributes.insert("user".into(), format!("u{}", timestamp % 3).into());
@@ -35,7 +35,7 @@ pub(super) fn record(project_id: i64, timestamp: i64, message: &str) -> LogRecor
 }
 
 /// A day ten days back, and a state with 30 logs of two projects in it.
-pub(super) fn ten_days_back(name: &str) -> (std::path::PathBuf, State, Date) {
+pub(in crate::logs::store) fn ten_days_back(name: &str) -> (std::path::PathBuf, State, Date) {
     let dir = scratch(name);
     let day = day_of(now_ns() - 10 * DAY_NS);
     let mut state = State::new(dir.clone(), 30, no_overrides());
@@ -54,7 +54,7 @@ pub(super) fn ten_days_back(name: &str) -> (std::path::PathBuf, State, Date) {
     (dir, state, day)
 }
 
-pub(super) fn query(text: Option<&str>) -> LogQuery {
+pub(in crate::logs::store) fn query(text: Option<&str>) -> LogQuery {
     LogQuery {
         project: None,
         since: 0,
@@ -69,7 +69,7 @@ pub(super) fn query(text: Option<&str>) -> LogQuery {
 
 /// What the searches of the tests read: every hit, the hits of a text
 /// query and of one project, and the histogram.
-pub(super) fn read(
+pub(in crate::logs::store) fn read(
     dir: &Path,
 ) -> (
     Vec<LogHit>,
@@ -106,7 +106,7 @@ fn examples_aside(mut report: PatternReport) -> PatternReport {
     report
 }
 
-pub(super) fn hot(dir: &Path, day: Date) -> std::path::PathBuf {
+pub(in crate::logs::store) fn hot(dir: &Path, day: Date) -> std::path::PathBuf {
     dir.join(day.to_string())
 }
 

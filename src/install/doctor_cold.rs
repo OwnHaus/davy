@@ -51,8 +51,17 @@ pub(super) fn cold(data: &Path, d: &str, today: Date) -> Check {
 
 /// The cold tier in a few words.
 fn tier(v: &Verified) -> String {
+    let remote = if v.remote > 0 {
+        format!(
+            ", {} of {} in the object store, whose stubs are whole",
+            plural(v.remote, "file", "files"),
+            size(v.remote_bytes),
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "cold logs take {} in {}, {} in {}",
+        "cold logs take {} in {}, {} in {}{remote}",
         size(v.bytes()),
         plural(v.days.len() as u64, "day", "days"),
         plural(v.blocks, "block", "blocks"),

@@ -2088,13 +2088,13 @@ Three steps follow the four of a day turning cold, for each file of a finished s
 
 #### Retention
 
-- A cut file of a server with a store leaves a tombstone, `logs/cold/deletes/YYYY-MM-DD.N.<project>`, written and synced under the retention lock before the `.dlc` or `.dlr` goes. The uploader deletes the object the tombstone names, then the tombstone. A crash between leaves the tombstone, and a DELETE of an object that is gone succeeds, so the delete is done again and once. A tombstone whose file is back on disk was written by a cut a crash stopped, and is dropped: the next pass cuts again if it still should.
+- A cut file of a server with a store leaves a tombstone, `logs/cold/deletes/YYYY-MM-DD.N.<project>`, written and synced under the retention lock before the `.dlc` or `.dlr` goes. The uploader, woken when the cut ends, deletes the object the tombstone names, then the tombstone. A crash between leaves the tombstone, and a DELETE of an object that is gone succeeds, so the delete is done again and once. A tombstone whose file is back on disk was written by a cut a crash stopped, and is dropped: the next pass cuts again if it still should.
 - A tombstone is written for a file that was never uploaded too, as its upload may have finished before the cut and its stub not been written. Retention runs on the writer thread and the uploader on its own, but uploads and deletes run in one queue on one thread, so a delete never runs before an upload of the same key it follows.
 - Davy deletes nothing it did not write. It writes only the marker, objects under `PREFIX/STORE_ID/` and the doctor's probes, and deletes only keys of exactly the segment shape that follow from a tombstone's name, checked again before the request, and its own probes; it never lists a prefix to delete what it finds.
 
 #### Usage, doctor, backup and restore
 
-- The disk walk counts what is on the disk: `logs_cold` holds the local cold files and the stubs. `logs_cold_remote` is what the store holds, the sum of the stubs' object sizes, read without a request. `davy usage` prints both, and the forecast counts a cold day at the size of its stubs on the disk, and its full size in the store in a line of its own. The cold ratio is measured on what the cold days hold wherever they are.
+- The disk walk counts what is on the disk: `logs_cold` holds the local cold files, the stubs and the pattern counters, and the forecast reads it as before. So with a store the forecast is of the local disk: a cold day costs the size of its stubs, and once its days have moved the server's own cold ratio is measured on the stubs, which is what the disk will hold. What the store holds is not in `davy usage` yet, see "Left for 9b".
 - `davy doctor` checks the stubs as it checks local files: the checksum, the footer and the day and project. A check `cold store` reads the record and the key, writes, reads, lists and deletes a probe under `PREFIX/STORE_ID/doctor/`, reads the marker and says who holds it, and counts the cold files waiting for upload and the tombstones waiting for a delete. It fails when the key cannot do one of the four, or the prefix is another Davy's, and warns when a file waited more than a day.
 - A backup holds the record, the stubs, the tombstones and the key file, as it holds the admin token, but no object: the bucket is the backup of the cold files, and copying it into every backup would make a backup as big as the store. Restored onto a new machine with the same flags, the server reads the stubs, searches the same objects and takes the marker over once the old machine stops. A restore from an older backup holds stubs for objects retention deleted since; their files are counted as corrupt until retention, which the restore brought back too, cuts them.
 
@@ -2111,6 +2111,12 @@ Measured below for latency. At 1 GB of raw logs a day kept a year the store hold
 ### Left for 9b
 
 - Compaction of a day's segments into one, for days with many late logs.
+- Cold files in object storage, the rest of the design above:
+  - `logs_cold_remote` in `davy usage`, the sum of the stubs' object sizes, and a forecast line for the store. The walk would read every stub's header for it; it is accounting, not the move, so it waits.
+  - A block cache that outlives a pass, and fetching the windows of several files at once: today each pass fetches its windows again, one file after another.
+  - A sweep of objects under `PREFIX/STORE_ID/` that no stub or tombstone names, such as a doctor probe a crash stopped, or the objects of a data directory lost without a backup, whose new store id names another directory. Today they stay in the bucket until a person deletes them.
+  - Keeping the newest cold days on the disk while older ones move, and multipart upload for a file over 5 GiB, which stays local today.
+  - Fuzzing the ListObjectsV2 answer and the marker, which only the doctor and the uploader parse, with their own caps; the stub, which every remote read trusts, has its fuzz target.
 - Paging past the budget in the web UI: a time cursor at `unscanned_to` can repeat or skip logs where blocks overlap in time, so the page only says where it stopped.
 
 ## Agent tokens

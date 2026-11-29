@@ -42,6 +42,21 @@ pub struct Args {
     /// Defaults to the sender in DATA/setup.json.
     #[arg(long)]
     pub mail_from: Option<String>,
+    /// Move cold files to this S3-compatible bucket and prefix,
+    /// `s3://BUCKET/PREFIX`, where searches read them by range. The key is
+    /// `ACCESS_KEY_ID:SECRET` in DAVY_COLD_STORE_KEY or DATA/cold-store-key.
+    #[arg(long, requires_all = ["cold_store_endpoint", "cold_store_region"])]
+    pub cold_store: Option<String>,
+    /// The store's endpoint, `https://HOST[:PORT]`.
+    #[arg(long, requires = "cold_store")]
+    pub cold_store_endpoint: Option<String>,
+    /// The store's region: `auto` on R2, `fsn1` on Hetzner.
+    #[arg(long, requires = "cold_store")]
+    pub cold_store_region: Option<String>,
+    /// How requests name the bucket: `path` (`HOST/BUCKET`) or `virtual`
+    /// (`BUCKET.HOST`).
+    #[arg(long, value_enum, default_value_t = crate::cold_store::Style::Path)]
+    pub cold_store_style: crate::cold_store::Style,
     /// Do not record Davy's own warnings, errors and crashes in Davy's own
     /// project. They still go to stderr.
     #[arg(long)]
@@ -125,6 +140,7 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
     };
     let env = env(&args.data, |key| std::env::var(key).ok());
     let token = secret::admin_token(&env)?;
+    cold_store(&args, &env)?;
     let smtp = match (secret::read("DAVY_SMTP_URL", &env)?, &settings.mail_from) {
         (Some(url), Some(from)) => Some(alert::mail::Smtp::new(&url, from)?),
         (Some(_), None) => anyhow::bail!("the SMTP URL needs --mail-from"),
@@ -141,6 +157,37 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         !args.no_self_report,
     )
     .await
+}
+
+/// Settles the cold store of the flags and registers it for the log
+/// writer, or refuses a data directory whose cold files are in a store
+/// the flags do not name.
+fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
+    use crate::{cold_store, logs::store::cold::remote};
+    let root = crate::logs::dir(&args.data);
+    let Some(store) = &args.cold_store else {
+        return remote::refuse_without(&root);
+    };
+    let config = cold_store::Config::new(
+        store,
+        args.cold_store_endpoint.as_deref().unwrap_or_default(),
+        args.cold_store_region.as_deref().unwrap_or_default(),
+        args.cold_store_style,
+    )?;
+    let Some(key) = cold_store::key(env)? else {
+        anyhow::bail!(
+            "--cold-store needs its key: set {} or put it in {}",
+            cold_store::KEY_VAR,
+            args.data.join(cold_store::KEY_FILE).display()
+        );
+    };
+    let store_id = remote::settle(&root, &config)?;
+    let client = cold_store::Client::new(config, key)?;
+    remote::register(
+        &root,
+        std::sync::Arc::new(remote::Remote { client, store_id }),
+    );
+    Ok(())
 }
 
 #[cfg(test)]

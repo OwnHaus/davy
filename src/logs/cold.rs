@@ -12,18 +12,24 @@ mod file;
 mod format;
 #[path = "cold_layout.rs"]
 mod layout;
+#[path = "cold_marker.rs"]
+mod marker;
 #[path = "cold_query.rs"]
 mod query;
 #[path = "cold_remote.rs"]
 pub mod remote;
 #[path = "cold_retention.rs"]
 mod retention;
+#[path = "cold_settle.rs"]
+mod settle;
 #[path = "cold_source.rs"]
 mod source;
 #[path = "cold_stub.rs"]
 mod stub;
 #[path = "cold_turn.rs"]
 mod turn;
+#[path = "cold_upload.rs"]
+mod upload;
 pub(super) use turn::Cold;
 #[path = "cold_search.rs"]
 mod search;

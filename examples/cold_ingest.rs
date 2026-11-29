@@ -120,7 +120,7 @@ fn main() -> Result<()> {
 
     let hot = root.join(old.to_string());
     let segment = root.join(DIR).join(old.to_string()).join("1");
-    let writer = LogWriter::start_with(root.clone(), 30, no_overrides(), Some(7))?;
+    let writer = LogWriter::start_with(root.clone(), 30, no_overrides(), Some(7), None)?;
     let cold = || !hot.exists() && segment.exists();
     let (rows, took) = ingest(&writer, Duration::from_secs(600), cold)?;
     stop(writer)?;

@@ -306,6 +306,50 @@ sudo systemctl start davy
 
 On a new host, follow steps 1 to 3, copy the backup over, run the same `davy restore` without `--replace` into the empty `/var/lib/davy`, skip steps 4 and 5, and go on with step 6. The token and the settings come from the backup. Restore refuses a directory a server runs on, and one that holds anything unless you pass `--replace`. It refuses a backup from a newer Davy than itself; one from an older Davy is upgraded when `davy serve` starts, as after an update. The server does not start while a restore runs. A restore stopped after it checked the backup, by a crash or a full disk, is finished by the next `davy restore` or `davy serve` on the directory, which says so.
 
+## Cold logs in a bucket
+
+Optional. Davy can move cold log files, days older than `--hot-days`, to an S3-compatible bucket on Cloudflare R2, Hetzner Object Storage, AWS S3, Backblaze B2 or MinIO. Searches read them from there by byte range, with the same results, and the disk keeps only a stub per file, its footer, about 45 bytes per MiB of logs in the file. Without these flags nothing changes. Ingest and searches of hot days never wait for the bucket. When it is down, files stay on the disk, where searches read them as before, and Davy tries again later. How it works is in [docs/design.md](design.md), "Object storage".
+
+Give Davy a bucket, or a prefix in one, of its own. Turn off versioning and lifecycle rules on it: Davy deletes objects when retention cuts them, and a rule that deletes or moves objects takes logs that searches still read.
+
+### On Cloudflare R2
+
+1. In the Cloudflare dashboard, open **R2**, create a bucket such as `davy-logs`, and note the account ID shown on the R2 overview.
+2. Under **Manage API tokens**, create an API token with **Object Read & Write** permission for that bucket only. Note its **Access Key ID** and **Secret Access Key**. They are shown once.
+3. The endpoint is `https://ACCOUNT_ID.r2.cloudflarestorage.com` and the region is `auto`.
+
+### On Hetzner Object Storage
+
+1. In the Hetzner Cloud Console, create a bucket in a location such as `fsn1`, with private visibility.
+2. Under **Security**, **S3 credentials**, generate credentials. Note the access key and the secret key. The secret is shown once. These credentials reach every bucket of the project, so give Davy a project of its own if other buckets matter.
+3. The endpoint is `https://fsn1.your-objectstorage.com` and the region is `fsn1`, with your location in both.
+
+### Turn it on
+
+The key is `ACCESS_KEY_ID:SECRET` in a file only the davy user can read, never on a command line. As with the SMTP URL, ask the person to run this in their own terminal on the server, paste the key, press Enter and then Ctrl-D:
+
+<!-- e2e: skip, the test has no bucket -->
+```sh
+sudo runuser -u davy -- sh -c 'umask 077 && cat > /var/lib/davy/cold-store-key'
+```
+
+Then add the flags to the service with a drop-in, here for R2. On Hetzner the endpoint and the region are the ones above:
+
+<!-- e2e: skip, the test has no bucket -->
+```sh
+sudo mkdir -p /etc/systemd/system/davy.service.d
+printf '%s\n' '[Service]' 'ExecStart=' \
+  'ExecStart=/usr/local/bin/davy serve --data /var/lib/davy --cold-store s3://davy-logs/davy --cold-store-endpoint https://ACCOUNT_ID.r2.cloudflarestorage.com --cold-store-region auto' \
+  | sudo tee /etc/systemd/system/davy.service.d/cold-store.conf > /dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart davy
+sudo runuser -u davy -- davy doctor --data /var/lib/davy
+```
+
+`s3://davy-logs/davy` is the bucket and a prefix under which Davy writes. Each cold file moves within a minute or so of its day turning cold. The doctor's check `cold` counts the files in the bucket. `davy logs`, `davy usage` and `davy doctor` read the store from `/var/lib/davy/logs/cold/remote.json` and the key file, so they take no flag.
+
+Once a data directory has files in a bucket, `davy serve` refuses to start without `--cold-store`, or with another bucket or prefix, as its stubs would point nowhere. A backup holds the stubs and the key file but no object: the bucket is the copy of the cold files. Restored onto a new host with the same flags, the server searches the same objects.
+
 ## Updating
 
 Repeat steps 1 and 2 with the new version, then `sudo systemctl restart davy` and step 8. On a Mac, restart with `launchctl kickstart -k "gui/$(id -u)/davy"`. The data directory and the token stay.

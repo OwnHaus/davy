@@ -17,6 +17,10 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         error_retention_days: 36_500,
         hot_days: HotDays::default(),
         mail_from: None,
+        cold_store: None,
+        cold_store_endpoint: None,
+        cold_store_region: None,
+        cold_store_style: crate::cold_store::Style::Path,
         no_self_report: false,
     }
 }

@@ -3,7 +3,8 @@
 
 use super::{
     COMMIT_EVERY, LogDays, LogInbox, LogQueue, MAX_RETENTION_DAYS, Overrides, QUEUE_BYTES,
-    QUEUE_ROWS, RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY, State, tally,
+    QUEUE_ROWS, RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY, State, cold::remote::Remote,
+    tally,
 };
 use crate::backup::pause::Gate;
 use crate::{
@@ -14,7 +15,7 @@ use crate::{
 use anyhow::Result;
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Instant,
 };
@@ -32,16 +33,18 @@ impl LogWriter {
     /// Starts the writer of the day indexes in `root`. A project keeps
     /// `retention_days` of logs unless `overrides` names it.
     pub fn start(root: PathBuf, retention_days: u32, overrides: Overrides) -> Result<Self> {
-        Self::start_with(root, retention_days, overrides, None)
+        Self::start_with(root, retention_days, overrides, None, None)
     }
 
     /// As [`LogWriter::start`], turning days older than `hot_days` cold,
-    /// none when it is `None`. See "Cold tier" in docs/design.md.
+    /// none when it is `None`, and moving cold files to `remote` when there
+    /// is one. See "Cold tier" and "Object storage" in docs/design.md.
     pub fn start_with(
         root: PathBuf,
         retention_days: u32,
         overrides: Overrides,
         hot_days: Option<u32>,
+        remote: Option<Arc<Remote>>,
     ) -> Result<Self> {
         anyhow::ensure!(
             (1..=MAX_RETENTION_DAYS).contains(&retention_days),
@@ -60,6 +63,7 @@ impl LogWriter {
         let gate = gate(&root);
         let mut state = State::new(root, retention_days, overrides);
         state.cold.hot_days = hot_days;
+        state.cold.remote = remote;
         let log_days = state.log_days.clone();
         let drops = state.drops.clone();
         let thread = thread::spawn(move || run(state, &inbox, gate));
@@ -80,6 +84,7 @@ fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>) {
         report(LogLevel::Warn, "backup pause", gate.check(), false);
     }
     report(LogLevel::Warn, "cold tier", state.recover_cold(), false);
+    report(LogLevel::Warn, "cold store", state.start_uploads(), false);
     let mut next_commit = Instant::now() + COMMIT_EVERY;
     let mut next_flush = Instant::now() + tally::FLUSH_EVERY;
     let mut next_retention = Instant::now();
@@ -129,6 +134,9 @@ fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>) {
         if let Some(gate) = &mut gate {
             report(LogLevel::Warn, "backup pause", gate.check(), false);
         }
+    }
+    if let Some(mut link) = state.cold.upload.take() {
+        link.stop();
     }
     report(LogLevel::Error, "shutdown", state.close_all(), false);
 }

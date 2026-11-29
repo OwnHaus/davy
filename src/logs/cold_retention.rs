@@ -27,6 +27,7 @@ impl State {
     pub(in crate::logs::store) fn cold_retention(&mut self, now: i64) -> Result<()> {
         let days = layout::days(&self.root)?;
         self.cold.swept.retain(|day, _| days.contains(day));
+        let mut cut_any = false;
         for day in days {
             if self.cold.busy(day) || !self.cold_needs(day, &self.policy.cut(day, now)) {
                 continue;
@@ -38,7 +39,9 @@ impl State {
             if !self.cold_needs(day, &cut) {
                 continue;
             }
-            match self.cut_cold(day, &cut) {
+            let left = self.cut_cold(day, &cut);
+            cut_any |= left.is_ok();
+            match left {
                 Ok(Left::Files) => {
                     self.mark_cut(day, &cut);
                     self.cold.swept.insert(day, cut);
@@ -48,6 +51,11 @@ impl State {
                 Err(e) => report(day, &e),
             }
             drop(held);
+        }
+        // The objects of what was cut go now, not at the uploader's next
+        // minute.
+        if cut_any && let Some(link) = &self.cold.upload {
+            link.nudge();
         }
         Ok(())
     }
@@ -69,12 +77,14 @@ impl State {
         if !matches!(cut, Cut::AllBut(kept) if kept.is_empty()) {
             for seq in layout::segments(&self.root, day)? {
                 let seg = layout::segment_dir(&self.root, day, seq);
-                for (project, path) in layout::files(&seg)? {
-                    if cuts(cut, project) {
-                        layout::remove_file(&path)?;
-                    } else {
-                        left += 1;
-                    }
+                let (gone, kept): (Vec<_>, Vec<_>) = layout::files(&seg)?
+                    .into_iter()
+                    .partition(|(project, _)| cuts(cut, *project));
+                left += kept.len();
+                let projects: Vec<u64> = gone.iter().map(|(p, _)| *p).collect();
+                self.tombstones(day, seq, &projects)?;
+                for (_, path) in gone {
+                    layout::remove_file(&path)?;
                 }
                 tally::file::remove(&seg, cut)?;
                 layout::sync_dir(&seg)?;
@@ -83,6 +93,7 @@ impl State {
         if left > 0 {
             return Ok(Left::Files);
         }
+        self.tombstone_day(day)?;
         let target = self.to_trash(&dir, day)?;
         self.cold.swept.remove(&day);
         // Searches no longer see the day's segments. A hot directory that
