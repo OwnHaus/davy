@@ -120,6 +120,12 @@ fn a_stub_that_was_changed_or_cut_is_refused() {
             size: stub.tail_at + 8,
             ..stub.clone()
         },
+        // A trailer whose footer is longer than the tail before it.
+        Stub {
+            tail: [vec![0; 12], 100u32.to_le_bytes().to_vec()].concat(),
+            size: stub.tail_at + 16,
+            ..stub.clone()
+        },
     ];
     for lie in lies {
         assert!(Stub::decode(&lie.encode()).is_err(), "{lie:?}");

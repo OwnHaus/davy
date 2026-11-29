@@ -85,10 +85,18 @@ impl Stub {
         Ok(stub)
     }
 
-    /// Whether the fields agree with each other and the format's caps.
+    /// Whether the fields agree with each other and the format's caps: the
+    /// tail holds at least the trailer and the footer the trailer gives.
     fn sane(&self) -> bool {
         let tail = self.tail.len() as u64;
+        let footer = self
+            .tail
+            .len()
+            .checked_sub(TRAILER_LEN)
+            .and_then(|at| self.tail.get(at + 12..at + 16))
+            .map(|b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
         (TRAILER..=MAX_TAIL).contains(&tail)
+            && footer.is_some_and(|f| tail >= TRAILER + f)
             && self.tail_at >= HEAD
             && self.tail_at.checked_add(tail) == Some(self.size)
             && check_head(&self.head).is_ok()
