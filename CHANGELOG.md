@@ -17,6 +17,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 - The MCP tool `set_retention` refuses an argument it does not know, as its input schema now says with `additionalProperties: false`, where 0.2.0 ignored it. A caller that sends an extra field, such as a misspelt `log_days`, gets an error naming the field instead of a change it did not ask for, and drops the field to call it as before.
 
+### Fixed
+
+- Errors on the login and welcome pages show in the error colour; they had the muted colour of the text around them.
+
 ## 0.2.0 (2026-11-28)
 
 ### Security
