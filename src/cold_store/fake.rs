@@ -35,6 +35,8 @@ pub struct Faults {
     pub fail_next: u32,
     /// Every request fails with 403, as after the key was revoked.
     pub deny: bool,
+    /// Every DELETE fails with 403, as for a key that may not delete.
+    pub deny_deletes: bool,
     /// This many next ranged reads return their bytes changed.
     pub wrong_bytes: u32,
     /// This many next ranged reads return one byte too few.
@@ -219,6 +221,9 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
     let mut inner = lock(state);
     if let Some(failed) = injected(&mut inner.faults) {
         return failed;
+    }
+    if inner.faults.deny_deletes && parts.method == Method::DELETE {
+        return error(StatusCode::FORBIDDEN, "AccessDenied");
     }
     let Some((bucket, key)) = split(&path) else {
         return error(StatusCode::BAD_REQUEST, "InvalidURI");

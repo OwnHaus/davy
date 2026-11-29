@@ -195,6 +195,31 @@ fn a_cut_file_whose_upload_was_on_the_way_is_deleted_after_it() {
 }
 
 #[test]
+fn a_delete_the_store_refuses_holds_back_no_upload() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-undeleted");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    // A tombstone of a file of another day that is gone, uploaded before.
+    let gone = day.yesterday().unwrap();
+    let key = state.cold.remote.as_ref().unwrap().object(gone, 1, 1);
+    fake.put(&format!("bucket/{key}"), b"cut".to_vec());
+    state.tombstones(gone, 1, &[1]).unwrap();
+    fake.faults().deny_deletes = true;
+    up.pass().unwrap();
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (0, 2), "the uploads went on");
+    assert_eq!(layout::tombstones(&dir).unwrap().len(), 1, "kept");
+    assert_eq!(objects(&fake).len(), 3);
+
+    fake.faults().deny_deletes = false;
+    up.pass().unwrap();
+    assert_eq!(layout::tombstones(&dir).unwrap().len(), 0);
+    assert_eq!(objects(&fake).len(), 2, "deleted on a later pass");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_prefix_of_another_davy_or_a_live_holder_is_left_alone() {
     let (dir, mut state, day) = ten_days_back("cold-upload-marker");
     state.turn_cold(day).unwrap();

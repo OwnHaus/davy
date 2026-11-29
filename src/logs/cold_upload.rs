@@ -7,7 +7,7 @@
 
 use super::{layout, marker::Lease, remote::Remote, stub::Stub};
 use crate::{cold_store::client::REQUEST_CAP, retention::Lock, self_report};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use jiff::civil::Date;
 use std::{
     collections::HashSet,
@@ -52,6 +52,9 @@ pub(in crate::logs::store) struct Uploader {
     handed: HashSet<PathBuf>,
     /// Files that cannot be uploaded, warned of once.
     skipped: HashSet<PathBuf>,
+    /// Tombstones whose delete failed, warned of once and tried again on
+    /// each pass.
+    undeleted: HashSet<String>,
     stop: Arc<AtomicBool>,
 }
 
@@ -114,6 +117,7 @@ impl Link {
             failed: failures,
             handed: HashSet::new(),
             skipped: HashSet::new(),
+            undeleted: HashSet::new(),
             stop: Arc::new(AtomicBool::new(false)),
         };
         let link = Self {
@@ -202,7 +206,8 @@ impl Uploader {
     }
 
     /// Deletes the object of each tombstone whose file is not back, then
-    /// the tombstone.
+    /// the tombstone. A delete the store refuses keeps its tombstone, for
+    /// the next pass, and holds back no other delete and no upload.
     fn deletes(&mut self) -> Result<()> {
         let dir = layout::deletes_dir(&self.root);
         let mut removed = false;
@@ -213,11 +218,24 @@ impl Uploader {
             if !self.back(day, seq, project) {
                 self.lease.hold(&self.remote)?;
                 let key = self.remote.object(day, seq, project);
-                self.remote
+                let deleted = self
+                    .remote
                     .client
-                    .delete(&key, Instant::now() + REQUEST_CAP)
-                    .with_context(|| format!("deleting the object of {day}/{seq}/{project}"))?;
+                    .delete(&key, Instant::now() + REQUEST_CAP);
+                if let Err(e) = deleted {
+                    if self.undeleted.insert(name.clone()) {
+                        self_report::warn(
+                            "cold store",
+                            format_args!(
+                                "deleting the object of {day}/{seq}/{project}: {e}; \
+                                 tried again on each pass"
+                            ),
+                        );
+                    }
+                    continue;
+                }
             }
+            self.undeleted.remove(&name);
             layout::remove_file(&dir.join(name))?;
             removed = true;
         }
