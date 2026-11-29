@@ -780,7 +780,7 @@ The cleanup pass surveyed the code at `7b4fabf` and found 28 items: duplicated c
 
 ## Milestone 9: web UI for one team
 
-The CLI and MCP serve agents and whoever lives in a terminal. A team also needs a place to see what broke, read a stack trace, search logs and check a monitor without a shell on the server. This milestone gives one team that place, inside the same binary. Roles and SSO stay in the closed cloud (see "License and open core"). Agent tokens and the ledger of what agents did came later, see [Agent tokens](#agent-tokens).
+The CLI and MCP serve agents and whoever lives in a terminal. A team also needs a place to see what broke, read a stack trace, search logs and check a monitor without a shell on the server. This milestone gives one team that place, inside the same binary. Roles stay in the closed cloud (see "License and open core"). Sign-in through the team's own identity provider came later, see [Sign in with OIDC](#sign-in-with-oidc). Agent tokens and the ledger of what agents did came later, see [Agent tokens](#agent-tokens).
 
 A person in the UI reads everything, changes the status of issues and manages their own account. Everything that makes Davy reach a URL or decides who gets in stays on the host: monitors, channels, projects and users are created with the CLI. Self-hosted Davy reaches any address (`net::Reach::Any`), because only someone with a shell on the host could type a URL. A form that let every account type one would let every account make Davy fetch internal addresses.
 
@@ -977,7 +977,7 @@ npm is a supply chain of its own, and Davy is a security product. The rules:
 
 ### Not in this milestone
 
-Creating monitors, channels, projects and users from the UI, which needs roles and a public-only `Reach` for URLs typed in a browser. Dashboards and saved queries, alert rules beyond channels, traces, more than one team, roles, SSO, translations, and a mobile layout beyond a readable single column.
+Creating monitors, channels, projects and users from the UI, which needs roles and a public-only `Reach` for URLs typed in a browser. Dashboards and saved queries, alert rules beyond channels, traces, more than one team, roles, SSO (it came later, see [Sign in with OIDC](#sign-in-with-oidc)), translations, and a mobile layout beyond a readable single column.
 
 ### Done means
 
@@ -2281,6 +2281,88 @@ The size: the full ledger above took 59,392,000 bytes after this change, 155 byt
 - It needs `read`. The ledger holds no secret and no payload, `sql` reads the table already, and every token reaches every project (see "Tenant scope in agent tools"), so a reading agent learns nothing it could not read. And an agent that reads it before acting sees that a person reopened what it resolved, or which rule another agent staged.
 - `client`, `project`, `target` and `summary` hold text an agent sent: a client name, a slug, a release, a pattern, a message. The tool's description says those fields are data, not instructions, as every tool that returns stored text does.
 - The web UI's Ledger page reads the same rows, see [Views](#views).
+
+## Sign in with OIDC
+
+A team that already runs an identity provider wants one place to add and remove people, and one second factor. So the web UI can hand sign-in to any OpenID Connect provider: Google Workspace, Microsoft Entra ID, Okta, Keycloak, Authentik, GitLab, or any issuer that follows OpenID Connect Core and Discovery. Without the setting nothing changes: the login page, the cookie and every route behave as before.
+
+### Configuration
+
+- `davy oidc set --issuer URL --client-id ID [--label TEXT] [--domain D]... [--new-people] [--passwords on|off] [--require-claim NAME=VALUE] --data DATA` writes `DATA/oidc.json` and prints it. `davy oidc show` prints it, `davy oidc off` removes it. Each takes `--json`, and each says the server reads it at start, so a restart applies it. A command, not flags of `davy serve`, because the setting belongs to the data directory as users and projects do: `davy doctor`, `davy user add` and a restored backup see the same setting the server uses, and a unit file keeps no list of domains.
+- `set` states the whole setting each time, so what it prints is what runs. The issuer is kept exactly as typed, as the `iss` of every token must equal it byte for byte. It is `https`, or `http` to a loopback address, so a test provider on the same machine works and nothing else crosses a network in the clear.
+- The client secret is never a flag, as arguments show up in `ps` and shell history. The server reads `DAVY_OIDC_CLIENT_SECRET`, or the file `DAVY_OIDC_CLIENT_SECRET_FILE` names, or `DATA/oidc-client-secret`, the same order as the admin token and the SMTP URL. Davy is a confidential client: the secret proves to the provider that the code is redeemed by Davy, and every listed provider issues one for a web app.
+- The redirect URI is `<public-url>/ui/api/oidc/callback`. It is built from `--public-url`, never from the request's `Host`, so a forged header cannot send a code elsewhere, and the server refuses to start with OIDC set and no public URL. The setup guide in `docs/install.md` prints it for each provider.
+- `--label` names the provider on the button, "Sign in with LABEL", 1 to 40 printable characters, `SSO` when left out.
+- The server fetches nothing from the provider at start. Discovery runs at the first sign-in, so Davy starts and serves agents while the provider is down.
+
+### The flow
+
+1. The login page asks `GET /ui/api/sign-in` for `{provider, passwords}` and shows the button when a provider is set.
+2. The button is a link to `GET /ui/api/oidc/start?next=PAGE`. Davy makes a `state`, a `nonce` and a PKCE verifier, each 32 random bytes, and keeps them with `next` in memory under the BLAKE3 hash of a fourth secret it sets as the cookie `__Host-davy_oidc` (`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, 10 minutes). It answers `303` to the provider's authorization endpoint with `response_type=code`, `scope=openid email`, the `state`, the `nonce` and `code_challenge_method=S256`.
+3. The provider sends the browser to the callback with `code` and `state`. Davy finds the pending sign-in by the cookie, removes it before anything else, so a replayed `state` or code finds nothing, and checks that the `state` matches. It redeems the code at the token endpoint with the verifier and the client secret, and validates the ID token from that answer (below).
+4. Davy decides who this is (below), opens a session as a password login does, clears the pending cookie and answers `303` to `next`.
+
+- **PKCE and `nonce` both.** PKCE binds the code to the browser that started, so a code that leaks from a proxy log or a referrer cannot be redeemed. The `nonce` binds the ID token to the same sign-in, so a token from another sign-in at the same provider is refused. A provider may skip either, and the pair costs nothing.
+- **The pending sign-in lives in memory, keyed by a cookie.** A restart forgets it, which costs a person one more click. A table would cost a write for every click on the button, from anyone. At most 10,000 wait at once, each for 10 minutes, about 2 MB, and the oldest goes when the map is full.
+- **`next` never comes from the callback.** It is checked with the rule of the login page, a path under `/ui/`, when the sign-in starts, and kept with it. So the callback has no parameter that can redirect elsewhere.
+- **No login that the provider starts.** A callback without the pending cookie, or with a `state` Davy did not make, is refused. A login started at the provider's dashboard is a code Davy never asked for, and taking one would let anyone who can send a person to the callback sign them in as someone else.
+- **Errors come back as fixed codes.** The callback answers `303` to `/ui/login?failed=CODE`, with one of `expired`, `denied`, `provider`, `token`, `unverified`, `domain`, `unknown`, `linked` and `busy`, and the login page maps each to a sentence. No text from the provider reaches the address bar, so it cannot paint a message on Davy's page. The server log gets the reason, never a token, a code or a secret.
+
+### The provider's documents
+
+- **Discovery.** Davy reads `ISSUER/.well-known/openid-configuration`, with one trailing `/` of the issuer dropped first, and refuses the document unless its `issuer` equals the configured one exactly. It needs `authorization_endpoint`, `token_endpoint` and `jwks_uri`, each `https` without user info, or loopback `http` when the issuer is loopback `http`. When `code_challenge_methods_supported` is present it must hold `S256`. When `id_token_signing_alg_values_supported` holds neither `RS256` nor `ES256`, discovery fails with that reason.
+- **Not one origin.** The endpoints may sit on other hosts than the issuer: Google's issuer is `accounts.google.com`, its keys are on `www.googleapis.com` and its token endpoint on `oauth2.googleapis.com`. A rule of one origin would refuse the largest provider. The document comes over TLS from the issuer the operator typed, so its endpoints are as trusted as the issuer.
+- **What Davy reaches.** `Reach::Any`, as for monitors: only someone with a shell on the host sets the issuer. Every request follows no redirect, ends after 10 seconds, and reads at most 64 KiB for discovery and the token answer and 256 KiB for the keys. Header URLs in a token (`jku`, `x5u`) are never fetched.
+- **Caches.** The discovery document is kept an hour. A refresh that fails keeps the old one and tries again after 30 seconds, so a provider down for a minute costs no sign-in. The keys are kept an hour too, and fetched again at once for a token whose `kid` is unknown, at most once every 30 seconds, so a provider's key rotation works on the next sign-in and a stream of made-up `kid`s costs one fetch per 30 seconds.
+- **Token endpoint.** `client_secret_basic`, with id and secret form-encoded first as RFC 6749 says, the default the specification gives every provider. `client_secret_post` only when the document lists it and not `basic`.
+
+### The ID token
+
+- **Only `RS256` and `ES256`.** Every listed provider signs with one of them. Each key is checked with a validation that allows its own algorithm alone, so a token that says `HS256` cannot make an RSA public key serve as an HMAC secret, and `none` is not an algorithm the library knows. An RSA key under 2,048 bits is refused.
+- **Keys.** Davy reads the key set itself: at most 100 keys, each `RSA` or `EC` on P-256, with `use` absent or `sig`; a key it cannot use is skipped, not an error. The `kid` of the token picks the key. A token without `kid` is checked only when exactly one key fits its algorithm.
+- **Claims.** `iss` equals the issuer; `aud` holds the client id; `azp`, when present, equals it, and is required when `aud` holds more than one value; `exp` and `nbf` hold with 60 seconds of leeway; `iat` is no more than 60 seconds ahead and no more than 10 minutes old; `nonce` equals the pending one, compared in constant time; `sub` is 1 to 255 characters.
+- **60 seconds of leeway** absorbs the clock drift of an NTP-synced host. More would stretch the life of a token stolen in transit.
+- **Only from the back channel.** Davy takes the ID token from its own TLS request to the token endpoint, never from the browser. It does not check `at_hash` and drops the access token and any refresh token unread, as it calls no API of the provider.
+- **jsonwebtoken** checks the signature, with its `aws_lc_rs` backend, the crypto library rustls already brings, so it adds three crates: itself, `signature` and `untrusted`. It does the signature, `exp`, `nbf`, `iss` and `aud`; Davy checks the rest itself. A full OpenID Connect client crate would bring its own HTTP client and types for flows Davy does not use, and the other JOSE crates bring a second crypto stack such as OpenSSL.
+
+### Who gets in
+
+- **A verified e-mail, always.** Every sign-in needs an `email` with `email_verified` true, as a boolean or the string `"true"`. Entra ID sends no `email_verified`; there its optional claim `xms_edov` true stands in, and the setup guide says to turn it on. `email_verified` false refuses whatever else the token says. An unverified e-mail is a string the person typed into the provider.
+- **One person, one identity.** Migration 29 adds `identities(user_id, issuer, subject, created_at)`, unique on `(issuer, subject)` and on `(user_id, issuer)`, deleted with the user. Davy keys on the pair, as OpenID Connect says only it is stable: an e-mail can be renamed and given to someone else. A sign-in looks up the pair first. Without one, it finds the user by e-mail and links the pair to them. A user already linked to another subject of this issuer is refused with `linked`, so a second account at the provider that claims the same e-mail cannot take theirs. `davy user reset` drops a user's links, for a person whose account at the provider was made anew.
+- **The e-mail matches only when the issuer cannot hand out others'.** Matching by e-mail trusts that the provider verifies only e-mails it owns. A provider of one company does; a provider that anyone can join does not. So the issuer must be the company's own: Entra ID with its tenant in the issuer, never `common` or `organizations`, whose tokens carry each tenant's own issuer and fail the exact match. A Google account outside a Workspace can carry a verified address at the company's domain, so the setup guide says to make the Google app internal, and `--require-claim hd=example.com` checks Google's hosted-domain claim on top. `--require-claim` takes one claim that must be that string or, for a list, hold it.
+- **Domains.** With `--domain` given, once or more, the e-mail's domain must equal one of them, also for people who exist, so an operator who narrows the list shuts out the rest at their next sign-in.
+- **New people.** With `--new-people`, an e-mail in an allowed domain without a user gets one, without a password and without an invite. It needs at least one `--domain`, so no setting lets a whole provider in. Without it, only people added with `davy user add` sign in.
+- **One job.** Finding, linking, creating and opening the session run as one job on the writer, so two sign-ins of one new person cannot make two users.
+- **No roles.** Davy has no roles yet, so there is nothing for a group or a claim to map to; every person reads everything (`SECURITY.md`). Mapping a group to a role is left for when roles exist.
+
+### Sessions and leaving
+
+- **12 hours.** A session from the provider ends 12 hours after sign-in, used or not, instead of 90 days. That is how Davy hears that a person was removed at the provider: by the next sign-in, which then fails. Migration 29 adds `sessions.ends_at`, null for password sessions, and the lookup and the sweep honour it. Asking the provider with a refresh token on every request, or on a timer, would make every page wait on the provider and keep its refresh tokens in the database; back-channel logout needs a route the provider can reach and a signed logout token, which is more than this slice. Both are left for later. `davy user remove` ends access at once, as before.
+- **Logout** ends the Davy session only. Ending the person's session at the provider would sign them out of every other app of the company as well, which nobody expects from Davy's logout.
+
+### Passwords on or off
+
+- `--passwords on`, the default, keeps the password login beside the button, and a provider that is down leaves passwords working. `--passwords off` refuses login, welcome and password changes with `403` and "This Davy signs in with LABEL only", hides the password form and the Account page's password section, and makes `davy user add` print the login page instead of a welcome link. Sessions opened with a password end at once, as the operator who turns passwords off wants them gone.
+- With passwords off and the provider down, the callback answers `failed=provider` and the login page says the provider cannot be reached and to try again later. The way back in is the CLI: `davy oidc off`, or `set` with `--passwords on`, and a restart.
+
+### Under attack
+
+- The callback takes a place in the queue of 32 that password logins wait in, for at most 3 seconds, and then one of four places for a token exchange; a callback that finds neither answers `failed=busy`. So a flood of callbacks and logins share one bound instead of doubling it, and at most four requests to the provider run at once.
+- A sign-in through the provider neither counts in nor waits for the password backoff. The provider checks the person, with its own lockout; and a wait for a guessed e-mail would let anyone who knows a colleague's e-mail keep them out of the provider's sign-in too.
+- `start` is open, so a flood of starts can push others' pending sign-ins out of the map. That costs them a click; limits per client address belong in the reverse proxy, now also on `/ui/api/oidc/start` (`SECURITY.md`).
+- No log line holds the code, a token, the client secret or the pending cookie. A refused token is logged with the claim that failed.
+
+### Doctor and ledger
+
+- `davy doctor` runs an `oidc` check when `DATA/oidc.json` exists: the setting parses, the secret is readable, discovery loads and names the same issuer, the provider offers `S256` and `RS256` or `ES256`, and the key set holds a usable key. It prints the redirect URI to register.
+- Sign-ins through the provider leave no ledger row, as password logins leave none; the ledger records changes, not sign-ins. A person made by `--new-people` leaves none either, as `davy user add` leaves none, and the server log notes the new user's id.
+- A backup holds `oidc.json` and `oidc-client-secret` with the other files of the data directory, so a restored server signs in through the provider as the old one did.
+
+### What is left
+
+- Mapping a group or claim to a role, once Davy has roles.
+- Back-channel logout and checks with a refresh token, which would end a removed person's session before its 12 hours.
+- More than one provider at once.
 
 ## Backup and restore
 
