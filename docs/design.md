@@ -2103,6 +2103,23 @@ Three steps follow the four of a day turning cold, for each file of a finished s
 
 Measured below for latency. At 1 GB of raw logs a day kept a year the store holds 18 to 44 GB (cold ratio 0.05 to 0.12). Each day turning cold costs one PUT, one HEAD and one GET per project, a year later one DELETE per project, and a marker read and write when the marker is due, so 10 projects take about 1,000 requests a month. A search costs one GET per 4 MiB window it reads: none when hot days fill it, one or two for a recent cold hour, about 25 for a full day. List prices when written, without VAT: on R2 the 44 GB cost about $0.51 a month after the free 10 GB, every request above stays in the free million writes and ten million reads, and nothing is charged for traffic. On Hetzner Object Storage the base price of about €5 a month covers 1 TB stored and 1 TB of traffic, and requests are free. The same 44 GB on a Hetzner volume cost about €2.20 a month and live on one machine.
 
+#### Measured
+
+Measured on 2026-11-29 with `bench/cold-remote.sh` on an Apple M2 Max (12 cores, 32 GB, macOS 26.5) that other builds kept at a load average of 12 to 17 throughout, so the times are slower and noisier than an idle machine would give; the GETs are exact. 4,000,000 pino-shaped logs over 14 days in 4 projects, 285,714 a day; with `--hot-days 1`, 13 days cold in 52 files of 115.2 MB. With the store they moved in 3 s, to 52 objects and the marker, and the disk kept 52 stubs of 38.9 KB, 0.034 % of the files. The store is the fake of `examples/fake_s3.rs` on the loopback address, with 0, 30 or 100 ms before each answer; a real store adds its bandwidth, which the loopback does not. Each case ran once, then 10 times. The median of the 10, in ms, and the ranged GETs a search sent:
+
+| Over MCP | Local | Store, 0 ms | 30 ms | 100 ms | GETs |
+|---|---|---|---|---|---|
+| `search_logs`, one cold day, warn, newest 100 | 20 | 26 | 157 | 495 | 4 |
+| `search_logs`, one cold hour, newest 100 | 19 | 29 | 164 | 439 | 4 |
+| `search_logs`, one cold day, text `timeout`, newest 100 | 111 | 105 | 250 | 800 | 4 |
+| `count_logs`, one cold day, count and histogram | 436 | 348 | 930 | 2,590 | 8 |
+| `search_logs`, all 13 cold days, a text no log holds | 2,376 | 3,991 | 4,808, cut | 5,033, cut | 51, 45, 21 |
+
+- A search fetches one window per file it reads, and a day's file here is 2.2 MB, under one window: a search of one day's newest logs sends 4 GETs, one per project, and a count of a day sends 8, as `since 6d until 5d` spans two dates. The files are read one after another, so a search waits about one round trip per file: 0.4 s at 100 ms. The count's time beyond its GETs varied with the load.
+- With the store on the same host, a remote search takes about what a local one takes: the GETs cost little next to decompressing and matching the blocks.
+- A search of every cold day for a text no log holds reads all 52 files. Local, it took 2.4 s; from the store at 30 and 100 ms it reached the 5 s budget after 45 and 21 files and returned what it found, with `unscanned_to` and no `store_failed`. Fetching the windows of several files at once, left for 9b, would bring such a search back under the budget.
+- At 1 GB of raw logs a day a day's file of a project is tens of MB, so a full day costs a GET per 4 MiB of it, about 25 a day as the cost above counts, and a search of its newest logs still costs one per file.
+
 #### The client
 
 - reqwest is already a dependency, with rustls, so the store adds no TLS stack and no HTTP client. Requests run on a runtime of two threads that the store owns, so a caller on any thread, inside the server's runtime or not, waits on a channel with its deadline and never blocks a runtime it is in. No redirect is followed.
