@@ -13,8 +13,10 @@ fi
 SCRATCH="$ROOT/.scratch/e2e-$$"
 mkdir -p "$SCRATCH"
 PID=''
+FAKE=''
 cleanup() {
   if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
+  if [ -n "$FAKE" ]; then kill "$FAKE" 2>/dev/null || true; wait "$FAKE" 2>/dev/null || true; fi
   rm -rf "$SCRATCH"
 }
 trap cleanup EXIT
@@ -628,8 +630,43 @@ kill "$PID"; wait "$PID" || true; PID=''
 up --hot-days 1
 node "$ROOT/e2e/cold.mjs" after "$BIN" "$COLD" "$URL" "$TOKEN" "$SCRATCH/cold-before.json" || { cat "$SCRATCH/cold.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
-OPEN=$(find "$SCRATCH/data" \( -perm -004 -o -perm -040 \) -print)
+# Cold files in an object store: the fake store of examples/fake_s3.rs on
+# the loopback address, its fixed key in the data directory. The server
+# restarts with --cold-store and moves the cold day there, the same
+# searches read it by range, and doctor probes the store. A retention of
+# 2 days, set while the server is stopped, then deletes the day, and the
+# uploader its object.
+cargo build --release -j 4 --example fake_s3
+FPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+"$ROOT/target/release/examples/fake_s3" "$FPORT" >"$SCRATCH/objects.log" 2>&1 &
+FAKE=$!
+for i in {1..100}; do
+  if grep -q '^ready ' "$SCRATCH/objects.log"; then break; fi
+  sleep 0.1
+done
+(umask 077 && printf 'DAVYFAKEKEY:fake/secret+of+the+test+store\n' >"$COLD/cold-store-key")
+STORE=(--cold-store s3://davy-e2e/logs --cold-store-endpoint "http://127.0.0.1:$FPORT" --cold-store-region us-east-1)
+up --hot-days 1 "${STORE[@]}"
+node "$ROOT/e2e/cold.mjs" remote "$BIN" "$COLD" "$URL" "$TOKEN" "$SCRATCH/cold-before.json" "$SCRATCH/objects.log" || { cat "$SCRATCH/cold.log" "$SCRATCH/objects.log"; exit 1; }
+DOCTOR_STATUS=0; "$BIN" doctor --data "$COLD" --json >"$SCRATCH/doctor-cold.json" 2>"$SCRATCH/doctor-cold.log" || DOCTOR_STATUS=$?
+case $DOCTOR_STATUS in 0 | 1) ;; *) echo "doctor exited with $DOCTOR_STATUS"; cat "$SCRATCH/doctor-cold.log"; exit 1 ;; esac
+python3 - "$SCRATCH/doctor-cold.json" <<'PY'
+import json,sys
+checks={c['name']:c for c in json.load(open(sys.argv[1]))['checks']}
+store,cold=checks['cold store'],checks['cold']
+assert store['status']=='ok',store
+assert store['detail']=='s3://davy-e2e/logs: the key writes, reads, lists and deletes, this server holds the marker, 0 files wait for upload, 0 for delete',store
+assert cold['status']=='ok' and ' in the object store, whose stubs are whole' in cold['detail'],cold
+print('cold store: doctor writes, reads, lists and deletes a probe with the key, and finds the marker held and nothing waiting')
+PY
+kill "$PID"; wait "$PID" || true; PID=''
+"$BIN" project retention --logs 2 --data "$COLD" -- cold >/dev/null
+up --hot-days 1 "${STORE[@]}"
+node "$ROOT/e2e/cold.mjs" gone "$BIN" "$COLD" "$URL" "$TOKEN" "$SCRATCH/cold-before.json" "$SCRATCH/objects.log" || { cat "$SCRATCH/cold.log" "$SCRATCH/objects.log"; exit 1; }
+kill "$PID"; wait "$PID" || true; PID=''
+kill "$FAKE"; wait "$FAKE" 2>/dev/null || true; FAKE=''
+OPEN=$(find "$SCRATCH/data" "$COLD" \( -perm -004 -o -perm -040 \) -print)
 [ -z "$OPEN" ] || { echo "readable by other users: $OPEN"; exit 1; }
-echo 'data directory: no file is readable by other users'
+echo 'data directories: no file is readable by other users'
 echo 'PASS: all end-to-end assertions passed'
 

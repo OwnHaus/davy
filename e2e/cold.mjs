@@ -3,15 +3,20 @@
 // davy logs, search_logs and count_logs answer over a fixed window. run.sh
 // then restarts the server with --hot-days 1, and `after` waits until that
 // day is cold, then asserts the same rows and counts, with the part of the
-// window that was cold named.
+// window that was cold named. run.sh restarts it again with a cold store,
+// the fake of examples/fake_s3.rs, whose output is in OBJECTS: `remote`
+// waits until the day's file moved there and asserts the same answers,
+// read by range, and `gone`, after a shorter retention, that the object
+// went with the day.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
-const [phase, bin, data, url, token, saved] = process.argv.slice(2)
+const [phase, bin, data, url, token, saved, objects] = process.argv.slice(2)
+const logs = join(data, 'logs')
 const davy = (...args) => execFileSync(bin, [...args, '--data', data], { encoding: 'utf8' })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const DAY = 86_400_000
@@ -85,15 +90,19 @@ async function before() {
   console.log(`cold tier: 63 logs searchable hot, 60 of them on ${day}`)
 }
 
-async function after() {
-  const { w, hot } = JSON.parse(readFileSync(saved, 'utf8'))
-  const logs = join(data, 'logs')
-  const cold = () => !existsSync(join(logs, w.day)) && existsSync(join(logs, 'cold', w.day, '1'))
+// Waits up to 60 s until `ready` holds for the saved window.
+async function until(what, ready) {
+  const saved_ = JSON.parse(readFileSync(saved, 'utf8'))
   const deadline = Date.now() + 60_000
-  while (!cold()) {
-    assert.ok(Date.now() < deadline, `${w.day} did not turn cold within 60 s`)
+  while (!ready(saved_.w)) {
+    assert.ok(Date.now() < deadline, `${saved_.w.day} did not ${what} within 60 s`)
     await sleep(100)
   }
+  return saved_
+}
+
+// Asserts that the CLI and MCP answer over the window as they did hot.
+async function same({ w, hot }) {
   const client = await mcp()
   const now = await answers(client, w)
   await client.close()
@@ -108,6 +117,8 @@ async function after() {
     assert.ok(note.cold_from.startsWith(`${w.day}T00:00:00`) && note.cold_to.startsWith(`${w.day}T23:59:59`), JSON.stringify(note))
     assert.equal(note.unscanned_to, undefined, JSON.stringify(note))
     assert.equal(note.corrupt_blocks, undefined, JSON.stringify(note))
+    assert.equal(note.corrupt_files, undefined, JSON.stringify(note))
+    assert.equal(note.store_failed, undefined, JSON.stringify(note))
   }
   // Newest first: three logs fill a search from today, so no cold file opens.
   const client2 = await mcp()
@@ -115,7 +126,37 @@ async function after() {
   await client2.close()
   assert.equal(newest.content.length, 1, JSON.stringify(newest.content))
   assert.deepEqual(JSON.parse(newest.content[0].text).map(l => l.message), hot.logs.slice(-3).map(l => l.message))
+}
+
+async function after() {
+  const cold = w => !existsSync(join(logs, w.day)) && existsSync(join(logs, 'cold', w.day, '1'))
+  const { w, hot } = await until('turn cold', cold)
+  await same({ w, hot })
   console.log(`cold tier: ${w.day} turned cold with --hot-days 1, and davy logs, search_logs and count_logs give the same 63 rows and counts`)
 }
 
-await (phase === 'before' ? before() : after())
+// The object lines of the fake store for the day's file, `+` or `-`.
+const object = (sign, day) => new RegExp(`^\\${sign} davy-e2e/logs/[^/]+/${day}/1/\\d+\\.dlc$`, 'm')
+
+async function remote() {
+  const moved = w => {
+    const names = readdirSync(join(logs, 'cold', w.day, '1'))
+    return names.some(n => n.endsWith('.dlr')) && !names.some(n => n.endsWith('.dlc'))
+  }
+  const { w, hot } = await until('move to the object store', moved)
+  assert.match(readFileSync(objects, 'utf8'), object('+', w.day))
+  assert.match(readFileSync(objects, 'utf8'), /^\+ davy-e2e\/logs\/davy-store\.json$/m)
+  await same({ w, hot })
+  console.log(`cold store: ${w.day} moved to the object store behind a stub, and davy logs, search_logs and count_logs read the same 63 rows and counts by range`)
+}
+
+async function gone() {
+  const deletes = () => (existsSync(join(logs, 'cold', 'deletes')) ? readdirSync(join(logs, 'cold', 'deletes')) : [])
+  const cut = w => !existsSync(join(logs, 'cold', w.day)) && object('-', w.day).test(readFileSync(objects, 'utf8')) && deletes().length === 0
+  const { w } = await until('go with its object', cut)
+  const counted = JSON.parse(davy('logs', '--project', 'cold', '--since', w.since, '--until', w.until, '--count', '--json'))
+  assert.equal(counted.total, 3, JSON.stringify(counted))
+  console.log(`cold store: retention of 2 days deleted ${w.day}, its object and its tombstone; the 3 logs of today remain`)
+}
+
+await ({ before, after, remote, gone })[phase]()
