@@ -4,8 +4,10 @@
     {
       "id": "cold-tier",
       "title": "A cold tier for old logs",
-      "what": "Old days of logs become compressed files that stay searchable, on the local disk now and on object storage next.",
-      "status": "in progress"
+      "what": "Old days of logs become compressed files that stay searchable, on the local disk or in an S3-compatible bucket.",
+      "status": "shipped",
+      "version": "unreleased",
+      "date": "2026-11-29"
     },
     {
       "id": "oidc",
