@@ -299,3 +299,16 @@ fn a_sweep_leaves_a_young_unlocked_staging_directory_and_takes_an_old_one() {
     assert!(!old.exists());
     assert!(!run.exists());
 }
+
+/// A backup that follows a server's start finds its log writer, and does
+/// not take the open database for a server too old to pause.
+#[test]
+fn a_log_writer_is_found_as_soon_as_it_starts() {
+    let root = root();
+    let writer =
+        crate::logs::store::LogWriter::start(root.clone(), 30, crate::logs::store::no_overrides())
+            .unwrap();
+    assert!(running(&root).unwrap());
+    drop(writer.queue);
+    writer.thread.join().unwrap();
+}

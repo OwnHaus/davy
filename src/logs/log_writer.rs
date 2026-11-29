@@ -55,12 +55,14 @@ impl LogWriter {
                 "hot days must be 1 to {MAX_RETENTION_DAYS}"
             );
         }
-        let gate_root = root.clone();
+        // Entered before the thread starts, so a backup that follows the
+        // start finds this writer and does not take it for an old server.
+        let gate = gate(&root);
         let mut state = State::new(root, retention_days, overrides);
         state.cold.hot_days = hot_days;
         let log_days = state.log_days.clone();
         let drops = state.drops.clone();
-        let thread = thread::spawn(move || run(state, &inbox, &gate_root));
+        let thread = thread::spawn(move || run(state, &inbox, gate));
         Ok(Self {
             queue,
             thread,
@@ -73,8 +75,10 @@ impl LogWriter {
 /// The writer's loop, on its own thread: until the queue closes it takes
 /// batches, commits, runs retention and the cold tier, and waits for backups
 /// between turns.
-fn run(mut state: State, inbox: &LogInbox, gate_root: &Path) {
-    let mut gate = gate(gate_root);
+fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>) {
+    if let Some(gate) = &mut gate {
+        report(LogLevel::Warn, "backup pause", gate.check(), false);
+    }
     report(LogLevel::Warn, "cold tier", state.recover_cold(), false);
     let mut next_commit = Instant::now() + COMMIT_EVERY;
     let mut next_flush = Instant::now() + tally::FLUSH_EVERY;
@@ -134,15 +138,13 @@ fn run(mut state: State, inbox: &LogInbox, gate_root: &Path) {
 /// files as recovery takes them. Without the gate the writer writes on, and
 /// a backup refuses the directory.
 fn gate(root: &Path) -> Option<Gate> {
-    let mut gate = match Gate::open(root) {
-        Ok(gate) => gate,
+    match Gate::open(root) {
+        Ok(gate) => Some(gate),
         Err(e) => {
             report(LogLevel::Warn, "backup pause", Err(e), false);
-            return None;
+            None
         }
-    };
-    report(LogLevel::Warn, "backup pause", gate.check(), false);
-    Some(gate)
+    }
 }
 
 /// Reports a failure of the log writer. One that lost Davy's own lines and
