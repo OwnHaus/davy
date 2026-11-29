@@ -207,6 +207,63 @@ Then follow the page for the app's language. Each uses the official SDK and chan
 
 Follow [connect/agents.md](connect/agents.md). The agent then reads errors and logs over MCP and marks issues fixed.
 
+## Sign in with your identity provider
+
+Skip this unless the team wants to sign in to the web UI through its own identity provider instead of, or beside, passwords. Davy works with any OpenID Connect provider; the steps for Google Workspace, Entra ID, Keycloak and Authentik are below.
+
+Register Davy at the provider as a web application with this redirect URI, the public URL of step 4 followed by `/ui/api/oidc/callback`:
+
+```text
+https://davy.example.com/ui/api/oidc/callback
+```
+
+The provider gives a client id and a client secret, and names its issuer. The secret goes into a file only the davy user can read, never on a command line, and the person writes it themselves. Ask them to run this on the server, paste the secret, press Enter and then Ctrl-D:
+
+<!-- e2e: skip, the test has no identity provider -->
+```sh
+sudo runuser -u davy -- sh -c 'umask 077 && cat > /var/lib/davy/oidc-client-secret'
+```
+
+Then set the provider and restart:
+
+<!-- e2e: skip, the test has no identity provider -->
+```sh
+sudo runuser -u davy -- davy oidc set --data /var/lib/davy --issuer ISSUER --client-id CLIENT_ID --label Google --domain example.com --new-people
+sudo systemctl restart davy
+sudo runuser -u davy -- davy doctor --data /var/lib/davy
+```
+
+The login page now shows "Sign in with Google". `--domain` lets in only e-mails of that domain; repeat it for more. `--new-people` gives a person of an allowed domain a user at their first sign-in; without it, only people added with `davy user add` get in. `--passwords off` makes the provider the only way in and ends every password session. `davy oidc show --data /var/lib/davy` prints the setting and the redirect URI, and `davy oidc off --data /var/lib/davy` with a restart goes back to passwords and ends every session the provider opened. The doctor line `oidc` says whether the provider answers; a line that fails names the fix.
+
+Only an e-mail the provider marks as verified gets in. So the provider must be the company's own, one where nobody outside it can hold an address of the company's domain. The first sign-in links the provider's account to the Davy user who already has that e-mail, password users included, and signs in as them from then on. So the provider must also control who holds each address: a person who can set their own e-mail there, or get one that belonged to someone else, becomes that Davy user.
+
+To keep someone out, remove them at the provider. Their session ends within 12 hours. `davy user remove` ends it at once, but with `--new-people` their next sign-in makes them a new user, so remove them at the provider as well.
+
+### Google Workspace
+
+1. In the Google Cloud console of the Workspace's organization, open Google Auth Platform. Under Audience, choose Internal, so only accounts of the Workspace can sign in.
+2. Under Clients, create a client of type Web application and add the redirect URI above under Authorized redirect URIs.
+3. The issuer is `https://accounts.google.com`. Add `--require-claim hd=example.com`, with the Workspace's primary domain, so a Google account outside the Workspace is refused even when its address is at your domain. `davy oidc set` refuses Google's issuer without it, unless every `--domain` is `gmail.com` or `googlemail.com`.
+
+### Entra ID
+
+1. In App registrations, create a registration for accounts in this organizational directory only, with a Web redirect URI, the one above.
+2. Under Certificates & secrets, create a client secret and copy its value. It expires; put a new one in the file before then and restart.
+3. Under Token configuration, add the optional claims `email` and `xms_edov` to the ID token. Entra sends no `email_verified`, and Davy takes `xms_edov` in its place; without it every sign-in is refused as unverified.
+4. The issuer is `https://login.microsoftonline.com/TENANT_ID/v2.0`, with the directory (tenant) id of the Overview page. `common` and `organizations` do not work, as they would let in other tenants. Davy takes `xms_edov` only from `login.microsoftonline.com`, so on a sovereign cloud, `login.microsoftonline.us` or `login.partner.microsoftonline.cn`, every sign-in is refused as unverified unless the ID token carries `email_verified`.
+
+### Keycloak
+
+1. In the realm, create a client of type OpenID Connect with Client authentication on and only the Standard flow, and put the redirect URI above under Valid redirect URIs.
+2. The secret is on the client's Credentials tab.
+3. The issuer is `https://keycloak.example.com/realms/REALM`. A user signs in only once their e-mail is marked verified in Keycloak.
+
+### Authentik
+
+1. Create an OAuth2/OpenID provider of client type Confidential, with the redirect URI above as a strict match, and choose a signing key. Without one Authentik signs with the client secret (`HS256`), which Davy refuses. Create an application that uses it.
+2. The provider's page shows the client id, the secret and the issuer, `https://authentik.example.com/application/o/SLUG/`. Give the issuer exactly as shown, trailing `/` included.
+3. A sign-in needs `email_verified` true in the ID token, and Authentik's built-in email scope mapping sends a fixed value, not a check of the address: false since 2025.10, so every sign-in is refused as unverified, and true before, for every user. Davy then trusts whatever e-mail a user holds in Authentik. So either keep "Allow users to change email" off under System, Settings, and let no enrollment or self-service flow set an address a person chooses, or give the provider a scope mapping of your own, for the `email` scope, that returns `email_verified` from an attribute your flows set only after the address is checked. With 2025.10 or later, a mapping of your own is needed in any case.
+
 ## Backups
 
 `davy backup` writes the whole data directory to one file: the database, the logs, the source maps, the settings and the admin token. The server keeps running and taking requests; it stops writing logs for under a second on a fast disk, a few seconds on a slow or busy one, while the backup takes its snapshot. With no server running it works the same.

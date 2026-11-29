@@ -13,7 +13,9 @@
       "id": "oidc",
       "title": "Sign in with any OIDC provider",
       "what": "People sign in to the web UI through the identity provider the team already uses.",
-      "status": "next"
+      "status": "shipped",
+      "version": "unreleased",
+      "date": "2026-11-29"
     },
     {
       "id": "scoped-tokens",
