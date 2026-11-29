@@ -53,12 +53,14 @@ async fn site() -> String {
     base
 }
 
+/// A check with a timeout no loaded machine reaches, so only the slow route
+/// times out, and only where a test shortens it.
 fn http(url: &str, expect: Expect) -> Http {
     Http {
         id: 1,
         url: CheckUrl::parse(url).unwrap(),
         expect,
-        timeout: Duration::from_millis(500),
+        timeout: Duration::from_secs(30),
     }
 }
 
@@ -184,7 +186,11 @@ async fn a_public_reach_refuses_a_local_address_by_literal_by_name_and_on_a_redi
 #[tokio::test]
 async fn a_slow_response_is_a_timeout() {
     let slow = format!("{}/slow", site().await);
-    let checked = check(&client(Reach::Any).unwrap(), &http(&slow, Expect::Status)).await;
+    let short = Http {
+        timeout: Duration::from_millis(500),
+        ..http(&slow, Expect::Status)
+    };
+    let checked = check(&client(Reach::Any).unwrap(), &short).await;
     assert_eq!(checked.outcome, Outcome::Down(Reason::Timeout));
     assert_eq!(checked.status, None);
     assert!((500..1500).contains(&checked.ms), "{}", checked.ms);
