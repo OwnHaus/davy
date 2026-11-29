@@ -2,6 +2,7 @@ pub mod access;
 pub mod accounts;
 pub mod alert;
 pub mod backup;
+pub mod cold_store;
 pub mod connect;
 pub mod context;
 pub mod discard;
