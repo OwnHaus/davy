@@ -346,7 +346,7 @@ sudo systemctl restart davy
 sudo runuser -u davy -- davy doctor --data /var/lib/davy
 ```
 
-`s3://davy-logs/davy` is the bucket and a prefix under which Davy writes. Each cold file moves within a minute or so of its day turning cold. The doctor's check `cold` counts the files in the bucket. `davy logs`, `davy usage` and `davy doctor` read the store from `/var/lib/davy/logs/cold/remote.json` and the key file, so they take no flag.
+`s3://davy-logs/davy` is the bucket and a prefix under which Davy writes. Each cold file moves within a minute or so of its day turning cold. The doctor's check `cold store` writes, reads, lists and deletes a test object, says who holds the store's marker and how many files wait for their upload, and warns when one waited more than a day. Its check `cold` counts the files in the bucket. `davy logs`, `davy usage` and `davy doctor` read the store from `/var/lib/davy/logs/cold/remote.json` and the key file, so they take no flag.
 
 Once a data directory has files in a bucket, `davy serve` refuses to start without `--cold-store`, or with another bucket or prefix, as its stubs would point nowhere. A backup holds the stubs and the key file but no object: the bucket is the copy of the cold files. Restored onto a new host with the same flags, the server searches the same objects.
 

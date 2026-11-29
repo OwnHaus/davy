@@ -149,6 +149,16 @@ pub async fn checks(data: &Path, defaults: retention::Defaults) -> Vec<Check> {
     checks.push(logs(&crate::logs::dir(data)));
     let today = crate::time::day_of(crate::time::now_ns());
     checks.push(cold::cold(data, &d, today));
+    let (dir, shown) = (data.to_path_buf(), d.clone());
+    match tokio::task::spawn_blocking(move || store::store(&dir, &shown)).await {
+        Ok(check) => checks.extend(check),
+        Err(e) => checks.push(not_ok(
+            "cold store",
+            Status::Fail,
+            e.to_string(),
+            "run doctor again",
+        )),
+    }
     checks.push(davy::davy(data, &d, crate::time::now_ms()));
     checks.push(quota::quotas(data, &d, crate::time::now_ns()));
     checks.push(backup::backup(data, &d, crate::time::now_ms()));
@@ -653,6 +663,9 @@ mod cold;
 
 #[path = "doctor_davy.rs"]
 mod davy;
+
+#[path = "doctor_store.rs"]
+mod store;
 
 #[path = "doctor_quota.rs"]
 mod quota;

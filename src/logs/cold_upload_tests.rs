@@ -1,6 +1,6 @@
 use super::{
     super::{
-        layout, remote,
+        layout, probe, remote,
         turn::{
             Step,
             tests::{read, ten_days_back},
@@ -58,10 +58,26 @@ fn a_cold_day_moves_to_the_store_reads_the_same_and_goes_with_retention() {
     let before = read(&dir);
     let fake = Fake::start();
     let mut up = with_store(&fake, &dir, &mut state);
+    assert_eq!(probe::waiting(&dir).unwrap().files, 2);
     up.pass().unwrap();
     assert_eq!(on_disk(&dir, day), (2, 0), "local until the writer settles");
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (0, 2));
+    let waiting = probe::waiting(&dir).unwrap();
+    assert_eq!(
+        (waiting.files, waiting.oldest, waiting.deletes),
+        (0, None, 0)
+    );
+    let r = state.cold.remote.clone().unwrap();
+    assert!(matches!(
+        probe::probe(&dir, &r).unwrap(),
+        probe::Holder::Here(Some(_))
+    ));
+    assert_eq!(
+        fake.objects().len(),
+        3,
+        "two files and the marker, no probe"
+    );
     assert_eq!(
         objects(&fake),
         [
@@ -87,6 +103,7 @@ fn a_cold_day_moves_to_the_store_reads_the_same_and_goes_with_retention() {
     short.cold.remote = state.cold.remote.clone();
     short.cold_retention(now_ns()).unwrap();
     assert_eq!(layout::tombstones(&dir).unwrap().len(), 2);
+    assert_eq!(probe::waiting(&dir).unwrap().deletes, 2);
     assert_eq!(objects(&fake).len(), 2, "deleted by the uploader only");
     up.pass().unwrap();
     assert_eq!(objects(&fake).len(), 0);

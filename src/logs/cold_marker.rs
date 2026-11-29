@@ -124,6 +124,42 @@ impl Lease {
     }
 }
 
+/// Who holds the marker of a store, as `davy doctor` says it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// No marker yet: nothing was uploaded.
+    Nobody,
+    /// This data directory's server, last renewed this long ago by the
+    /// store's clock.
+    Here(Option<jiff::SignedDuration>),
+    /// Another server of the same store, as after a restore elsewhere.
+    There(Option<jiff::SignedDuration>),
+    /// Another Davy, of this store id: the prefix is not this store's.
+    Other(String),
+}
+
+/// Who holds the marker of `remote`, the store of the log root `root`.
+pub(in crate::logs::store) fn holder(root: &Path, remote: &Remote) -> Result<Holder> {
+    let deadline = Instant::now() + REQUEST_CAP;
+    let Some(found) = remote.client.get(&remote.marker(), deadline)? else {
+        return Ok(Holder::Nobody);
+    };
+    let marker = parse(&found.bytes)?;
+    if marker.store_id != remote.store_id {
+        return Ok(Holder::Other(marker.store_id));
+    }
+    let age = found
+        .date
+        .zip(found.modified)
+        .map(|(now, then)| now.duration_since(then));
+    let here = read_holder(&layout::cold_root(root).join(HOLDER))?;
+    Ok(if here.as_deref() == Some(marker.holder.as_str()) {
+        Holder::Here(age)
+    } else {
+        Holder::There(age)
+    })
+}
+
 fn parse(bytes: &[u8]) -> Result<Marker> {
     ensure!(
         bytes.len() <= MAX_MARKER,

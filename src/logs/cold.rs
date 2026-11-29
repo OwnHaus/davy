@@ -14,6 +14,8 @@ mod format;
 mod layout;
 #[path = "cold_marker.rs"]
 mod marker;
+#[path = "cold_probe.rs"]
+pub mod probe;
 #[path = "cold_query.rs"]
 mod query;
 #[path = "cold_remote.rs"]

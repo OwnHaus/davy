@@ -1,0 +1,123 @@
+use super::{super::Status, judge, store};
+use crate::{
+    cold_store::{
+        KEY_FILE,
+        fake::{Fake, KEY_ID, SECRET},
+    },
+    logs::store::cold::{
+        probe::{Holder, Waiting},
+        remote,
+    },
+    test_support::scratch,
+};
+use std::{os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+
+/// A data directory whose cold files are in `fake`, its key in its file.
+fn with_store(name: &str, fake: &Fake) -> std::path::PathBuf {
+    let data = scratch(name);
+    let root = crate::logs::dir(&data);
+    std::fs::create_dir_all(&root).unwrap();
+    remote::settle(&root, &fake.config("bucket", "davy")).unwrap();
+    key(&data);
+    data
+}
+
+fn key(data: &Path) {
+    let mut f = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(data.join(KEY_FILE))
+        .unwrap();
+    std::io::Write::write_all(&mut f, format!("{KEY_ID}:{SECRET}").as_bytes()).unwrap();
+}
+
+#[test]
+fn a_data_directory_without_a_store_has_no_check() {
+    let data = scratch("doctor-store-none");
+    std::fs::create_dir_all(crate::logs::dir(&data)).unwrap();
+    assert_eq!(store(&data, "D"), None);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn the_check_probes_the_store_and_fails_on_what_the_key_cannot_do() {
+    let fake = Fake::start();
+    let data = with_store("doctor-store", &fake);
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Ok, "{c:?}");
+    assert!(c.detail.contains("s3://bucket/davy: the key writes, reads, lists and deletes, no marker yet, 0 files wait"), "{c:?}");
+    let counts = fake.counts();
+    assert_eq!((counts.puts, counts.deletes, counts.lists), (1, 1, 1));
+    assert_eq!(fake.objects(), [], "the probe is gone");
+
+    fake.faults().deny = true;
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Fail, "{c:?}");
+    assert!(c.detail.contains("writing a probe"), "{c:?}");
+    assert!(
+        !c.detail.contains(SECRET) && !c.detail.contains(KEY_ID),
+        "{c:?}"
+    );
+    fake.faults().deny = false;
+
+    let marker = r#"{"format":1,"store_id":"0123456789abcdef","holder":"0123456789abcdef"}"#;
+    fake.put("bucket/davy/davy-store.json", marker.into());
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Fail, "{c:?}");
+    assert!(
+        c.detail.contains("another Davy, store 0123456789abcdef"),
+        "{c:?}"
+    );
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_store_without_its_key_fails() {
+    let fake = Fake::start();
+    let data = scratch("doctor-store-no-key");
+    let root = crate::logs::dir(&data);
+    std::fs::create_dir_all(&root).unwrap();
+    remote::settle(&root, &fake.config("bucket", "davy")).unwrap();
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Fail, "{c:?}");
+    assert!(c.fix.unwrap().contains("D/cold-store-key"));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn another_holder_and_a_late_upload_warn() {
+    let none = Waiting::default();
+    let mins = |m| jiff::SignedDuration::from_mins(m);
+    let c = judge("s3://b/p", &Holder::There(Some(mins(2))), Ok(&none));
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert!(c.detail.contains("renewed its marker 120 s ago"), "{c:?}");
+    assert_eq!(
+        judge("s3://b/p", &Holder::There(None), Ok(&none)).status,
+        Status::Warn
+    );
+    let c = judge("s3://b/p", &Holder::There(Some(mins(16))), Ok(&none));
+    assert_eq!(c.status, Status::Ok, "{c:?}");
+    assert!(c.detail.contains("takes the marker over"), "{c:?}");
+
+    let late = Waiting {
+        files: 3,
+        oldest: Some(Duration::from_hours(30)),
+        deletes: 1,
+    };
+    let c = judge("s3://b/p", &Holder::Here(None), Ok(&late));
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert!(
+        c.detail
+            .ends_with("3 files wait for upload, 1 for delete, the oldest for 30 h"),
+        "{c:?}"
+    );
+    let soon = Waiting {
+        oldest: Some(Duration::from_hours(2)),
+        ..late
+    };
+    assert_eq!(
+        judge("s3://b/p", &Holder::Here(None), Ok(&soon)).status,
+        Status::Ok
+    );
+}

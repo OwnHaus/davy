@@ -1,0 +1,117 @@
+//! The doctor check `cold store`, there only when the data directory has a
+//! store: that its key can write, read, list and delete under the prefix,
+//! who holds its marker, and what waits on the disk for the uploader.
+
+use super::{Check, Status, not_ok, ok};
+use crate::logs::store::cold::probe::{self, Holder, Waiting};
+use std::{path::Path, time::Duration};
+
+const NAME: &str = "cold store";
+/// A file that waited longer than this for its upload warns.
+const LATE: Duration = Duration::from_hours(24);
+
+/// The check for the data directory `data`, which `d` names for a shell,
+/// or `None` when it keeps its cold files on the disk only.
+pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
+    let root = crate::logs::dir(data);
+    let remote = match probe::store(&root) {
+        Ok(None) => return None,
+        Ok(Some(remote)) => remote,
+        Err(e) => {
+            return Some(not_ok(
+                NAME,
+                Status::Fail,
+                format!("{e:#}"),
+                format!(
+                    "put ACCESS_KEY_ID:SECRET in {d}/{}, readable by the user Davy runs as only",
+                    crate::cold_store::KEY_FILE
+                ),
+            ));
+        }
+    };
+    let name = remote.client.config().store();
+    let holder = match probe::probe(&root, &remote) {
+        Ok(holder) => holder,
+        Err(e) => {
+            return Some(not_ok(
+                NAME,
+                Status::Fail,
+                format!("{name}: {e:#}"),
+                "give the key permission to read, write, list and delete in the bucket, and check the endpoint and region the server starts with",
+            ));
+        }
+    };
+    let waiting = probe::waiting(&root);
+    Some(judge(
+        &name,
+        &holder,
+        waiting.as_ref().map_err(|e| format!("{e:#}")),
+    ))
+}
+
+/// The check from what the store and the disk said.
+fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Check {
+    let held = match holder {
+        Holder::Other(id) => {
+            return not_ok(
+                NAME,
+                Status::Fail,
+                format!(
+                    "{name} holds the cold files of another Davy, store {id}: this server writes and deletes nothing there"
+                ),
+                "give each Davy a bucket or a prefix of its own",
+            );
+        }
+        Holder::There(age) if age.is_none_or(|a| a.as_secs() < 15 * 60) => {
+            let when = age.map_or_else(
+                || "at a time the store does not say".to_owned(),
+                |a| format!("{} s ago", a.as_secs()),
+            );
+            return not_ok(
+                NAME,
+                Status::Warn,
+                format!(
+                    "{name}: another server of this store renewed its marker {when}, so this one uploads and deletes nothing"
+                ),
+                "stop the other server on this store; this one takes over 15 min after it last renewed",
+            );
+        }
+        Holder::Nobody => "no marker yet".to_owned(),
+        Holder::Here(_) => "this server holds the marker".to_owned(),
+        Holder::There(_) => "this server takes the marker over at its next upload".to_owned(),
+    };
+    let w = match waiting {
+        Err(e) => {
+            return not_ok(
+                NAME,
+                Status::Warn,
+                format!("{name}: {held}, the files waiting not counted: {e}"),
+                "make the data directory readable by the user doctor runs as",
+            );
+        }
+        Ok(w) => w,
+    };
+    let detail = format!(
+        "{name}: the key writes, reads, lists and deletes, {held}, {} {} for upload, {} for delete",
+        w.files,
+        if w.files == 1 {
+            "file waits"
+        } else {
+            "files wait"
+        },
+        w.deletes,
+    );
+    match w.oldest {
+        Some(oldest) if oldest > LATE => not_ok(
+            NAME,
+            Status::Warn,
+            format!("{detail}, the oldest for {} h", oldest.as_secs() / 3600),
+            "the server's warnings under \"cold store\" in Davy's own project say why its uploads fail",
+        ),
+        _ => ok(NAME, detail),
+    }
+}
+
+#[cfg(test)]
+#[path = "doctor_store_tests.rs"]
+mod tests;
