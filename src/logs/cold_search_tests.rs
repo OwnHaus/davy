@@ -223,7 +223,74 @@ fn the_same_logs_hot_and_cold_match_every_query_the_same() {
         assert_eq!(cold.join(day.to_string()).exists(), n >= 2, "late logs");
         assert_eq!(super::layout::segments(&cold, day).unwrap(), [1]);
     }
-    let all = search_all(&hot, &queries("", 0)[0]).unwrap();
+    same(&hot, &cold);
+    for s in &mut states {
+        s.close_all().unwrap();
+    }
+    std::fs::remove_dir_all(&hot).unwrap();
+    std::fs::remove_dir_all(&cold).unwrap();
+}
+
+#[test]
+fn the_same_logs_hot_and_in_the_object_store_match_every_query_the_same() {
+    let (hot, remote) = (scratch("diff-hot-r"), scratch("diff-remote"));
+    let mut states = [write(&hot, false), write(&remote, true)];
+    let fake = crate::cold_store::fake::Fake::start();
+    let r = super::super::remote::fake(&fake);
+    super::super::remote::register(&remote, std::sync::Arc::clone(&r));
+    let state = &mut states[1];
+    state.cold.remote = Some(std::sync::Arc::clone(&r));
+    let lock = state.overrides.lock.clone();
+    let (link, mut up) = super::super::upload::Link::inline(&remote, r, lock).unwrap();
+    state.cold.upload = Some(link);
+    up.pass().unwrap();
+    state.settle_uploads().unwrap();
+    for day in corpus_days() {
+        let seg = super::layout::segment_dir(&remote, day, 1);
+        assert_eq!(super::layout::local_files(&seg).unwrap().len(), 0, "{day}");
+        assert_eq!(super::layout::stubs(&seg).unwrap().len(), 3, "{day}");
+    }
+    let objects = fake.objects().len();
+    assert_eq!(
+        objects,
+        4 * 3 + 1,
+        "a file a project and day, and the marker"
+    );
+    same(&hot, &remote);
+    assert!(fake.counts().ranges > 0);
+    // A store slower than the budget stops the pass as the budget does; a
+    // store that is down says so.
+    let cold_only = LogQuery {
+        until: midnight(corpus_days()[3]) - 1,
+        ..everything(10)
+    };
+    fake.faults().latency = Duration::from_millis(500);
+    let slow = search_for(&remote, &cold_only, Duration::from_millis(100)).unwrap();
+    let note = slow.cold.unwrap();
+    assert!(
+        note.unscanned_to_ns.is_some() && !note.store_failed,
+        "{note:?}"
+    );
+    fake.faults().latency = Duration::ZERO;
+    fake.faults().down = true;
+    let down = search_for(&remote, &cold_only, Duration::from_secs(60)).unwrap();
+    let note = down.cold.unwrap();
+    assert!(
+        note.unscanned_to_ns.is_some() && note.store_failed,
+        "{note:?}"
+    );
+    fake.faults().down = false;
+    for s in &mut states {
+        s.close_all().unwrap();
+    }
+    std::fs::remove_dir_all(&hot).unwrap();
+    std::fs::remove_dir_all(&remote).unwrap();
+}
+
+/// Runs every query of the corpus on `hot` and on `cold`, the same logs
+/// with their older days cold, and checks they answer the same.
+fn same(hot: &Path, cold: &Path) {
+    let all = search_all(hot, &queries("", 0)[0]).unwrap();
     assert_eq!(all.len(), 880);
     let trace = all.iter().find_map(|h| h.trace_id.clone()).unwrap();
     let pattern = all
@@ -248,10 +315,10 @@ fn the_same_logs_hot_and_cold_match_every_query_the_same() {
     for q in corpus {
         // A query the day refuses, such as a range over an attribute, is
         // refused cold as well.
-        let (h, c) = match (search_all(&hot, &q), search_all(&cold, &q)) {
+        let (h, c) = match (search_all(hot, &q), search_all(cold, &q)) {
             (Ok(h), Ok(c)) => (h, c),
             (Err(_), Err(_)) => {
-                assert!(histogram_all(&cold, &q).is_err(), "{q:?}");
+                assert!(histogram_all(cold, &q).is_err(), "{q:?}");
                 if q.limit == 1000 && q.project.is_none() && q.min_level.is_none() {
                     refused.extend(q.text.clone());
                 }
@@ -262,8 +329,8 @@ fn the_same_logs_hot_and_cold_match_every_query_the_same() {
         assert_eq!(c, h, "{q:?}");
         nonempty += usize::from(!h.is_empty());
         let (h, c) = (
-            histogram_all(&hot, &q).unwrap(),
-            histogram_all(&cold, &q).unwrap(),
+            histogram_all(hot, &q).unwrap(),
+            histogram_all(cold, &q).unwrap(),
         );
         assert_eq!(
             (c.from, c.step, &c.counts),
@@ -271,10 +338,10 @@ fn the_same_logs_hot_and_cold_match_every_query_the_same() {
             "{q:?}"
         );
         assert!(h.cold.is_none());
-        assert!(
-            c.cold
-                .is_some_and(|c| c.unscanned_to_ns.is_none() && c.corrupt_blocks == 0)
-        );
+        assert!(c.cold.is_some_and(|c| c.unscanned_to_ns.is_none()
+            && c.corrupt_blocks == 0
+            && c.corrupt_files == 0
+            && !c.store_failed));
     }
     assert_eq!(nonempty, 152);
     // Tantivy takes a range or `*` on a JSON path only over a fast field.
@@ -286,11 +353,6 @@ fn the_same_logs_hot_and_cold_match_every_query_the_same() {
             "attributes.provider:*",
         ]
     );
-    for s in &mut states {
-        s.close_all().unwrap();
-    }
-    std::fs::remove_dir_all(&hot).unwrap();
-    std::fs::remove_dir_all(&cold).unwrap();
 }
 
 /// A root with 40 logs of two projects ten days back, turned cold, and 10

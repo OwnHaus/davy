@@ -1,6 +1,7 @@
 use super::{
-    days, files, local_files, project_of, remove_seal, seal, segment_dir, segments, temp_dir,
-    temp_of, temps, write_atomic, write_seal,
+    days, deletes_dir, files, is_stub, local_files, project_of, remove_seal, seal, segment_dir,
+    segments, stub, stub_temps, temp_dir, temp_of, temps, tombstone, tombstone_of, tombstones,
+    write_atomic, write_seal,
 };
 use crate::test_support::scratch;
 use jiff::civil::date;
@@ -77,4 +78,59 @@ fn a_seal_is_written_read_and_removed() {
     assert_eq!(seal(&hot).unwrap(), None);
     assert_eq!(seal(&hot.join("missing")).unwrap(), None);
     std::fs::remove_dir_all(&hot).unwrap();
+}
+
+#[test]
+fn tombstones_and_stub_temps_are_read_one_way_only() {
+    let day = date(2026, 11, 20);
+    assert_eq!(tombstone(day, 3, 42), "2026-11-20.3.42");
+    assert_eq!(tombstone_of("2026-11-20.3.42"), Some((day, 3, 42)));
+    for bad in [
+        "2026-11-20.03.42",
+        "2026-11-20.3.042",
+        "2026-11-20.3.+42",
+        "2026-11-20.0.42",
+        "2026-11-20.3",
+        "2026-11-20.3.42.tmp",
+        ".2026-11-20.3.42.tmp",
+        "2026-13-20.3.42",
+    ] {
+        assert_eq!(tombstone_of(bad), None, "{bad}");
+    }
+
+    let root = scratch("cold-layout-deletes");
+    assert_eq!(
+        tombstones(&root).unwrap().len(),
+        0,
+        "no directory, no tombstones"
+    );
+    std::fs::create_dir_all(deletes_dir(&root)).unwrap();
+    for name in [
+        "2026-11-21.1.7",
+        "2026-11-20.2.7",
+        "stray",
+        ".2026-11-20.1.7.tmp",
+    ] {
+        std::fs::write(deletes_dir(&root).join(name), b"").unwrap();
+    }
+    std::fs::create_dir(deletes_dir(&root).join("2026-11-20.1.8")).unwrap();
+    let found = tombstones(&root).unwrap();
+    assert_eq!(
+        found,
+        [
+            ("2026-11-20.2.7".to_owned(), (day, 2, 7)),
+            ("2026-11-21.1.7".to_owned(), (date(2026, 11, 21), 1, 7)),
+        ]
+    );
+
+    let dir = segment_dir(&root, day, 1);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [".3.dlr.tmp", ".4.dlc.tmp", "5.dlr", ".x.dlr.tmp"] {
+        std::fs::write(dir.join(name), b"").unwrap();
+    }
+    assert_eq!(stub_temps(&dir).unwrap(), [dir.join(".3.dlr.tmp")]);
+    assert!(is_stub(&stub(&dir, 5)));
+    assert!(!is_stub(&dir.join("5.dlc")));
+    assert!(!is_stub(&dir.join("5.DLR.tmp")));
+    std::fs::remove_dir_all(root).unwrap();
 }
