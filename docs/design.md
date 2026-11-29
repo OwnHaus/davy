@@ -2360,6 +2360,11 @@ A team that already runs an identity provider wants one place to add and remove 
 - Sign-ins through the provider leave no ledger row, as password logins leave none; the ledger records changes, not sign-ins. A person made by `--new-people` leaves none either, as `davy user add` leaves none, and `davy user list` shows them as active.
 - A backup holds `oidc.json` and `oidc-client-secret` with the other files of the data directory, so a restored server signs in through the provider as the old one did.
 
+### Tests
+
+- No test talks to a real provider. `src/oidc/fake.rs` is a provider in the test process: discovery, keys it can rotate, an authorization endpoint that grants at once and a token endpoint that checks the client, the code, the redirect URI and the PKCE verifier, with claims and keys a test can change. Each rule of the flow and of who gets in has a test against it that fails without the rule.
+- `e2e/run.sh` starts `e2e/oidc-provider.mjs`, the same provider in Node alone, and a Davy set to sign in with it only, with new people of `example.com`. `davy doctor` must report its `oidc` check `ok`. A browser then signs in from the login page, lands on the page it asked for, finds the provider's e-mail and no password form on the Account page, logs out, and is sent back to the login page with a reason, signed in as nobody, after a callback of its own sign-in with a wrong state and after one with the code and state another browser got.
+
 ### What is left
 
 - Mapping a group or claim to a role, once Davy has roles.

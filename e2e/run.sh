@@ -16,9 +16,11 @@ SCRATCH="$ROOT/.scratch/e2e-$$"
 mkdir -p "$SCRATCH"
 PID=''
 FAKE=''
+PROVIDER=''
 cleanup() {
   if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
   if [ -n "$FAKE" ]; then kill "$FAKE" 2>/dev/null || true; wait "$FAKE" 2>/dev/null || true; fi
+  if [ -n "$PROVIDER" ]; then kill "$PROVIDER" 2>/dev/null || true; wait "$PROVIDER" 2>/dev/null || true; fi
   rm -rf "$SCRATCH"
 }
 trap cleanup EXIT
@@ -615,6 +617,37 @@ QUIET_ROWS=$("$BIN" sql "SELECT (SELECT count(*) FROM projects), (SELECT count(*
 [ "$(ls "$QUIET/crashes" | wc -l | tr -d ' ')" = 1 ] || { echo 'with --no-self-report the crash file was taken'; ls -la "$QUIET/crashes"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
 echo 'self report: with --no-self-report a crash file and a warning of the log writer are not recorded, and no project is made'
+# Sign-in through an OpenID Connect provider: a provider in Node, a Davy
+# that signs in with it only and lets new people of example.com in, and a
+# browser that signs in, finds its account and logs out.
+SSO="$SCRATCH/sso"
+SSO_SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+node "$ROOT/e2e/oidc-provider.mjs" davy-e2e "$SSO_SECRET" sso@example.com >"$SCRATCH/provider.out" 2>&1 &
+PROVIDER=$!
+for i in {1..100}; do
+  if [ -s "$SCRATCH/provider.out" ]; then break; fi
+  sleep 0.1
+done
+ISSUER=$(head -n 1 "$SCRATCH/provider.out")
+"$BIN" setup --data "$SSO" --public-url "$URL" --listen "127.0.0.1:$PORT" >/dev/null
+"$BIN" oidc set --data "$SSO" --issuer "$ISSUER" --client-id davy-e2e --label Example --domain example.com --new-people --passwords off >/dev/null
+(umask 077; printf '%s\n' "$SSO_SECRET" > "$SSO/oidc-client-secret")
+"$BIN" serve --data "$SSO" --listen "127.0.0.1:$PORT" --public-url "$URL" >"$SCRATCH/sso.log" 2>&1 &
+PID=$!
+for i in {1..100}; do
+  if curl -s -o /dev/null "$URL/"; then break; fi
+  sleep 0.1
+done
+"$BIN" doctor --data "$SSO" --json >"$SCRATCH/sso-doctor.json" || true
+python3 - "$SCRATCH/sso-doctor.json" <<'PY'
+import json,sys
+c=[c for c in json.load(open(sys.argv[1]))['checks'] if c['name']=='oidc']
+assert len(c)==1 and c[0]['status']=='ok' and c[0]['detail'].endswith('answers with 1 key Davy can use'),c
+PY
+(cd "$ROOT/e2e" && DAVY_URL="$URL" DAVY_SSO_EMAIL=sso@example.com pnpm exec playwright test sso.spec.ts --reporter=line --output "$SCRATCH/playwright-sso") || { cat "$SCRATCH/sso.log"; exit 1; }
+kill "$PID"; wait "$PID" || true; PID=''
+kill "$PROVIDER"; wait "$PROVIDER" || true; PROVIDER=''
+echo 'sign-in: a provider signs a new person of example.com in with passwords off, the account shows, logout ends the session, a forged callback is refused, and davy doctor finds the key'
 # The cold tier: logs for a day three days back, searched hot, then the
 # server restarts with --hot-days 1 and the same searches read it cold.
 COLD="$SCRATCH/cold"
