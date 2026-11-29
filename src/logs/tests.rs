@@ -518,9 +518,12 @@ fn store_recovers_when_a_day_index_breaks() {
             .collect()
     };
     let root = dir.clone();
-    // A dead indexing worker blocks add_document forever, so the steps run
-    // on a thread and the test waits for it with a deadline. The steps take
-    // about 3 s alone and over 30 s in the full suite on a loaded machine.
+    // A dead indexing worker blocks add_document forever once tantivy's
+    // queue fills, so the steps run on a thread and the test waits for it
+    // with a deadline. 12,000 documents fill the queue: a writer that kept
+    // its dead workers hangs here. The deadline is ten minutes, as the
+    // steps took over 120 s in the full suite on a loaded machine, so only
+    // a hang reaches it.
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut state = State::new(root, 30, store::no_overrides());
@@ -528,15 +531,15 @@ fn store_recovers_when_a_day_index_breaks() {
         state.commit().unwrap();
         std::fs::remove_dir_all(&day).unwrap();
         let broken = state.add(batch(10, "lost")).and_then(|()| state.commit());
-        for _ in 0..3 {
-            state.add(batch(10_000, "after")).unwrap();
+        for _ in 0..2 {
+            state.add(batch(6_000, "after")).unwrap();
         }
         state.commit().unwrap();
         state.close_all().unwrap();
         done.send(broken.is_err()).unwrap();
     });
     assert_eq!(
-        finished.recv_timeout(std::time::Duration::from_secs(120)),
+        finished.recv_timeout(std::time::Duration::from_mins(10)),
         Ok(true),
         "the write into the deleted index failed and the next writes reopened it"
     );
@@ -551,7 +554,7 @@ fn store_recovers_when_a_day_index_breaks() {
         },
     )
     .unwrap();
-    assert_eq!(hits.len(), 30_000);
+    assert_eq!(hits.len(), 12_000);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
