@@ -264,16 +264,28 @@ fn a_batch_that_rolls_back_takes_back_the_new_issues_it_counted() {
     let mut c = open(&root).unwrap();
     create_project(&c, "api").unwrap();
     let mut issues = NewIssues::new(1);
-    // No project 9, so the batch fails after its first job opened an issue.
-    let batch = [ingest(1, 1, "first", HOUR).0, ingest(9, 2, "other", HOUR).0];
+    // No project 9, so the batch fails after its first job opened an issue
+    // and its second reached the cap.
+    let batch = [
+        ingest(1, 1, "first", HOUR).0,
+        ingest(1, 2, "over", HOUR).0,
+        ingest(9, 3, "other", HOUR).0,
+    ];
     assert!(
         write(&mut c, &batch, &mut issues)
             .iter()
             .all(Result::is_err)
     );
-    let batch = [ingest(1, 3, "second", HOUR + 1).0];
+    assert!(issues.reached.is_empty(), "nothing to warn of");
+    let batch = [ingest(1, 4, "second", HOUR + 1).0];
     assert_eq!(write(&mut c, &batch, &mut issues), [Ok(())]);
     assert_eq!(titles(&c), ["second"]);
+    let batch = [ingest(1, 5, "third", HOUR + 2).0];
+    assert_eq!(write(&mut c, &batch, &mut issues), [Ok(())]);
+    assert!(
+        issues.reached.is_empty(),
+        "warned once the batch was stored"
+    );
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -295,5 +307,25 @@ async fn the_cap_counts_across_batches() {
     drop((sender, ui));
     thread.join().unwrap();
     assert_eq!(titles(&c), ["first", "second"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_counts_of_the_hour() {
+    let root = crate::test_support::scratch("store-cap-restart");
+    let c = open(&root).unwrap();
+    create_project(&c, "api").unwrap();
+    for (n, message) in [(1, "first"), (2, "second")] {
+        let writer = Writer::start_with(open(&root).unwrap(), 8, NewIssues::new(1));
+        let (job, outcome) = ingest(1, n, message, HOUR + i64::from(n));
+        writer.sender.send(job).unwrap();
+        assert_eq!(outcome.await.unwrap(), Ok(()));
+        let Writer {
+            sender, ui, thread, ..
+        } = writer;
+        drop((sender, ui));
+        thread.join().unwrap();
+    }
+    assert_eq!(titles(&c), ["first"]);
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -72,12 +72,40 @@ fn connect_reuses_a_project_and_prints_local_instructions() {
     let kept = shown.as_object_mut().unwrap().remove("retention").unwrap();
     assert_eq!(
         shown,
-        serde_json::json!({"event_count":0,"last_event_time":null,"issue_count":0,"last_log_time":null,"davy":{"project":null,"warnings_24h":0,"errors_24h":0,"crashes_24h":[],"crashes_waiting":0},"scrub":{"keys":true,"credentials":true,"cards":true,"email":false,"ip":true,"personal":false,"extra_keys":[]}})
+        serde_json::json!({"event_count":0,"last_event_time":null,"issue_count":0,"last_log_time":null,"issue_cap":null,"davy":{"project":null,"warnings_24h":0,"errors_24h":0,"crashes_24h":[],"crashes_waiting":0},"scrub":{"keys":true,"credentials":true,"cards":true,"email":false,"ip":true,"personal":false,"extra_keys":[]}})
     );
     assert_eq!(kept["project"], "api");
     assert_eq!(kept["logs"]["days"], 30);
     assert_eq!(kept["logs"]["server_default"], true);
     assert_eq!(kept["errors"]["days"], 36_500);
+}
+
+#[test]
+fn project_status_shows_what_the_issue_cap_did_this_hour() {
+    const HOUR_MS: i64 = 3_600_000;
+    let data = crate::test_support::scratch("connect-issue-cap");
+    let c = store::open(&data).unwrap();
+    store::create_project(&c, "api").unwrap();
+    let hour = time::now_ms().div_euclid(HOUR_MS) * HOUR_MS;
+    c.execute(
+        "INSERT INTO issue_caps(project_id,hour,opened,dropped,per_hour) VALUES (1,?1,3,7,3)",
+        [hour],
+    )
+    .unwrap();
+    let shown = status(&data, "api", retention::Defaults::default()).unwrap();
+    // Unless the hour turned while the test ran.
+    if time::now_ms() < hour + HOUR_MS {
+        let cap = serde_json::to_value(shown.issue_cap).unwrap();
+        assert_eq!(cap["per_hour"], 3);
+        assert_eq!(cap["opened"], 3);
+        assert_eq!(cap["dropped"], 7);
+        assert_eq!(cap["resets_at"], time::rfc3339_ms(hour + HOUR_MS));
+    }
+    c.execute("UPDATE issue_caps SET hour=hour-?1", [HOUR_MS])
+        .unwrap();
+    let shown = status(&data, "api", retention::Defaults::default()).unwrap();
+    assert!(shown.issue_cap.is_none(), "an earlier hour is over");
+    std::fs::remove_dir_all(&data).unwrap();
 }
 
 #[test]

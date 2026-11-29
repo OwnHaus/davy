@@ -246,16 +246,17 @@ pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
 fn lane_class(kind: &str) -> &'static str {
     match kind {
         "monitor.digest" => "sdk",
-        "issue.new" | "issue.regressed" => "issue",
+        // A DSN holder sets off issue.cap too, once an hour per project.
+        "issue.new" | "issue.regressed" | "issue.cap" => "issue",
         "feedback" => "feedback",
         _ => "operator",
     }
 }
 
 /// Stores one notification row, or counts it as dropped when the channel
-/// already has [`MAX_UNSENT`] of its class: issue notices, SDK monitor
-/// notices and the operator's own monitor and test notices each have their
-/// own. A dropped SDK notice counts in `sdk_dropped`, any other in
+/// already has [`MAX_UNSENT`] of its class: issue notices with the cap on
+/// new issues, SDK monitor notices and the operator's own monitor and test
+/// notices each have their own. A dropped SDK notice counts in `sdk_dropped`, any other in
 /// `dropped`. Feedback does not count against an alert, so it cannot push
 /// one out. The body holds the row's ID, so the row is stored first. An
 /// issue notice of a project is due when the channel's waiting issue rows
@@ -277,7 +278,7 @@ fn queue(
     let class = lane_class(lane);
     let unsent: i64 = c.query_row(
         "SELECT count(*) FROM notifications WHERE channel_id=?1 AND sent_at IS NULL AND failed_at IS NULL
-           AND CASE WHEN type='monitor.digest' THEN 'sdk' WHEN type IN ('issue.new','issue.regressed') THEN 'issue'
+           AND CASE WHEN type='monitor.digest' THEN 'sdk' WHEN type IN ('issue.new','issue.regressed','issue.cap') THEN 'issue'
              WHEN type='feedback' THEN 'feedback' ELSE 'operator' END
            IN (?2, iif(?2='feedback','issue',NULL), iif(?2='feedback','operator',NULL))",
         params![channel, class],

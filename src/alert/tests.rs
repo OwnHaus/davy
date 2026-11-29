@@ -508,3 +508,27 @@ fn new_issues_cannot_crowd_out_a_monitor_notice() {
         .unwrap();
     assert_eq!(types, ["test"]);
 }
+
+#[test]
+fn issue_cap_notices_cannot_crowd_out_a_monitor_notice() {
+    let c = memory();
+    channel(&c, Some(1), Kind::Webhook);
+    let cap = Notice::IssueCap(IssueCap {
+        per_hour: 1_000,
+        resets_at: "2026-11-25T11:00:00Z".into(),
+    });
+    for at in 0..101 {
+        store::notify(&c, 1, &cap, at).unwrap();
+    }
+    store::notify(&c, 1, &Notice::Test, 101).unwrap();
+    let listed = store::list(&c).unwrap();
+    assert_eq!((listed[0].unsent, listed[0].dropped), (101, 1));
+    let kept: i64 = c
+        .query_row(
+            "SELECT count(*) FROM notifications WHERE type='test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+}

@@ -42,13 +42,12 @@ pub(crate) fn write_batch(c: &mut Connection, batch: &[Write]) -> Vec<Outcome> {
     write(c, batch, &mut NewIssues::default())
 }
 
-/// Runs `jobs` in one transaction. One that rolls back opened no issue,
-/// so `issues` forgets what it counted.
+/// Runs `jobs` in one transaction. `issues` warns of the caps it reached
+/// once it is stored, and forgets them when it rolls back.
 fn transaction(c: &mut Connection, jobs: &[&Job], issues: &mut NewIssues) -> Vec<Outcome> {
     if jobs.is_empty() {
         return Vec::new();
     }
-    let counted = issues.clone();
     (|| -> Result<Vec<Outcome>> {
         // IMMEDIATE takes the write lock first, waiting for a CLI that
         // writes: a batch that read first could not wait for it.
@@ -60,10 +59,11 @@ fn transaction(c: &mut Connection, jobs: &[&Job], issues: &mut NewIssues) -> Vec
             .collect::<Result<_>>()?;
         latest.keep(&tx)?;
         tx.commit()?;
+        issues.stored();
         Ok(outcomes)
     })()
     .unwrap_or_else(|e| {
-        *issues = counted;
+        issues.rolled_back();
         vec![Err(e.to_string()); jobs.len()]
     })
 }

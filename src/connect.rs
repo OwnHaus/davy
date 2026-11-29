@@ -150,6 +150,9 @@ pub struct Status {
     pub last_log_cold: Option<logs::store::cold::ColdNote>,
     /// How long the project keeps its logs and errors.
     pub retention: retention::Retention,
+    /// What the cap on new issues did to the project in this hour of
+    /// receipt, null in an hour it opened no issue and lost no event.
+    pub issue_cap: Option<store::new_issues::ThisHour>,
     /// Davy's own warnings, errors and crashes of the last 24 hours, kept in
     /// Davy's own project, whatever project was asked for. A failure to
     /// read them is an `error` field here and does not fail the status.
@@ -190,6 +193,7 @@ pub fn status(data: &Path, slug: &str, defaults: retention::Defaults) -> anyhow:
         last_log_time,
         last_log_cold: found.cold.as_ref().map(logs::store::cold::ColdNote::from),
         retention,
+        issue_cap: store::new_issues::this_hour(&c, id, time::now_ms())?,
         davy: crate::self_report::status::Davy::read(&c, data, time::now_ms()),
     })
 }

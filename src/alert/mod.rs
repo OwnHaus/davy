@@ -18,7 +18,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-pub use notice::{Incident, Issue, Mail, Notice, Quota};
+pub use notice::{Incident, Issue, IssueCap, Mail, Notice, Quota};
 
 use crate::{monitor::CheckUrl, secret, text::hex};
 use anyhow::anyhow;

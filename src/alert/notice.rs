@@ -62,6 +62,15 @@ impl Quota {
     }
 }
 
+/// A project reached the cap on new issues in an hour of receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct IssueCap {
+    /// The server's `--max-new-issues-per-hour`.
+    pub per_hour: i64,
+    /// The start of the next hour, when the project opens issues again.
+    pub resets_at: String,
+}
+
 /// A change a team hears about. It holds what the body shows, read in the
 /// same transaction as the change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +83,8 @@ pub enum Notice {
     QuotaWarn(Quota),
     /// A project's use reached a daily quota, refused until midnight UTC.
     QuotaReached(Quota),
+    /// The first event of an hour the cap on new issues kept out.
+    IssueCap(IssueCap),
     /// What an agent reported with `submit_feedback`, row `id`.
     Feedback {
         id: i64,
@@ -109,6 +120,8 @@ struct Webhook<'a> {
     feedback: Option<FeedbackBody<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<&'a Quota>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue_cap: Option<&'a IssueCap>,
 }
 
 #[derive(Serialize)]
@@ -141,6 +154,7 @@ impl Notice {
             Self::MonitorUp(_) => "monitor.up",
             Self::QuotaWarn(_) => "quota.warn",
             Self::QuotaReached(_) => "quota.reached",
+            Self::IssueCap(_) => "issue.cap",
             Self::Feedback { .. } => "feedback",
             Self::Test => "test",
         }
@@ -219,6 +233,10 @@ impl Notice {
                 ("warn_percent", q.warn_percent.to_string()),
                 ("resets_at", q.resets_at.clone()),
             ],
+            Self::IssueCap(cap) => vec![
+                ("per_hour", cap.per_hour.to_string()),
+                ("resets_at", cap.resets_at.clone()),
+            ],
             Self::Test => Vec::new(),
         };
         lines.push(("at", time::rfc3339_ms(at)));
@@ -229,9 +247,11 @@ impl Notice {
         let (issue, incident) = match self {
             Self::IssueNew(issue) | Self::IssueRegressed(issue) => (Some(issue), None),
             Self::MonitorDown(incident) | Self::MonitorUp(incident) => (None, Some(incident)),
-            Self::Feedback { .. } | Self::QuotaWarn(_) | Self::QuotaReached(_) | Self::Test => {
-                (None, None)
-            }
+            Self::Feedback { .. }
+            | Self::QuotaWarn(_)
+            | Self::QuotaReached(_)
+            | Self::IssueCap(_)
+            | Self::Test => (None, None),
         };
         let feedback = match self {
             Self::Feedback { id, feedback } => Some(FeedbackBody { id: *id, feedback }),
@@ -257,6 +277,10 @@ impl Notice {
             }),
             feedback,
             quota,
+            issue_cap: match self {
+                Self::IssueCap(cap) => Some(cap),
+                _ => None,
+            },
         }
     }
 
@@ -293,6 +317,10 @@ impl Notice {
                 "{} reached the daily quota of {}, refused until midnight UTC",
                 q.title(),
                 q.amounts().1
+            ),
+            Self::IssueCap(cap) => format!(
+                "Reached the cap of {} new issues an hour: errors that would open another are not stored until {}",
+                cap.per_hour, cap.resets_at
             ),
             Self::Test => "Test notice from Davy".to_owned(),
         };
