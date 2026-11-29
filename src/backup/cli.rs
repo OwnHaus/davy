@@ -90,7 +90,12 @@ pub fn backup(out: &mut impl Write, args: Backup) -> Result<()> {
         files: taken.files,
         bytes: taken.bytes,
         written,
-        to: shown.clone(),
+        // Absolute, so davy doctor names the file from any directory.
+        to: if stdout {
+            shown.clone()
+        } else {
+            std::path::absolute(&to)?.display().to_string()
+        },
     };
     // The backup is whole: a record that cannot be saved does not undo it.
     if let Err(e) = record.save(&data) {
