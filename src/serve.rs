@@ -100,9 +100,10 @@ pub fn resolve(args: &Args) -> anyhow::Result<Resolved> {
     })
 }
 
-/// The environment, where `DAVY_TOKEN_FILE`, `DAVY_SMTP_URL_FILE` and
-/// `DAVY_COLD_STORE_KEY_FILE` default to the files in `data` when they
-/// exist and neither the variable nor its `_FILE` form is set.
+/// The environment, where `DAVY_TOKEN_FILE`, `DAVY_SMTP_URL_FILE`,
+/// `DAVY_COLD_STORE_KEY_FILE` and `DAVY_OIDC_CLIENT_SECRET_FILE` default to
+/// the files in `data` when they exist and neither the variable nor its
+/// `_FILE` form is set.
 pub fn env(data: &Path, var: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> {
     let defaults = [
         ("DAVY_TOKEN", data.join(TOKEN_FILE)),
@@ -110,6 +111,10 @@ pub fn env(data: &Path, var: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -
         (
             crate::cold_store::KEY_VAR,
             data.join(crate::cold_store::KEY_FILE),
+        ),
+        (
+            crate::oidc::config::SECRET_VAR,
+            data.join(crate::oidc::config::SECRET_FILE),
         ),
     ];
     move |key: &str| {
@@ -147,13 +152,18 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         (None, Some(_)) => anyhow::bail!("--mail-from needs DAVY_SMTP_URL or DATA/smtp-url"),
         (None, None) => None,
     };
+    let oidc = crate::oidc::load(&args.data, &env, &settings.public_url)?;
+    let secrets = http::Secrets {
+        token: token.as_deref().map(Token::new),
+        smtp,
+        oidc,
+    };
     http::serve(
         &claim,
         &settings.listen,
         &settings.public_url,
         retention,
-        token.as_deref().map(Token::new),
-        smtp,
+        secrets,
         !args.no_self_report,
     )
     .await

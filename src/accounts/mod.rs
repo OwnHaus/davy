@@ -4,6 +4,7 @@
 
 pub mod backoff;
 pub mod cli;
+pub mod sso;
 pub mod store;
 #[cfg(test)]
 mod tests;

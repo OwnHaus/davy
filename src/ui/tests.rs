@@ -74,12 +74,19 @@ fn ui() -> Ui {
 
 /// [`ui`] whose logins wait `hash_wait` for a hash slot.
 fn ui_with(hash_wait: Duration) -> Ui {
+    build(hash_wait, None)
+}
+
+/// [`ui_with`] whose people sign in through `sso` too.
+fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
     let data = crate::test_support::scratch("ui");
     let db = store::open(&data).unwrap();
     let writer = store::Writer::start(store::open(&data).unwrap(), 1);
     let ingest = Budget::new(32 << 20);
     let clock = Clock(Arc::new(Mutex::new(Instant::now())));
-    let mut local = Local::new(store::open(&data).unwrap(), writer.ui.clone());
+    let mut local = Local::new(store::open(&data).unwrap(), writer.ui.clone())
+        .with_sso(sso)
+        .unwrap();
     let now = Arc::clone(&clock.0);
     local.clock = Box::new(move || *now.lock().unwrap());
     local.hash_wait = hash_wait;
@@ -613,3 +620,6 @@ mod login;
 
 #[path = "usage_tests.rs"]
 mod usage;
+
+#[path = "oidc_tests.rs"]
+mod oidc;

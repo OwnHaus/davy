@@ -11,6 +11,12 @@ export type Welcome = { secret: string, password: string, };
 
 export type NewPassword = { current: string, new: string, };
 
+export type SignInOptions = { 
+/**
+ * The label of "Sign in with LABEL", without a provider `null`.
+ */
+provider: string | null, passwords: boolean, };
+
 export type Sort = "last_seen" | "events" | "first_seen";
 
 export type Status = "unresolved" | "resolved" | "ignored";

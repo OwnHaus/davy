@@ -270,6 +270,14 @@ impl SelfReport {
     }
 }
 
+/// What `davy serve` read from its secrets: the admin token, the mail
+/// server, and the OpenID Connect provider with its client secret.
+pub struct Secrets {
+    pub token: Option<Token>,
+    pub smtp: Option<alert::mail::Smtp>,
+    pub oidc: Option<crate::oidc::Provider>,
+}
+
 /// Serves ingest, and with a token `/mcp` and the source map upload.
 /// `public_url` is where clients reach this server. It serves the data
 /// directory of `claim`, which the caller holds until this returns, so no
@@ -279,10 +287,10 @@ pub async fn serve(
     listen: &str,
     public_url: &url::Url,
     retention: crate::retention::Defaults,
-    token: Option<Token>,
-    smtp: Option<alert::mail::Smtp>,
+    secrets: Secrets,
     self_report: bool,
 ) -> anyhow::Result<()> {
+    let Secrets { token, smtp, oidc } = secrets;
     let data = claim.data();
     let early = self_report.then(|| Early::install(data));
     let writer = store::Writer::start(store::open(data)?, 1024);
@@ -310,6 +318,7 @@ pub async fn serve(
         public_url,
         retention,
         shared.clone(),
+        oidc,
     )?;
     let admin = admin_routes(data, &app, token, public_url, retention, shared)?;
     let routes = router(app, admin.merge(ui));

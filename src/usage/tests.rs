@@ -207,12 +207,13 @@ fn the_migration_goes_down_and_up_again() {
     let mut c = memory();
     write(&c, &[row("2026-11-24", 1, Signal::Logs, 1, 1)]).unwrap();
     // usage_daily is 18; the newest payload table, 19, the stored log counts,
-    // 20, the drain secret, 21, Davy's own project, 22, savings, 23, and
-    // drop rules, 24, quotas, 25, agent tokens, 26, the ledger, 27, and its
-    // caps, 28, too: dropping the ledger drops them.
-    let before = store::SCHEMA_VERSION - 11;
+    // 20, the drain secret, 21, Davy's own project, 22, savings, 23,
+    // drop rules, 24, quotas, 25, agent tokens, 26, the ledger, 27, its caps,
+    // 28, which go with the ledger, and sign-in through a provider, 29.
+    let before = store::SCHEMA_VERSION - 12;
     c.execute_batch(&format!(
-        "DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
+        "{} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
+        crate::accounts::sso::UNDO,
         crate::ledger::UNDO,
         crate::tokens::UNDO,
         crate::quota::UNDO,

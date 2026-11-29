@@ -34,6 +34,7 @@ pub struct Set {
     /// The issuer, exactly as the provider's tokens name it.
     #[arg(long)]
     issuer: String,
+    /// The client id the provider gave Davy.
     #[arg(long)]
     client_id: String,
     /// The name on the button, "Sign in with LABEL".

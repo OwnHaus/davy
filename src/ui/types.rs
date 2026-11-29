@@ -10,6 +10,7 @@ use super::{
     issues::{IssueView, LogLine, Logs, StatusChange},
     logs::{ColdCut, LogHistogram, LogPage},
     monitors::{Check, Hour, Incident, MonitorDetail, MonitorKind, MonitorPage, MonitorRow},
+    oidc::SignInOptions,
 };
 use crate::{
     access::Level,
@@ -45,6 +46,7 @@ fn file() -> String {
         decl::<LoggedIn>(&c),
         decl::<Welcome>(&c),
         decl::<NewPassword>(&c),
+        decl::<SignInOptions>(&c),
         decl::<Sort>(&c),
         decl::<Status>(&c),
         decl::<Project>(&c),

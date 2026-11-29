@@ -1,6 +1,6 @@
 //! The web UI: the pages under `/ui/` and the JSON API under `/ui/api/`.
-//! Every `/ui/api/` route but login, logout and welcome asks [`Accounts`]
-//! for the person first. Writes need JSON and the exact public origin.
+//! Every `/ui/api/` route but login, logout, welcome and the sign-in
+//! through the provider asks [`Accounts`] for the person first. Writes need JSON and the exact public origin.
 
 mod account;
 mod agents;
@@ -10,6 +10,7 @@ mod connect;
 pub mod issues;
 mod logs;
 mod monitors;
+mod oidc;
 mod retention;
 pub mod session;
 #[cfg(test)]
@@ -40,7 +41,8 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 
 /// The routes under `/ui` of the server on `data`. `writes` is the writer's
 /// UI queue, `budget` the memory budget of ingest, `usage` the last disk
-/// walk and the places for usage reads, shared with the MCP tool `usage`.
+/// walk and the places for usage reads, shared with the MCP tool `usage`,
+/// `sso` the OpenID Connect provider people may sign in through.
 pub fn serve(
     data: &Path,
     writes: store::Sender,
@@ -48,8 +50,9 @@ pub fn serve(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
     usage: crate::usage::Shared,
+    sso: Option<crate::oidc::Provider>,
 ) -> anyhow::Result<Router> {
-    let local = Local::new(store::open(data)?, writes.clone());
+    let local = Local::new(store::open(data)?, writes.clone()).with_sso(sso)?;
     let reads = Reads::new(store::open(data)?, data.to_owned(), budget, writes).with_usage(usage);
     Ok(router(
         Arc::new(local),
@@ -72,6 +75,7 @@ pub fn router(
     let guard = Arc::new(Guard::new(public_url));
     protected(Arc::clone(&local), reads, public_url, retention)
         .route_layer(middleware::from_fn_with_state(accounts, require))
+        .merge(oidc::routes(Arc::clone(&local)))
         .merge(account::open(local))
         .route("/ui", get(|| async { Redirect::permanent("/ui/") }))
         .route("/ui/", get(assets::page))
@@ -339,8 +343,11 @@ async fn write(
     writes: &store::Sender,
     change: crate::accounts::store::Change,
 ) -> Result<Result<(), String>, Refusal> {
-    use crate::accounts::store::{LINK_USED, PASSWORD_CHANGED};
-    let known = |why: &str| why == PASSWORD_CHANGED || why == LINK_USED;
+    use crate::accounts::{
+        sso::{LINKED, UNKNOWN},
+        store::{LINK_USED, PASSWORD_CHANGED},
+    };
+    let known = |why: &str| [PASSWORD_CHANGED, LINK_USED, LINKED, UNKNOWN].contains(&why);
     submit(writes, store::Job::Account(change), known).await
 }
 

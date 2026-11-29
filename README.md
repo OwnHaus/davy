@@ -152,7 +152,7 @@ davy resolve 12 --data ./data --release 1.4.0
 
 ## What it does not do yet
 
-Davy is at 0.1.0. One team per server, no roles or SSO. No tracing or performance monitoring, session replay or dashboards. Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
+Davy is at 0.1.0. One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No tracing or performance monitoring, session replay or dashboards. Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
 
 ## Security
 

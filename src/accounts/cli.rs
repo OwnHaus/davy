@@ -9,7 +9,8 @@ use std::{io::Write, path::PathBuf};
 #[derive(Subcommand)]
 pub enum User {
     /// Adds a person and prints a link, valid for 24 hours and once, where
-    /// they set a password.
+    /// they set a password. With `davy oidc set --passwords off`, the link
+    /// is the login page, where they sign in through the provider.
     Add(Invite),
     /// Takes away a person's password and sessions and prints a new link.
     Reset(Invite),
@@ -55,8 +56,24 @@ pub fn run(out: &mut impl Write, command: User) -> anyhow::Result<()> {
                 "no user {email}, see davy user list --data {}",
                 install::sh(&data.to_string_lossy())
             );
+            // With --new-people the provider's next sign-in would make them
+            // a user again, so the provider is where they are kept out.
+            let note = crate::oidc::Config::load(&data)?
+                .filter(|c| c.new_people)
+                .map(|c| {
+                    format!(
+                        "{email} can still sign in with {} and would get a new user, as new people may join; remove them at the provider too",
+                        c.label
+                    )
+                });
             if json {
-                writeln!(out, "{}", serde_json::json!({ "removed": email.as_str() }))?;
+                let mut v = serde_json::json!({ "removed": email.as_str() });
+                if let Some(note) = &note {
+                    v["note"] = note.as_str().into();
+                }
+                writeln!(out, "{v}")?;
+            } else if let Some(note) = note {
+                writeln!(out, "{note}")?;
             }
             Ok(())
         }
@@ -107,9 +124,17 @@ fn invite(out: &mut impl Write, args: &Invite, reset: bool) -> anyhow::Result<()
             install::sh(&args.data.to_string_lossy())
         );
     }
-    let link = welcome_link(&public_url, &secret);
+    // With passwords off a person signs in through the provider, so the
+    // link is the login page and never expires.
+    let passwords = crate::oidc::Config::load(&args.data)?.is_none_or(|c| c.passwords);
+    let link = if passwords {
+        welcome_link(&public_url, &secret)
+    } else {
+        let base = public_url.as_str().trim_end_matches('/');
+        format!("{base}/ui/login")
+    };
     if args.json {
-        let expires_at = time::rfc3339_ms(now + INVITE_MS);
+        let expires_at = passwords.then(|| time::rfc3339_ms(now + INVITE_MS));
         let v =
             serde_json::json!({ "email": email.as_str(), "link": link, "expires_at": expires_at });
         writeln!(out, "{v}")?;

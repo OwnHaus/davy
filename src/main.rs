@@ -68,6 +68,12 @@ enum Command {
         #[command(subcommand)]
         command: davy::accounts::cli::User,
     },
+    /// Whether people sign in to the web UI through an OpenID Connect
+    /// provider.
+    Oidc {
+        #[command(subcommand)]
+        command: davy::oidc::cli::Oidc,
+    },
     /// Agent tokens for /mcp, each with a level: read, triage or full.
     Token {
         #[command(subcommand)]
@@ -329,6 +335,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Monitor { command } => monitor::cli::run(&mut out.lock(), command)?,
         Command::Channel { command } => run_channel(&mut out.lock(), command)?,
         Command::User { command } => davy::accounts::cli::run(&mut out.lock(), command)?,
+        Command::Oidc { command } => davy::oidc::cli::run(&mut out.lock(), command)?,
         Command::Token { command } => davy::tokens::cli::run(&mut out.lock(), command)?,
         Command::Issue { command } => davy::discard::run(&mut out.lock(), command)?,
         Command::Drop { command } => {

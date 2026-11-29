@@ -1,7 +1,7 @@
 //! The [`Accounts`] of a self-hosted Davy: a session cookie looked up in the
 //! SQLite tables, and what login needs to stay cheap under attack.
 
-use super::Refusal;
+use super::{Refusal, oidc::Sso};
 use crate::{
     accounts::{
         Accounts, Person, Secret,
@@ -12,7 +12,7 @@ use crate::{
     store::{Job, Sender, Write},
     time,
 };
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use rusqlite::Connection;
 use std::{
     sync::{Arc, Mutex, MutexGuard},
@@ -59,6 +59,8 @@ pub struct Local {
     /// How long a request waits for a hash slot: [`HASH_WAIT`], or in a test
     /// longer than any hash takes on a loaded machine.
     pub(super) hash_wait: Duration,
+    /// The OpenID Connect provider people sign in through, if one is set.
+    pub(super) sso: Option<Sso>,
 }
 
 /// The right to run one Argon2 hash.
@@ -79,6 +81,41 @@ impl Local {
             queue: Semaphore::new(HASH_QUEUE),
             clock: Box::new(Instant::now),
             hash_wait: HASH_WAIT,
+            sso: None,
+        }
+    }
+
+    /// [`Self::new`] whose people sign in through `provider` too. The
+    /// sessions of a provider no longer set end here, at start, and with
+    /// passwords off so do the sessions passwords opened.
+    pub fn with_sso(mut self, provider: Option<crate::oidc::Provider>) -> anyhow::Result<Self> {
+        self.sso = provider.map(Sso::new);
+        let db = self.db.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let issuer = self.sso.as_ref().map(|s| s.provider.config.issuer.as_str());
+        crate::accounts::sso::end_provider_sessions(&db, issuer)?;
+        if !self.passwords() {
+            crate::accounts::sso::end_password_sessions(&db)?;
+        }
+        drop(db);
+        Ok(self)
+    }
+
+    /// Whether people may sign in with a password.
+    pub(super) fn passwords(&self) -> bool {
+        self.sso
+            .as_ref()
+            .is_none_or(|s| s.provider.config.passwords)
+    }
+
+    /// Refuses a login, welcome or password change when the provider is
+    /// the only way in.
+    pub(super) fn password_allowed(&self) -> Result<(), Refusal> {
+        match &self.sso {
+            Some(s) if !self.passwords() => Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                format!("This Davy signs in with {} only", s.provider.config.label),
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -143,6 +180,8 @@ impl Accounts for Local {
             let db = self.db.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             store::session(&db, &hash, now)?
         };
+        // With passwords off, a session a password opened before ends.
+        let session = session.filter(|s| s.sso || self.passwords());
         Ok(session.map(|s| {
             if s.stale {
                 let (done, _) = tokio::sync::oneshot::channel();
@@ -160,19 +199,25 @@ impl Accounts for Local {
 
 /// The session secret in the request's cookie, if it has a well-formed one.
 pub fn secret(headers: &HeaderMap) -> Option<Secret> {
+    cookie_value(headers, COOKIE).and_then(Secret::parse)
+}
+
+/// The value of the request's first cookie called `name`.
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE)
-        .and_then(|(_, value)| Secret::parse(value))
+        .find(|(n, _)| *n == name)
+        .map(|(_, value)| value)
 }
 
-/// The cookie that holds `secret` until the session can end at the latest.
-pub fn cookie(secret: &Secret) -> Result<HeaderValue, Refusal> {
-    let max_age = crate::accounts::SESSION_MAX_MS / 1000;
+/// The cookie that holds `secret` for `max_age_ms`, until the session can
+/// end at the latest.
+pub fn cookie(secret: &Secret, max_age_ms: i64) -> Result<HeaderValue, Refusal> {
+    let max_age = max_age_ms / 1000;
     let value = format!(
         "{COOKIE}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}",
         secret.encode()

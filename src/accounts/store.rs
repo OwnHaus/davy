@@ -51,6 +51,7 @@ pub fn reset(c: &Connection, email: &Email, invite: &SecretHash, now: Timestamp)
     tx.execute("UPDATE users SET password=NULL WHERE id=?1", params![id])?;
     tx.execute("DELETE FROM sessions WHERE user_id=?1", params![id])?;
     tx.execute("DELETE FROM invites WHERE user_id=?1", params![id])?;
+    tx.execute("DELETE FROM identities WHERE user_id=?1", params![id])?;
     invite_user(&tx, id, invite, now)?;
     tx.commit()?;
     Ok(true)
@@ -70,8 +71,10 @@ pub fn remove(c: &Connection, email: &Email) -> Result<bool> {
 }
 
 pub fn list(c: &Connection) -> Result<Vec<User>> {
-    let mut stmt =
-        c.prepare("SELECT id,email,password IS NOT NULL,created_at FROM users ORDER BY email")?;
+    let mut stmt = c.prepare(
+        "SELECT id,email,password IS NOT NULL OR id IN (SELECT user_id FROM identities),created_at
+         FROM users ORDER BY email",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok(User {
             id: r.get(0)?,
@@ -129,28 +132,34 @@ pub fn invite_works(c: &Connection, invite: &SecretHash, now: Timestamp) -> Resu
 pub struct Session {
     pub person: Person,
     pub stale: bool,
+    /// Whether the provider opened it, which ends it at a fixed time.
+    pub sso: bool,
 }
 
 /// The session with the hash `session`, unless it ended at `now`.
 pub fn session(c: &Connection, session: &SecretHash, now: Timestamp) -> Result<Option<Session>> {
-    let row: Option<(i64, String, Timestamp)> = c
+    let row: Option<(i64, String, Timestamp, bool)> = c
         .query_row(
-            "SELECT u.id,u.email,s.used_at FROM sessions s JOIN users u ON u.id=s.user_id
-             WHERE s.hash=?1 AND s.used_at>?2 AND s.created_at>?3",
+            "SELECT u.id,u.email,s.used_at,s.ends_at IS NOT NULL FROM sessions s
+             JOIN users u ON u.id=s.user_id
+             WHERE s.hash=?1 AND s.used_at>?2 AND s.created_at>?3
+             AND (s.ends_at IS NULL OR s.ends_at>?4)",
             params![
                 session.as_slice(),
                 now - SESSION_IDLE_MS,
-                now - SESSION_MAX_MS
+                now - SESSION_MAX_MS,
+                now
             ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    Ok(row.map(|(id, email, used_at)| Session {
+    Ok(row.map(|(id, email, used_at, sso)| Session {
         person: Person {
             id,
             email: Email(email),
         },
         stale: now - used_at >= TOUCH_EVERY_MS,
+        sso,
     }))
 }
 
@@ -193,6 +202,8 @@ pub enum Change {
         session: SecretHash,
         at: Timestamp,
     },
+    /// Opens a session for whom the provider vouched, see [`super::sso`].
+    OidcLogin(super::sso::SignIn),
 }
 
 pub const PASSWORD_CHANGED: &str = "the password changed";
@@ -259,6 +270,7 @@ pub fn apply(c: &Connection, change: &Change) -> Result<Outcome> {
             )?;
             Ok(Ok(()))
         }
+        Change::OidcLogin(sign_in) => super::sso::sign_in(c, sign_in),
     }
 }
 
@@ -302,8 +314,8 @@ fn welcome(
 /// Deletes sessions and invites that ended before `at`.
 pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
     c.execute(
-        "DELETE FROM sessions WHERE used_at<=?1 OR created_at<=?2",
-        params![at - SESSION_IDLE_MS, at - SESSION_MAX_MS],
+        "DELETE FROM sessions WHERE used_at<=?1 OR created_at<=?2 OR ends_at<=?3",
+        params![at - SESSION_IDLE_MS, at - SESSION_MAX_MS, at],
     )?;
     c.execute("DELETE FROM invites WHERE expires_at<=?1", params![at])?;
     Ok(())

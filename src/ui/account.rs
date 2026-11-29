@@ -85,7 +85,10 @@ async fn hashing<T: Send + 'static>(
 
 fn signed_in(secret: &Secret, body: &impl Serialize) -> Result<Response, Refusal> {
     Ok((
-        [(header::SET_COOKIE, session::cookie(secret)?)],
+        [(
+            header::SET_COOKIE,
+            session::cookie(secret, crate::accounts::SESSION_MAX_MS)?,
+        )],
         json(body)?,
     )
         .into_response())
@@ -102,6 +105,7 @@ pub(super) struct Login {
 }
 
 async fn login(State(local): State<Arc<Local>>, body: Body) -> Result<Response, Refusal> {
+    local.password_allowed()?;
     let req: Login = read(body).await?;
     let email = Email::parse(&req.email).map_err(Refusal::bad)?;
     let found = store::password(&*local.db()?, &email)?;
@@ -187,6 +191,7 @@ pub(super) struct Welcome {
 }
 
 async fn welcome(State(local): State<Arc<Local>>, body: Body) -> Result<Response, Refusal> {
+    local.password_allowed()?;
     let gone = || Refusal::new(StatusCode::GONE, LINK_GONE);
     let req: Welcome = read(body).await?;
     let invite = Secret::parse(&req.secret).ok_or_else(gone)?.hash();
@@ -235,6 +240,7 @@ async fn set_password(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, Refusal> {
+    local.password_allowed()?;
     let keep = current(&headers)?.hash();
     let req: NewPassword = read(body).await?;
     check_new_password(&req.new).map_err(Refusal::bad)?;

@@ -192,7 +192,8 @@ fn a_session_ends_after_14_idle_days_or_90_days() {
         at(T),
         Some(Session {
             person: ann.clone(),
-            stale: false
+            stale: false,
+            sso: false,
         })
     );
     assert!(at(T + TOUCH_EVERY_MS).unwrap().stale);
@@ -445,4 +446,49 @@ fn user_hints_quote_the_email_for_the_shell() {
         e.contains(r"davy user reset 'o'\''$(id)@example.com' --data "),
         "{e}"
     );
+}
+
+#[test]
+fn user_remove_says_when_the_provider_lets_them_back_in() {
+    #[derive(clap::Parser)]
+    struct Davy {
+        #[command(subcommand)]
+        user: super::cli::User,
+    }
+    let dir = crate::test_support::scratch("user-remove");
+    let data = dir.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let davy = <Davy as clap::Parser>::try_parse_from(
+            ["davy"].iter().chain(args).chain(&["--data", data]),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        super::cli::run(&mut out, davy.user).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let add = [
+        "add",
+        "ana@example.com",
+        "--public-url",
+        "https://davy.example.com/",
+    ];
+    run(&add);
+    assert_eq!(run(&["remove", "ana@example.com"]), "");
+    let mut config = serde_json::json!({
+        "issuer": "https://login.example.com", "client_id": "davy", "label": "Example",
+        "domains": ["example.com"], "new_people": false, "passwords": true,
+    });
+    std::fs::write(dir.join(crate::oidc::config::FILE), config.to_string()).unwrap();
+    run(&add);
+    assert_eq!(run(&["remove", "ana@example.com"]), "");
+    config["new_people"] = true.into();
+    std::fs::write(dir.join(crate::oidc::config::FILE), config.to_string()).unwrap();
+    run(&add);
+    let said = run(&["remove", "ana@example.com"]);
+    assert!(said.contains("remove them at the provider too"), "{said}");
+    run(&add);
+    let v: serde_json::Value =
+        serde_json::from_str(&run(&["remove", "ana@example.com", "--json"])).unwrap();
+    assert_eq!(v["removed"], "ana@example.com");
+    assert!(v["note"].as_str().unwrap().contains("with Example"), "{v}");
 }

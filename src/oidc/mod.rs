@@ -72,9 +72,31 @@ impl std::fmt::Display for Failure {
     }
 }
 
+/// The provider set in `data`, with the client secret from `env`, or
+/// `None` when people sign in with passwords only. A setting without a
+/// secret stops the server, rather than starting without the sign-in.
+pub fn load(
+    data: &std::path::Path,
+    env: impl Fn(&str) -> Option<String>,
+    public_url: &url::Url,
+) -> anyhow::Result<Option<Provider>> {
+    let Some(config) = Config::load(data)? else {
+        return Ok(None);
+    };
+    let secret = crate::secret::read(config::SECRET_VAR, env)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "{} sets a provider, but there is no client secret: write it to {} or set {}_FILE",
+            data.join(config::FILE).display(),
+            data.join(config::SECRET_FILE).display(),
+            config::SECRET_VAR
+        )
+    })?;
+    Provider::new(config, secret, public_url).map(Some)
+}
+
 /// Text from the provider as a log may show it: quoted with its control
 /// characters escaped, and cut to [`MAX_QUOTED_CHARS`].
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     let cut: String = s.chars().take(MAX_QUOTED_CHARS).collect();
     let more = if cut.len() < s.len() { "..." } else { "" };
     format!("{cut:?}{more}")
