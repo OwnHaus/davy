@@ -420,6 +420,10 @@ tr.more td { padding: 10px 14px; height: auto; border-bottom: 0; }
 .lone p { color: var(--muted); }
 .lone a { color: var(--accent); font-weight: 600; }
 .lone .hint { margin-top: 20px; line-height: 1.5; }
+.lone a.btn.primary { color: var(--accent-ink); }
+.lone .sso { height: 34px; padding: 0 14px; }
+.lone .sso-problem { margin: 10px 0 0; }
+.lone .hint.or { margin: 24px 0 -4px; }
 .form { display: grid; gap: 6px; margin-top: 8px; }
 .form label { font-weight: 600; margin-top: 8px; }
 .form input { height: 34px; border: 0; border-radius: var(--r-key); background: var(--panel); color: var(--ink); padding: 0 10px; font: inherit; }

@@ -1,7 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Refused, get, post } from "../api/client";
-import type { LoggedIn, Login as LoginBody, Me } from "../api/types";
+import type { LoggedIn, Login as LoginBody, Me, SignInOptions } from "../api/types";
 import { plural } from "../lib/text";
 import { LitWindow } from "../parts/Window";
 
@@ -48,8 +49,18 @@ export function Lone({ title, children }: { title: string; children: ReactNode }
   );
 }
 
+/** How this Davy signs people in; without an answer, with a password. */
+export function useSignIn() {
+  return useQuery({
+    queryKey: ["sign-in"],
+    queryFn: () => get<SignInOptions>("/sign-in").catch((): SignInOptions => ({ provider: null, passwords: true })),
+    staleTime: Infinity,
+  });
+}
+
 export function Login() {
-  const { next } = route.useSearch();
+  const { next, failed } = route.useSearch();
+  const options = useSignIn();
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -70,25 +81,71 @@ export function Login() {
     }
   };
 
+  // Nothing until the page knows how this Davy signs in, so a form that
+  // is about to go never shows.
+  if (!options.data) return <Lone title="Log in">{null}</Lone>;
+  const { provider, passwords } = options.data;
+  const start = `/ui/api/oidc/start${next ? `?next=${encodeURIComponent(next)}` : ""}`;
+
   return (
     <Lone title="Log in">
-      <form className="form" onSubmit={submit}>
-        <label htmlFor="email">E-mail</label>
-        <input id="email" name="email" type="email" autoComplete="username" required autoFocus />
-        <label htmlFor="password">Password</label>
-        <input id="password" name="password" type="password" autoComplete="current-password" required />
-        {problem ? (
-          <p className="problem" role="alert">
-            {problem}
-          </p>
-        ) : null}
-        <button type="submit" className="btn primary" disabled={busy}>
-          {busy ? "Logging in" : "Log in"}
-        </button>
-      </form>
+      {provider ? (
+        <>
+          <a className="btn primary sso" href={start}>
+            Sign in with {provider}
+          </a>
+          {failed ? (
+            <p className="problem sso-problem" role="alert">
+              {failure(failed, provider)}
+            </p>
+          ) : null}
+          {passwords ? <p className="hint or">Or with your password</p> : null}
+        </>
+      ) : null}
+      {passwords ? (
+        <form className="form" onSubmit={submit}>
+          <label htmlFor="email">E-mail</label>
+          <input id="email" name="email" type="email" autoComplete="username" required autoFocus={!provider} />
+          <label htmlFor="password">Password</label>
+          <input id="password" name="password" type="password" autoComplete="current-password" required />
+          {problem ? (
+            <p className="problem" role="alert">
+              {problem}
+            </p>
+          ) : null}
+          <button type="submit" className={provider ? "btn" : "btn primary"} disabled={busy}>
+            {busy ? "Logging in" : "Log in"}
+          </button>
+        </form>
+      ) : null}
       <p className="hint">
-        No account yet? Someone with shell access runs <code>davy user add you@example.com</code> and sends you the link it prints.
+        No account yet? Someone with shell access runs <code>davy user add you@example.com</code>
+        {passwords ? " and sends you the link it prints." : "."}
       </p>
     </Lone>
   );
+}
+
+/** What the login page says after the provider sent the browser back. */
+function failure(code: string, label: string): string {
+  switch (code) {
+    case "expired":
+      return "That sign-in expired or began in another tab. Try again.";
+    case "denied":
+      return `${label} did not sign you in.`;
+    case "unverified":
+      return `${label} has not verified your e-mail.`;
+    case "domain":
+      return "Your e-mail's domain may not sign in to this Davy.";
+    case "unknown":
+      return "No one with your e-mail may use this Davy yet. Ask someone with shell access to run davy user add.";
+    case "linked":
+      return `Your e-mail already signs in with another ${label} account.`;
+    case "provider":
+      return `Davy could not reach ${label}. Try again, or check the server log.`;
+    case "busy":
+      return "Too many sign-ins at once. Try again in a moment.";
+    default:
+      return `${label} sent a sign-in Davy could not check. The server log says why.`;
+  }
 }

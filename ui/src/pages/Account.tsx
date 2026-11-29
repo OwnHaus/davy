@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Refused, get, post } from "../api/client";
 import type { Me, NewPassword } from "../api/types";
 import { plural } from "../lib/text";
+import { useSignIn } from "./Login";
 import { Shell, type KeyHint } from "./Shell";
 
 const KEYS: KeyHint[] = [];
@@ -19,6 +20,7 @@ function said(err: unknown): string {
 
 export function AccountPage() {
   const me = useQuery({ queryKey: ["me"], queryFn: () => get<Me>("/me"), staleTime: Infinity });
+  const passwords = useSignIn().data?.passwords;
 
   useEffect(() => {
     document.title = "Account - Davy";
@@ -33,7 +35,7 @@ export function AccountPage() {
             <dt>E-mail</dt>
             <dd>{me.data?.email ?? ""}</dd>
           </dl>
-          <PasswordForm email={me.data?.email ?? ""} />
+          {passwords ? <PasswordForm email={me.data?.email ?? ""} /> : null}
           <OtherSessions />
         </div>
       </main>

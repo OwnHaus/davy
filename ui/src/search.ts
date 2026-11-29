@@ -101,7 +101,8 @@ export const usageSearch = (s: Record<string, unknown>): UsageSearch => ({
   days: s.days === "90" ? "90" : undefined,
 });
 
-export const loginSearch = (s: Record<string, unknown>) => ({ next: text(s.next) });
+/** The login page: where to go after, and why the provider's sign-in failed. */
+export const loginSearch = (s: Record<string, unknown>) => ({ next: text(s.next), failed: text(s.failed) });
 
 // The sort a person picked last, kept on this device.
 const SORT_KEY = "davy.sort";
