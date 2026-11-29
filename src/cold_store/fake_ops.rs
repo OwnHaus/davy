@@ -104,18 +104,45 @@ fn parse_range(text: &str) -> Option<(usize, usize)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
+/// One page of ListObjectsV2: `max-keys` entries, at most 1,000, after
+/// the key a `continuation-token` names.
 fn list(inner: &Inner, bucket: &str, query: &str) -> Response {
-    let prefix = url::form_urlencoded::parse(query.as_bytes())
-        .find(|(k, _)| k == "prefix")
-        .map(|(_, v)| v.into_owned())
-        .unwrap_or_default();
+    let arg = |name: &str| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
+    let prefix = arg("prefix").unwrap_or_default();
+    let max = arg("max-keys")
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(1000_usize)
+        .min(1000);
     let start = format!("{bucket}/{prefix}");
-    let mut xml = String::from("<?xml version=\"1.0\"?><ListBucketResult>");
-    let found = inner
+    let after = arg("continuation-token").map(|t| format!("{bucket}/{t}"));
+    let found: Vec<_> = inner
         .objects
         .range(start.clone()..)
-        .take_while(|(k, _)| k.starts_with(&start));
-    for (name, (bytes, _)) in found.take(1000) {
+        .take_while(|(k, _)| k.starts_with(&start))
+        .filter(|(k, _)| after.as_ref().is_none_or(|a| *k > a))
+        .take(max + 1)
+        .collect();
+    let truncated = found.len() > max;
+    let mut xml = String::from("<?xml version=\"1.0\"?><ListBucketResult>");
+    xml.push_str(if truncated {
+        "<IsTruncated>true</IsTruncated>"
+    } else {
+        "<IsTruncated>false</IsTruncated>"
+    });
+    let page = &found[..found.len().min(max)];
+    if truncated && let Some((last, _)) = page.last() {
+        let token = escape(&last[bucket.len() + 1..]);
+        xml.extend([
+            "<NextContinuationToken>",
+            &token,
+            "</NextContinuationToken>",
+        ]);
+    }
+    for (name, (bytes, _)) in page {
         let key = escape(&name[bucket.len() + 1..]);
         let size = bytes.len().to_string();
         xml.extend([

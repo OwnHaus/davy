@@ -1,10 +1,24 @@
 //! The little XML a store sends: one page of ListObjectsV2 and the code
 //! of an error. Only the elements Davy needs are read, by name.
 
-/// The keys and sizes in a ListObjectsV2 answer. An entry without a key or
-/// a size is left out.
-pub fn parse(xml: &str) -> Vec<(String, u64)> {
-    xml.split("<Contents>")
+/// The most entries one page holds, as Davy asks for with `max-keys`
+/// and as S3 gives at most: more in an answer are left out.
+pub const PAGE: usize = 1000;
+
+/// One page of a ListObjectsV2 answer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Page {
+    /// The keys and sizes, at most [`PAGE`].
+    pub entries: Vec<(String, u64)>,
+    /// The token of the next page, when the store says there is one.
+    pub next: Option<String>,
+}
+
+/// The keys and sizes in a ListObjectsV2 answer, at most [`PAGE`], and the
+/// token of the next page. An entry without a key or a size is left out.
+pub fn parse(xml: &str) -> Page {
+    let entries = xml
+        .split("<Contents>")
         .skip(1)
         .filter_map(|entry| {
             let entry = entry.split("</Contents>").next()?;
@@ -12,7 +26,11 @@ pub fn parse(xml: &str) -> Vec<(String, u64)> {
             let size = tag(entry, "Size")?.parse().ok()?;
             Some((key, size))
         })
-        .collect()
+        .take(PAGE)
+        .collect();
+    let truncated = tag(xml, "IsTruncated").is_some_and(|t| t == "true");
+    let next = tag(xml, "NextContinuationToken").filter(|t| truncated && !t.is_empty());
+    Page { entries, next }
 }
 
 /// The text of the first `<name>` element in `xml`, unescaped.
@@ -66,10 +84,28 @@ mod tests {
             <Contents><Key>p/no-size</Key></Contents>\
             <Contents><Key>p/&#x41;&#66;</Key><LastModified>x</LastModified><Size>3</Size></Contents>\
             </ListBucketResult>";
+        let page = parse(xml);
         assert_eq!(
-            parse(xml),
+            page.entries,
             [("p/a&b.dlc".to_owned(), 12), ("p/AB".to_owned(), 3)]
         );
+        assert_eq!(page.next, None);
+    }
+
+    #[test]
+    fn a_page_holds_at_most_a_thousand_entries_and_names_the_next() {
+        let entry = "<Contents><Key>k</Key><Size>1</Size></Contents>";
+        let xml = format!(
+            "<ListBucketResult><IsTruncated>true</IsTruncated>{}\
+             <NextContinuationToken>t&amp;1</NextContinuationToken></ListBucketResult>",
+            entry.repeat(PAGE + 5)
+        );
+        let page = parse(&xml);
+        assert_eq!(page.entries.len(), PAGE);
+        assert_eq!(page.next.as_deref(), Some("t&1"));
+        // A token is followed only when the page says it is cut.
+        let done = xml.replace("<IsTruncated>true", "<IsTruncated>false");
+        assert_eq!(parse(&done).next, None);
     }
 
     #[test]

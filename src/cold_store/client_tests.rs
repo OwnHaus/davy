@@ -154,3 +154,26 @@ fn tempdir() -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+#[test]
+fn a_listing_reads_pages_of_a_thousand_up_to_its_cap() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    let put = |from: usize, to: usize| {
+        for i in from..to {
+            fake.put(&format!("davy-test/pre/fix/{i:05}"), vec![1]);
+        }
+    };
+    put(0, 2_500);
+    let found = c.list("pre/fix/", soon()).unwrap();
+    assert_eq!(found.len(), 2_500);
+    assert_eq!(found[2_499].0, "pre/fix/02499", "in order, none twice");
+    assert_eq!(fake.counts().lists, 3);
+
+    // A store with more than the cap: the first pages only.
+    put(2_500, 10_500);
+    let lists = fake.counts().lists;
+    let found = c.list("pre/fix/", soon()).unwrap();
+    assert_eq!(found.len(), MAX_PAGES * 1_000);
+    assert_eq!(fake.counts().lists - lists, 10);
+}

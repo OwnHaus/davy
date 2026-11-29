@@ -6,6 +6,7 @@
 use super::{
     Config, Style,
     error::{Kind, StoreError},
+    list,
     sigv4::{self, EMPTY_SHA256, Key, Request, Scope},
 };
 use reqwest::{Method, StatusCode, header::HeaderMap};
@@ -20,6 +21,9 @@ use std::{
 pub const REQUEST_CAP: Duration = Duration::from_secs(10);
 /// The largest body a GET of a whole object, an error or a listing reads.
 const SMALL_BODY: usize = 1 << 20;
+/// The most pages of a listing read, so a store that always says there
+/// is more cannot keep a caller.
+pub const MAX_PAGES: usize = 10;
 
 /// A store, ready to send requests.
 pub struct Client {
@@ -208,13 +212,31 @@ impl Client {
         expect(&sent, &ok)
     }
 
-    /// The keys and sizes of the first 1,000 objects under `prefix`.
+    /// The keys and sizes of the first objects under `prefix`: at most
+    /// [`MAX_PAGES`] pages of at most 1,000 each, whatever the store says.
     pub fn list(&self, prefix: &str, deadline: Instant) -> Result<Vec<(String, u64)>, StoreError> {
-        let mut call = Call::new(Method::GET, None);
-        call.query = vec![("list-type", "2".to_owned()), ("prefix", prefix.to_owned())];
-        let sent = self.call(call, deadline)?;
-        expect(&sent, &[StatusCode::OK])?;
-        Ok(super::list::parse(&String::from_utf8_lossy(&sent.body)))
+        let mut found = Vec::new();
+        let mut token = None;
+        for _ in 0..MAX_PAGES {
+            let mut call = Call::new(Method::GET, None);
+            call.query = vec![
+                ("list-type", "2".to_owned()),
+                ("max-keys", list::PAGE.to_string()),
+                ("prefix", prefix.to_owned()),
+            ];
+            if let Some(token) = token.take() {
+                call.query.push(("continuation-token", token));
+            }
+            let sent = self.call(call, deadline)?;
+            expect(&sent, &[StatusCode::OK])?;
+            let page = list::parse(&String::from_utf8_lossy(&sent.body));
+            found.extend(page.entries);
+            match page.next {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -423,7 +445,7 @@ fn expect(sent: &Sent, ok: &[StatusCode]) -> Result<(), StoreError> {
 /// store's error code, never the URL or a header.
 pub(super) fn status_error(sent: &Sent) -> StoreError {
     let text = String::from_utf8_lossy(&sent.body);
-    let code = super::list::tag(&text, "Code")
+    let code = list::tag(&text, "Code")
         .filter(|c| c.len() <= 64 && c.bytes().all(|b| b.is_ascii_alphanumeric()))
         .map(|c| format!(" {c}"))
         .unwrap_or_default();
