@@ -152,6 +152,11 @@ impl Client {
         Self::build(reach, redirects, |builder| builder)
     }
 
+    /// Like `new`, and never through a proxy the environment names.
+    pub fn without_proxy(reach: Reach, redirects: usize) -> reqwest::Result<Self> {
+        Self::build(reach, redirects, ClientBuilder::no_proxy)
+    }
+
     /// Like `new`, with `name` resolving to `addr` without the reach check,
     /// so a test can stand in a public host for a local server.
     #[cfg(test)]

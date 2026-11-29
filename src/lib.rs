@@ -25,6 +25,7 @@ pub mod monitor;
 pub mod net;
 #[cfg(test)]
 mod net_tests;
+pub mod oidc;
 pub mod query;
 pub mod quota;
 pub mod ready;

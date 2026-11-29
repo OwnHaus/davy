@@ -273,7 +273,7 @@ fn restrict(_path: &Path, _mode: u32) -> anyhow::Result<()> {
 
 /// Replaces `path` with a private file holding `contents`. A file of that
 /// name that is a link is replaced, not followed.
-fn write(path: &Path, contents: &str) -> anyhow::Result<()> {
+pub(crate) fn write(path: &Path, contents: &str) -> anyhow::Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy())
