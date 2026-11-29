@@ -73,6 +73,10 @@ fn feedback_is_listed_oldest_first_and_only_the_newest_1000_are_kept() {
 #[test]
 fn only_channels_added_with_feedback_get_a_notice() {
     let c = memory();
+    // A server that asks recipients, so a new e-mail channel waits.
+    alert::confirm::apply(&c, &alert::confirm::Change::Ask { at: 0 })
+        .unwrap()
+        .unwrap();
     let hook = CheckUrl::parse("https://hooks.example/x").unwrap();
     let add_channel =
         |to: Destination, feedback| alert::store::add(&c, Some(1), &to, feedback, 0).unwrap().id;
@@ -83,6 +87,8 @@ fn only_channels_added_with_feedback_get_a_notice() {
         Destination::Email(EmailAddress::parse("ops@example.com").unwrap()),
         true,
     );
+    // A recipient who never agreed gets nothing, feedback included.
+    alert::confirm::vouch(&c, Some(email), 0).unwrap().unwrap();
     add(&c, &item(Some("claude-code")), 2_000).unwrap();
     let rows: Vec<(i64, String, String)> = c
         .prepare("SELECT channel_id,type,payload FROM notifications ORDER BY id")
@@ -137,7 +143,7 @@ fn feedback_neither_pushes_out_nor_holds_back_an_alert() {
         .id;
     add(&c, &item(None), 0).unwrap();
     for at in 1..=100 {
-        assert!(alert::store::test(&c, id, at).unwrap());
+        assert_eq!(alert::store::test(&c, id, at).unwrap(), Ok(()));
     }
     let listed = &alert::store::list(&c).unwrap()[0];
     assert_eq!((listed.unsent, listed.dropped), (101, 0));
@@ -148,7 +154,7 @@ fn feedback_neither_pushes_out_nor_holds_back_an_alert() {
     )
     .unwrap();
     assert_eq!(due.iter().map(|d| d.id).collect::<Vec<_>>(), [2]);
-    assert!(alert::store::test(&c, id, 101).unwrap());
+    assert_eq!(alert::store::test(&c, id, 101).unwrap(), Ok(()));
     assert_eq!(alert::store::list(&c).unwrap()[0].dropped, 1);
 }
 
@@ -193,4 +199,20 @@ fn the_cli_prints_one_line_per_field_without_control_characters() {
         r#"[{"id":1,"at":"1970-01-01T00:00:03Z","client":null,"tried":"sql\nline two","happened":"\u001b[1Aboom","fix":null},{"id":2,"at":"1970-01-01T00:00:04Z","client":"codex","tried":"search_logs with since=yesterday","happened":"unknown duration \"yesterday\"","fix":"accept yesterday and today"}]
 "#
     );
+}
+
+#[test]
+fn a_mail_channel_whose_recipient_never_agreed_gets_no_feedback() {
+    let c = memory();
+    // A server that asks recipients, so a new e-mail channel waits.
+    alert::confirm::apply(&c, &alert::confirm::Change::Ask { at: 0 })
+        .unwrap()
+        .unwrap();
+    let to = Destination::Email(EmailAddress::parse("ops@example.com").unwrap());
+    alert::store::add(&c, None, &to, true, 0).unwrap();
+    add(&c, &item(Some("claude-code")), 2_000).unwrap();
+    let queued: i64 = c
+        .query_row("SELECT count(*) FROM notifications", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(queued, 0);
 }

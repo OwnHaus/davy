@@ -165,9 +165,18 @@ pub(super) fn busy<T>(
     project: Option<i64>,
     result: Result<T, Failure>,
 ) -> Result<T, Failure> {
+    busy_of(&app.usage, project, result)
+}
+
+/// [`busy`] for a route that holds the usage counter but no [`App`].
+pub(super) fn busy_of<T>(
+    usage: &crate::usage::Counter,
+    project: Option<i64>,
+    result: Result<T, Failure>,
+) -> Result<T, Failure> {
     if let Err((StatusCode::TOO_MANY_REQUESTS, _)) = &result {
         let project = project.unwrap_or(quota::NO_PROJECT);
-        app.usage
+        usage
             .gate()
             .refuse_request(project, quota::BUSY, time::now_ns());
     }

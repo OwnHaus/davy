@@ -46,3 +46,36 @@ fn an_upgrade_builds_the_issue_timestamp_index_in_its_migration() {
     assert_eq!((built, version), (1, latest));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn an_upgrade_counts_every_channel_it_finds_as_confirmed() {
+    let root = crate::test_support::scratch("store-confirmed");
+    // A store as the version before confirmations left it, with an e-mail
+    // channel its operator added, which already gets alerts.
+    let before = MIGRATIONS
+        .iter()
+        .position(|m| *m == alert::confirm::MIGRATION)
+        .unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let c = Connection::open(root.join(DB_FILE)).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    for sql in &MIGRATIONS[..before] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.pragma_update(None, "user_version", i64::try_from(before).unwrap())
+        .unwrap();
+    c.execute(
+        "INSERT INTO channels(kind,url,created_at) VALUES ('email','mailto:ops@example.com',7)",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let c = open(&root).unwrap();
+    let channels = alert::store::list(&c).unwrap();
+    assert!(channels[0].confirmed);
+    let at: i64 = c
+        .query_row("SELECT confirmed_at FROM channels", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(at, 7);
+    std::fs::remove_dir_all(&root).unwrap();
+}

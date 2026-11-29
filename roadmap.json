@@ -18,6 +18,14 @@
       "date": "2026-11-29"
     },
     {
+      "id": "untrusted-senders",
+      "title": "Limits for senders a server does not know",
+      "what": "Caps on new issues an hour and on days of errors kept, and e-mail recipients who confirm before a channel mails them.",
+      "status": "shipped",
+      "version": "unreleased",
+      "date": "2026-11-29"
+    },
+    {
       "id": "scoped-tokens",
       "title": "Agent tokens with a level",
       "what": "Each agent gets its own token with a level, read, triage or full, and only a person unlocks a change that deletes data.",

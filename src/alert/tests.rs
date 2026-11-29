@@ -58,7 +58,8 @@ fn channels_are_added_listed_and_removed() {
                 unsent: 0,
                 failed: 0,
                 dropped: 0,
-                sdk_dropped: 0
+                sdk_dropped: 0,
+                confirmed: true
             },
             store::Listed {
                 id: 2,
@@ -69,7 +70,8 @@ fn channels_are_added_listed_and_removed() {
                 unsent: 0,
                 failed: 0,
                 dropped: 0,
-                sdk_dropped: 0
+                sdk_dropped: 0,
+                confirmed: true
             },
         ]
     );
@@ -320,8 +322,11 @@ fn a_test_notice_goes_to_the_one_channel_it_names() {
     let c = memory();
     channel(&c, Some(1), Kind::Slack);
     let all = channel(&c, None, Kind::Webhook);
-    assert!(store::test(&c, all, 7_000).unwrap());
-    assert!(!store::test(&c, 9, 7_000).unwrap());
+    assert_eq!(store::test(&c, all, 7_000).unwrap(), Ok(()));
+    assert_eq!(
+        store::test(&c, 9, 7_000).unwrap(),
+        Err("no channel 9".into())
+    );
     let rows = queued(&c);
     assert_eq!(
         rows,
@@ -369,6 +374,9 @@ fn a_failed_delivery_retries_five_times_with_doubling_waits() {
 fn an_email_channel_is_listed_and_due_with_its_address() {
     let c = memory();
     let id = channel(&c, Some(1), Kind::Email);
+    confirm::apply(&c, &confirm::Change::Trust { at: 0 })
+        .unwrap()
+        .unwrap();
     assert_eq!(store::list(&c).unwrap()[0].to, "ops@example.com".to_owned());
     store::notify(&c, 1, &Notice::Test, 0).unwrap();
     let due = store::due(&c, 0, &public_url()).unwrap();

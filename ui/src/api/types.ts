@@ -262,7 +262,12 @@ dropped: number,
  * Notices of monitors made by check-ins not stored because 100 waited.
  * Anyone with a public DSN can raise it, so it has its own count.
  */
-sdk_dropped: number, };
+sdk_dropped: number, 
+/**
+ * False for an e-mail channel whose recipient has not opened the
+ * confirmation link, which gets no notice until then.
+ */
+confirmed: boolean, };
 
 export type Delivery = "waiting" | "sent" | "failed";
 

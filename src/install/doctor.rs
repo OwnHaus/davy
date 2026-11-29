@@ -176,6 +176,7 @@ pub async fn checks(data: &Path, defaults: retention::Defaults) -> Vec<Check> {
     checks.push(davy::davy(data, &d, crate::time::now_ms()));
     checks.push(quota::quotas(data, &d, crate::time::now_ns()));
     checks.push(backup::backup(data, &d, crate::time::now_ms()));
+    checks.push(channels::channels(data, &d));
     let (forecast, assumed) = forecast(data, defaults, crate::time::now_ns()).unzip();
     let errors_only = matches!(&forecast, Some(Ok(f)) if f.errors_only());
     let disk = disk(data, fs4::available_space(data).ok(), forecast);
@@ -635,6 +636,8 @@ fn worse(a: Status, b: Status) -> Status {
 
 #[path = "doctor_backup.rs"]
 mod backup;
+#[path = "doctor_channels.rs"]
+mod channels;
 
 #[path = "doctor_cold.rs"]
 mod cold;

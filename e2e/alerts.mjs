@@ -78,17 +78,28 @@ davy('channel', 'add', 'email', 'ops@example.com', '--all')
 davy('monitor', 'add', 'shop', 'API', '--url', `http://127.0.0.1:${sitePort}/`, '--every', '30s', '--timeout', '2s')
 const [, pingPath] = davy('monitor', 'add', 'shop', 'cron', '--heartbeat', '--every', '1m', '--grace', '0s').split('\t')
 
-const server = spawn(bin, ['serve', '--data', data, '--listen', `127.0.0.1:${davyPort}`, '--public-url', url, '--mail-from', 'Davy <alerts@davy.example>'], {
+const serve = (...flags) => spawn(bin, ['serve', '--data', data, '--listen', `127.0.0.1:${davyPort}`, '--public-url', url, '--mail-from', 'Davy <alerts@davy.example>', ...flags], {
   env: { ...process.env, DAVY_SMTP_URL: `smtp://127.0.0.1:${smtpPort}` },
   stdio: 'inherit',
 })
-const started = Date.now()
-const ping = async suffix => assert.equal((await fetch(`${url}${pingPath}${suffix}`, { method: 'POST' })).status, 200)
-try {
+const up = async () => {
   for (let i = 0; ; i++) {
     try { await fetch(`${url}/`); break } catch (error) { if (i > 100) throw error }
     await new Promise(resolve => setTimeout(resolve, 100))
   }
+}
+const until = async (done, what) => {
+  const deadline = Date.now() + 30_000
+  while (!done()) {
+    assert.ok(Date.now() < deadline, `waited 30s for ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
+let server = serve()
+const started = Date.now()
+const ping = async suffix => assert.equal((await fetch(`${url}${pingPath}${suffix}`, { method: 'POST' })).status, 200)
+try {
+  await up()
   const sent = await promisify(execFile)('node', [path.join(e2e, 'send.mjs'), 'sentry-node-10', dsn])
   process.stdout.write(sent.stdout)
   await ping('')
@@ -153,6 +164,60 @@ try {
   assert.deepEqual(channels.map(c => [c.kind, c.unsent, c.failed, c.dropped, c.sdk_dropped]), [['webhook', 0, 0, 0, 0], ['slack', 0, 0, 0, 0], ['email', 0, 0, 0, 0]])
   const seconds = Math.round((Date.now() - started) / 1000)
   console.log(`alerts: verified 6 signed webhooks, 6 Slack messages and 6 e-mails for a digest of 2 new issues, an HTTP monitor down and up, and a heartbeat failed, up and late, in ${seconds}s`)
+
+  // A server that asks recipients mails a new address once and queues
+  // nothing for it until the link's button is pressed.
+  server.kill()
+  await once(server, 'exit')
+  server = serve('--confirm-email-recipients')
+  await up()
+  const id = davy('channel', 'add', 'email', 'new@example.com', '--all')
+  const to = address => mails.filter(m => header(m, 'To') === address)
+  await until(() => to('new@example.com').length > 0, 'the confirmation mail')
+  const [confirmation] = to('new@example.com')
+  assert.equal(header(confirmation, 'Subject'), 'Confirm alerts from Davy')
+  assert.doesNotMatch(confirmation, /shop/, 'the mail names no project')
+  const body = confirmation.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+  const link = body.match(new RegExp(`${url}/confirm/[0-9a-f]{64}`))?.[0]
+  assert.ok(link, `a link in ${body}`)
+  const listed = () => JSON.parse(davy('channel', 'list', '--json')).find(c => String(c.id) === id)
+  assert.equal(listed().confirmed, false)
+  // Doctor exits 1 on this scratch install; its stderr summary is not the subject here.
+  const doctor = (() => {
+    try { return execFileSync(bin, ['doctor', '--json', '--data', data], { encoding: 'utf8', stdio: 'pipe' }) } catch (error) { return error.stdout }
+  })()
+  const check = JSON.parse(doctor).checks.find(c => c.name === 'channels')
+  assert.equal(check.status, 'warn')
+  assert.ok(check.detail.endsWith(`${id} (new@example.com)`), check.detail)
+  assert.ok(check.fix.includes(`davy channel confirm ${id} `), check.fix)
+  assert.throws(() => execFileSync(bin, ['channel', 'test', id, '--data', data], { encoding: 'utf8', stdio: 'pipe' }), /gets nothing until its recipient opens the confirmation link/)
+  // The heartbeat comes back up: the notice goes to every channel of all
+  // projects, and once the confirmed address has it, the new one would too.
+  const upAgain = () => to('ops@example.com').filter(m => header(m, 'Subject') === '[shop] cron is up again').length
+  await ping('')
+  await until(() => upAgain() === 2, 'the monitor.up notice at the confirmed address')
+  assert.equal(to('new@example.com').length, 1, 'no alert before confirmation')
+  assert.deepEqual([listed().unsent, listed().dropped], [0, 0], 'nothing waits for an unconfirmed recipient')
+
+  const guess = await fetch(`${url}/confirm/${'f'.repeat(64)}`)
+  assert.equal(guess.status, 404, 'a token that confirms nothing shows no button')
+  const page = await fetch(link)
+  assert.equal(page.status, 200)
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer')
+  assert.match(await page.text(), /<form method="post"><button>Confirm<\/button><\/form>/)
+  assert.equal(listed().confirmed, false, 'opening the link alone confirms nothing')
+  const press = await fetch(link, { method: 'POST' })
+  assert.equal(press.status, 200)
+  assert.match(await press.text(), /Confirmed/)
+  assert.equal(listed().confirmed, true)
+  davy('channel', 'test', id)
+  await until(() => to('new@example.com').length === 2, 'the test notice')
+  assert.equal(header(to('new@example.com')[1], 'Subject'), 'Test notice from Davy')
+  const again = await fetch(link, { method: 'POST' })
+  assert.equal(again.status, 404, 'a link works once')
+  assert.match(await again.text(), /This link is not valid/)
+  assert.equal((await fetch(link)).status, 404, 'a used link shows no button')
+  console.log('alerts: verified that a new e-mail recipient got one confirmation mail, no alert while a confirmed channel got one, a test notice after the button was pressed, and a link that works once')
 } finally {
   server.kill()
   site.close()

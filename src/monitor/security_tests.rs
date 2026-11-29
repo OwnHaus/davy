@@ -152,6 +152,8 @@ fn sdk_flapping_is_bounded_and_legitimate_alerts_pass() {
     ] {
         alert::store::add(&c, Some(1), &destination, false, 0).unwrap();
     }
+    // The e-mail channel's recipient confirmed, as its operator added it.
+    c.execute("UPDATE channels SET confirmed_at=0", []).unwrap();
     let cli = store::add(
         &c,
         1,
@@ -167,9 +169,7 @@ fn sdk_flapping_is_bounded_and_legitimate_alerts_pass() {
         0,
     )
     .unwrap();
-    let mut sdk = [0; 3];
-    let mut issues = [0; 3];
-    let mut cli_notices = [0; 3];
+    let [mut sdk, mut issues, mut cli_notices] = [[0; 3]; 3];
     let url = url::Url::parse("https://davy.example/").unwrap();
     for second in 0..120 {
         let now = second * 1000;

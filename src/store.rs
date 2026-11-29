@@ -365,6 +365,8 @@ pub enum Job {
         at: Timestamp,
         result: Outcome,
     },
+    /// A step of an e-mail recipient's confirmation, see src/alert/confirm.rs.
+    Confirm(alert::confirm::Change),
     /// Client reports, user feedback and sessions from one envelope.
     Items {
         project: i64,
@@ -524,6 +526,7 @@ fn apply<'a>(
             alert::store::delivered(c, ids, *at, result)?;
             Ok(Ok(()))
         }
+        Job::Confirm(change) => alert::confirm::apply(c, change),
         Job::Items { project, at, items } => {
             crate::items::add(c, *project, *at, items)?;
             Ok(Ok(()))

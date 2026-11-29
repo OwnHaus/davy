@@ -5,7 +5,7 @@ use super::{
     digest::{Digest, Entry, Held, WINDOW_MS},
     retry_after,
 };
-use crate::{event::Timestamp, net::MAX_ERROR_CHARS};
+use crate::{event::Timestamp, net::MAX_ERROR_CHARS, store::Outcome};
 use anyhow::{Context as _, Result};
 use rusqlite::{
     Connection, OptionalExtension, params,
@@ -30,7 +30,9 @@ pub struct Added {
 }
 
 /// Stores a channel for `project`, or for every project when `None`. With
-/// `feedback` it also gets what agents report with `submit_feedback`.
+/// `feedback` it also gets what agents report with `submit_feedback`. An
+/// e-mail channel starts unconfirmed only once the server asked recipients,
+/// see [`super::confirm`], so the CLI decides without a running server.
 pub fn add(
     c: &Connection,
     project: Option<i64>,
@@ -43,8 +45,8 @@ pub fn add(
         Destination::Slack(_) | Destination::Email(_) => None,
     };
     let inserted = c.execute(
-        "INSERT INTO channels(project_id,kind,url,secret,feedback,created_at)
-         SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT count(*) FROM channels) < ?7",
+        "INSERT INTO channels(project_id,kind,url,secret,feedback,created_at,confirmed_at)
+         SELECT ?1,?2,?3,?4,?5,?6,iif(?2='email' AND EXISTS(SELECT 1 FROM confirm_asks),NULL,?6) WHERE (SELECT count(*) FROM channels) < ?7",
         params![
             project,
             to.kind(),
@@ -85,6 +87,9 @@ pub struct Listed {
     /// Notices of monitors made by check-ins not stored because 100 waited.
     /// Anyone with a public DSN can raise it, so it has its own count.
     pub sdk_dropped: i64,
+    /// False for an e-mail channel whose recipient has not opened the
+    /// confirmation link, which gets no notice until then.
+    pub confirmed: bool,
 }
 
 /// Every channel, oldest first.
@@ -93,7 +98,7 @@ pub fn list(c: &Connection) -> Result<Vec<Listed>> {
         "SELECT ch.id,p.slug,ch.kind,ch.url,ch.feedback,
          (SELECT count(*) FROM notifications n WHERE n.channel_id=ch.id AND n.sent_at IS NULL AND n.failed_at IS NULL),
          (SELECT count(*) FROM notifications n WHERE n.channel_id=ch.id AND n.failed_at IS NOT NULL),
-         ch.dropped,ch.sdk_dropped
+         ch.dropped,ch.sdk_dropped,ch.confirmed_at IS NOT NULL
          FROM channels ch LEFT JOIN projects p ON p.id=ch.project_id ORDER BY ch.id",
     )?;
     let rows = q.query_map([], |r| {
@@ -104,10 +109,12 @@ pub fn list(c: &Connection) -> Result<Vec<Listed>> {
             r.get::<_, String>(3)?,
             r.get::<_, bool>(4)?,
             [r.get::<_, i64>(5)?, r.get(6)?, r.get(7)?, r.get(8)?],
+            r.get::<_, bool>(9)?,
         ))
     })?;
     rows.map(|row| {
-        let (id, project, kind, url, feedback, [unsent, failed, dropped, sdk_dropped]) = row?;
+        let (id, project, kind, url, feedback, [unsent, failed, dropped, sdk_dropped], confirmed) =
+            row?;
         let to = match kind {
             Kind::Email => url.strip_prefix("mailto:").map(str::to_owned),
             Kind::Webhook | Kind::Slack => Url::parse(&url)
@@ -125,6 +132,7 @@ pub fn list(c: &Connection) -> Result<Vec<Listed>> {
             failed,
             dropped,
             sdk_dropped,
+            confirmed,
         })
     })
     .collect()
@@ -132,6 +140,7 @@ pub fn list(c: &Connection) -> Result<Vec<Listed>> {
 
 /// Deletes a channel with its notifications. False when there is none.
 pub fn remove(c: &Connection, id: i64) -> Result<bool> {
+    super::confirm::detach(c, id)?;
     Ok(c.execute("DELETE FROM channels WHERE id=?1", [id])? == 1)
 }
 
@@ -156,9 +165,12 @@ fn fan_out(
 ) -> Result<()> {
     let channels: Vec<(i64, Kind)> = c
         .prepare(
-            "SELECT id,kind FROM channels WHERE project_id=?1 OR (?2 AND project_id IS NULL) ORDER BY id",
+            "SELECT id,kind FROM channels WHERE (project_id=?1 OR (?2 AND project_id IS NULL))
+             AND confirmed_at IS NOT NULL ORDER BY id",
         )?
-        .query_map(params![project, all_projects], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![project, all_projects], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     if channels.is_empty() {
         return Ok(());
@@ -179,7 +191,7 @@ pub fn notify_feedback(c: &Connection, notice: &Notice, at: Timestamp) -> Result
         .prepare(
             "SELECT ch.id,ch.kind,(SELECT count(*) FROM notifications n WHERE n.channel_id=ch.id
                AND n.type='feedback' AND n.sent_at IS NULL AND n.failed_at IS NULL)
-             FROM channels ch WHERE ch.feedback=1 ORDER BY ch.id",
+             FROM channels ch WHERE ch.feedback=1 AND ch.confirmed_at IS NOT NULL ORDER BY ch.id",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -193,20 +205,41 @@ pub fn notify_feedback(c: &Connection, notice: &Notice, at: Timestamp) -> Result
     Ok(())
 }
 
-/// Queues a test notice for channel `id`. False when there is none.
-pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<bool> {
-    let Some((kind, project)) = c
+/// Queues a test notice for channel `id`. The inner error is a refusal: no
+/// such channel, or one whose recipient has not confirmed yet on a server
+/// that asks recipients.
+pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
+    let Some((kind, project, confirmed)) = c
         .query_row(
-            "SELECT ch.kind,p.slug FROM channels ch LEFT JOIN projects p ON p.id=ch.project_id WHERE ch.id=?1",
+            "SELECT ch.kind,p.slug,ch.confirmed_at IS NOT NULL FROM channels ch
+             LEFT JOIN projects p ON p.id=ch.project_id WHERE ch.id=?1",
             [id],
-            |r| Ok((r.get::<_, Kind>(0)?, r.get::<_, Option<String>>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Kind>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()?
     else {
-        return Ok(false);
+        return Ok(Err(format!("no channel {id}")));
     };
+    if !confirmed {
+        if super::confirm::asks(c)? {
+            return Ok(Err(format!(
+                "channel {id} gets nothing until its recipient opens the confirmation link: \
+                 davy channel resend {id} sends a new one, davy channel confirm {id} confirms it \
+                 for an address you vouch for"
+            )));
+        }
+        // A server that never asked confirms a waiting channel itself, so
+        // the test need not wait for its next poll.
+        super::confirm::vouch(c, Some(id), at)?.map_err(anyhow::Error::msg)?;
+    }
     queue(c, id, kind, project.as_deref(), &Notice::Test, at)?;
-    Ok(true)
+    Ok(Ok(()))
 }
 
 /// The outbox budget a notice of `kind` counts against.
@@ -313,7 +346,7 @@ pub fn due(c: &Connection, now: Timestamp, public_url: &Url) -> Result<Vec<Due>>
            WHERE channel_id=ch.id AND sent_at IS NULL AND failed_at IS NULL
            AND (type<>'monitor.digest' OR (next_at<=?1 AND ch.sdk_next_at<=?1))
            ORDER BY issue IS NOT NULL AND attempts=0 AND next_at>?1,type='monitor.digest',type='feedback',id LIMIT 1)
-         WHERE n.next_at<=?1 ORDER BY n.id",
+         WHERE n.next_at<=?1 AND ch.confirmed_at IS NOT NULL ORDER BY n.id",
     )?;
     let rows = q.query_map([now], |r| {
         Ok((

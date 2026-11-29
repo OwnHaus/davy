@@ -47,6 +47,12 @@ pub struct Args {
     #[arg(long, default_value_t = crate::store::new_issues::DEFAULT_PER_HOUR,
           value_parser = clap::value_parser!(u32).range(1..))]
     pub max_new_issues_per_hour: u32,
+    /// A new e-mail channel gets no alert until its recipient opens the
+    /// link the server mails it once. Off by default, as on a server
+    /// whose channels only its operator adds; then new e-mail channels
+    /// are confirmed by the server itself.
+    #[arg(long)]
+    pub confirm_email_recipients: bool,
     /// Closed days of logs kept as day indexes, searched fastest, 1 to
     /// 36,500, or `off`. An older day turns into compressed cold files of
     /// a tenth of its size or less, which the same searches read, slower.
@@ -188,6 +194,7 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         http::Options {
             self_report: !args.no_self_report,
             new_issues_per_hour: args.max_new_issues_per_hour,
+            confirm_email_recipients: args.confirm_email_recipients,
         },
     )
     .await

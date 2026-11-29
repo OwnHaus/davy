@@ -30,6 +30,7 @@ use std::{
 };
 
 pub mod body;
+mod confirm;
 mod heartbeat;
 mod limit;
 mod logs;
@@ -120,7 +121,13 @@ pub struct App {
 /// Ingest, the `admin` routes, and a 404 for anything else, all with
 /// [`protect`]ive headers.
 pub fn router(app: App, admin: Router) -> Router {
+    let links = confirm::Links {
+        keys: Arc::clone(&app.keys),
+        writer: app.sender.clone(),
+        usage: app.usage.clone(),
+    };
     ingest_routes(app)
+        .merge(confirm::routes(links))
         .merge(admin)
         .layer(middleware::from_fn(protect))
 }
@@ -145,9 +152,10 @@ fn ingest_routes(app: App) -> Router {
         .with_state(app)
         .layer(middleware::from_fn(headers))
 }
-/// Outside `/ui/` Davy serves no pages, so a browser may not sniff, run,
-/// frame or cache anything it sends. `/ui/` sets its own, looser headers,
-/// and only fills in what it left out.
+/// Outside `/ui/` Davy serves only the static pages of `/confirm/`, which
+/// run no script, so a browser may not sniff, run, frame or cache anything
+/// it sends. `/ui/` sets its own, looser headers, and only fills in what it
+/// left out.
 async fn protect(req: Request, next: Next) -> Response {
     let ui = req.uri().path() == "/ui" || req.uri().path().starts_with("/ui/");
     let mut response = next.run(req).await;

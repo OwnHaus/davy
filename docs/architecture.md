@@ -58,13 +58,14 @@ CLI (main.rs) ──reads──> store.rs, query.rs, context.rs, logs::store::se
 
 ## Trust boundaries
 
-Seven kinds of caller reach the server. Each route belongs to exactly one.
+Eight kinds of caller reach the server. Each route belongs to exactly one.
 
 | Caller | Credential | Routes | May do |
 |---|---|---|---|
 | SDK or log shipper | Project ingest key, public | `/api/{project}/envelope/`, `/api/{project}/store/`, `/`, `/v1/logs` | Write events and logs into the one project the key names, up to the project's daily quota and spike rate, past which `/store/` and the log routes answer `429` before they read the body, which they drain unread, and an envelope drops the items refused and takes the rest |
 | Vercel Log Drain | Project ingest key, public, in a custom `Authorization` header; plus `x-vercel-signature`, the HMAC of the body as sent under the drain secret, when the project has one. The secret guards this route only: the same key still writes through the SDK routes above | `/vercel/logs` | Write logs into the one project the key names, up to the project's daily quota and spike rate for logs, checked after the signature; past either the route answers `200` and drops the records, as Vercel turns off a drain that keeps failing |
 | Heartbeat sender, such as a cron job | Heartbeat token, secret, in the path | `/api/heartbeat/{token}`, `/api/heartbeat/{token}/fail` | Record a ping or a failure for the one monitor the token names |
+| Recipient of an e-mail channel | Confirmation token, secret, in the path, from the one mail the server sends; works once, for 24 hours, kept as a hash | `/confirm/{token}` | Confirm the one channel the token was mailed for, with a `POST`; every refusal is the same `404` page |
 | Coding agent | Admin token, secret | `/mcp`, `/api/projects/{project}/scrub` | Read everything, mark issues fixed, keep a project's logs and errors longer, tighten project scrubbing |
 | Coding agent | Agent token, secret, `davy_agent_...` | `/mcp` | What its level reaches: `read` reads everything, `triage` also marks issues fixed and stages shadow drop rules, `full` also keeps data longer. With destructive changes a person unlocked, it also shortens retention and makes drop rules live |
 | `sentry-cli` | Admin token, secret | `/api/0/organizations/{org}/chunk-upload/`, `.../artifactbundle/assemble/` | Write source map builds |
@@ -72,7 +73,7 @@ Seven kinds of caller reach the server. Each route belongs to exactly one.
 
 The pages under `/ui/` and the login, logout, welcome, `sign-in` and `oidc/*` routes need no credential. The admin token opens nothing under `/ui/`, and the session cookie opens nothing outside it. A UI write also needs `Content-Type: application/json` and the exact `Origin` of the public URL.
 
-The CLI is an eighth caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
+The CLI is a ninth caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
 
 ## Invariants
 

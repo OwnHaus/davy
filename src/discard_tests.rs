@@ -247,7 +247,7 @@ fn a_resent_event_of_a_discarded_issue_counts_once_per_send() {
 fn an_event_of_a_discarded_issue_sends_no_alert() {
     let mut c = memory();
     c.execute(
-        "INSERT INTO channels(project_id, kind, url, created_at) VALUES (1, 'slack', 'https://hooks.slack.com/x', 0)",
+        "INSERT INTO channels(project_id, kind, url, created_at, confirmed_at) VALUES (1, 'slack', 'https://hooks.slack.com/x', 0, 0)",
         [],
     )
     .unwrap();

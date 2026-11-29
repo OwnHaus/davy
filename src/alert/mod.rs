@@ -1,6 +1,8 @@
 //! Alert channels: where notices about issues and incidents go.
 
 pub mod cli;
+pub mod confirm;
+pub mod confirm_task;
 pub mod deliver;
 #[cfg(test)]
 mod deliver_tests;

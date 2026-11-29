@@ -12,8 +12,8 @@ fn alerting() -> (Ui, String) {
     let now = time::now_ms();
     store::create_project(&s.db, "shop").unwrap();
     s.db.execute_batch(
-        "INSERT INTO channels(id,project_id,kind,url,secret,created_at)
-         VALUES (1,1,'slack','https://hooks.slack.example/services/T0/B0/s3cret',NULL,0);
+        "INSERT INTO channels(id,project_id,kind,url,secret,created_at,confirmed_at)
+         VALUES (1,1,'slack','https://hooks.slack.example/services/T0/B0/s3cret',NULL,0,0);
          INSERT INTO channels(id,project_id,kind,url,secret,created_at)
          VALUES (2,NULL,'email','mailto:ops@shop.example',NULL,0);",
     )
@@ -53,8 +53,8 @@ async fn channels_show_their_host_and_never_their_url() {
     assert_eq!(
         r.body,
         json!([
-            {"id": 1, "project": "shop", "kind": "slack", "to": "hooks.slack.example", "feedback": false, "unsent": 0, "failed": 1, "dropped": 0, "sdk_dropped": 0},
-            {"id": 2, "project": null, "kind": "email", "to": "ops@shop.example", "feedback": false, "unsent": 50, "failed": 0, "dropped": 0, "sdk_dropped": 0},
+            {"id": 1, "project": "shop", "kind": "slack", "to": "hooks.slack.example", "feedback": false, "unsent": 0, "failed": 1, "dropped": 0, "sdk_dropped": 0, "confirmed": true},
+            {"id": 2, "project": null, "kind": "email", "to": "ops@shop.example", "feedback": false, "unsent": 50, "failed": 0, "dropped": 0, "sdk_dropped": 0, "confirmed": false},
         ])
     );
     assert!(!r.body.to_string().contains("s3cret"));

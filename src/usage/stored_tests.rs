@@ -291,7 +291,7 @@ fn the_migration_adds_both_tables_to_a_store_of_version_19() {
     let mut c = memory();
     write(&c, &rows(vec![row("2026-11-23", 1, 1, 1)])).unwrap();
     c.execute_batch(&format!(
-        "{} {} {} {} {} {} {} {} {UNDO} PRAGMA user_version=19;",
+        "{confirm} {} {} {} {} {} {} {} {} {UNDO} PRAGMA user_version=19;",
         crate::accounts::sso::UNDO,
         crate::ledger::UNDO,
         crate::tokens::UNDO,
@@ -299,7 +299,8 @@ fn the_migration_adds_both_tables_to_a_store_of_version_19() {
         crate::drops::UNDO,
         crate::usage::savings::UNDO,
         crate::self_report::own::UNDO,
-        crate::vercel::UNDO
+        crate::vercel::UNDO,
+        confirm = crate::alert::confirm::UNDO
     ))
     .unwrap();
     let tables = "SELECT count(*) FROM sqlite_master WHERE name IN ('log_days', 'store_days')";

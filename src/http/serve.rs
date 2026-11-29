@@ -92,7 +92,7 @@ fn admin_routes(
     Ok(admin)
 }
 
-type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 5];
+type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 6];
 
 /// The usage flusher, stopped between two sends rather than aborted, so a
 /// job it sent is never left without an answer.
@@ -115,7 +115,7 @@ fn tasks(
     data: &std::path::Path,
     sender: &store::Sender,
     retention: crate::retention::Defaults,
-    smtp: Option<alert::mail::Smtp>,
+    mailing: alert::confirm_task::Mailing,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
     log_writer: &LogWriter,
@@ -129,7 +129,14 @@ fn tasks(
     );
     let notifier = alert::deliver::run(
         store::open(data)?,
-        alert::deliver::Transports::new(net::Reach::Any, smtp)?,
+        alert::deliver::Transports::new(net::Reach::Any, mailing.smtp.clone())?,
+        sender.clone(),
+        NOTIFY_EVERY,
+        public_url.clone(),
+    );
+    let confirmations = alert::confirm_task::run(
+        store::open(data)?,
+        mailing,
         sender.clone(),
         NOTIFY_EVERY,
         public_url.clone(),
@@ -157,6 +164,7 @@ fn tasks(
             ("sweeper", tokio::spawn(sweeper)),
             ("checker", tokio::spawn(checker)),
             ("notifier", tokio::spawn(notifier)),
+            ("confirmations", tokio::spawn(confirmations)),
             ("drop rules", tokio::spawn(drops)),
             ("quotas", tokio::spawn(quotas)),
         ],
@@ -285,6 +293,9 @@ pub struct Options {
     /// The new issues a project may open in an hour, see
     /// src/store/new_issues.rs.
     pub new_issues_per_hour: u32,
+    /// Whether a new e-mail channel waits until its recipient confirms,
+    /// see src/alert/confirm.rs.
+    pub confirm_email_recipients: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -332,13 +343,18 @@ pub async fn serve(
     )?;
     let admin = admin_routes(data, &app, token, public_url, retention, shared)?;
     let routes = router(app, admin.merge(ui));
+    let mailing = alert::confirm_task::Mailing {
+        smtp,
+        confirm: options.confirm_email_recipients,
+    };
+    alert::confirm_task::start(&writer.sender, &mailing).await?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     crate::ready::notify()?;
     let (tasks, flusher) = tasks(
         data,
         &writer.sender,
         retention,
-        smtp,
+        mailing,
         public_url,
         &usage,
         &log_writer,

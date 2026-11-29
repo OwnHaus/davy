@@ -161,6 +161,7 @@ function Channels({ channels }: { channels: Channel[] }) {
               <td>{KINDS[c.kind]}</td>
               <td className="fn" title={shown(c.to)}>
                 {shown(c.to)}
+                {c.confirmed ? null : <span className="problem"> unconfirmed</span>}
               </td>
               <td>{c.project === null ? <span className="dim">all projects</span> : shown(c.project)}</td>
               <td>{c.feedback ? "yes" : <span className="dim">no</span>}</td>

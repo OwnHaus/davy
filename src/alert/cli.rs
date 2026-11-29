@@ -1,7 +1,7 @@
 //! `davy channel`: where alerts go. Writes from its own process, like the
 //! other commands that change the database.
 
-use super::{Destination, EmailAddress, store};
+use super::{Destination, EmailAddress, confirm, store};
 use crate::{monitor::CheckUrl, text, time};
 use clap::{ArgGroup, Subcommand, ValueEnum};
 use std::{borrow::Cow, io::Write, path::PathBuf};
@@ -12,8 +12,9 @@ pub enum Channel {
     /// --project or --all. Prints the channel's ID, and for a webhook its
     /// signing secret, shown only this once.
     Add(ChannelAdd),
-    /// Prints each channel with its unsent, failed and dropped notices, and
-    /// the notices of monitors made by check-ins that it dropped.
+    /// Prints each channel with its unsent, failed and dropped notices, the
+    /// notices of monitors made by check-ins that it dropped, and whether
+    /// its recipient confirmed.
     List {
         #[arg(long)]
         data: PathBuf,
@@ -31,6 +32,30 @@ pub enum Channel {
     Test {
         /// The ID that `davy channel list` prints.
         id: i64,
+        #[arg(long)]
+        data: PathBuf,
+    },
+    /// Replaces the confirmation link of an unconfirmed e-mail channel and
+    /// prints when a running server mails the new one; the old one stops
+    /// working. One address gets at most one confirmation mail an hour, and
+    /// the server sends at most 20 an hour.
+    Resend {
+        /// The ID that `davy channel list` prints.
+        id: i64,
+        #[arg(long)]
+        data: PathBuf,
+    },
+    /// Confirms an e-mail channel without its recipient, for an address the
+    /// operator vouches for. With --all, confirms every waiting channel and
+    /// forgets that the server asked recipients, so a server started
+    /// without --confirm-email-recipients confirms new channels itself again.
+    #[command(group(ArgGroup::new("which").required(true).args(["id", "all"])))]
+    Confirm {
+        /// The ID that `davy channel list` prints.
+        id: Option<i64>,
+        /// Every channel that waits for its recipient, instead of one ID.
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         data: PathBuf,
     },
@@ -76,8 +101,22 @@ pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
         Channel::Test { id, data } => {
             let mut c = crate::store::open(&data)?;
             let tx = c.transaction()?;
-            anyhow::ensure!(store::test(&tx, id, time::now_ms())?, "no channel {id}");
+            store::test(&tx, id, time::now_ms())?.map_err(anyhow::Error::msg)?;
             tx.commit()?;
+        }
+        Channel::Resend { id, data } => {
+            let mut c = crate::store::open(&data)?;
+            let tx = c.transaction()?;
+            let when = confirm::resend(&tx, id, time::now_ms())?.map_err(anyhow::Error::msg)?;
+            tx.commit()?;
+            writeln!(out, "{when}")?;
+        }
+        Channel::Confirm { id, all: _, data } => {
+            let mut c = crate::store::open(&data)?;
+            let tx = c.transaction()?;
+            let confirmed = confirm::vouch(&tx, id, time::now_ms())?.map_err(anyhow::Error::msg)?;
+            tx.commit()?;
+            writeln!(out, "{confirmed} confirmed")?;
         }
     }
     Ok(())
@@ -112,7 +151,7 @@ fn list(out: &mut impl Write, data: &std::path::Path, json: bool) -> anyhow::Res
     for ch in channels {
         writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             ch.id,
             ch.project.as_deref().map_or(Cow::Borrowed("*"), safe),
             ch.kind.as_str(),
@@ -120,7 +159,12 @@ fn list(out: &mut impl Write, data: &std::path::Path, json: bool) -> anyhow::Res
             ch.unsent,
             ch.failed,
             ch.dropped,
-            ch.sdk_dropped
+            ch.sdk_dropped,
+            if ch.confirmed {
+                "confirmed"
+            } else {
+                "unconfirmed"
+            }
         )?;
     }
     Ok(())

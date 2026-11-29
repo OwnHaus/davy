@@ -628,6 +628,21 @@ at: 2026-11-20T08:43:10Z
 
 - `type` is one of `issue.new`, `issue.regressed`, `issue.digest`, `monitor.down`, `monitor.up`, `quota.warn`, `quota.reached`, `feedback`, `test`. A quota notice has a `quota` object ([Quota alerts](#quota-alerts)). A `feedback` notice goes only to channels added with `--feedback`, has `project: null` and a `feedback` object with `id`, `client`, `tried`, `happened` and `fix`. Its Slack line is `Feedback from <client>: <happened>`.
 
+#### Confirming an e-mail recipient
+
+Whoever adds a channel picks the address, so a server could be made to mail alerts to someone who never asked for them. With `davy serve --confirm-email-recipients` the recipient confirms first:
+
+- A new e-mail channel starts unconfirmed. The server mails its address once, with the subject `Confirm alerts from Davy` and a link to `<public URL>/confirm/<token>`. The mail names no project and no other channel, because its reader may not be the one who added the channel.
+- An unconfirmed channel gets no notice: none is queued for it, `davy channel test` refuses it, and its `unsent` and `dropped` stay 0. Its first notice is the first one after the link is opened. Notices kept until then would be old when they arrive, and a recipient who never agreed should have nothing stored for them; a `dropped` count would also read as alerts lost from a channel that never had any.
+- The token is 32 random bytes as hex. The server keeps only its BLAKE3 hash, written before the mail is sent, so a link that arrives always works. It works once and for 24 hours, a night's sleep. A link that expired is mailed once more by itself, because the server may have stopped between storing a link and sending its mail; after that `davy channel resend <id>` replaces it, and the old one stops working.
+- Opening the link shows a page with one button, and only the button's `POST` confirms, because mail scanners open every link they find. Both read the hash first, on the read connection, so a guess costs a read and never a place in the writer's queue. Every link that does not confirm, malformed, unknown, used, expired or replaced, gets the same `404` page on `GET` and on `POST`, so the route says nothing about other tokens or channels: a token is 256 random bits, and only whoever got its mail can tell whether it is live. A press that finds the writer's queue full gets `429`, counted as a busy request, and a page that asks to press again. The page sends `Referrer-Policy: no-referrer`, because the token is in its address.
+- One mailbox gets at most one confirmation mail an hour, whatever channels name it. The limit keys on the address lowercased, without a `+tag`, which most providers deliver to the untagged mailbox, and with an IDNA domain in ASCII, so `Ops+x@Example.com` and `ops@example.com` share it. Gmail ignores dots in the name and delivers `googlemail.com` to `gmail.com`, so for those two domains the key drops the dots and names `gmail.com`: `o.p.s@googlemail.com` and `ops@gmail.com` share one. Other providers that ignore dots are not known to Davy, so each spelling there has its own hour, and the server's 20 an hour still bound them. A row of `confirmations` outlives its link and its channel for that hour, so removing and adding a channel mails no more than a resend does. `davy channel resend` within the hour is refused with the minutes left; the refusal says the link still works only when this channel has one that does. A mail the SMTP server refused reached nobody: its row is marked `failed`, so it spaces the server's own tries for that mailbox an hour apart, but `davy channel resend` passes at once and the mail does not count against the server's 20.
+- The server sends at most 20 confirmation mails an hour in all, so whoever can add channels reaches at most 20 strangers an hour. The rest wait for the next hour. `davy channel resend` past the 20 still replaces the link and says in how many minutes the server mails it at the soonest.
+- `davy channel list`, its `--json`, the web UI and `davy doctor` show which channels are unconfirmed, and doctor names the command that sends a new link.
+- Off by default. On a server whose channels only its operator adds from the shell, a confirmation would only delay the first alert, and an upgrade must not silence channels that already work. The migration marks every existing channel confirmed. Whether a new e-mail channel waits is decided as it is stored: only once the server asked recipients, so `davy channel add` and `davy channel test` work the same whether a server runs or not, and the CLI need not know how the server runs. A channel that waits on a server that never asked, which only a database written before this rule holds, is confirmed by the next start and by `davy channel test`. Without an SMTP server the flag mails nothing and the channels wait: the server warns once at start, and doctor names the missing `smtp-url` with the waiting channels.
+- Turning it on records in the database that the server asks (`confirm_asks`), before the server is ready. Channels stored before stay confirmed, and channels added from then on wait and get their mail.
+- Turning it off again confirms nobody: a start without the flag could be a typo, and it must not hand every waiting address the alerts. The waiting channels keep waiting, the server warns once at start, and doctor names `davy channel confirm <id>`, which confirms one channel for an address the operator vouches for. `davy channel confirm --all` confirms every waiting channel and forgets that the server asked, so from then on a server without the flag confirms new channels itself again.
+
 ### Storage
 
 New tables, added by migration, so existing data directories keep opening:
@@ -635,10 +650,12 @@ New tables, added by migration, so existing data directories keep opening:
 - `monitors(id, project_id, name, kind, url, expect, keyword, heartbeat_token UNIQUE, every_s, timeout_s, grace_s, state, last_check_at, last_ping_at, created_at)`. `state` is `Failing` after one failed check, so no failure counter is needed.
 - `checks(monitor_id, at, ok, status, ms, reason)` with an index on `(monitor_id, at)`
 - `incidents(id, monitor_id, started_at, resolved_at, reason)`
-- `channels(id, project_id NULL for all, kind, url, secret, dropped, sdk_dropped, created_at)`
+- `channels(id, project_id NULL for all, kind, url, secret, dropped, sdk_dropped, created_at, confirmed_at)`. `confirmed_at` is `NULL` for an e-mail channel whose recipient has not confirmed.
+- `confirmations(id, channel_id, mailbox, hash UNIQUE, expires_at, sent_at, failed)`, one row per confirmation mail, with the limiter key of its address in `mailbox`. `failed` is 1 for a mail the SMTP server refused. A used or replaced link, or one whose channel is gone, keeps its row without channel and hash for an hour, as the record of the last mail to its mailbox and of the server's mails that hour. An expired link keeps its channel and loses its hash, so it counts against the one mail sent again by itself.
+- `confirm_asks(id, since)`, one row once the server asked recipients, until `davy channel confirm --all`.
 - `notifications(id, channel_id, type, payload, created_at, attempts, next_at, sent_at, failed_at, last_error, issue)` with an index on `(channel_id, id) WHERE sent_at IS NULL AND failed_at IS NULL`
 
-At most 1,000 monitors and 100 channels per data directory. The `sql` tool reads `monitors.heartbeat_token`, `monitors.url`, `channels.url` and `channels.secret` as `NULL`, and since the web UI `users.password`, `sessions.hash` and `invites.hash` too, because an agent has no use for a credential and a prompt-injected agent could leak it. A monitor URL counts, because its query string often holds a token.
+At most 1,000 monitors and 100 channels per data directory. The `sql` tool reads `monitors.heartbeat_token`, `monitors.url`, `channels.url`, `channels.secret`, `confirmations.mailbox` and `confirmations.hash` as `NULL`, and since the web UI `users.password`, `sessions.hash` and `invites.hash` too, because an agent has no use for a credential and a prompt-injected agent could leak it. A monitor URL counts, because its query string often holds a token.
 
 ### CLI
 
@@ -647,7 +664,7 @@ At most 1,000 monitors and 100 channels per data directory. The `sql` tool reads
 - `davy monitor list` shows each monitor with its state, last check and open incident. `davy monitor remove <id>`.
 - `davy monitor edit <id> [--project <slug>] [--name <name>] [--every <d>]`, and for an HTTP check `[--url <url>] [--keyword <text> | --no-keyword <text> | --status-only] [--timeout <d>]`, for a heartbeat `[--grace <d>] [--slug <slug> | --no-slug]`. It prints what `add` prints, or with `--json` the monitor as one row of `davy monitor list --json`. See [Editing a monitor](#editing-a-monitor).
 - `davy channel add webhook <url> (--project <slug> | --all)` prints the channel ID and the signing secret, once. `davy channel add slack <url> (--project <slug> | --all)` and `davy channel add email <address> (--project <slug> | --all)` print the ID. An address is one `user@domain` of at most 254 characters, stored as a `mailto:` URL. The project is a flag because clap cannot read an optional positional before two required ones.
-- `davy channel list` shows each channel with its unsent, failed, dropped and SDK dropped counts and where it goes: only the host of a webhook or Slack URL, because a Slack webhook URL is a credential, and the whole address of an e-mail channel. `davy channel remove <id>`. `davy channel test <id>` queues a `test` notice for that channel alone. Its `project` is `null` on a channel of every project.
+- `davy channel list` shows each channel with its unsent, failed, dropped and SDK dropped counts, `confirmed` or `unconfirmed`, and where it goes: only the host of a webhook or Slack URL, because a Slack webhook URL is a credential, and the whole address of an e-mail channel. `davy channel remove <id>`. `davy channel test <id>` queues a `test` notice for that channel alone. Its `project` is `null` on a channel of every project. `davy channel resend <id>` replaces the confirmation link of an unconfirmed e-mail channel and prints when a running server mails the new one, and `davy channel confirm (<id> | --all)` confirms without the recipient ([Confirming an e-mail recipient](#confirming-an-e-mail-recipient)).
 
 Monitors and channels are added and changed from the CLI only. No MCP tool creates or edits them, so an agent cannot point the server at an address or silence an alert. The web UI shows monitors and has no form to change one.
 
@@ -1397,6 +1414,10 @@ Sentry's own limits (develop.sentry.dev, Envelopes, Size Limits) are 200 MiB for
 | Chunks in an assemble request | 32, a 256 MiB bundle in 8 MiB chunks | `400` |
 | New issues per project | 1,000 per hour of receipt, `--max-new-issues-per-hour` | the event is not stored and is counted in `client_reports` as `davy_issue_cap`, events of existing issues are stored |
 | Days of errors a project keeps | `--max-error-retention-days`, none by default | the days kept are clamped to it, the setting stays stored |
+| Confirmation link of an e-mail channel | works once, for 24 hours | the page answers `404` with one text for every link that does not confirm, on `GET` and `POST`, after one read and no write |
+| Confirmation mails per channel without the operator | 2: the first, and one more once its link expired | the channel waits for `davy channel resend` |
+| Confirmation mails per mailbox | 1 an hour, whatever channels or spellings name it (lowercase, no `+tag`, ASCII domain, no dots in a Gmail name) | the mail waits, and `davy channel resend` is refused until the hour is over, unless the SMTP server refused the last mail |
+| Confirmation mails per server | 20 an hour, without mails the SMTP server refused | the rest wait for the next hour, and `davy channel resend` says when its mail goes out |
 | Age of a chunk no assemble took | 1 hour since it was written or an assemble last named it | removed at the start of the next chunk upload, at most once a minute |
 | Memory to parse one build, and the cache of parsed builds | 256 MiB each, as priced before parsing | assemble answers `error`, or the build is not parsed and its frames stay minified |
 
@@ -1419,7 +1440,6 @@ These are fine for one team on its own server and must change before tenants sha
 
 - **Source maps per tenant.** Builds are stored by debug ID only. One tenant could upload a map under another tenant's public debug ID and rewrite its stack traces. The store key and the lookup gain the project.
 - **Tenant scope in agent tools.** `sql` and `mark_fixed` see every project in the database.
-- **E-mail recipients.** An e-mail channel mails any address. The cloud verifies an address with a confirmation link before a channel sends to it.
 
 ## License and open core
 

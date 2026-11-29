@@ -63,7 +63,7 @@ async fn run(data: &Path) -> Vec<Check> {
     checks(data, retention::Defaults::default())
         .await
         .into_iter()
-        .filter(|c| !["disk", "backup"].contains(&c.name))
+        .filter(|c| !["disk", "backup", "channels"].contains(&c.name))
         .collect()
 }
 
