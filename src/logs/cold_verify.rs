@@ -102,7 +102,8 @@ fn check_stub(
     found.remote_bytes += Stub::read(path)?.size;
     let no_store = || Err("doctor reads no block from the store".to_owned());
     let deadline = Instant::now() + Duration::from_secs(1);
-    source::open(path, (day, seq, project), no_store, deadline)?.belongs(day, project)
+    let mut path = path.to_path_buf();
+    source::open(&mut path, (day, seq, project), no_store, deadline)?.belongs(day, project)
 }
 
 /// Writes `logs`, all of one day, under the log root `root` and turns

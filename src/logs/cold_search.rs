@@ -28,7 +28,7 @@ use super::{
     format::Header,
     layout,
     query::Matcher,
-    source::{self, Seg, Store},
+    source::{self, Seg, Store, missing},
 };
 use crate::cold_store::Kind;
 use anyhow::{Result, bail};
@@ -279,12 +279,12 @@ impl<'q> Scan<'q> {
             .unwrap_or_else(|| started + Duration::from_hours(24));
         for seq in &parts.segments {
             let dir = layout::segment_dir(root, parts.day, *seq);
-            for (project, path) in layout::files(&dir)? {
+            for (project, mut path) in layout::files(&dir)? {
                 if self.q.project.is_some_and(|p| p.cast_unsigned() != project) {
                     continue;
                 }
                 let store = || self.store_of(root);
-                let opened = source::open(&path, (parts.day, *seq, project), store, deadline);
+                let opened = source::open(&mut path, (parts.day, *seq, project), store, deadline);
                 let file = match opened.and_then(|f| f.belongs(parts.day, project).map(|()| f)) {
                     Ok(f) => f,
                     Err(e) if missing(&e) => return Err(e),
@@ -456,13 +456,6 @@ fn window(day: Date, q: &LogQuery) -> (i64, i64) {
 }
 
 /// Whether `e` says a file is gone, as retention leaves it.
-fn missing(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| {
-        c.downcast_ref::<std::io::Error>()
-            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
-    })
-}
-
 fn corrupt(what: std::fmt::Arguments<'_>) {
     crate::self_report::warn(
         "log search",

@@ -6,7 +6,7 @@ use super::{
         remote::{self, Remote},
         stub::Stub,
     },
-    Seg, Store, open, store_kind,
+    Seg, Store, missing, open, store_kind,
 };
 use crate::{
     cold_store::{Kind, fake::Fake},
@@ -99,7 +99,7 @@ fn a_remote_file_reads_the_same_rows_with_a_request_per_window() {
     assert!(size > 5 << 20, "{size} bytes, more than one window");
     let stub = upload(&fake, &r, &local);
     let store = || -> Store { Ok(r.clone()) };
-    let mut f = open(&stub, (DAY, 1, 3), store, soon()).unwrap();
+    let mut f = open(&mut stub.clone(), (DAY, 1, 3), store, soon()).unwrap();
     assert_eq!(fake.counts().ranges, 0, "opening reads the stub only");
     assert_eq!(rows(&mut f).unwrap(), want);
     let windows = size.div_ceil(super::WINDOW);
@@ -117,7 +117,7 @@ fn a_wrong_answer_fails_its_block_and_a_failing_store_the_read() {
     let fake = Fake::start();
     let r = remote::fake(&fake);
     let stub = upload(&fake, &r, &write(&dir, 3_000, 8 << 10));
-    let fresh = || open(&stub, (DAY, 1, 3), || Ok(r.clone()), soon()).unwrap();
+    let fresh = || open(&mut stub.clone(), (DAY, 1, 3), || Ok(r.clone()), soon()).unwrap();
     let last = |f: &ColdFile<Seg>| f.footer.blocks.len() - 1;
 
     for fault in 0..3 {
@@ -160,7 +160,7 @@ fn a_wrong_answer_fails_its_block_and_a_failing_store_the_read() {
 
     // No store: the stub opens, and a block fails as the store would.
     let none = || -> Store { Err("no store".into()) };
-    let mut f = open(&stub, (DAY, 1, 3), none, soon()).unwrap();
+    let mut f = open(&mut stub.clone(), (DAY, 1, 3), none, soon()).unwrap();
     let e = f.block(0).map(|_| ()).unwrap_err();
     assert_eq!(store_kind(&e), Some(Kind::Unavailable), "{e:#}");
     std::fs::remove_dir_all(dir).unwrap();
@@ -175,7 +175,13 @@ fn a_slow_store_stops_at_the_deadline() {
     fake.faults().latency = Duration::from_secs(3);
     let deadline = Instant::now() + Duration::from_millis(300);
     let started = Instant::now();
-    let mut f = open(&stub, (DAY, 1, 3), || Ok(Arc::clone(&r)), deadline).unwrap();
+    let mut f = open(
+        &mut stub.clone(),
+        (DAY, 1, 3),
+        || Ok(Arc::clone(&r)),
+        deadline,
+    )
+    .unwrap();
     let e = f.block(0).map(|_| ()).unwrap_err();
     assert_eq!(store_kind(&e), Some(Kind::Unavailable), "{e:#}");
     assert!(
@@ -184,5 +190,29 @@ fn a_slow_store_stops_at_the_deadline() {
         started.elapsed()
     );
     fake.faults().latency = Duration::ZERO;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_swapped_for_its_stub_after_the_listing_opens_the_stub() {
+    let dir = scratch("cold-source-swap");
+    let fake = Fake::start();
+    let r = remote::fake(&fake);
+    let local = write(&dir, 1_000, 8 << 10);
+    let mut want = ColdFile::open_as(&local, Seg::Local).unwrap();
+    let want = rows(&mut want).unwrap();
+    let stub = upload(&fake, &r, &local);
+    let mut path = local.clone();
+    let mut f = open(&mut path, (DAY, 1, 3), || Ok(r.clone()), soon()).unwrap();
+    assert_eq!(path, stub, "the stub is what was opened");
+    assert_eq!(rows(&mut f).unwrap(), want);
+
+    // Neither is there: the file is missing, so a search lists again.
+    std::fs::remove_file(&stub).unwrap();
+    let mut path = local;
+    let e = open(&mut path, (DAY, 1, 3), || Ok(r.clone()), soon())
+        .map(|_| ())
+        .unwrap_err();
+    assert!(missing(&e), "{e:#}");
     std::fs::remove_dir_all(dir).unwrap();
 }

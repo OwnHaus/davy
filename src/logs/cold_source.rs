@@ -14,7 +14,7 @@ use anyhow::Result;
 use std::{
     cell::RefCell,
     fs::File,
-    path::Path,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -143,15 +143,20 @@ impl Source for RemoteSource {
 
 /// Opens the cold file or stub at `path`, `project`'s in segment `seq` of
 /// `day`. A stub costs no request; its blocks are fetched from `store`,
-/// each request ending by `deadline`.
+/// each request ending by `deadline`. A cold file that is gone was swapped
+/// for its stub since its directory was listed: `path` becomes the stub,
+/// and the stub is opened.
 pub(in crate::logs::store) fn open(
-    path: &Path,
+    path: &mut PathBuf,
     (day, seq, project): (jiff::civil::Date, u32, u64),
     store: impl FnOnce() -> Store,
     deadline: Instant,
 ) -> Result<ColdFile<Seg>> {
     if !layout::is_stub(path) {
-        return ColdFile::open_as(path, Seg::Local);
+        match ColdFile::open_as(path, Seg::Local) {
+            Err(e) if missing(&e) => path.set_extension(layout::STUB),
+            opened => return opened,
+        };
     }
     let stub = Stub::read(path)?;
     let store = store();
@@ -177,6 +182,14 @@ pub(in crate::logs::store) fn remote(
         deadline,
         window: RefCell::new(None),
     }))
+}
+
+/// Whether `e` is a file that is not there.
+pub(in crate::logs::store) fn missing(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 /// The kind of the store's failure behind `e`, if one is.
