@@ -68,8 +68,10 @@ mod tests {
         time::Duration,
     };
 
-    /// Polls `items` (key, item) for `ms` with work that never ends, and
-    /// returns the most that ran at once and how often each item started.
+    /// Polls `items` (key, item) for `ms` of paused tokio time with work
+    /// that never ends, and returns the most that ran at once and how often
+    /// each item started. The paused clock moves only when every task
+    /// waits, so each tick runs its work however loaded the machine is.
     async fn run(limit: usize, items: Vec<(u8, u8)>, ms: u64) -> (usize, Vec<usize>) {
         let state = Arc::new(Mutex::new((0, 0, vec![0; items.len()])));
         let work_state = Arc::clone(&state);
@@ -102,14 +104,14 @@ mod tests {
         (s.1, s.2.clone())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn no_more_than_the_limit_runs_at_once() {
         let (most, runs) = run(2, vec![(0, 0), (1, 1), (2, 2), (3, 3)], 20).await;
         assert_eq!(most, 2);
         assert_eq!(runs, [1, 1, 0, 0]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_key_runs_one_item_at_a_time() {
         let (most, runs) = run(8, vec![(7, 0), (7, 1)], 20).await;
         assert_eq!(most, 1);
