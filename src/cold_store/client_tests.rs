@@ -1,0 +1,156 @@
+use super::*;
+use crate::cold_store::fake::Fake;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+fn client(fake: &Fake) -> Client {
+    Client::new(fake.config("davy-test", "pre/fix"), Fake::key()).unwrap()
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+#[test]
+fn every_request_reaches_the_store_signed() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    let key = c.key("a b/c+d.dlc");
+    assert_eq!(key, "pre/fix/a b/c+d.dlc");
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+    assert!(c.put(&key, bytes.clone(), true, soon()).unwrap());
+    assert!(!c.put(&key, b"other".to_vec(), true, soon()).unwrap());
+    assert_eq!(
+        fake.object("davy-test/pre/fix/a b/c+d.dlc"),
+        Some(bytes.clone())
+    );
+    assert_eq!(c.head(&key, soon()).unwrap(), Some(5000));
+    assert_eq!(
+        c.range(&key, 100, 50, 5000, soon()).unwrap(),
+        bytes[100..150]
+    );
+    let whole = c.get(&key, soon()).unwrap().unwrap();
+    assert_eq!(whole.bytes, bytes);
+    assert!(whole.date.is_some() && whole.modified.is_some());
+    assert_eq!(c.list("pre/fix/", soon()).unwrap(), [(key.clone(), 5000)]);
+    c.delete(&key, soon()).unwrap();
+    c.delete(&key, soon()).unwrap();
+    assert_eq!(c.head(&key, soon()).unwrap(), None);
+    assert!(c.get(&key, soon()).unwrap().is_none());
+    let gone = c.range(&key, 0, 1, 5000, soon()).unwrap_err();
+    assert_eq!(gone.kind(), Kind::NotFound);
+}
+
+#[test]
+fn a_file_uploads_in_pieces_checked_by_its_hash() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    let dir = tempdir();
+    let path = dir.join("f.dlc");
+    let bytes: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let sha = sigv4::hex_sha256(&bytes);
+    let key = c.key("f.dlc");
+    c.put_file(&key, path.clone(), bytes.len() as u64, &sha, soon())
+        .unwrap();
+    assert_eq!(fake.object("davy-test/pre/fix/f.dlc"), Some(bytes.clone()));
+    let wrong = sigv4::hex_sha256(b"other");
+    let e = c.put_file(
+        &c.key("g.dlc"),
+        path.clone(),
+        bytes.len() as u64,
+        &wrong,
+        soon(),
+    );
+    assert!(
+        e.unwrap_err()
+            .to_string()
+            .contains("XAmzContentSHA256Mismatch")
+    );
+    let short = c.put_file(&c.key("h.dlc"), path, bytes.len() as u64 + 1, &sha, soon());
+    assert!(short.is_err());
+    assert!(fake.object("davy-test/pre/fix/h.dlc").is_none());
+}
+
+#[test]
+fn a_wrong_answer_is_bad_and_a_failing_store_unavailable() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    let key = c.key("x");
+    c.put(&key, vec![7; 100], false, soon()).unwrap();
+    fake.faults().wrong_range = 1;
+    assert_eq!(
+        c.range(&key, 0, 10, 100, soon()).unwrap_err().kind(),
+        Kind::Bad
+    );
+    fake.faults().short_reads = 1;
+    assert_eq!(
+        c.range(&key, 0, 10, 100, soon()).unwrap_err().kind(),
+        Kind::Bad
+    );
+    assert_eq!(
+        c.range(&key, 0, 10, 99, soon()).unwrap_err().kind(),
+        Kind::Bad
+    );
+    assert_eq!(
+        c.range(&key, 95, 10, 100, soon()).unwrap_err().kind(),
+        Kind::Bad
+    );
+    fake.faults().wrong_bytes = 1;
+    assert_eq!(
+        c.range(&key, 0, 10, 100, soon()).unwrap(),
+        vec![7 ^ 0x5a; 10]
+    );
+    fake.faults().deny = true;
+    let denied = c.get(&key, soon()).err().unwrap();
+    assert_eq!(denied.kind(), Kind::Unavailable);
+    assert_eq!(denied.to_string(), "the store answered 403 AccessDenied");
+    fake.faults().deny = false;
+    fake.faults().fail_next = 1;
+    assert!(
+        c.head(&key, soon())
+            .unwrap_err()
+            .to_string()
+            .contains("503")
+    );
+    assert_eq!(c.head(&key, soon()).unwrap(), Some(100));
+}
+
+#[test]
+fn a_slow_store_fails_at_the_deadline() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    fake.faults().latency = Duration::from_millis(400);
+    let start = Instant::now();
+    let e = c
+        .head(&c.key("x"), start + Duration::from_millis(100))
+        .unwrap_err();
+    assert_eq!(e.kind(), Kind::Unavailable);
+    assert!(
+        start.elapsed() < Duration::from_millis(350),
+        "{:?}",
+        start.elapsed()
+    );
+    let passed = c.head(&c.key("x"), Instant::now()).unwrap_err();
+    assert_eq!(passed.to_string(), "no time left");
+}
+
+#[test]
+fn a_wrong_key_is_refused() {
+    let fake = Fake::start();
+    let c = Client::new(
+        fake.config("davy-test", ""),
+        Key::new(crate::cold_store::fake::KEY_ID.into(), "wrong".into()),
+    )
+    .unwrap();
+    let e = c.get("x", soon()).err().unwrap().to_string();
+    assert_eq!(e, "the store answered 403 SignatureDoesNotMatch");
+}
+
+fn tempdir() -> PathBuf {
+    let dir = crate::test_support::scratch("cold-store-client");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}

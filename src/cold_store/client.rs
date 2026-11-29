@@ -1,0 +1,444 @@
+//! The requests Davy sends a store: PUT, ranged GET, HEAD, DELETE and one
+//! page of ListObjectsV2, each signed, each with a deadline. They run on a
+//! runtime the client owns, so a caller on any thread waits on a channel
+//! and never blocks a runtime it runs in.
+
+use super::{
+    Config, Style,
+    error::{Kind, StoreError},
+    sigv4::{self, EMPTY_SHA256, Key, Request, Scope},
+};
+use reqwest::{Method, StatusCode, header::HeaderMap};
+use std::{
+    future::Future,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// How long one request may take at most, whatever the caller's deadline.
+pub const REQUEST_CAP: Duration = Duration::from_secs(10);
+/// The largest body a GET of a whole object, an error or a listing reads.
+const SMALL_BODY: usize = 1 << 20;
+
+/// A store, ready to send requests.
+pub struct Client {
+    config: Config,
+    key: Key,
+    http: reqwest::Client,
+    rt: Arc<Rt>,
+}
+
+/// The runtime requests run on. Dropping it inside another runtime is
+/// allowed: it stops in the background.
+struct Rt(Option<tokio::runtime::Runtime>);
+
+impl Drop for Rt {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+/// A whole object as a GET returned it.
+pub struct Object {
+    pub bytes: Vec<u8>,
+    /// The store's clock when it answered, from `Date`.
+    pub date: Option<jiff::Timestamp>,
+    /// When the object was last written, from `Last-Modified`.
+    pub modified: Option<jiff::Timestamp>,
+}
+
+impl Client {
+    pub fn new(config: Config, key: Key) -> anyhow::Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("davy-cold-store")
+            .enable_all()
+            .build()?;
+        let http = reqwest::Client::builder()
+            .user_agent(crate::net::USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(50))
+            .build()?;
+        Ok(Self {
+            config,
+            key,
+            http,
+            rt: Arc::new(Rt(Some(rt))),
+        })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// The full key of `name` under the prefix.
+    pub fn key(&self, name: &str) -> String {
+        if self.config.prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{}/{name}", self.config.prefix)
+        }
+    }
+
+    /// Sends the file at `path`, `size` bytes whose SHA-256 is `sha256`, as
+    /// `key`. The store checks the body against the hash.
+    pub fn put_file(
+        &self,
+        key: &str,
+        path: PathBuf,
+        size: u64,
+        sha256: &str,
+        deadline: Instant,
+    ) -> Result<(), StoreError> {
+        let mut call = Call::new(Method::PUT, Some(key));
+        call.headers.push(("content-length", size.to_string()));
+        sha256.clone_into(&mut call.payload);
+        call.body = Some(Payload::File(path, size));
+        call.limit = upload_time(size);
+        expect(&self.call(call, deadline)?, &[StatusCode::OK])
+    }
+
+    /// Writes `bytes` as `key`; with `only_new`, only if no object has that
+    /// key, and then returns false when one had.
+    pub fn put(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        only_new: bool,
+        deadline: Instant,
+    ) -> Result<bool, StoreError> {
+        let mut call = Call::new(Method::PUT, Some(key));
+        call.payload = sigv4::hex_sha256(&bytes);
+        call.headers
+            .push(("content-length", bytes.len().to_string()));
+        if only_new {
+            call.headers.push(("if-none-match", "*".to_owned()));
+        }
+        call.body = Some(Payload::Bytes(bytes));
+        let sent = self.call(call, deadline)?;
+        if only_new && sent.status == StatusCode::PRECONDITION_FAILED {
+            return Ok(false);
+        }
+        expect(&sent, &[StatusCode::OK]).map(|()| true)
+    }
+
+    /// The whole object `key`, small as a marker is, or `None`.
+    pub fn get(&self, key: &str, deadline: Instant) -> Result<Option<Object>, StoreError> {
+        let sent = self.call(Call::new(Method::GET, Some(key)), deadline)?;
+        if sent.status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        expect(&sent, &[StatusCode::OK])?;
+        let time = |name| {
+            let value = sent.headers.get(name)?.to_str().ok()?;
+            jiff::fmt::rfc2822::parse(value).ok().map(|z| z.timestamp())
+        };
+        Ok(Some(Object {
+            date: time(reqwest::header::DATE),
+            modified: time(reqwest::header::LAST_MODIFIED),
+            bytes: sent.body,
+        }))
+    }
+
+    /// `len` bytes of `key` from `at`, of an object of `size` bytes. Any
+    /// answer but exactly those bytes is an error: a `Bad` one when the
+    /// store answered wrong, so the caller counts it.
+    pub fn range(
+        &self,
+        key: &str,
+        at: u64,
+        len: u64,
+        size: u64,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, StoreError> {
+        let bad = |what: String| StoreError::new(Kind::Bad, what);
+        let end = at.checked_add(len).filter(|e| len > 0 && *e <= size);
+        let Some(end) = end else {
+            return Err(bad("a range outside the object".into()));
+        };
+        let want = usize::try_from(len).map_err(|_too_big| bad("a range over memory".into()))?;
+        let mut call = Call::new(Method::GET, Some(key));
+        call.headers
+            .push(("range", format!("bytes={at}-{}", end - 1)));
+        call.cap = want;
+        let sent = self.call(call, deadline)?;
+        if sent.status == StatusCode::NOT_FOUND {
+            return Err(StoreError::new(Kind::NotFound, "the object is gone"));
+        }
+        if sent.status != StatusCode::PARTIAL_CONTENT {
+            return Err(status_error(&sent));
+        }
+        let expected = format!("bytes {at}-{}/{size}", end - 1);
+        let got = sent.headers.get(reqwest::header::CONTENT_RANGE);
+        if got.and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+            return Err(bad("a range answer of other bytes than asked".into()));
+        }
+        if sent.body.len() != want {
+            let got = sent.body.len();
+            return Err(bad(format!("a range answer of {got} bytes, {want} asked")));
+        }
+        Ok(sent.body)
+    }
+
+    /// The size of `key`, or `None` when there is no such object.
+    pub fn head(&self, key: &str, deadline: Instant) -> Result<Option<u64>, StoreError> {
+        let sent = self.call(Call::new(Method::HEAD, Some(key)), deadline)?;
+        if sent.status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        expect(&sent, &[StatusCode::OK])?;
+        let len = sent.headers.get(reqwest::header::CONTENT_LENGTH);
+        len.and_then(|v| v.to_str().ok()?.parse().ok())
+            .map(Some)
+            .ok_or_else(|| StoreError::new(Kind::Bad, "a HEAD answer without a length"))
+    }
+
+    /// Deletes `key`. An object that is gone is deleted.
+    pub fn delete(&self, key: &str, deadline: Instant) -> Result<(), StoreError> {
+        let sent = self.call(Call::new(Method::DELETE, Some(key)), deadline)?;
+        let ok = [
+            StatusCode::NO_CONTENT,
+            StatusCode::OK,
+            StatusCode::NOT_FOUND,
+        ];
+        expect(&sent, &ok)
+    }
+
+    /// The keys and sizes of the first 1,000 objects under `prefix`.
+    pub fn list(&self, prefix: &str, deadline: Instant) -> Result<Vec<(String, u64)>, StoreError> {
+        let mut call = Call::new(Method::GET, None);
+        call.query = vec![("list-type", "2".to_owned()), ("prefix", prefix.to_owned())];
+        let sent = self.call(call, deadline)?;
+        expect(&sent, &[StatusCode::OK])?;
+        Ok(super::list::parse(&String::from_utf8_lossy(&sent.body)))
+    }
+}
+
+/// One request: what is signed and sent, and how much of the answer and
+/// of the clock it may take.
+struct Call<'a> {
+    method: Method,
+    /// The object, or the bucket when `None`.
+    key: Option<&'a str>,
+    query: Vec<(&'static str, String)>,
+    headers: Vec<(&'static str, String)>,
+    payload: String,
+    body: Option<Payload>,
+    /// The longest body read.
+    cap: usize,
+    /// The longest the request may take, whatever the deadline.
+    limit: Duration,
+}
+
+impl<'a> Call<'a> {
+    fn new(method: Method, key: Option<&'a str>) -> Self {
+        Self {
+            method,
+            key,
+            query: Vec::new(),
+            headers: Vec::new(),
+            payload: EMPTY_SHA256.to_owned(),
+            body: None,
+            cap: SMALL_BODY,
+            limit: REQUEST_CAP,
+        }
+    }
+}
+
+/// What a request sends. A file is opened on the runtime, where its
+/// pieces are read.
+enum Payload {
+    Bytes(Vec<u8>),
+    File(PathBuf, u64),
+}
+
+/// What a request got back, its body read up to a cap.
+pub(super) struct Sent {
+    pub(super) status: StatusCode,
+    pub(super) headers: HeaderMap,
+    pub(super) body: Vec<u8>,
+}
+
+impl Client {
+    /// Signs and sends `call`, and waits until `deadline` or its limit.
+    fn call(&self, mut call: Call<'_>, deadline: Instant) -> Result<Sent, StoreError> {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .min(call.limit);
+        if left.is_zero() {
+            return Err(StoreError::new(Kind::Unavailable, "no time left"));
+        }
+        let cap = call.cap.max(SMALL_BODY);
+        let payload = call.body.take();
+        let mut request = self.request(&call)?;
+        self.wait(left, async move {
+            request = match payload {
+                Some(Payload::Bytes(bytes)) => request.body(bytes),
+                Some(Payload::File(path, size)) => request.body(super::body::file(path, size)),
+                None => request,
+            };
+            let response = request.send().await.map_err(|e| transport(&e))?;
+            read(response, cap).await
+        })
+    }
+
+    /// `call` as a signed request.
+    fn request(&self, call: &Call<'_>) -> Result<reqwest::RequestBuilder, StoreError> {
+        let (url, host, path) = self.url(call.key, &call.query)?;
+        let amz_date = jiff::Timestamp::now()
+            .strftime("%Y%m%dT%H%M%SZ")
+            .to_string();
+        let mut signed: Vec<(&str, &str)> = vec![
+            ("host", host.as_str()),
+            ("x-amz-content-sha256", call.payload.as_str()),
+            ("x-amz-date", amz_date.as_str()),
+        ];
+        let extra = call.headers.iter().filter(|(k, _)| *k != "content-length");
+        signed.extend(extra.map(|(k, v)| (*k, v.as_str())));
+        let pairs: Vec<(&str, &str)> = call.query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let scope = Scope {
+            region: &self.config.region,
+            service: "s3",
+            amz_date: &amz_date,
+        };
+        let req = Request {
+            method: call.method.as_str(),
+            path: &path,
+            query: &pairs,
+            headers: &signed,
+            payload: &call.payload,
+        };
+        let auth = sigv4::authorization(&self.key, &scope, &req);
+        let mut builder = self.http.request(call.method.clone(), url);
+        builder = builder.header("authorization", auth);
+        for (k, v) in signed.iter().filter(|(k, _)| *k != "host") {
+            builder = builder.header(*k, *v);
+        }
+        for (k, v) in call.headers.iter().filter(|(k, _)| *k == "content-length") {
+            builder = builder.header(*k, v.as_str());
+        }
+        Ok(builder)
+    }
+
+    /// The URL of `key`, or of the bucket when `None`, its `Host` and its
+    /// encoded path.
+    fn url(
+        &self,
+        key: Option<&str>,
+        query: &[(&'static str, String)],
+    ) -> Result<(reqwest::Url, String, String), StoreError> {
+        let c = &self.config;
+        let object = key.map(|k| sigv4::encode(k, false));
+        let (host, path) = match (c.style, object) {
+            (Style::Path, Some(o)) => (c.host(), format!("/{}/{o}", c.bucket)),
+            (Style::Path, None) => (c.host(), format!("/{}", c.bucket)),
+            (Style::Virtual, o) => (
+                format!("{}.{}", c.bucket, c.host()),
+                format!("/{}", o.unwrap_or_default()),
+            ),
+        };
+        let pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let q = sigv4::query(&pairs);
+        let mark = if q.is_empty() { "" } else { "?" };
+        let text = format!("{}://{host}{path}{mark}{q}", c.endpoint.scheme());
+        let url = reqwest::Url::parse(&text).map_err(|_unparsed| {
+            StoreError::new(Kind::Bad, "the store's address does not parse")
+        })?;
+        Ok((url, host, path))
+    }
+
+    fn wait<T: Send + 'static>(
+        &self,
+        left: Duration,
+        work: impl Future<Output = Result<T, StoreError>> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let Some(rt) = self.rt.0.as_ref() else {
+            return Err(StoreError::new(Kind::Unavailable, "the client stopped"));
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let task = rt.spawn(async move {
+            let done = tokio::time::timeout(left, work).await;
+            // The caller may have stopped waiting.
+            let _sent = tx.send(done);
+        });
+        if let Ok(Ok(result)) = rx.recv_timeout(left + Duration::from_millis(200)) {
+            result
+        } else {
+            task.abort();
+            Err(StoreError::new(
+                Kind::Unavailable,
+                "the store did not answer in time",
+            ))
+        }
+    }
+}
+
+/// How long an upload of `size` bytes may take: half a minute plus a
+/// second per 512 KiB.
+fn upload_time(size: u64) -> Duration {
+    Duration::from_secs(30 + size / (512 << 10))
+}
+
+/// Reads `response`'s body, failing past `cap` bytes.
+async fn read(mut response: reqwest::Response, cap: usize) -> Result<Sent, StoreError> {
+    let status = response.status();
+    let headers = response.headers().clone();
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| transport(&e))? {
+        if body.len() + chunk.len() > cap {
+            return Err(StoreError::new(Kind::Bad, "an answer longer than asked"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Sent {
+        status,
+        headers,
+        body,
+    })
+}
+
+fn transport(e: &reqwest::Error) -> StoreError {
+    let what = if e.is_timeout() {
+        "the store did not answer in time"
+    } else if e.is_connect() {
+        "the store refused the connection"
+    } else {
+        "the request to the store failed"
+    };
+    StoreError::new(Kind::Unavailable, what)
+}
+
+fn expect(sent: &Sent, ok: &[StatusCode]) -> Result<(), StoreError> {
+    if ok.contains(&sent.status) {
+        Ok(())
+    } else {
+        Err(status_error(sent))
+    }
+}
+
+/// The error of an answer with an unexpected status: its code and the
+/// store's error code, never the URL or a header.
+pub(super) fn status_error(sent: &Sent) -> StoreError {
+    let text = String::from_utf8_lossy(&sent.body);
+    let code = super::list::tag(&text, "Code")
+        .filter(|c| c.len() <= 64 && c.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|c| format!(" {c}"))
+        .unwrap_or_default();
+    let kind = if sent.status.is_success() {
+        Kind::Bad
+    } else {
+        Kind::Unavailable
+    };
+    StoreError::new(
+        kind,
+        format!("the store answered {}{code}", sent.status.as_u16()),
+    )
+}
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;
