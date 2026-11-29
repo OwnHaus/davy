@@ -464,6 +464,8 @@ The bundle is a zip. `manifest.json` maps each path to `{"type", "url", "headers
 ### Storage
 
 - `data/chunks/<sha1>` holds uploaded chunks until assembly. A successful assembly deletes its chunks.
+- A chunk no assemble took within an hour is removed (`sourcemaps::CHUNK_AGE`), so an upload that stopped halfway does not keep its chunks for good. The hour starts when the chunk is written, and again each time an assemble names it, so the chunks `sentry-cli` uploaded before it asked for the missing ones wait another hour for them. The sweep runs at the start of a chunk upload, at most once a minute (`sourcemaps::SWEEP_EVERY`), because only uploads add chunks: the directory holds at most an hour and a minute of uploads plus what the last upload left, without a timer of its own, and an upload of many chunks does not read the directory for each request. Writes and assembles hold a lock shared and the sweep takes it alone, and skips its turn while either runs, so it never removes a chunk being written or joined. It reads each entry without following links and removes only regular files, so a symlink, a directory or a FIFO someone put there stays, and nothing outside the directory goes. An assemble starts the hour of a regular file only: it opens the chunk with `O_NOFOLLOW | O_NONBLOCK` and reads the type from the file it opened, so it never follows a symlink or waits on a FIFO, even one swapped in between, and the upload of that chunk replaces either. A chunk it cannot start anew, such as one it may not write, it names missing and warns of, so the upload sends it again instead of the assemble failing. An entry the sweep cannot read or remove waits for the next sweep and does not keep the others. The server warns with how many stayed once per failure: again only when the error changes or after a sweep that went through.
+- An upload whose chunks take more than an hour between the first and its assemble loses the oldest ones to a sweep. The assemble then names them missing, as it names any chunk it lacks, and the upload has to run again: its chunks that are still there are not sent twice. The age is the file's modification time against the server's clock: a clock stepped forward by more than an hour makes the next sweep remove every chunk, which the assemble then names missing the same way, and a clock stepped back keeps chunks until it passes their time again.
 - `data/sourcemaps/<debug-id>.map.zst` and `<debug-id>.js.zst` hold the map and the minified file, zstd-compressed. Files are written to a temporary name and renamed, so a reader never sees half a file and a repeated upload of the same build is harmless.
 - These are files, not SQLite rows. The writer threads stay the only writers of SQLite and Tantivy.
 
@@ -1382,6 +1384,7 @@ Sentry's own limits (develop.sentry.dev, Envelopes, Size Limits) are 200 MiB for
 | Parts in a chunk upload | 4, the announced `chunksPerRequest` | `400` |
 | Chunk, decompressed | 8 MiB, the announced `chunkSize` | `400` |
 | Chunks in an assemble request | 32, a 256 MiB bundle in 8 MiB chunks | `400` |
+| Age of a chunk no assemble took | 1 hour since it was written or an assemble last named it | removed at the start of the next chunk upload, at most once a minute |
 | Memory to parse one build, and the cache of parsed builds | 256 MiB each, as priced before parsing | assemble answers `error`, or the build is not parsed and its frames stay minified |
 
 ### Time and concurrency
@@ -1403,7 +1406,6 @@ These are fine for one team on its own server and must change before tenants sha
 
 - **Source maps per tenant.** Builds are stored by debug ID only. One tenant could upload a map under another tenant's public debug ID and rewrite its stack traces. The store key and the lookup gain the project.
 - **Retention for errors.** Events, issues and hourly counts are kept 100 years unless a project or `--error-retention-days` says otherwise ("Retention per project"). A sender with a key can open a new issue per event. A cap on new issues per project per hour and a retention each tenant cannot raise come with the cloud quotas.
-- **Abandoned chunks.** Chunks of an upload that never assembles stay in `data/chunks/`. A sweep removes chunks older than an hour.
 - **Tenant scope in agent tools.** `sql` and `mark_fixed` see every project in the database.
 - **E-mail recipients.** An e-mail channel mails any address. The cloud verifies an address with a confirmation link before a channel sends to it.
 

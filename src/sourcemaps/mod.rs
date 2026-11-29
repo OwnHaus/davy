@@ -2,6 +2,9 @@
 //! symbolication uses. `upload.rs` is the HTTP side.
 
 pub mod bundle;
+mod chunks;
+#[cfg(test)]
+mod chunks_tests;
 mod price;
 mod symbolicate;
 #[cfg(test)]
@@ -18,7 +21,7 @@ use std::{
     collections::VecDeque,
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, TryLockError},
+    sync::{Arc, Mutex, RwLock, TryLockError},
     thread,
     time::{Duration, Instant},
 };
@@ -125,6 +128,12 @@ pub enum Assembly {
 /// Uploaded chunks and stored builds under the data directory.
 pub struct Store {
     chunks: PathBuf,
+    /// Held shared while a chunk is written or an assemble reads chunks,
+    /// and alone by the sweep of old chunks, so the sweep never removes a
+    /// chunk that is being replaced or joined.
+    chunks_in_use: RwLock<()>,
+    /// When chunk uploads last swept, and how that sweep failed.
+    sweeping: Mutex<chunks::Sweeping>,
     builds: PathBuf,
     cache: Mutex<Cache>,
     /// A parse takes many times the size of its map, so one runs at a time,
@@ -137,6 +146,8 @@ impl Store {
     pub fn open(data: &Path) -> Self {
         Self {
             chunks: data.join("chunks"),
+            chunks_in_use: RwLock::default(),
+            sweeping: Mutex::default(),
             builds: data.join("sourcemaps"),
             cache: Mutex::default(),
             parsing: Mutex::default(),
@@ -145,17 +156,30 @@ impl Store {
 
     /// Stores a chunk whose content hashes to `id`. The caller checked that.
     pub fn put_chunk(&self, id: &ChunkId, bytes: &[u8]) -> io::Result<()> {
+        let _in_use = self.chunks_in_use.read();
         write_atomic(&self.chunks.join(&id.0), bytes)
     }
 
     /// Joins `chunks` in order into a bundle that must hash to `checksum`,
     /// stores every map and minified file in it, then deletes the chunks.
+    /// A chunk it names that is there starts its hour anew, so the sweep
+    /// keeps it for the upload of the chunks that are missing. One it
+    /// cannot start anew is named missing, and the upload replaces it.
     pub fn assemble(&self, checksum: &ChunkId, chunks: &[ChunkId]) -> io::Result<Assembly> {
-        let missing: Vec<ChunkId> = chunks
-            .iter()
-            .filter(|c| !self.chunks.join(&c.0).exists())
-            .cloned()
-            .collect();
+        let _in_use = self.chunks_in_use.read();
+        let mut missing = Vec::new();
+        for chunk in chunks {
+            let there = self.touch(chunk).unwrap_or_else(|e| {
+                crate::self_report::warn(
+                    "upload",
+                    format_args!("chunk {chunk} named missing, as it could not be kept: {e}"),
+                );
+                false
+            });
+            if !there {
+                missing.push(chunk.clone());
+            }
+        }
         if !missing.is_empty() {
             return Ok(Assembly::Missing(missing));
         }

@@ -85,6 +85,12 @@ async fn chunks(State(upload): State<Upload>, mut form: Multipart) -> Result<Res
         parts.push((name, gzip, field.bytes().await.map_err(bad)?));
     }
     blocking(move || {
+        // Chunks arrive only here, so a sweep here holds the directory to
+        // about an hour of uploads without a timer of its own.
+        let now = (std::time::SystemTime::now(), std::time::Instant::now());
+        if let Some(warning) = upload.store.sweep_due(now.0, now.1) {
+            crate::self_report::warn("upload", warning);
+        }
         for (name, gzip, bytes) in parts {
             let bytes = inflate(&bytes, if gzip { "gzip" } else { "" }, CHUNK_SIZE + 1)?;
             if bytes.len() > CHUNK_SIZE {
@@ -326,6 +332,28 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 "a chunk upload holds at most 4 parts".to_owned()
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_upload_removes_chunks_older_than_an_hour() {
+        let data = crate::test_support::scratch("upload-sweep");
+        let store = Arc::new(Store::open(&data));
+        let url = url::Url::parse("https://davy.example/").unwrap();
+        let app = router(Arc::clone(&store), Token::new(SECRET), &url);
+        let old = ChunkId::of(b"abandoned");
+        store.put_chunk(&old, b"abandoned").unwrap();
+        std::fs::File::open(data.join("chunks").join(old.to_string()))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_mins(61))
+            .unwrap();
+        assert_eq!(
+            send(&app, chunk_upload(&[b"new".to_vec()], false)).await,
+            (StatusCode::OK, "{}".to_owned())
+        );
+        assert_eq!(
+            store.assemble(&old, std::slice::from_ref(&old)).unwrap(),
+            Assembly::Missing(vec![old])
         );
     }
 
