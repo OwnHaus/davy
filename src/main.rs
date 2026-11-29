@@ -1,4 +1,4 @@
-use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use davy::{
     alert, context, feedback, install, issues, ledger,
     logs::{
@@ -9,8 +9,7 @@ use davy::{
             histogram, search_for, top_patterns,
         },
     },
-    monitor::{self, CheckUrl},
-    query, retention, store, text,
+    monitor, query, retention, store, text,
     time::{self, now_ns},
 };
 use std::{
@@ -61,7 +60,7 @@ enum Command {
     /// Where alerts about issues and monitors go.
     Channel {
         #[command(subcommand)]
-        command: Channel,
+        command: alert::cli::Channel,
     },
     /// The people who may sign in to the web UI.
     User {
@@ -255,60 +254,6 @@ enum Project {
         max_error_retention_days: Option<retention::Days>,
     },
 }
-#[derive(Subcommand)]
-enum Channel {
-    /// Adds a webhook, a Slack incoming webhook or an e-mail address for
-    /// --project or --all. Prints the channel's ID, and for a webhook its
-    /// signing secret, shown only this once.
-    Add(ChannelAdd),
-    /// Prints each channel with its unsent, failed and dropped notices, and
-    /// the notices of monitors made by check-ins that it dropped.
-    List {
-        #[arg(long)]
-        data: PathBuf,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Deletes a channel with its notices.
-    Remove {
-        /// The ID that `davy channel list` prints.
-        id: i64,
-        #[arg(long)]
-        data: PathBuf,
-    },
-    /// Queues a test notice for one channel. A running server sends it.
-    Test {
-        /// The ID that `davy channel list` prints.
-        id: i64,
-        #[arg(long)]
-        data: PathBuf,
-    },
-}
-#[derive(clap::Args)]
-#[command(group(ArgGroup::new("scope").required(true).args(["project", "all"])))]
-struct ChannelAdd {
-    /// How alerts are sent.
-    kind: ChannelKind,
-    /// The URL of a webhook or Slack channel, or the address of an e-mail one.
-    to: String,
-    /// Alerts for this project slug only.
-    #[arg(long)]
-    project: Option<String>,
-    /// Alerts for every project, including ones created later.
-    #[arg(long)]
-    all: bool,
-    /// Also sends what agents report with the MCP tool submit_feedback.
-    #[arg(long)]
-    feedback: bool,
-    #[arg(long)]
-    data: PathBuf,
-}
-#[derive(Clone, Copy, ValueEnum)]
-enum ChannelKind {
-    Webhook,
-    Slack,
-    Email,
-}
 /// The command line, with help for the flags most commands share.
 fn cli() -> clap::Command {
     shared_help(Cli::command())
@@ -338,7 +283,7 @@ async fn main() -> anyhow::Result<()> {
         Command::McpConfig(args) => install::client::run(&mut out.lock(), &args)?,
         Command::Feedback(args) => feedback::run(&mut out.lock(), &args)?,
         Command::Monitor { command } => monitor::cli::run(&mut out.lock(), command)?,
-        Command::Channel { command } => run_channel(&mut out.lock(), command)?,
+        Command::Channel { command } => alert::cli::run(&mut out.lock(), command)?,
         Command::User { command } => davy::accounts::cli::run(&mut out.lock(), command)?,
         Command::Oidc { command } => davy::oidc::cli::run(&mut out.lock(), command)?,
         Command::Token { command } => davy::tokens::cli::run(&mut out.lock(), command)?,
@@ -507,67 +452,6 @@ fn logs(out: &mut impl Write, args: Logs) -> anyhow::Result<()> {
 fn cold_line(note: Option<&ColdNote>) -> anyhow::Result<()> {
     if let Some(note) = note {
         writeln!(std::io::stderr(), "{}", note.line())?;
-    }
-    Ok(())
-}
-fn run_channel(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
-    match command {
-        Channel::Add(args) => {
-            let c = store::open(&args.data)?;
-            let project = match &args.project {
-                Some(slug) => Some(store::project_by_slug(&c, slug)?),
-                None => None,
-            };
-            let to = match args.kind {
-                ChannelKind::Webhook => CheckUrl::parse(&args.to).map(alert::Destination::Webhook),
-                ChannelKind::Slack => CheckUrl::parse(&args.to).map(alert::Destination::Slack),
-                ChannelKind::Email => {
-                    alert::EmailAddress::parse(&args.to).map(alert::Destination::Email)
-                }
-            }
-            .map_err(anyhow::Error::msg)?;
-            let added = alert::store::add(&c, project, &to, args.feedback, time::now_ms())?;
-            match added.secret {
-                Some(secret) => writeln!(out, "{}\t{}", added.id, secret.as_str())?,
-                None => writeln!(out, "{}", added.id)?,
-            }
-        }
-        Channel::List { data, json } => {
-            let channels = alert::store::list(&store::open(&data)?)?;
-            if json {
-                writeln!(out, "{}", serde_json::to_string(&channels)?)?;
-                return Ok(());
-            }
-            for ch in channels {
-                writeln!(
-                    out,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    ch.id,
-                    ch.project.as_deref().map_or(Cow::Borrowed("*"), safe),
-                    ch.kind.as_str(),
-                    safe(&ch.to),
-                    ch.unsent,
-                    ch.failed,
-                    ch.dropped,
-                    ch.sdk_dropped
-                )?;
-            }
-        }
-        Channel::Remove { id, data } => {
-            anyhow::ensure!(
-                alert::store::remove(&store::open(&data)?, id)?,
-                "no channel {id}"
-            );
-        }
-        Channel::Test { id, data } => {
-            let mut c = store::open(&data)?;
-            let tx = c.transaction()?;
-            anyhow::ensure!(
-                alert::store::test(&tx, id, time::now_ms())?,
-                "no channel {id}"
-            );
-            tx.commit()?;
-        }
     }
     Ok(())
 }
