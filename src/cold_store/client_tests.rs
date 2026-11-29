@@ -23,6 +23,11 @@ fn every_request_reaches_the_store_signed() {
     assert!(c.put(&key, bytes.clone(), true, soon()).unwrap());
     assert!(!c.put(&key, b"other".to_vec(), true, soon()).unwrap());
     assert_eq!(
+        fake.counts().checksums,
+        2,
+        "each with its checksum, checked"
+    );
+    assert_eq!(
         fake.object("davy-test/pre/fix/a b/c+d.dlc"),
         Some(bytes.clone())
     );
@@ -51,12 +56,13 @@ fn a_file_uploads_in_pieces_checked_by_its_hash() {
     let path = dir.join("f.dlc");
     let bytes: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(&path, &bytes).unwrap();
-    let sha = sigv4::hex_sha256(&bytes);
+    let sha = sigv4::sha256(&bytes);
     let key = c.key("f.dlc");
     c.put_file(&key, path.clone(), bytes.len() as u64, &sha, soon())
         .unwrap();
     assert_eq!(fake.object("davy-test/pre/fix/f.dlc"), Some(bytes.clone()));
-    let wrong = sigv4::hex_sha256(b"other");
+    assert_eq!(fake.counts().checksums, 1, "with its checksum, checked");
+    let wrong = sigv4::sha256(b"other");
     let e = c.put_file(
         &c.key("g.dlc"),
         path.clone(),

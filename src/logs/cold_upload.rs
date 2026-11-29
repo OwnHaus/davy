@@ -353,8 +353,8 @@ fn send(remote: &Remote, key: &str, path: &Path, stub: &Stub) -> Result<()> {
     Ok(())
 }
 
-/// The SHA-256 of the file at `path`, in hex.
-fn file_sha256(path: &Path) -> Result<String> {
+/// The SHA-256 of the file at `path`.
+fn file_sha256(path: &Path) -> Result<[u8; 32]> {
     use sha2::{Digest as _, Sha256};
     let mut file = std::fs::File::open(path)?;
     let mut hash = Sha256::new();
@@ -366,7 +366,7 @@ fn file_sha256(path: &Path) -> Result<String> {
         }
         hash.update(&buf[..n]);
     }
-    Ok(crate::text::hex(&hash.finalize()))
+    Ok(hash.finalize().into())
 }
 
 #[cfg(test)]

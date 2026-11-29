@@ -135,7 +135,11 @@ fn collapse(v: &str) -> String {
 }
 
 pub fn hex_sha256(bytes: &[u8]) -> String {
-    crate::text::hex(&Sha256::digest(bytes))
+    crate::text::hex(&sha256(bytes))
+}
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {

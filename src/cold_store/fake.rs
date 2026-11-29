@@ -56,6 +56,8 @@ pub struct Counts {
     pub heads: u32,
     pub deletes: u32,
     pub lists: u32,
+    /// The PUTs whose `x-amz-checksum-sha256` the store checked.
+    pub checksums: u32,
 }
 
 #[derive(Default)]

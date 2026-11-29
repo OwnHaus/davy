@@ -95,12 +95,12 @@ impl Client {
         key: &str,
         path: PathBuf,
         size: u64,
-        sha256: &str,
+        sha256: &[u8; 32],
         deadline: Instant,
     ) -> Result<(), StoreError> {
         let mut call = Call::new(Method::PUT, Some(key));
         call.headers.push(("content-length", size.to_string()));
-        sha256.clone_into(&mut call.payload);
+        call.checked(sha256);
         call.body = Some(Payload::File(path, size));
         call.limit = upload_time(size);
         expect(&self.call(call, deadline)?, &[StatusCode::OK])
@@ -116,7 +116,7 @@ impl Client {
         deadline: Instant,
     ) -> Result<bool, StoreError> {
         let mut call = Call::new(Method::PUT, Some(key));
-        call.payload = sigv4::hex_sha256(&bytes);
+        call.checked(&sigv4::sha256(&bytes));
         call.headers
             .push(("content-length", bytes.len().to_string()));
         if only_new {
@@ -257,6 +257,16 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
+    /// Signs the body as of `sha256`, and asks the store to check it
+    /// against the same hash with `x-amz-checksum-sha256`, which a store
+    /// that takes an unsigned body checks too.
+    fn checked(&mut self, sha256: &[u8; 32]) {
+        use base64::Engine as _;
+        self.payload = crate::text::hex(sha256);
+        let checksum = base64::engine::general_purpose::STANDARD.encode(sha256);
+        self.headers.push(("x-amz-checksum-sha256", checksum));
+    }
+
     fn new(method: Method, key: Option<&'a str>) -> Self {
         Self {
             method,

@@ -2064,7 +2064,7 @@ A small server keeps months to years of logs when its cold files live in a bucke
 
 Three steps follow the four of a day turning cold, for each file of a finished segment, oldest day first, one segment at a time, on a thread of its own as the conversion is:
 
-5. The uploader sends the file with one PUT, signed with the SHA-256 of its body, which the store checks against the bytes it got, and then checks the object: a HEAD for its size and a ranged GET of its last bytes (dictionary, footer and trailer), compared byte for byte with the file.
+5. The uploader sends the file with one PUT, signed with the SHA-256 of its body and carrying it again as `x-amz-checksum-sha256`, which a store that does not check the signed hash checks; either way the store refuses bytes that do not match. Then it checks the object: a HEAD for its size and a ranged GET of its last bytes (dictionary, footer and trailer), compared byte for byte with the file.
 6. The writer, under the retention lock, checks that the file is still there and that its stub is the one the uploader made of what it sent, and writes that stub, `<project>.dlr`, beside it: written as `.<project>.dlr.tmp`, synced, renamed and the directory synced.
 7. The writer removes the `.dlc` and syncs the directory.
 

@@ -28,6 +28,15 @@ pub(super) fn run(
         }
         ("PUT", false) => {
             inner.counts.puts += 1;
+            if let Some(sum) = headers.get("x-amz-checksum-sha256") {
+                use base64::Engine as _;
+                let digest = super::sigv4::sha256(payload);
+                let want = base64::engine::general_purpose::STANDARD.encode(digest);
+                if sum.as_bytes() != want.as_bytes() {
+                    return error(StatusCode::BAD_REQUEST, "BadDigest");
+                }
+                inner.counts.checksums += 1;
+            }
             let only_new = headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == "*");
             if only_new && inner.objects.contains_key(&name) {
                 return error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed");
