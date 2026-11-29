@@ -14,6 +14,7 @@ One `cargo fuzz` target per parser that reads untrusted bytes, as `SECURITY.md` 
 | `artifact_bundle` | the zip `sentry-cli` uploads, with a 1 MiB unpack limit |
 | `sourcemap` | a source map, a minified file and a frame position, through symbolication |
 | `cold_file` | a cold log file ("Cold tier" in `docs/design.md`): footer, blocks and a query over them |
+| `cold_stub` | the stub of a cold file in the object store ("Object storage" in `docs/design.md`), checksummed or not, and the footer it holds |
 
 `fuzz/seed` fills `fuzz/corpus/` from the requests in `e2e/fixtures`.
 

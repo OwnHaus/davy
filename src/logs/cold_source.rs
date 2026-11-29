@@ -159,6 +159,17 @@ pub(in crate::logs::store) fn open(
         .as_ref()
         .map(|r| r.object(day, seq, project))
         .unwrap_or_default();
+    remote(stub, store, key, deadline)
+}
+
+/// Opens the object `key` of `store` behind `stub`: its footer from the
+/// stub, each block by range, each request ending by `deadline`.
+pub(in crate::logs::store) fn remote(
+    stub: Stub,
+    store: Store,
+    key: String,
+    deadline: Instant,
+) -> Result<ColdFile<Seg>> {
     ColdFile::read(Seg::Remote(RemoteSource {
         store,
         key,

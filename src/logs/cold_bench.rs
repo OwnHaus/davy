@@ -1,16 +1,22 @@
 //! Hooks for `examples/cold_bench.rs`, which converts a day with given
-//! settings and scans the files, timed by itself, and for the fuzz target
-//! `cold_file`. Not an API.
+//! settings and scans the files, timed by itself, and for the fuzz targets
+//! `cold_file` and `cold_stub`. Not an API.
 
 use super::{
     convert::{Settings, day},
     file::ColdFile,
+    format::checksum,
     query::Matcher,
+    source,
+    stub::Stub,
 };
 use crate::logs::store::LogQuery;
 use anyhow::Result;
 use jiff::civil::Date;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 /// What one conversion wrote.
 pub struct Written {
@@ -117,4 +123,29 @@ pub fn read(bytes: &[u8], text: Option<&str>) -> Result<u64> {
         }
     }
     Ok(found)
+}
+
+/// Reads `bytes` as a stub as they are, else with the checksum they lack
+/// appended, so that a fuzzer reaches past the checksum. A stub that
+/// decodes encodes back to the same bytes and opens with no store behind
+/// it: its footer comes from its tail, and a block outside the bytes it
+/// holds fails as with a store that is down. Returns the blocks its
+/// footer lists and the blocks that read all the same: none for a stub
+/// Davy wrote.
+pub fn stub(bytes: &[u8]) -> Result<(usize, usize)> {
+    open_stub(bytes).or_else(|_| {
+        let mut sealed = bytes.to_vec();
+        sealed.extend_from_slice(&checksum(bytes).to_le_bytes());
+        open_stub(&sealed)
+    })
+}
+
+fn open_stub(bytes: &[u8]) -> Result<(usize, usize)> {
+    let stub = Stub::decode(bytes)?;
+    assert_eq!(stub.encode(), bytes, "a stub encodes back to its bytes");
+    let none = Err("no store".to_owned());
+    let mut f = source::remote(stub, none, String::new(), Instant::now())?;
+    let blocks = f.footer.blocks.len();
+    let read = (0..blocks).filter(|&i| f.block(i).is_ok()).count();
+    Ok((blocks, read))
 }

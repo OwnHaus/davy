@@ -131,3 +131,21 @@ fn a_stub_that_was_changed_or_cut_is_refused() {
     assert!(Stub::read(&link).is_err(), "a symlink is not followed");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_fuzz_hook_opens_a_stub_with_or_without_its_checksum() {
+    let dir = scratch("cold-stub-fuzz");
+    let path = write(&dir, None);
+    let blocks = ColdFile::open(&path).unwrap().footer.blocks.len();
+    let good = Stub::of(&path).unwrap().encode();
+    let body = &good[..good.len() - 8];
+    let hook = super::super::bench::stub;
+    assert_eq!(hook(body).unwrap(), (blocks, 0), "sealed by the hook");
+    assert_eq!(hook(&good).unwrap(), (blocks, 0), "whole as it is");
+    let mut cut = good.clone();
+    cut[20] ^= 1;
+    assert!(hook(&cut).is_err(), "a changed byte under the checksum");
+    assert!(hook(b"DAVYSTUB").is_err());
+    assert!(hook(&[]).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}

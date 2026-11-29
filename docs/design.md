@@ -2048,6 +2048,7 @@ Agents search the last days most, and want old logs kept long and still searchab
 - Every length in a file is checked against the file and against caps before it is used: a block decompresses into at most the size its header claims and never more than 16 MiB, a block holds at most 262,144 rows, a footer at most 16 MiB, a dictionary at most 1 MiB. A crafted or cut file fails with an error in bounded memory.
 - A block's rows must lie within the times its header gives and be of exactly the levels it gives, with info's bit for a block of no known level, or the block fails, so a count or a skip by header never disagrees with a read (`a_block_with_a_row_outside_its_header_is_refused`, `a_block_whose_rows_are_of_other_levels_than_its_header_gives_is_refused`).
 - `fuzz/fuzz_targets/cold_file.rs` reads arbitrary bytes as a cold file: the footer, then every block checked, decompressed and matched against a query.
+- `fuzz/fuzz_targets/cold_stub.rs` reads arbitrary bytes as a stub, as they are and with a valid checksum added so the fuzzer gets past it: a stub that decodes must encode back to the same bytes, and the remote file it opens, with no store behind it, reads every block to a clean error.
 
 ### Object storage
 

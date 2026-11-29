@@ -95,3 +95,10 @@ path = "fuzz_targets/cold_file.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cold_stub"
+path = "fuzz_targets/cold_stub.rs"
+test = false
+doc = false
+bench = false
