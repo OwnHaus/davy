@@ -141,6 +141,29 @@ fn a_crash_after_any_upload_step_loses_and_doubles_nothing() {
 }
 
 #[test]
+fn a_file_the_writer_could_not_settle_is_sent_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, mut state, day) = ten_days_back("cold-upload-unsettled");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.pass().unwrap();
+    // A segment the writer cannot write its stubs into fails the settle.
+    let seg = layout::segment_dir(&dir, day, 1);
+    let mode = |m| std::fs::set_permissions(&seg, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    state.settle_uploads().unwrap();
+    mode(0o700);
+    assert_eq!(on_disk(&dir, day), (2, 0));
+    let puts = fake.counts().puts;
+    up.pass().unwrap();
+    assert_eq!(fake.counts().puts, puts + 2, "both are sent again");
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (0, 2));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_cut_file_whose_upload_was_on_the_way_is_deleted_after_it() {
     let (dir, mut state, day) = ten_days_back("cold-upload-cut");
     state.turn_cold(day).unwrap();

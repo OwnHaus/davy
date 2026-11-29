@@ -53,6 +53,7 @@ impl State {
         for done in std::mem::take(&mut link.waiting) {
             if let Err(e) = settle(&done, crash) {
                 report_file(&done.path, &e);
+                link.failed(done.path);
             }
         }
         Ok(())

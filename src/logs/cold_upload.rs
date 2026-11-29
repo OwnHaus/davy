@@ -46,6 +46,8 @@ pub(in crate::logs::store) struct Uploader {
     lock: Lock,
     lease: Lease,
     done: mpsc::Sender<Uploaded>,
+    /// Files the writer could not settle, to be sent again.
+    failed: mpsc::Receiver<PathBuf>,
     /// Files sent to the writer whose `.dlc` may still be there.
     handed: HashSet<PathBuf>,
     /// Files that cannot be uploaded, warned of once.
@@ -58,6 +60,7 @@ pub(in crate::logs::store) struct Link {
     pub(in crate::logs::store) done: mpsc::Receiver<Uploaded>,
     /// What the writer could not settle yet, for the lock.
     pub(in crate::logs::store) waiting: Vec<Uploaded>,
+    failed: mpsc::Sender<PathBuf>,
     thread: Option<Running>,
 }
 
@@ -101,12 +104,14 @@ impl Link {
         lock: Lock,
     ) -> Result<(Self, Uploader)> {
         let (done, rx) = mpsc::channel();
+        let (failed, failures) = mpsc::channel();
         let uploader = Uploader {
             root: root.to_path_buf(),
             remote,
             lock,
             lease: Lease::new(root)?,
             done,
+            failed: failures,
             handed: HashSet::new(),
             skipped: HashSet::new(),
             stop: Arc::new(AtomicBool::new(false)),
@@ -114,9 +119,16 @@ impl Link {
         let link = Self {
             done: rx,
             waiting: Vec::new(),
+            failed,
             thread: None,
         };
         Ok((link, uploader))
+    }
+
+    /// Hands back a file the writer could not settle: the uploader sends
+    /// it again on its next pass.
+    pub(in crate::logs::store) fn failed(&self, path: PathBuf) {
+        let _gone = self.failed.send(path);
     }
 
     /// Starts a pass now rather than at the next minute.
@@ -228,6 +240,9 @@ impl Uploader {
 
     /// Sends each local file that has no stub, oldest day first.
     fn uploads(&mut self) -> Result<()> {
+        for path in self.failed.try_iter() {
+            self.handed.remove(&path);
+        }
         self.handed.retain(|p| p.exists());
         for day in layout::days(&self.root)? {
             for seq in layout::segments(&self.root, day)? {

@@ -234,3 +234,25 @@ fn a_cold_pass_leaves_a_day_alone_while_it_turns_cold_again() {
     state.close_all().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_cut_takes_both_of_a_file_a_crash_left_local_and_remote() {
+    let dir = scratch("cold-retention-pair");
+    let settings = Settings::default();
+    let mut state = state(&dir, 30, &settings);
+    let day = cold_day(&mut state, 10);
+    let seg = layout::segment_dir(&dir, day, 1);
+    // A crash between steps 6 and 7 of an upload leaves both.
+    let stub = super::super::stub::Stub::of(&layout::file(&seg, 2)).unwrap();
+    std::fs::write(layout::stub(&seg, 2), stub.encode()).unwrap();
+
+    settings.lock().unwrap().insert(2, 5);
+    state.retention(now_ns(), PASS).unwrap();
+    assert_eq!(
+        names(&seg),
+        ["1.dlc", "3.dlc", "patterns-1.json", "patterns-3.json"]
+    );
+    assert_eq!(projects(&dir), [1, 3, 1, 3]);
+    state.close_all().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

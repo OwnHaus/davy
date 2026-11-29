@@ -83,8 +83,10 @@ impl State {
                 left += kept.len();
                 let projects: Vec<u64> = gone.iter().map(|(p, _)| *p).collect();
                 self.tombstones(day, seq, &projects)?;
-                for (_, path) in gone {
-                    layout::remove_file(&path)?;
+                // Both of a file a crash left local and remote go.
+                for project in projects {
+                    layout::remove_file(&layout::file(&seg, project))?;
+                    layout::remove_file(&layout::stub(&seg, project))?;
                 }
                 tally::file::remove(&seg, cut)?;
                 layout::sync_dir(&seg)?;
