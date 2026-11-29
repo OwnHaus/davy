@@ -1,6 +1,8 @@
 use super::{
     super::{
-        layout, probe, remote,
+        layout,
+        marker::Lease,
+        probe, remote,
         turn::{
             Step,
             tests::{read, ten_days_back},
@@ -14,7 +16,9 @@ use crate::{
     time::now_ns,
 };
 use jiff::civil::Date;
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
+
+const MARKER: &str = "bucket/davy/logs/davy-store.json";
 
 /// A store on `fake` for the log root `dir`, known to searches and to
 /// `state`, and an uploader to run passes of by hand.
@@ -225,9 +229,10 @@ fn a_prefix_of_another_davy_or_a_live_holder_is_left_alone() {
     state.turn_cold(day).unwrap();
     let fake = Fake::start();
     let mut up = with_store(&fake, &dir, &mut state);
-    let marker = "bucket/davy/logs/davy-store.json";
+    let marker = MARKER;
     let theirs = |store_id: &str| {
-        format!(r#"{{"format":1,"store_id":"{store_id}","holder":"0000000000000000"}}"#)
+        let holder = r#""holder":"0000000000000000","write":"0000000000000000""#;
+        format!(r#"{{"format":1,"store_id":"{store_id}",{holder}}}"#)
     };
     fake.put(marker, theirs("0123456789abcdef").into_bytes());
     let e = up.pass().unwrap_err();
@@ -238,11 +243,51 @@ fn a_prefix_of_another_davy_or_a_live_holder_is_left_alone() {
     assert!(objects(&fake).is_empty(), "nothing written");
 
     // Unrenewed for 15 minutes by the store's clock, it is taken over.
-    fake.faults().clock_ahead = std::time::Duration::from_mins(16);
+    fake.backdate(marker, Duration::from_mins(16));
     up.pass().unwrap();
     let held = String::from_utf8(fake.object(marker).unwrap()).unwrap();
     assert!(!held.contains("0000000000000000"), "{held}");
     assert_eq!(objects(&fake).len(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_idle_holder_renews_its_lease_on_every_pass() {
+    let (dir, mut state, _day) = ten_days_back("cold-upload-idle");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.pass().unwrap();
+    assert!(fake.object(MARKER).is_some(), "held with no work");
+    // Unwritten for 16 minutes, then a pass with nothing to send renews it.
+    fake.backdate(MARKER, Duration::from_mins(16));
+    up.lease.always_due();
+    up.pass().unwrap();
+    let remote = state.cold.remote.clone().unwrap();
+    let mut other = Lease::new(&dir.join("other")).unwrap();
+    let e = other.hold(&remote).unwrap_err();
+    assert!(format!("{e:#}").contains("another server holds"), "{e:#}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_holder_whose_marker_was_taken_writes_nothing() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-taken");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.pass().unwrap();
+    // Stalled past 15 minutes, its marker taken over by another server.
+    fake.backdate(MARKER, Duration::from_mins(16));
+    let remote = state.cold.remote.clone().unwrap();
+    Lease::new(&dir.join("other"))
+        .unwrap()
+        .hold(&remote)
+        .unwrap();
+    state.turn_cold(day).unwrap();
+    up.lease.always_due();
+    assert!(up.pass().is_err());
+    state.settle_uploads().unwrap();
+    assert!(objects(&fake).is_empty(), "nothing written");
+    assert_eq!(on_disk(&dir, day), (2, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

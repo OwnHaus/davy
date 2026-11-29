@@ -4,7 +4,7 @@
 //! backup and restore" under "Object storage" in docs/design.md.
 
 use super::{layout, marker, remote::Remote};
-use crate::cold_store::client::REQUEST_CAP;
+use crate::cold_store::client::{Only, REQUEST_CAP};
 use anyhow::{Context, Result, ensure};
 use std::{
     path::Path,
@@ -40,7 +40,7 @@ pub fn probe(root: &Path, remote: &Remote) -> Result<Holder> {
     let key = format!("{dir}{}", &crate::secret::random_hex()?[..16]);
     let body = b"davy doctor".to_vec();
     client
-        .put(&key, body.clone(), false, deadline())
+        .put(&key, body.clone(), Only::Always, deadline())
         .context("writing a probe")?;
     let back = client
         .get(&key, deadline())

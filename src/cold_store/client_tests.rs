@@ -20,11 +20,21 @@ fn every_request_reaches_the_store_signed() {
     let key = c.key("a b/c+d.dlc");
     assert_eq!(key, "pre/fix/a b/c+d.dlc");
     let bytes: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
-    assert!(c.put(&key, bytes.clone(), true, soon()).unwrap());
-    assert!(!c.put(&key, b"other".to_vec(), true, soon()).unwrap());
+    let etag = c.put(&key, bytes.clone(), Only::New, soon()).unwrap();
+    let etag = etag.expect("written");
+    assert_ne!(etag, "");
+    let other = b"other".to_vec();
+    assert_eq!(c.put(&key, other.clone(), Only::New, soon()).unwrap(), None);
+    let stale = Only::Matching("\"0\"".into());
+    assert_eq!(c.put(&key, other.clone(), stale, soon()).unwrap(), None);
+    let gone = Only::Matching(etag.clone());
+    assert_eq!(c.put(&c.key("none"), other, gone, soon()).unwrap(), None);
+    let same = Only::Matching(etag.clone());
+    let again = c.put(&key, bytes.clone(), same, soon()).unwrap();
+    assert_eq!(again.as_ref(), Some(&etag), "written over its own tag");
     assert_eq!(
         fake.counts().checksums,
-        2,
+        5,
         "each with its checksum, checked"
     );
     assert_eq!(
@@ -38,6 +48,7 @@ fn every_request_reaches_the_store_signed() {
     );
     let whole = c.get(&key, soon()).unwrap().unwrap();
     assert_eq!(whole.bytes, bytes);
+    assert_eq!(whole.etag, etag, "the tag of the bytes written");
     assert!(whole.date.is_some() && whole.modified.is_some());
     assert_eq!(c.list("pre/fix/", soon()).unwrap(), [(key.clone(), 5000)]);
     c.delete(&key, soon()).unwrap();
@@ -85,7 +96,7 @@ fn a_wrong_answer_is_bad_and_a_failing_store_unavailable() {
     let fake = Fake::start();
     let c = client(&fake);
     let key = c.key("x");
-    c.put(&key, vec![7; 100], false, soon()).unwrap();
+    c.put(&key, vec![7; 100], Only::Always, soon()).unwrap();
     fake.faults().wrong_range = 1;
     assert_eq!(
         c.range(&key, 0, 10, 100, soon()).unwrap_err().kind(),

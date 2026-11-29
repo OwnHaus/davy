@@ -41,8 +41,18 @@ pub(super) fn run(
             if only_new && inner.objects.contains_key(&name) {
                 return error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed");
             }
+            if let Some(want) = headers.get(header::IF_MATCH) {
+                let Some((bytes, _)) = inner.objects.get(&name) else {
+                    return error(StatusCode::NOT_FOUND, "NoSuchKey");
+                };
+                if want.as_bytes() != etag(bytes).as_bytes() {
+                    return error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed");
+                }
+            }
+            let mut out = date;
+            out.push((header::ETAG, etag(payload)));
             inner.objects.insert(name, (payload.to_vec(), now));
-            body(StatusCode::OK, date, Vec::new())
+            body(StatusCode::OK, out, Vec::new())
         }
         ("GET", false) => get(inner, headers, &name, date),
         ("HEAD", false) => {
@@ -77,6 +87,7 @@ fn get(
         return error(StatusCode::NOT_FOUND, "NoSuchKey");
     };
     out.push((header::LAST_MODIFIED, http_date(*modified)));
+    out.push((header::ETAG, etag(bytes)));
     let Some(range) = range else {
         return body(StatusCode::OK, out, bytes.clone());
     };
@@ -168,6 +179,12 @@ fn list(inner: &Inner, bucket: &str, query: &str) -> Response {
         vec![(header::CONTENT_TYPE, "application/xml".into())],
         xml.into_bytes(),
     )
+}
+
+/// The `ETag` the fake gives `bytes`: quoted, from their hash, so the same
+/// bytes have the same tag as on S3.
+pub(super) fn etag(bytes: &[u8]) -> String {
+    format!("\"{}\"", &super::sigv4::hex_sha256(bytes)[..32])
 }
 
 fn escape(text: &str) -> String {

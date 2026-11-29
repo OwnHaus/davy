@@ -45,9 +45,21 @@ impl Drop for Rt {
     }
 }
 
+/// When a PUT writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Only {
+    Always,
+    /// Only when no object has the key, `If-None-Match: *`.
+    New,
+    /// Only when the object's `ETag` is this one, `If-Match`.
+    Matching(String),
+}
+
 /// A whole object as a GET returned it.
 pub struct Object {
     pub bytes: Vec<u8>,
+    /// Its `ETag`, empty when the store sent none.
+    pub etag: String,
     /// The store's clock when it answered, from `Date`.
     pub date: Option<jiff::Timestamp>,
     /// When the object was last written, from `Last-Modified`.
@@ -106,28 +118,35 @@ impl Client {
         expect(&self.call(call, deadline)?, &[StatusCode::OK])
     }
 
-    /// Writes `bytes` as `key`; with `only_new`, only if no object has that
-    /// key, and then returns false when one had.
+    /// Writes `bytes` as `key` when `only` allows, and returns the new
+    /// object's `ETag`, empty when the store sent none; `None` when the
+    /// precondition failed and nothing was written.
     pub fn put(
         &self,
         key: &str,
         bytes: Vec<u8>,
-        only_new: bool,
+        only: Only,
         deadline: Instant,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<String>, StoreError> {
         let mut call = Call::new(Method::PUT, Some(key));
         call.checked(&sigv4::sha256(&bytes));
         call.headers
             .push(("content-length", bytes.len().to_string()));
-        if only_new {
-            call.headers.push(("if-none-match", "*".to_owned()));
+        let conditional = only != Only::Always;
+        match only {
+            Only::Always => {}
+            Only::New => call.headers.push(("if-none-match", "*".to_owned())),
+            Only::Matching(etag) => call.headers.push(("if-match", etag)),
         }
         call.body = Some(Payload::Bytes(bytes));
         let sent = self.call(call, deadline)?;
-        if only_new && sent.status == StatusCode::PRECONDITION_FAILED {
-            return Ok(false);
+        // A store answers an `If-Match` of an object that is gone with 404.
+        let refused = [StatusCode::PRECONDITION_FAILED, StatusCode::NOT_FOUND];
+        if conditional && refused.contains(&sent.status) {
+            return Ok(None);
         }
-        expect(&sent, &[StatusCode::OK]).map(|()| true)
+        expect(&sent, &[StatusCode::OK])?;
+        Ok(Some(etag(&sent.headers)))
     }
 
     /// The whole object `key`, small as a marker is, or `None`.
@@ -142,6 +161,7 @@ impl Client {
             jiff::fmt::rfc2822::parse(value).ok().map(|z| z.timestamp())
         };
         Ok(Some(Object {
+            etag: etag(&sent.headers),
             date: time(reqwest::header::DATE),
             modified: time(reqwest::header::LAST_MODIFIED),
             bytes: sent.body,
@@ -449,6 +469,15 @@ fn expect(sent: &Sent, ok: &[StatusCode]) -> Result<(), StoreError> {
     } else {
         Err(status_error(sent))
     }
+}
+
+/// The `ETag` of an answer, empty when there is none.
+fn etag(headers: &HeaderMap) -> String {
+    headers
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The error of an answer with an unexpected status: its code and the

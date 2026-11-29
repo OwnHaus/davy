@@ -170,6 +170,14 @@ impl Fake {
             .insert(key.to_owned(), (bytes, jiff::Timestamp::now()));
     }
 
+    /// Makes `BUCKET/KEY` look written `by` earlier, as if that long had
+    /// passed since.
+    pub fn backdate(&self, key: &str, by: Duration) {
+        if let Some((_, at)) = lock(&self.inner).objects.get_mut(key) {
+            *at = at.checked_sub(by).unwrap_or(*at);
+        }
+    }
+
     /// Removes `BUCKET/KEY` behind Davy's back.
     pub fn remove(&self, key: &str) -> bool {
         lock(&self.inner).objects.remove(key).is_some()

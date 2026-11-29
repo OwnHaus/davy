@@ -7,7 +7,7 @@
 
 use super::{layout, marker::Lease, remote::Remote, stub::Stub};
 use crate::{cold_store::client::REQUEST_CAP, retention::Lock, self_report};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use jiff::civil::Date;
 use std::{
     collections::HashSet,
@@ -30,6 +30,13 @@ const MAX_WAIT: Duration = Duration::from_hours(1);
 const MAX_PUT: u64 = 5 << 30;
 /// How long a stopping server waits for a request in flight.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How often an upload in flight looks at the lease, which renews it when
+/// it is due.
+const WATCH: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(30)
+};
 
 /// A file the store holds and checked, for the writer's steps 6 and 7.
 pub(in crate::logs::store) struct Uploaded {
@@ -198,9 +205,11 @@ impl Uploader {
         self.stop.load(Ordering::Relaxed)
     }
 
-    /// One pass: the deletes the tombstones ask for, then the uploads,
-    /// oldest day first. Stops at the first failure of the store.
+    /// One pass: the lease renewed when due, with or without work, the
+    /// deletes the tombstones ask for, then the uploads, oldest day first.
+    /// Stops at the first failure of the store.
     pub(in crate::logs::store) fn pass(&mut self) -> Result<()> {
+        self.lease.hold(&self.remote)?;
         self.deletes()?;
         self.uploads()
     }
@@ -300,7 +309,7 @@ impl Uploader {
         };
         self.lease.hold(&self.remote)?;
         let key = self.remote.object(day, seq, project);
-        let sent = send(&self.remote, &key, path, &stub);
+        let sent = self.send_held(&key, path, &stub);
         match sent {
             Ok(()) => {}
             Err(_) if !path.exists() => return Ok(()),
@@ -315,6 +324,36 @@ impl Uploader {
             self.handed.insert(path.to_path_buf());
         }
         Ok(())
+    }
+
+    /// Sends the file at `path` as `key` while the lease is renewed when
+    /// due, and checked once more at the end. A server whose marker was
+    /// taken meanwhile fails the upload, so the writer settles nothing.
+    fn send_held(&mut self, key: &str, path: &Path, stub: &Stub) -> Result<()> {
+        let (remote, lease) = (&*self.remote, &mut self.lease);
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            scope.spawn(move || {
+                let _gone = tx.send(send(remote, key, path, stub));
+            });
+            let mut lost = None;
+            let sent = loop {
+                match rx.recv_timeout(WATCH) {
+                    Ok(sent) => break sent,
+                    Err(mpsc::RecvTimeoutError::Timeout) if lost.is_none() => {
+                        lost = lease.hold(remote).err();
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the upload stopped"),
+                }
+            };
+            let lost = match lost {
+                Some(e) => Err(e),
+                None => lease.hold(remote),
+            };
+            sent?;
+            lost.context("the marker was lost during the upload")
+        })
     }
 
     fn skip(&mut self, path: &Path, e: &anyhow::Error) {
