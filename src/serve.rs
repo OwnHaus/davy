@@ -40,6 +40,13 @@ pub struct Args {
     /// and for good.
     #[arg(long)]
     pub max_error_retention_days: Option<retention::Days>,
+    /// The most new issues a project opens in an hour, at least 1. An
+    /// event that would open another is counted in client_reports as
+    /// davy_issue_cap and not stored; events of issues that exist are
+    /// stored whatever the cap.
+    #[arg(long, default_value_t = crate::store::new_issues::DEFAULT_PER_HOUR,
+          value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_new_issues_per_hour: u32,
     /// Closed days of logs kept as day indexes, searched fastest, 1 to
     /// 36,500, or `off`. An older day turns into compressed cold files of
     /// a tenth of its size or less, which the same searches read, slower.
@@ -178,7 +185,10 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         &settings.public_url,
         retention,
         secrets,
-        !args.no_self_report,
+        http::Options {
+            self_report: !args.no_self_report,
+            new_issues_per_hour: args.max_new_issues_per_hour,
+        },
     )
     .await
 }

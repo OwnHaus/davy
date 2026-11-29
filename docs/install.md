@@ -420,6 +420,7 @@ A restored copy shares the bucket with the server it came from. So does a copy o
 A server only your own apps and people send to needs none of this. When others you do not control send to it, these flags of `davy serve` bound what they can cost. Add them to the `ExecStart` line with `sudo systemctl edit --full davy`, then `sudo systemctl restart davy`. `davy serve --help` lists every flag.
 
 - `--max-error-retention-days N`, 1 to 36,500: no project keeps errors longer, whatever its own setting or `--error-retention-days` says. A setting above it stays stored, and `project_status`, the web UI and `davy project retention --max-error-retention-days N` show the days kept; give `davy usage` and `davy doctor` the same flag. Without the flag a project may keep errors 36,500 days. Lowering it deletes the older errors within 10 s and for good.
+- `--max-new-issues-per-hour N`, at least 1, 1,000 by default: the most new issues one project opens in an hour. An event that would open another is not stored and is counted as `davy_issue_cap` on the usage page and in `client_reports`; events of issues that exist are stored. Lower it when a sender could make up fingerprints to fill the issue list and your alert channels.
 
 ## Updating
 

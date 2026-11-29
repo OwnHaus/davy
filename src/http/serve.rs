@@ -278,6 +278,15 @@ pub struct Secrets {
     pub oidc: Option<crate::oidc::Provider>,
 }
 
+/// How `davy serve` runs, past where it listens and what it keeps.
+pub struct Options {
+    /// Whether Davy records its own warnings, errors and crashes.
+    pub self_report: bool,
+    /// The new issues a project may open in an hour, see
+    /// src/store/new_issues.rs.
+    pub new_issues_per_hour: u32,
+}
+
 /// Serves ingest, and with a token `/mcp` and the source map upload.
 /// `public_url` is where clients reach this server. It serves the data
 /// directory of `claim`, which the caller holds until this returns, so no
@@ -288,12 +297,13 @@ pub async fn serve(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
     secrets: Secrets,
-    self_report: bool,
+    options: Options,
 ) -> anyhow::Result<()> {
     let Secrets { token, smtp, oidc } = secrets;
     let data = claim.data();
-    let early = self_report.then(|| Early::install(data));
-    let writer = store::Writer::start(store::open(data)?, 1024);
+    let early = options.self_report.then(|| Early::install(data));
+    let issues = store::new_issues::NewIssues::new(options.new_issues_per_hour);
+    let writer = store::Writer::start_with(store::open(data)?, 1024, issues);
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let app = App {

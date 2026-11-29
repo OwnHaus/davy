@@ -112,6 +112,16 @@ Version 1 rules:
 
 A stored issue keeps its `grouping_version`. A later version 2 must not move old issues.
 
+### New issues per hour
+
+The sender decides an event's fingerprint, so anyone with a project's key could open an issue per event: a row kept as long as the project keeps errors, a new-issue alert on every channel, and a list nobody can read. A project opens at most `--max-new-issues-per-hour` new issues in an hour of receipt, 1,000 by default. A deploy that breaks a busy app opens tens of new issues in its first hour, and a grouping that splits one error by a value it missed a few hundred, so a real app stays well below the default.
+
+- An event that would open an issue past the cap, or start again an issue with no event left, is not stored. It is counted in `client_reports` as `davy_issue_cap` with category `error` on its UTC day, and the usage page counts it as rate limited. Its error opens an issue with its first event in a later hour.
+- An event of an issue that has events is stored whatever the cap, so the issues a team already sees keep their counts, regressions and alerts. A duplicate or an event of a discarded issue takes no room.
+- The SDK gets the `200` it gets for any event. The writer decides after the answer, and a `429` would make the SDK send again what the cap refuses again.
+- The hour is the server's hour of receipt, as the sender sets the event's own time. The writer keeps the counts in memory, so a restart lets a project open up to the cap again in that hour.
+- The cap is one for the server, not a project setting. It bounds what a sender with a key makes the server and its alert channels do; how much a project may send is what quotas and spike rates bound ([Quotas and spike protection](#quotas-and-spike-protection)).
+
 ### Issue status
 
 ```rust
@@ -1385,6 +1395,7 @@ Sentry's own limits (develop.sentry.dev, Envelopes, Size Limits) are 200 MiB for
 | Parts in a chunk upload | 4, the announced `chunksPerRequest` | `400` |
 | Chunk, decompressed | 8 MiB, the announced `chunkSize` | `400` |
 | Chunks in an assemble request | 32, a 256 MiB bundle in 8 MiB chunks | `400` |
+| New issues per project | 1,000 per hour of receipt, `--max-new-issues-per-hour` | the event is not stored and is counted in `client_reports` as `davy_issue_cap`, events of existing issues are stored |
 | Days of errors a project keeps | `--max-error-retention-days`, none by default | the days kept are clamped to it, the setting stays stored |
 | Age of a chunk no assemble took | 1 hour since it was written or an assemble last named it | removed at the start of the next chunk upload, at most once a minute |
 | Memory to parse one build, and the cache of parsed builds | 256 MiB each, as priced before parsing | assemble answers `error`, or the build is not parsed and its frames stay minified |
@@ -1407,7 +1418,6 @@ Sentry's own limits (develop.sentry.dev, Envelopes, Size Limits) are 200 MiB for
 These are fine for one team on its own server and must change before tenants share one:
 
 - **Source maps per tenant.** Builds are stored by debug ID only. One tenant could upload a map under another tenant's public debug ID and rewrite its stack traces. The store key and the lookup gain the project.
-- **New issues per project.** A sender with a key can open a new issue per event. A cap on new issues per project per hour comes with the cloud quotas.
 - **Tenant scope in agent tools.** `sql` and `mark_fixed` see every project in the database.
 - **E-mail recipients.** An e-mail channel mails any address. The cloud verifies an address with a confirmation link before a channel sends to it.
 
@@ -1694,7 +1704,7 @@ The web UI shows the same report and savings to the person who runs Davy, and wh
   - `accepted`: records of every signal, from `usage_daily`.
   - `filtered`: lines live drop rules dropped, from `drop_daily`.
   - `discarded`: error events of discarded issues, from `discarded_daily`.
-  - `limited`, `refused`, `unreadable` and `sdk_dropped`, from `client_reports`: items Davy refused past a rate limit, a daily cap or a project's quota (`davy_rate`, `davy_daily_cap`, `davy_quota`, `davy_spike`), for another reason of its own after it counted them (any other `davy_` reason, such as `davy_unknown_monitor`), check-ins it could not read (`davy_too_large`, `davy_invalid`), and items the SDKs reported they dropped before sending (every reason without the prefix). Those are kept 90 days. Client reports in bytes or time, of the categories `attachment`, `log_byte`, `profile_duration`, `profile_duration_ui` and `metric_second`, count no items and are left out, so a dropped 5 KB log line counts once. Davy keeps no count of the requests ingest refuses with `429` for a full queue or memory budget, so they are in none of these; those it refuses past a quota or a spike rate are in `limited` ([Quotas and spike protection](#quotas-and-spike-protection)).
+  - `limited`, `refused`, `unreadable` and `sdk_dropped`, from `client_reports`: items Davy refused past a rate limit, a daily cap, a project's quota or the cap on new issues (`davy_rate`, `davy_daily_cap`, `davy_quota`, `davy_spike`, `davy_issue_cap`), for another reason of its own after it counted them (any other `davy_` reason, such as `davy_unknown_monitor`), check-ins it could not read (`davy_too_large`, `davy_invalid`), and items the SDKs reported they dropped before sending (every reason without the prefix). Those are kept 90 days. Client reports in bytes or time, of the categories `attachment`, `log_byte`, `profile_duration`, `profile_duration_ui` and `metric_second`, count no items and are left out, so a dropped 5 KB log line counts once. Davy keeps no count of the requests ingest refuses with `429` for a full queue or memory budget, so they are in none of these; those it refuses past a quota or a spike rate are in `limited` ([Quotas and spike protection](#quotas-and-spike-protection)).
   - `accepted` holds `filtered`, `discarded` and `refused`: ingest counts an item once a queue takes it, and the writer then drops a line a live rule matches, an event of a discarded issue, a check-in for a monitor that does not exist. `limited` is partly in it: a check-in past its rate limit and a session or feedback past the daily cap were accepted, an item past a project's quota never was. `unreadable` and `sdk_dropped` are not in it: Davy counts a check-in only once it reads it, and an SDK's dropped item never arrived.
   - Both routes take a place among the usage reads the MCP tool `usage` takes them from, 4 at once, and answer `429` past them.
 

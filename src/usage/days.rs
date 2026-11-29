@@ -17,14 +17,15 @@ pub const NAMED: usize = 8;
 /// Projects of Other named with what each stored, the most first.
 pub const OTHER_TOP: usize = 3;
 /// The client report reasons of Davy's own rate limits, daily caps,
-/// project quotas and spike rates, counted as `limited`. Items past a
-/// rate limit or a daily cap were accepted first; items past a quota or a
-/// spike rate never were.
-pub const LIMITED: [&str; 4] = [
+/// project quotas, spike rates and cap on new issues, counted as
+/// `limited`. Items past a rate limit, a daily cap or the issue cap were
+/// accepted first; items past a quota or a spike rate never were.
+pub const LIMITED: [&str; 5] = [
     "davy_rate",
     "davy_daily_cap",
     crate::quota::QUOTA,
     crate::quota::SPIKE,
+    crate::store::new_issues::OVER_CAP,
 ];
 /// The client report reasons of check-ins Davy could not read, too large
 /// or not valid, counted as `unreadable`: unlike every other reason of

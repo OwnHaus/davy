@@ -16,6 +16,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         log_retention_days: 30,
         error_retention_days: 36_500,
         max_error_retention_days: None,
+        max_new_issues_per_hour: crate::store::new_issues::DEFAULT_PER_HOUR,
         hot_days: HotDays::default(),
         mail_from: None,
         cold_store: None,

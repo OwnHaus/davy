@@ -228,3 +228,72 @@ fn a_search_write_that_fails_leaves_the_rest_of_its_batch_stored() {
     // The first log stays, and the search went back with its own job.
     assert_eq!(rows, (1, 0));
 }
+
+/// 2026-11-25T10:00:00Z, the start of an hour.
+const HOUR: i64 = 1_795_600_800_000;
+
+/// A new error `message`, received at `at`.
+fn ingest(project: i64, n: u32, message: &str, at: i64) -> (Write, oneshot::Receiver<Outcome>) {
+    let mut e = crate::event::ErrorEvent::parse(serde_json::json!({
+        "event_id": format!("{n:032x}"),
+        "message": message,
+    }))
+    .unwrap();
+    e.received_at = at;
+    let (done, outcome) = oneshot::channel();
+    let job = Job::Ingest {
+        project,
+        events: vec![e],
+        held: crate::http::body::Budget::new(0).hold(),
+    };
+    (Write { job, done }, outcome)
+}
+
+fn titles(c: &Connection) -> Vec<String> {
+    c.prepare("SELECT title FROM issues ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn a_batch_that_rolls_back_takes_back_the_new_issues_it_counted() {
+    let root = crate::test_support::scratch("store-cap-rollback");
+    let mut c = open(&root).unwrap();
+    create_project(&c, "api").unwrap();
+    let mut issues = NewIssues::new(1);
+    // No project 9, so the batch fails after its first job opened an issue.
+    let batch = [ingest(1, 1, "first", HOUR).0, ingest(9, 2, "other", HOUR).0];
+    assert!(
+        write(&mut c, &batch, &mut issues)
+            .iter()
+            .all(Result::is_err)
+    );
+    let batch = [ingest(1, 3, "second", HOUR + 1).0];
+    assert_eq!(write(&mut c, &batch, &mut issues), [Ok(())]);
+    assert_eq!(titles(&c), ["second"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn the_cap_counts_across_batches() {
+    let root = crate::test_support::scratch("store-cap-batches");
+    let c = open(&root).unwrap();
+    create_project(&c, "api").unwrap();
+    let writer = Writer::start_with(open(&root).unwrap(), 8, NewIssues::new(2));
+    // Each job is its own batch: the next goes once the last is stored.
+    for (n, message) in [(1, "first"), (2, "second"), (3, "third")] {
+        let (job, outcome) = ingest(1, n, message, HOUR + i64::from(n));
+        writer.sender.send(job).unwrap();
+        assert_eq!(outcome.await.unwrap(), Ok(()));
+    }
+    let Writer {
+        sender, ui, thread, ..
+    } = writer;
+    drop((sender, ui));
+    thread.join().unwrap();
+    assert_eq!(titles(&c), ["first", "second"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}

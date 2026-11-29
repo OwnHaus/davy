@@ -1,7 +1,7 @@
 //! The single writer: one thread applies every write to SQLite, in
 //! batches, from two queues.
 
-use super::{Job, Outcome, Sender, UI_QUEUE, Write, apply, latest::Latest};
+use super::{Job, NewIssues, Outcome, Sender, UI_QUEUE, Write, apply, latest::Latest};
 use crate::time;
 use anyhow::Result;
 use crossbeam_channel::{Receiver, TrySendError, select_biased};
@@ -16,8 +16,8 @@ const BATCH: usize = 64;
 /// [`Job::LogDays`], [`Job::Search`] and [`Job::Quota`] in one of its own,
 /// so counting and search history can neither roll back ingest nor be rolled back with it.
 /// A database failure fails every job of its transaction, a problem with
-/// one job only that job.
-pub(crate) fn write_batch(c: &mut Connection, batch: &[Write]) -> Vec<Outcome> {
+/// one job only that job. `issues` counts the issues opened across batches.
+fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues) -> Vec<Outcome> {
     let (alone, shared): (Vec<_>, Vec<_>) = batch.iter().enumerate().partition(|(_, w)| {
         matches!(
             w.job,
@@ -26,22 +26,29 @@ pub(crate) fn write_batch(c: &mut Connection, batch: &[Write]) -> Vec<Outcome> {
     });
     let mut outcomes = vec![Ok(()); batch.len()];
     let jobs: Vec<&Job> = shared.iter().map(|(_, w)| &w.job).collect();
-    for ((i, _), outcome) in shared.iter().zip(transaction(c, &jobs)) {
+    for ((i, _), outcome) in shared.iter().zip(transaction(c, &jobs, issues)) {
         outcomes[*i] = outcome;
     }
     for (i, w) in alone {
-        if let Some(outcome) = transaction(c, &[&w.job]).pop() {
+        if let Some(outcome) = transaction(c, &[&w.job], issues).pop() {
             outcomes[i] = outcome;
         }
     }
     outcomes
 }
+/// [`write`] with the default cap on new issues, counted from none.
+#[cfg(test)]
+pub(crate) fn write_batch(c: &mut Connection, batch: &[Write]) -> Vec<Outcome> {
+    write(c, batch, &mut NewIssues::default())
+}
 
-/// Runs `jobs` in one transaction.
-fn transaction(c: &mut Connection, jobs: &[&Job]) -> Vec<Outcome> {
+/// Runs `jobs` in one transaction. One that rolls back opened no issue,
+/// so `issues` forgets what it counted.
+fn transaction(c: &mut Connection, jobs: &[&Job], issues: &mut NewIssues) -> Vec<Outcome> {
     if jobs.is_empty() {
         return Vec::new();
     }
+    let counted = issues.clone();
     (|| -> Result<Vec<Outcome>> {
         // IMMEDIATE takes the write lock first, waiting for a CLI that
         // writes: a batch that read first could not wait for it.
@@ -49,13 +56,16 @@ fn transaction(c: &mut Connection, jobs: &[&Job]) -> Vec<Outcome> {
         let mut latest = Latest::default();
         let outcomes = jobs
             .iter()
-            .map(|job| apply(&tx, job, &mut latest))
+            .map(|job| apply(&tx, job, &mut latest, issues))
             .collect::<Result<_>>()?;
         latest.keep(&tx)?;
         tx.commit()?;
         Ok(outcomes)
     })()
-    .unwrap_or_else(|e| vec![Err(e.to_string()); jobs.len()])
+    .unwrap_or_else(|e| {
+        *issues = counted;
+        vec![Err(e.to_string()); jobs.len()]
+    })
 }
 pub struct Writer {
     /// Ingest, checks, deliveries and sweeps.
@@ -67,7 +77,11 @@ pub struct Writer {
     pub thread: thread::JoinHandle<()>,
 }
 impl Writer {
-    pub fn start(mut c: Connection, capacity: usize) -> Self {
+    /// A writer with the default cap on new issues.
+    pub fn start(c: Connection, capacity: usize) -> Self {
+        Self::start_with(c, capacity, NewIssues::default())
+    }
+    pub fn start_with(mut c: Connection, capacity: usize, mut issues: NewIssues) -> Self {
         let (sender, ingest) = crossbeam_channel::bounded::<Write>(capacity);
         let (ui, people) = crossbeam_channel::bounded::<Write>(UI_QUEUE);
         let retention = crate::retention::Lock::default();
@@ -79,7 +93,7 @@ impl Writer {
                 // reads either the old setting before it or the new one.
                 let changes = batch.iter().any(|w| w.job.sets_retention());
                 let held = changes.then(|| settings.hold());
-                let outcomes = write_batch(&mut c, &batch);
+                let outcomes = write(&mut c, &batch, &mut issues);
                 drop(held);
                 for (write, outcome) in batch.into_iter().zip(outcomes) {
                     #[expect(
