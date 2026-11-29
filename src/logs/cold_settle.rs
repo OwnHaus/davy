@@ -9,7 +9,8 @@
 //! 7. The `.dlc` is removed and the directory synced.
 //!
 //! A crash after step 6 leaves both: recovery removes the `.dlc` when the
-//! stub reads whole, and the stub otherwise, so the file is sent again.
+//! stub reads whole and is the file's, and the stub otherwise, so the file
+//! is sent again.
 
 use super::super::State;
 use super::{
@@ -125,6 +126,11 @@ fn settle(done: &Uploaded, crash: Option<Step>) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     }
+    // The file must be the one sent: the path alone may name another.
+    ensure!(
+        Stub::of(path)?.encode() == done.stub,
+        "the file changed since its upload, it is sent again"
+    );
     let stub = format!("{project}.{}", layout::STUB);
     layout::write_atomic(dir, &stub, &done.stub)?;
     if crash == Some(Step::Stubbed) {
@@ -145,11 +151,7 @@ fn recover_segment(seg: &Path) -> Result<()> {
         if std::fs::symlink_metadata(&local).is_err() {
             continue;
         }
-        if Stub::read(&stub).is_ok() {
-            layout::remove_file(&local)?;
-        } else {
-            layout::remove_file(&stub)?;
-        }
+        layout::remove_file(&recover_pair(&local, &stub))?;
         changed = true;
     }
     if changed {
@@ -158,9 +160,28 @@ fn recover_segment(seg: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Which of a file both local and remote goes: the local file when the
+/// stub reads whole and is the file's, or the file does not read, as the
+/// stub was written only after its object was checked against the file;
+/// the stub when it does not read or is another file's, so the file is
+/// sent again.
+fn recover_pair(local: &Path, stub: &Path) -> std::path::PathBuf {
+    let Ok(remote) = Stub::read(stub) else {
+        return stub.to_path_buf();
+    };
+    match Stub::of(local) {
+        Ok(here) if here != remote => stub.to_path_buf(),
+        _ => local.to_path_buf(),
+    }
+}
+
 fn report_file(path: &Path, e: &anyhow::Error) {
     crate::self_report::warn(
         "log writer",
         format_args!("cold store, {}: {e:#}", path.display()),
     );
 }
+
+#[cfg(test)]
+#[path = "cold_settle_tests.rs"]
+mod tests;
