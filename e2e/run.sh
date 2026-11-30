@@ -653,11 +653,11 @@ node "$ROOT/e2e/cold.mjs" remote "$BIN" "$COLD" "$URL" "$TOKEN" "$SCRATCH/cold-b
 DOCTOR_STATUS=0; "$BIN" doctor --data "$COLD" --json >"$SCRATCH/doctor-cold.json" 2>"$SCRATCH/doctor-cold.log" || DOCTOR_STATUS=$?
 case $DOCTOR_STATUS in 0 | 1) ;; *) echo "doctor exited with $DOCTOR_STATUS"; cat "$SCRATCH/doctor-cold.log"; exit 1 ;; esac
 python3 - "$SCRATCH/doctor-cold.json" <<'PY'
-import json,sys
+import json,re,sys
 checks={c['name']:c for c in json.load(open(sys.argv[1]))['checks']}
 store,cold=checks['cold store'],checks['cold']
 assert store['status']=='ok',store
-assert store['detail']=='s3://davy-e2e/logs: the key writes, reads, lists and deletes, this server holds the marker, 0 files wait for upload, 0 for delete',store
+assert re.fullmatch(r's3://davy-e2e/logs: the key writes, reads, lists and deletes, a server of this data directory or of a copy of it renewed the marker \d+ s ago, 0 files wait for upload, 0 for delete',store['detail']),store
 assert cold['status']=='ok' and ' in the object store, whose stubs are whole' in cold['detail'],cold
 print('cold store: doctor writes, reads, lists and deletes a probe with the key, and finds the marker held and nothing waiting')
 PY

@@ -10,6 +10,9 @@ use std::{path::Path, time::Duration};
 const NAME: &str = "cold store";
 /// A file that waited longer than this for its upload warns.
 const LATE: Duration = Duration::from_hours(24);
+/// How long after its last renewal, in seconds, another server may take
+/// the marker over.
+const STALE: i64 = 15 * 60;
 /// The fix when the store ignores conditional PUTs or sends no `ETag`.
 const CONDITIONS: &str = "use a store that sends ETags and honours If-Match and If-None-Match on a PUT, as AWS S3 and Cloudflare R2 do; older MinIO releases may not. Until then the server uploads and deletes nothing there, and its cold files stay on the disk";
 /// The fix when the store refused a request's signature or its time.
@@ -59,6 +62,14 @@ pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
     ))
 }
 
+/// When the marker was last renewed, said for a person.
+fn when(age: Option<jiff::SignedDuration>) -> String {
+    age.map_or_else(
+        || "at a time the store does not say".to_owned(),
+        |a| format!("{} s ago", a.as_secs()),
+    )
+}
+
 /// The check from what the store and the disk said.
 fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Check {
     let held = match holder {
@@ -72,11 +83,8 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
                 "give each Davy a bucket or a prefix of its own",
             );
         }
-        Holder::There(age) if age.is_none_or(|a| a.as_secs() < 15 * 60) => {
-            let when = age.map_or_else(
-                || "at a time the store does not say".to_owned(),
-                |a| format!("{} s ago", a.as_secs()),
-            );
+        Holder::There(age) if age.is_none_or(|a| a.as_secs() < STALE) => {
+            let when = when(*age);
             return not_ok(
                 NAME,
                 Status::Warn,
@@ -88,7 +96,16 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
         }
         Holder::Nobody => "no marker yet".to_owned(),
         Holder::Released => "the server that held the marker let it go as it stopped".to_owned(),
-        Holder::Here(_) => "this server holds the marker".to_owned(),
+        // The holder id names this data directory, and a copy of it made
+        // file by file too; doctor cannot tell whether that server runs.
+        Holder::Here(Some(age)) if age.as_secs() >= STALE => format!(
+            "a server of this data directory or of a copy of it last renewed the marker {} s ago, so the next server to upload takes it over",
+            age.as_secs()
+        ),
+        Holder::Here(age) => format!(
+            "a server of this data directory or of a copy of it renewed the marker {}",
+            when(*age)
+        ),
         Holder::There(_) => "this server takes the marker over at its next upload".to_owned(),
     };
     let w = match waiting {

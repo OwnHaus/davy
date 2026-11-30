@@ -175,6 +175,18 @@ fn another_holder_and_a_late_upload_warn() {
         oldest: Some(Duration::from_hours(30)),
         deletes: 1,
     };
+    let c = judge("s3://b/p", &Holder::Here(Some(mins(3))), Ok(&none));
+    assert_eq!(c.status, Status::Ok, "{c:?}");
+    assert!(
+        c.detail.contains(
+            "a server of this data directory or of a copy of it renewed the marker 180 s ago"
+        ),
+        "{c:?}"
+    );
+    let c = judge("s3://b/p", &Holder::Here(Some(mins(16))), Ok(&none));
+    assert_eq!(c.status, Status::Ok, "{c:?}");
+    assert!(c.detail.contains("960 s ago, so the next server"), "{c:?}");
+
     let c = judge("s3://b/p", &Holder::Here(None), Ok(&late));
     assert_eq!(c.status, Status::Warn, "{c:?}");
     assert!(
