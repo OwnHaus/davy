@@ -293,6 +293,8 @@ sudo rm -r /var/tmp/davy-drill
 
 `verify` reads the whole file, checks every file in it against its checksum and prints which Davy took it. `restore` checks the same before it puts anything in place, and `davy issues` lists the issues the backup holds.
 
+With cold logs in a bucket, the copy holds the key and stubs that name the running server's objects. The drill above is safe as it is: `verify`, `restore` and `davy issues` send nothing to the bucket, and `davy logs` on the copy only reads from it. Never start `davy serve` on the copy, as [Cold logs in a bucket](#cold-logs-in-a-bucket) explains.
+
 ### Restore
 
 On the same host, stop the server, restore over its data, and start it again. `--replace` moves what the data directory held into `/var/lib/davy/.replaced-TIME-PID`, which you delete once the server runs well:
@@ -351,6 +353,8 @@ sudo runuser -u davy -- davy doctor --data /var/lib/davy
 `s3://davy-logs/davy` is the bucket and a prefix under which Davy writes. Each cold file moves within a minute or so of its day turning cold. The doctor's check `cold store` writes, reads, lists and deletes a test object, checks conditional PUTs, says who holds the store's marker and how many files wait for their upload, and warns when one waited more than a day. Its check `cold` counts the files in the bucket. `davy logs`, `davy usage` and `davy doctor` read the store from `/var/lib/davy/logs/cold/remote.json` and the key file, so they take no flag.
 
 Once a data directory has files in a bucket, `davy serve` refuses to start without `--cold-store`, or with another bucket or prefix, as its stubs would point nowhere. A backup holds the stubs and the key file but no object: the bucket is the copy of the cold files. Restored onto a new host with the same flags, the server searches the same objects.
+
+A restored copy shares the bucket with the server it came from. Start `davy serve` on it only to replace that server for good, and stop the old one first. Once the old server has not renewed the store's marker for 15 minutes, the copy takes it over. From then on it uploads into the same prefix and deletes the object of each file its own retention cuts, objects the old server may still read. The old server, started again, uploads and deletes nothing while the copy holds the marker. As `davy serve` refuses the copy without the flags or with another bucket or prefix, a restore drill serves nothing: [A restore drill](#a-restore-drill) checks a copy with commands that leave the bucket alone.
 
 ## Updating
 

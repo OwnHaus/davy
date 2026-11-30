@@ -101,7 +101,7 @@ An upgrade that migrates runs in one transaction before the server answers, so i
 
 ## Cold logs in a bucket
 
-Davy can move cold log files to an S3-compatible bucket, such as Cloudflare R2 or Hetzner Object Storage, and search them there. [Cold logs in a bucket](install.md#cold-logs-in-a-bucket) in the install guide says how to make the bucket and its key. The image has no shell to write the key into the volume, so keep it in an environment file on the host that only root reads, and pass the flags to `serve`:
+Davy can move cold log files to an S3-compatible bucket, such as Cloudflare R2 or Hetzner Object Storage, and search them there. [Cold logs in a bucket](install.md#cold-logs-in-a-bucket) in the install guide says how to make the bucket and its key, and why a copy restored into a new volume serves with the same bucket only once it replaces the old container for good. The image has no shell to write the key into the volume, so keep it in an environment file on the host that only root reads, and pass the flags to `serve`:
 
 <!-- e2e: skip, the test has no bucket -->
 ```sh
