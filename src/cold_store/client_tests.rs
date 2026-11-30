@@ -241,3 +241,25 @@ fn a_virtual_store_names_its_bucket_in_the_host() {
         ("s3.example.com:9000", "/my-bucket")
     );
 }
+
+#[test]
+fn a_conditional_put_that_raced_another_write_is_tried_again() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    let key = c.key("marker");
+    fake.faults().conflicts = 3;
+    let etag = c.put(&key, b"one".to_vec(), Only::New, soon()).unwrap();
+    assert!(etag.is_some(), "written on the fourth try");
+    assert_eq!(fake.counts().puts, 4);
+    // A store that keeps answering 409 fails, and is never taken as a
+    // precondition that failed.
+    fake.faults().conflicts = 4;
+    let only = Only::Matching(etag.unwrap());
+    let e = c.put(&key, b"two".to_vec(), only, soon()).unwrap_err();
+    assert_eq!(e.status(), Some(409), "{e}");
+    assert!(e.to_string().contains("ConditionalRequestConflict"), "{e}");
+    assert_eq!(
+        fake.object("davy-test/pre/fix/marker"),
+        Some(b"one".to_vec())
+    );
+}

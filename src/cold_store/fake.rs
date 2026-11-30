@@ -48,6 +48,9 @@ pub struct Faults {
     pub clock_ahead: Duration,
     /// What the store does with `If-Match` and `If-None-Match` on a PUT.
     pub conditions: Conditions,
+    /// This many next conditional PUTs fail with 409, as AWS answers one
+    /// that raced another write of the same key.
+    pub conflicts: u32,
     /// This many next PUTs that write, and whole GETs that find their
     /// object, answer with no `ETag`.
     pub etagless: u32,

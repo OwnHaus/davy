@@ -24,6 +24,8 @@ const SMALL_BODY: usize = 1 << 20;
 /// The most pages of a listing read, so a store that always says there
 /// is more cannot keep a caller.
 pub const MAX_PAGES: usize = 10;
+/// How often a conditional PUT is tried again after a 409.
+const CONFLICT_RETRIES: u32 = 3;
 
 /// A store, ready to send requests.
 pub struct Client {
@@ -138,22 +140,28 @@ impl Client {
         only: Only,
         deadline: Instant,
     ) -> Result<Option<String>, StoreError> {
-        let mut call = Call::new(Method::PUT, Some(key));
-        call.checked(&sigv4::sha256(&bytes));
-        call.headers
-            .push(("content-length", bytes.len().to_string()));
         let conditional = only != Only::Always;
-        match only {
-            Only::Always => {}
-            Only::New => call.headers.push(("if-none-match", "*".to_owned())),
-            Only::Matching(etag) => call.headers.push(("if-match", etag)),
-        }
-        call.body = Some(Payload::Bytes(bytes));
-        let sent = self.call(call, deadline)?;
+        let call = put_call(key, bytes, only);
+        let mut conflicts = 0;
+        let sent = loop {
+            let sent = self.call(call.clone(), deadline)?;
+            // AWS answers 409 ConditionalRequestConflict to a conditional
+            // PUT that raced another write of the key, and asks for a retry.
+            // It says nothing of the condition, so it is never taken as one
+            // refused: after the retries it fails as the store's error.
+            if conditional && sent.status == StatusCode::CONFLICT && conflicts < CONFLICT_RETRIES {
+                conflicts += 1;
+                continue;
+            }
+            break sent;
+        };
         // A store answers an `If-Match` of an object that is gone with 404.
         let refused = [StatusCode::PRECONDITION_FAILED, StatusCode::NOT_FOUND];
         if conditional && refused.contains(&sent.status) {
             return Ok(None);
+        }
+        if sent.status == StatusCode::CONFLICT {
+            return Err(status_error(&sent).transient());
         }
         expect(&sent, &[StatusCode::OK])?;
         Ok(Some(etag(&sent.headers)))
@@ -272,6 +280,7 @@ impl Client {
 
 /// One request: what is signed and sent, and how much of the answer and
 /// of the clock it may take.
+#[derive(Clone)]
 struct Call<'a> {
     method: Method,
     /// The object, or the bucket when `None`.
@@ -313,6 +322,7 @@ impl<'a> Call<'a> {
 
 /// What a request sends. A file is opened on the runtime, where its
 /// pieces are read.
+#[derive(Clone)]
 enum Payload {
     Bytes(Vec<u8>),
     File(PathBuf, u64),
@@ -435,6 +445,21 @@ impl Client {
             ))
         }
     }
+}
+
+/// A PUT of `bytes` as `key` when `only` allows.
+fn put_call(key: &str, bytes: Vec<u8>, only: Only) -> Call<'_> {
+    let mut call = Call::new(Method::PUT, Some(key));
+    call.checked(&sigv4::sha256(&bytes));
+    call.headers
+        .push(("content-length", bytes.len().to_string()));
+    match only {
+        Only::Always => {}
+        Only::New => call.headers.push(("if-none-match", "*".to_owned())),
+        Only::Matching(etag) => call.headers.push(("if-match", etag)),
+    }
+    call.body = Some(Payload::Bytes(bytes));
+    call
 }
 
 /// How long an upload of `size` bytes may take: half a minute plus a

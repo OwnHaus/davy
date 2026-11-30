@@ -37,6 +37,12 @@ pub(super) fn run(
                 }
                 inner.counts.checksums += 1;
             }
+            let conditional = headers.contains_key(header::IF_NONE_MATCH)
+                || headers.contains_key(header::IF_MATCH);
+            if conditional && inner.faults.conflicts > 0 {
+                inner.faults.conflicts -= 1;
+                return error(StatusCode::CONFLICT, "ConditionalRequestConflict");
+            }
             if let Some(refused) = conditions(inner, headers, &name, payload) {
                 return refused;
             }
