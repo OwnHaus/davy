@@ -230,7 +230,7 @@ impl Uploader {
             self_report::warn(
                 "cold store",
                 format_args!(
-                    "letting the store marker go as the server stops: {e:#}; the next start uploads nothing until 15 min after its last renewal"
+                    "letting the store marker go as the server stops: {e:#}; unless another server let it go or took it since, the next start uploads nothing until 15 min after its last renewal"
                 ),
             );
         }

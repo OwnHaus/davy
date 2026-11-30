@@ -309,7 +309,7 @@ impl Lease {
         let only = Only::Matching(last.etag);
         let released = remote.client.put(&remote.marker(), body, only, deadline)?;
         released.map(drop).ok_or_else(|| {
-            lost("another server wrote the marker since this one last renewed it".into())
+            lost("the store refused the write: the marker changed or is gone since this server last renewed it, by another server or by a renewal of this one whose answer never came".into())
         })
     }
 

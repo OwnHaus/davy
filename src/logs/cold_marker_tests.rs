@@ -222,3 +222,38 @@ fn a_refused_renewal_whose_read_failed_stays_due() {
     assert!(is_lost(&e), "{e:#}");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_release_after_a_takeover_writes_nothing() {
+    let root = scratch("cold-marker-release-taken");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut a = Lease::new(&root.join("a")).unwrap();
+    a.hold(&remote).unwrap();
+    fake.backdate(MARKER, Duration::from_mins(16));
+    Lease::new(&root.join("b")).unwrap().hold(&remote).unwrap();
+    let theirs = fake.object(MARKER).unwrap();
+    let e = a.release(&remote).unwrap_err();
+    assert!(is_lost(&e), "{e:#}");
+    assert!(format!("{e:#}").contains("refused the write"), "{e:#}");
+    assert_eq!(fake.object(MARKER).unwrap(), theirs, "nothing written");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_marker_gone_at_a_renewal_is_lost_and_not_written_again() {
+    let root = scratch("cold-marker-gone");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut lease = Lease::new(&root).unwrap();
+    lease.hold(&remote).unwrap();
+    lease.always_due();
+    assert!(fake.remove(MARKER));
+    let e = lease.hold(&remote).unwrap_err();
+    assert!(is_lost(&e), "{e:#}");
+    assert!(format!("{e:#}").contains("which is gone"), "{e:#}");
+    assert!(fake.object(MARKER).is_none(), "not written again");
+    // The next try takes it as any server would.
+    lease.hold(&remote).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
