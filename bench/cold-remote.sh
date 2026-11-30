@@ -12,7 +12,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 LOGS="${1:-4000000}"; DAYS="${2:-14}"; N="${3:-10}"
-cargo build --release -j 4 --bin davy --example fill_logs --example fake_s3 2>&1 | tail -1
+cargo build --release -j 4 --features fake-store --bin davy --example fill_logs --example fake_s3 2>&1 | tail -1
 BIN="$ROOT/target/release/davy"
 SCRATCH="$ROOT/.scratch/cold-remote-$$"
 mkdir -p "$SCRATCH"

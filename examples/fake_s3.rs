@@ -1,7 +1,7 @@
 //! The object store of the end-to-end run, see e2e/run.sh: the in-process
 //! fake of the tests on a loopback port, with its fixed key.
 //!
-//! cargo run --release --example fake_s3 -- PORT [LATENCY_FILE]
+//! cargo run --release --features fake-store --example fake_s3 -- PORT [LATENCY_FILE]
 //!
 //! Prints `ready ENDPOINT` once it listens, then `+ BUCKET/KEY` when an
 //! object appears, `- BUCKET/KEY` when one goes and `ranges N` when the

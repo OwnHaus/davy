@@ -5,7 +5,9 @@
 mod body;
 pub mod client;
 pub mod error;
+#[cfg(any(test, feature = "fake-store"))]
 pub mod fake;
+#[cfg(any(test, feature = "fake-store"))]
 mod fake_ops;
 mod list;
 pub mod sigv4;

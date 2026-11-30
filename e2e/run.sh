@@ -7,7 +7,9 @@ cd "$ROOT"
 if [ -n "${DAVY_BIN:-}" ]; then
   BIN="$(cd "$(dirname "$DAVY_BIN")" && pwd)/$(basename "$DAVY_BIN")"
 else
-  cargo build --release -j 4
+  # With the fake store in one build, so the library builds once; the
+  # feature only adds a module the server never calls.
+  cargo build --release -j 4 --features fake-store --bin davy --example fake_s3
   BIN="$ROOT/target/release/davy"
 fi
 SCRATCH="$ROOT/.scratch/e2e-$$"
@@ -636,7 +638,7 @@ kill "$PID"; wait "$PID" || true; PID=''
 # searches read it by range, and doctor probes the store. A retention of
 # 2 days, set while the server is stopped, then deletes the day, and the
 # uploader its object.
-cargo build --release -j 4 --example fake_s3
+cargo build --release -j 4 --features fake-store --example fake_s3
 FPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 "$ROOT/target/release/examples/fake_s3" "$FPORT" >"$SCRATCH/objects.log" 2>&1 &
 FAKE=$!
