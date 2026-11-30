@@ -8,7 +8,7 @@ use super::{
             tests::{read, ten_days_back, ten_days_back_in},
         },
     },
-    Link, renew_during,
+    Link, file_sha256, renew_during,
 };
 use crate::{
     cold_store::{
@@ -613,4 +613,20 @@ fn a_backup_holds_the_stubs_and_restores_to_logs_read_from_the_store() {
     state.close_all().unwrap();
     std::fs::remove_dir_all(data).unwrap();
     std::fs::remove_dir_all(copy).unwrap();
+}
+
+#[test]
+fn a_cancelled_upload_stops_hashing_its_file() {
+    use sha2::{Digest as _, Sha256};
+    let dir = crate::test_support::scratch("cold-upload-hash");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("f.dlc");
+    std::fs::write(&path, vec![7; (1 << 20) + 1]).unwrap();
+    let cancel = Cancel::new();
+    let sha256: [u8; 32] = Sha256::digest(std::fs::read(&path).unwrap()).into();
+    assert_eq!(file_sha256(&path, &cancel).unwrap(), sha256);
+    cancel.cancel();
+    let e = file_sha256(&path, &cancel).unwrap_err();
+    assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

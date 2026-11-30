@@ -585,7 +585,7 @@ fn renew_during(lease: &mut Lease, remote: &Remote, cancel: &Cancel) -> Option<a
 /// Sends the file at `path` as `key`, signed with its SHA-256, until
 /// `cancel`, and returns the object's `ETag`.
 fn send(remote: &Remote, key: &str, path: &Path, stub: &Stub, cancel: &Cancel) -> Result<String> {
-    let sha256 = file_sha256(path)?;
+    let sha256 = file_sha256(path, cancel)?;
     let deadline = Instant::now() + REQUEST_CAP + Duration::from_secs(stub.size / (256 << 10));
     let file = path.to_path_buf();
     let etag = remote
@@ -627,13 +627,15 @@ fn check(remote: &Remote, key: &str, stub: &Stub, etag: &str) -> Result<()> {
     Ok(())
 }
 
-/// The SHA-256 of the file at `path`.
-fn file_sha256(path: &Path) -> Result<[u8; 32]> {
+/// The SHA-256 of the file at `path`, read 1 MiB at a time until
+/// `cancel`, so a stop need not wait for the hash of a file of gigabytes.
+fn file_sha256(path: &Path, cancel: &Cancel) -> Result<[u8; 32]> {
     use sha2::{Digest as _, Sha256};
     let mut file = std::fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0; 1 << 20];
     loop {
+        ensure!(!cancel.cancelled(), "the upload is cancelled");
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
