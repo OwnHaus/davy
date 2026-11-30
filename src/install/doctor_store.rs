@@ -10,9 +10,9 @@ use std::{path::Path, time::Duration};
 const NAME: &str = "cold store";
 /// A file that waited longer than this for its upload warns.
 const LATE: Duration = Duration::from_hours(24);
-/// The fix when the store refused a request's signature or its time.
-/// The fix when the store ignores conditional PUTs.
+/// The fix when the store ignores conditional PUTs or sends no `ETag`.
 const CONDITIONS: &str = "use a store that sends ETags and honours If-Match and If-None-Match on a PUT, as AWS S3 and Cloudflare R2 do; older MinIO releases may not. Until then the server uploads and deletes nothing there, and its cold files stay on the disk";
+/// The fix when the store refused a request's signature or its time.
 const SKEWED: &str = "check this machine's clock, which `timedatectl` shows synced or not: a store refuses a request signed more than 15 min off its own clock; a refused signature can also mean a wrong secret or region";
 
 /// The check for the data directory `data`, which `d` names for a shell,
