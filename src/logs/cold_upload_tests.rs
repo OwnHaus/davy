@@ -16,6 +16,7 @@ use crate::{
         fake::{Conditions, Fake},
     },
     logs::store::{State, no_overrides},
+    retention::Lock,
     time::now_ns,
 };
 use jiff::civil::Date;
@@ -23,7 +24,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc,
     },
     time::{Duration, SystemTime},
@@ -216,6 +217,55 @@ fn a_cut_file_whose_upload_was_on_the_way_is_deleted_after_it() {
     assert_eq!(layout::tombstones(&dir2).unwrap().len(), 0);
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(dir2).unwrap();
+}
+
+/// What retention does to `project` 1 of segment 1 of `day`: its
+/// tombstone, then its stub removed.
+fn cut(root: &Path, day: Date) {
+    let tombstone = layout::deletes_dir(root).join(layout::tombstone(day, 1, 1));
+    std::fs::write(tombstone, b"").unwrap();
+    std::fs::remove_file(layout::stub(&layout::segment_dir(root, day, 1), 1)).unwrap();
+}
+
+#[test]
+fn a_file_cut_while_its_tombstone_is_checked_keeps_the_tombstone() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-window");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.pass().unwrap();
+    state.settle_uploads().unwrap();
+    assert_eq!(objects(&fake).len(), 2);
+    // A tombstone whose stub is back, from a cut a crash stopped. Retention
+    // cuts the stub again while the uploader looks at the tombstone: at
+    // once when the uploader leaves it the lock, else once it is let go.
+    state.tombstones(day, 1, &[1]).unwrap();
+    let stub = layout::stub(&layout::segment_dir(&dir, day, 1), 1);
+    assert!(stub.exists());
+    let deferred = Arc::new(AtomicBool::new(false));
+    let (root, later) = (dir.clone(), Arc::clone(&deferred));
+    let mut once = true;
+    up.window = Some(Box::new(move |lock: &Lock| {
+        if std::mem::take(&mut once) {
+            if lock.is_held() {
+                later.store(true, Ordering::SeqCst);
+            } else {
+                cut(&root, day);
+            }
+        }
+    }));
+    up.pass().unwrap();
+    if deferred.load(Ordering::SeqCst) {
+        cut(&dir, day);
+    }
+    up.pass().unwrap();
+    assert_eq!(layout::tombstones(&dir).unwrap().len(), 0);
+    assert_eq!(
+        objects(&fake).len(),
+        1,
+        "the object of the cut file is deleted"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

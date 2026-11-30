@@ -58,6 +58,10 @@ pub(in crate::logs::store) struct Uploaded {
     pub(in crate::logs::store) held: Held,
 }
 
+/// A test's hook into [`Uploader::drop_if_back`].
+#[cfg(test)]
+type Window = Box<dyn FnMut(&Lock) + Send>;
+
 /// The uploader's side: what it needs to work, apart from the writer.
 pub(in crate::logs::store) struct Uploader {
     root: PathBuf,
@@ -75,6 +79,10 @@ pub(in crate::logs::store) struct Uploader {
     /// each pass.
     undeleted: HashSet<String>,
     stop: Arc<AtomicBool>,
+    /// Runs between a tombstone's check and its removal, as retention
+    /// could, given the lock.
+    #[cfg(test)]
+    window: Option<Window>,
 }
 
 /// The writer's side of the uploader.
@@ -138,6 +146,8 @@ impl Link {
             skipped: HashSet::new(),
             undeleted: HashSet::new(),
             stop: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            window: None,
         };
         let link = Self {
             done: rx,
@@ -236,7 +246,7 @@ impl Uploader {
             if self.stopped() {
                 break;
             }
-            if !self.back(day, seq, project) {
+            if !self.drop_if_back(&dir.join(&name), (day, seq, project))? {
                 self.lease.hold(&self.remote)?;
                 let key = self.remote.object(day, seq, project);
                 let deleted = self
@@ -255,9 +265,13 @@ impl Uploader {
                     }
                     continue;
                 }
+                // The object is gone, and no upload of its key runs but on
+                // this thread: a cut since then wrote this tombstone again
+                // for nothing.
+                let _held = self.lock.hold();
+                layout::remove_file(&dir.join(&name))?;
             }
             self.undeleted.remove(&name);
-            layout::remove_file(&dir.join(name))?;
             removed = true;
         }
         if removed {
@@ -266,15 +280,26 @@ impl Uploader {
         Ok(())
     }
 
-    /// Whether `project`'s file in segment `seq` of `day` is on the disk,
-    /// local or as a stub: a cut a crash stopped wrote its tombstone, and
-    /// the next cut writes it again if it still should. Asked under the
-    /// lock, as retention writes a tombstone and removes the file under it.
-    fn back(&self, day: Date, seq: u32, project: u64) -> bool {
+    /// Removes the tombstone at `path` when `project`'s file in segment
+    /// `seq` of `day` is on the disk, local or as a stub: a cut a crash
+    /// stopped wrote it, and the next cut writes it again if it still
+    /// should. Whether it removed it. The look and the removal hold the
+    /// lock, as retention writes a tombstone and removes the file under
+    /// it: a file cut between the two would lose its tombstone, and its
+    /// object would stay in the store.
+    fn drop_if_back(&mut self, path: &Path, (day, seq, project): (Date, u32, u64)) -> Result<bool> {
         let _held = self.lock.hold();
         let seg = layout::segment_dir(&self.root, day, seq);
         let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
-        there(&layout::file(&seg, project)) || there(&layout::stub(&seg, project))
+        let back = there(&layout::file(&seg, project)) || there(&layout::stub(&seg, project));
+        #[cfg(test)]
+        if let Some(window) = &mut self.window {
+            window(&self.lock);
+        }
+        if back {
+            layout::remove_file(path)?;
+        }
+        Ok(back)
     }
 
     /// Sends each local file that has no stub, oldest day first.
