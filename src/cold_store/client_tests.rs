@@ -166,6 +166,18 @@ fn a_wrong_key_is_refused() {
     assert_eq!(e, "the store answered 403 SignatureDoesNotMatch");
 }
 
+#[test]
+fn a_request_signed_by_a_clock_off_by_over_15_minutes_is_refused() {
+    let fake = Fake::start();
+    let behind = || jiff::Timestamp::now() - jiff::SignedDuration::from_mins(16);
+    let c = client(&fake).with_clock(behind);
+    let e = c.get(&c.key("x"), soon()).err().unwrap().to_string();
+    assert_eq!(e, "the store answered 403 RequestTimeTooSkewed");
+    let near = || jiff::Timestamp::now() - jiff::SignedDuration::from_mins(14);
+    let c = client(&fake).with_clock(near);
+    assert!(c.get(&c.key("x"), soon()).unwrap().is_none(), "answered");
+}
+
 fn tempdir() -> PathBuf {
     let dir = crate::test_support::scratch("cold-store-client");
     std::fs::create_dir_all(&dir).unwrap();

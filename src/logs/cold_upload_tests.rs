@@ -16,7 +16,11 @@ use crate::{
     time::now_ns,
 };
 use jiff::civil::Date;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 const MARKER: &str = "bucket/davy/logs/davy-store.json";
 
@@ -62,12 +66,18 @@ fn a_cold_day_moves_to_the_store_reads_the_same_and_goes_with_retention() {
     let before = read(&dir);
     let fake = Fake::start();
     let mut up = with_store(&fake, &dir, &mut state);
-    assert_eq!(probe::waiting(&dir).unwrap().files, 2);
+    let later = SystemTime::now() + Duration::from_hours(30);
+    let waiting = probe::waiting(&dir, later).unwrap();
+    assert_eq!(waiting.files, 2);
+    assert!(
+        waiting.oldest > Some(Duration::from_hours(29)),
+        "{waiting:?}"
+    );
     up.pass().unwrap();
     assert_eq!(on_disk(&dir, day), (2, 0), "local until the writer settles");
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (0, 2));
-    let waiting = probe::waiting(&dir).unwrap();
+    let waiting = probe::waiting(&dir, SystemTime::now()).unwrap();
     assert_eq!(
         (waiting.files, waiting.oldest, waiting.deletes),
         (0, None, 0)
@@ -107,7 +117,8 @@ fn a_cold_day_moves_to_the_store_reads_the_same_and_goes_with_retention() {
     short.cold.remote = state.cold.remote.clone();
     short.cold_retention(now_ns()).unwrap();
     assert_eq!(layout::tombstones(&dir).unwrap().len(), 2);
-    assert_eq!(probe::waiting(&dir).unwrap().deletes, 2);
+    let waiting = probe::waiting(&dir, SystemTime::now()).unwrap();
+    assert_eq!(waiting.deletes, 2);
     assert_eq!(objects(&fake).len(), 2, "deleted by the uploader only");
     up.pass().unwrap();
     assert_eq!(objects(&fake).len(), 0);

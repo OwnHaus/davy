@@ -73,6 +73,18 @@ fn the_check_probes_the_store_and_fails_on_what_the_key_cannot_do() {
 }
 
 #[test]
+fn a_clock_the_store_refuses_says_to_check_it() {
+    let fake = Fake::start();
+    let data = with_store("doctor-store-skew", &fake);
+    fake.faults().clock_ahead = Duration::from_mins(20);
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Fail, "{c:?}");
+    assert!(c.detail.contains("RequestTimeTooSkewed"), "{c:?}");
+    assert!(c.fix.unwrap().contains("this machine's clock"));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
 fn a_store_without_its_key_fails() {
     let fake = Fake::start();
     let data = scratch("doctor-store-no-key");

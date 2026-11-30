@@ -229,6 +229,12 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
         return error(StatusCode::FORBIDDEN, code);
     }
     let mut inner = lock(state);
+    if skewed(
+        &parts.headers,
+        jiff::Timestamp::now() + inner.faults.clock_ahead,
+    ) {
+        return error(StatusCode::FORBIDDEN, "RequestTimeTooSkewed");
+    }
     if let Some(failed) = injected(&mut inner.faults) {
         return failed;
     }
@@ -262,6 +268,18 @@ fn injected(faults: &mut Faults) -> Option<Response> {
         return Some(error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown"));
     }
     None
+}
+
+/// Whether the request was signed more than 15 min off the store's clock
+/// `now`, which a store refuses.
+fn skewed(headers: &HeaderMap, now: jiff::Timestamp) -> bool {
+    let signed = headers
+        .get("x-amz-date")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", v).ok())
+        .and_then(|t| t.to_datetime().ok())
+        .and_then(|t| jiff::tz::TimeZone::UTC.to_timestamp(t).ok());
+    signed.is_none_or(|t| t.duration_since(now).abs() > jiff::SignedDuration::from_mins(15))
 }
 
 /// The bucket and the decoded key of a path-style path.

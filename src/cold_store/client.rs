@@ -31,6 +31,8 @@ pub struct Client {
     key: Key,
     http: reqwest::Client,
     rt: Arc<Rt>,
+    /// The clock requests are signed with.
+    clock: fn() -> jiff::Timestamp,
 }
 
 /// The runtime requests run on. Dropping it inside another runtime is
@@ -84,7 +86,15 @@ impl Client {
             key,
             http,
             rt: Arc::new(Rt(Some(rt))),
+            clock: jiff::Timestamp::now,
         })
+    }
+
+    /// The same client, its requests signed with the time `clock` says.
+    #[must_use]
+    pub fn with_clock(mut self, clock: fn() -> jiff::Timestamp) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn config(&self) -> &Config {
@@ -341,9 +351,7 @@ impl Client {
     /// `call` as a signed request.
     fn request(&self, call: &Call<'_>) -> Result<reqwest::RequestBuilder, StoreError> {
         let (url, host, path) = self.url(call.key, &call.query)?;
-        let amz_date = jiff::Timestamp::now()
-            .strftime("%Y%m%dT%H%M%SZ")
-            .to_string();
+        let amz_date = (self.clock)().strftime("%Y%m%dT%H%M%SZ").to_string();
         let mut signed: Vec<(&str, &str)> = vec![
             ("host", host.as_str()),
             ("x-amz-content-sha256", call.payload.as_str()),

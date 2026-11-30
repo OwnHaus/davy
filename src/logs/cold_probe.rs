@@ -61,14 +61,13 @@ pub fn probe(root: &Path, remote: &Remote) -> Result<Holder> {
     marker::holder(root, remote).context("reading the marker")
 }
 
-/// The cold files under `root` that wait for their upload, and the
-/// tombstones that wait for their delete.
-pub fn waiting(root: &Path) -> Result<Waiting> {
+/// The cold files under `root` that wait for their upload, how long by
+/// the clock `now`, and the tombstones that wait for their delete.
+pub fn waiting(root: &Path, now: SystemTime) -> Result<Waiting> {
     let mut found = Waiting {
         deletes: layout::tombstones(root)?.len() as u64,
         ..Waiting::default()
     };
-    let now = SystemTime::now();
     for day in layout::days(root)? {
         for seq in layout::segments(root, day)? {
             let dir = layout::segment_dir(root, day, seq);

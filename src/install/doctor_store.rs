@@ -9,6 +9,8 @@ use std::{path::Path, time::Duration};
 const NAME: &str = "cold store";
 /// A file that waited longer than this for its upload warns.
 const LATE: Duration = Duration::from_hours(24);
+/// The fix when the store refused a request's signature or its time.
+const SKEWED: &str = "check this machine's clock, which `timedatectl` shows synced or not: a store refuses a request signed more than 15 min off its own clock; a refused signature can also mean a wrong secret or region";
 
 /// The check for the data directory `data`, which `d` names for a shell,
 /// or `None` when it keeps its cold files on the disk only.
@@ -33,15 +35,18 @@ pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
     let holder = match probe::probe(&root, &remote) {
         Ok(holder) => holder,
         Err(e) => {
-            return Some(not_ok(
-                NAME,
-                Status::Fail,
-                format!("{name}: {e:#}"),
-                "give the key permission to read, write, list and delete in the bucket, and check the endpoint and region the server starts with",
-            ));
+            let detail = format!("{name}: {e:#}");
+            let fix = if detail.contains("RequestTimeTooSkewed")
+                || detail.contains("SignatureDoesNotMatch")
+            {
+                SKEWED
+            } else {
+                "give the key permission to read, write, list and delete in the bucket, and check the endpoint and region the server starts with"
+            };
+            return Some(not_ok(NAME, Status::Fail, detail, fix));
         }
     };
-    let waiting = probe::waiting(&root);
+    let waiting = probe::waiting(&root, std::time::SystemTime::now());
     Some(judge(
         &name,
         &holder,
