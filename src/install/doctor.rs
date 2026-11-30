@@ -680,3 +680,7 @@ mod tests;
 #[cfg(test)]
 #[path = "doctor_forecast_tests.rs"]
 mod forecast_tests;
+
+#[cfg(test)]
+#[path = "doctor_disk_tests.rs"]
+mod disk_tests;
