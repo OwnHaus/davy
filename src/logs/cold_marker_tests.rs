@@ -107,3 +107,25 @@ fn a_clean_stop_is_taken_over_at_once_and_a_crash_after_15_minutes() {
         .unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_store_that_never_sends_etags_is_refused_before_holding() {
+    let root = scratch("cold-marker-etagless");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut lease = Lease::new(&root).unwrap();
+    // Past the check of conditional PUTs, which refuses such a store too.
+    lease.skip_conditions();
+    fake.faults().etagless = u32::MAX;
+    for _ in 0..2 {
+        let e = lease.hold(&remote).unwrap_err();
+        let text = format!("{e:#}");
+        assert!(!is_lost(&e), "{text}");
+        assert!(
+            text.contains("without an ETag: a store must send one"),
+            "{text}"
+        );
+        assert!(lease.held().is_none(), "not held");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

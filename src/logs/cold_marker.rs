@@ -57,6 +57,9 @@ const STALE: Duration = Duration::from_mins(15);
 const LATE: Duration = Duration::from_mins(10);
 /// How long a stopping server waits to let the marker go.
 const RELEASE_CAP: Duration = Duration::from_secs(5);
+
+/// Why a store that sends no `ETag` holds no marker.
+const NO_ETAG: &str = "a store must send one for every write and read of the marker, as each write sends it back as If-Match so it never goes over another server's; this server uploads and deletes nothing there";
 /// The longest marker read.
 const MAX_MARKER: usize = 4096;
 
@@ -121,7 +124,8 @@ pub(in crate::logs::store) struct Lease {
 /// A write of the marker this server read back.
 struct Renewed {
     held: Held,
-    /// The marker's `ETag`, empty when the store sent none.
+    /// The marker's `ETag`, never empty: a store that sends none is
+    /// refused before this server holds.
     etag: String,
 }
 
@@ -194,6 +198,12 @@ impl Lease {
         self.every = Duration::ZERO;
     }
 
+    /// Takes the store's handling of conditional PUTs as checked.
+    #[cfg(test)]
+    pub(in crate::logs::store) fn skip_conditions(&mut self) {
+        self.conditions = Some(Ok(()));
+    }
+
     /// Reads the wall clock from `clock`.
     #[cfg(test)]
     pub(in crate::logs::store) fn set_clock(&mut self, clock: fn() -> jiff::Timestamp) {
@@ -246,10 +256,6 @@ impl Lease {
         let Some(last) = self.renewed.take() else {
             return Ok(());
         };
-        // Without an `ETag` the write could go over another server's.
-        if last.etag.is_empty() {
-            return Ok(());
-        }
         let deadline = Instant::now() + RELEASE_CAP;
         let (body, _write) = self.body(remote, true)?;
         let only = Only::Matching(last.etag);
@@ -265,19 +271,11 @@ impl Lease {
         let Some(last) = self.renewed.as_ref().map(|r| r.etag.clone()) else {
             return self.take(remote, started, Why::Take);
         };
-        // A store that sent no `ETag` gets no `If-Match`: an empty one
-        // matches no object, and some stores refuse it as malformed. The
-        // marker is read for its `ETag` instead.
-        if !last.is_empty() {
-            // Still the marker this server wrote last: one write.
-            let (body, write) = self.body(remote, false)?;
-            let renewed =
-                remote
-                    .client
-                    .put(&remote.marker(), body, Only::Matching(last), deadline)?;
-            if let Some(etag) = renewed {
-                return self.confirm(remote, &write, etag, started);
-            }
+        // Still the marker this server wrote last: one write.
+        let (body, write) = self.body(remote, false)?;
+        let only = Only::Matching(last);
+        if let Some(etag) = remote.client.put(&remote.marker(), body, only, deadline)? {
+            return self.confirm(remote, &write, etag, started);
         }
         self.take(remote, started, Why::Renewal)
     }
@@ -287,7 +285,9 @@ impl Lease {
     /// passed the check of conditional PUTs, but one that lost the write,
     /// or ignores a condition now and then, would have another server's
     /// marker there, and two servers writing. Keeps the `ETag` the read
-    /// gives, the write's when it gives none.
+    /// gives, the write's when it gives none, and fails without holding
+    /// when neither gave one: with no `ETag` a renewal has no `If-Match`
+    /// to send, and no condition keeps it off another server's marker.
     fn confirm(
         &mut self,
         remote: &Remote,
@@ -300,6 +300,10 @@ impl Lease {
             .client
             .get(&remote.marker(), deadline)?
             .ok_or_else(|| lost("the marker is gone right after this server wrote it".into()))?;
+        ensure!(
+            !(etag.is_empty() && found.etag.is_empty()),
+            "the store answered the write of the marker and its read back without an ETag: {NO_ETAG}"
+        );
         let back = parse(&found.bytes)?;
         if !self.ours(&back) || back.write != write {
             return Err(lost(
@@ -378,7 +382,7 @@ impl Lease {
                 }
                 ensure!(
                     !found.etag.is_empty(),
-                    "the store gives no ETag of its marker, so a takeover cannot be made safe"
+                    "the store answered a read of the marker without an ETag: {NO_ETAG}"
                 );
                 client.put(&key, body, Only::Matching(found.etag), deadline)?
             }
@@ -450,7 +454,7 @@ enum Why {
     /// To take it: this server does not hold it.
     Take,
     /// To renew it: this server held it, and the store refused its
-    /// `If-Match`, or gave no `ETag` to send one.
+    /// `If-Match`.
     Renewal,
 }
 

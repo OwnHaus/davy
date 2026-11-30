@@ -107,6 +107,18 @@ fn a_clock_the_store_refuses_says_to_check_it() {
 }
 
 #[test]
+fn a_store_that_sends_no_etags_fails_by_name() {
+    let fake = Fake::start();
+    let data = with_store("doctor-store-etagless", &fake);
+    fake.faults().etagless = u32::MAX;
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Fail, "{c:?}");
+    assert!(c.detail.contains("sent no ETag"), "{c:?}");
+    assert!(c.fix.unwrap().contains("sends ETags"));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
 fn a_store_without_its_key_fails() {
     let fake = Fake::start();
     let data = scratch("doctor-store-no-key");

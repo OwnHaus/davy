@@ -59,3 +59,17 @@ fn a_store_that_is_down_fails_without_a_verdict() {
     assert!(e.downcast_ref::<Ignored>().is_none(), "{e:#}");
     assert!(e.downcast_ref::<StoreError>().is_some(), "{e:#}");
 }
+
+#[test]
+fn a_store_that_sends_no_etags_is_refused_by_name() {
+    let fake = Fake::start();
+    fake.faults().etagless = u32::MAX;
+    let e = check(&client(&fake), KEY).unwrap_err();
+    let text = e.downcast_ref::<Ignored>().expect("refused").to_string();
+    assert!(
+        text.starts_with("s3://bucket/pre sent no ETag for a PUT or for a GET of what it wrote: "),
+        "{text}"
+    );
+    assert!(text.contains("use a store that sends ETags"), "{text}");
+    assert_eq!(fake.objects(), [], "the probe is deleted");
+}
