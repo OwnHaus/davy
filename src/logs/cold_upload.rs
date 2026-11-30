@@ -222,7 +222,8 @@ impl Drop for Link {
 
 impl Uploader {
     /// Passes until the link stops: each minute, and after a failure a
-    /// minute, then twice as long each time up to an hour. Then lets the
+    /// minute, then twice as long each time up to an hour, or, while
+    /// another server holds the marker, until it may be taken over. Then lets the
     /// marker go, unless the last pass sent a write the store did not
     /// answer, as the upload the stop cancelled: one that lands late
     /// could land after the next start took the marker.
@@ -262,11 +263,10 @@ impl Uploader {
                 // A stop cancels what the pass did: nothing to warn of.
                 Err(_) if self.stopped() => return,
                 Err(e) => {
-                    let wait = retry;
-                    retry = (retry * 2).min(MAX_WAIT);
+                    let wait = next_wait(&e, &mut retry);
                     self_report::warn(
                         "cold store",
-                        format_args!("{e:#}; tried again in {} min", wait.as_secs() / 60),
+                        format_args!("{e:#}; tried again in {} min", wait.as_secs().div_ceil(60)),
                     );
                     wait
                 }
@@ -562,6 +562,18 @@ fn again(e: &anyhow::Error) -> bool {
     !marker::is_lost(e)
         && e.downcast_ref::<StoreError>()
             .is_some_and(|s| s.again() || s.status().is_none())
+}
+
+/// How long to wait after the pass failed with `e`: until the marker may
+/// be taken over when another server holds it, else `retry`, which then
+/// doubles up to an hour.
+fn next_wait(e: &anyhow::Error, retry: &mut Duration) -> Duration {
+    if let Some(left) = marker::free_in(e) {
+        return left.min(MAX_WAIT);
+    }
+    let wait = *retry;
+    *retry = (wait * 2).min(MAX_WAIT);
+    wait
 }
 
 /// Whether `e` is a request the store may have taken without answering:

@@ -8,7 +8,7 @@ use super::{
             tests::{read, ten_days_back, ten_days_back_in},
         },
     },
-    Link, file_sha256, renew_during,
+    Link, file_sha256, next_wait, renew_during,
 };
 use crate::{
     cold_store::{
@@ -629,4 +629,24 @@ fn a_cancelled_upload_stops_hashing_its_file() {
     let e = file_sha256(&path, &cancel).unwrap_err();
     assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_server_another_holds_the_marker_of_waits_until_it_may_take_it_over() {
+    let root = crate::test_support::scratch("cold-upload-wait");
+    let fake = Fake::start();
+    let r = remote::fake(&fake);
+    Lease::new(&root.join("a")).unwrap().hold(&r).unwrap();
+    fake.backdate(MARKER, Duration::from_mins(10));
+    let e = Lease::new(&root.join("b")).unwrap().hold(&r).unwrap_err();
+    let mut retry = Duration::from_mins(1);
+    let wait = next_wait(&e, &mut retry);
+    // 5 min left by the store's clock, in whole seconds, and 5 s past it.
+    let (least, most) = (Duration::from_secs(303), Duration::from_secs(307));
+    assert!(least <= wait && wait <= most, "{wait:?}");
+    assert_eq!(retry, Duration::from_mins(1), "no back off");
+    let e = anyhow::anyhow!("the store answered 503");
+    assert_eq!(next_wait(&e, &mut retry), Duration::from_mins(1));
+    assert_eq!(retry, Duration::from_mins(2));
+    std::fs::remove_dir_all(root).unwrap();
 }

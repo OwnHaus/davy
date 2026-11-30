@@ -55,6 +55,9 @@ const FORMAT: u32 = 1;
 const RENEW: Duration = Duration::from_mins(5);
 /// How long a marker goes unrenewed before another holder takes it.
 const STALE: Duration = Duration::from_mins(15);
+/// How long past [`STALE`] a server waiting on another holder tries
+/// again, as the store's clock gives the age in whole seconds.
+const PAST_STALE: Duration = Duration::from_secs(5);
 /// How old the last renewal gets before an upload whose renewals keep
 /// failing stops: 5 minutes short of [`STALE`], as the store's clock and
 /// this one's may differ, and the upload's last requests take time too.
@@ -92,11 +95,16 @@ struct Marker {
 /// The marker is another server's, or another Davy's: this server writes
 /// and deletes nothing there until it holds it again.
 #[derive(Debug)]
-pub(in crate::logs::store) struct Lost(String);
+pub(in crate::logs::store) struct Lost {
+    text: String,
+    /// How long until this server may take the marker over, when another
+    /// server of the store holds it and the store said when it renewed.
+    free_in: Option<Duration>,
+}
 
 impl std::fmt::Display for Lost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -107,8 +115,18 @@ pub(in crate::logs::store) fn is_lost(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Lost>().is_some()
 }
 
+/// How long until the marker `e` says another server holds may be taken
+/// over, a few seconds past it, so the try after that wait takes it.
+pub(in crate::logs::store) fn free_in(e: &anyhow::Error) -> Option<Duration> {
+    e.downcast_ref::<Lost>().and_then(|l| l.free_in)
+}
+
 fn lost(text: String) -> anyhow::Error {
-    Lost(text).into()
+    Lost {
+        text,
+        free_in: None,
+    }
+    .into()
 }
 
 /// This server's hold on the marker of its store.
@@ -481,10 +499,15 @@ impl Lease {
         let Some(age) = age else {
             bail!("the store does not say when its marker was written");
         };
-        if age < jiff::SignedDuration::try_from(STALE)? {
-            return Err(lost(format!(
-                "another server holds this store: {who} renewed the marker {ago}, and this one takes it over once it has not for 15 min"
-            )));
+        let left = jiff::SignedDuration::try_from(STALE)? - age;
+        if left.is_positive() {
+            return Err(Lost {
+                text: format!(
+                    "another server holds this store: {who} renewed the marker {ago}, and this one takes it over once it has not for 15 min"
+                ),
+                free_in: Some(Duration::try_from(left)? + PAST_STALE),
+            }
+            .into());
         }
         Ok(())
     }
