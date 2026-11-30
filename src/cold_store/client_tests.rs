@@ -282,6 +282,28 @@ fn a_virtual_store_names_its_bucket_in_the_host() {
 }
 
 #[test]
+fn a_virtual_hosted_request_is_signed_as_the_store_checks_it() {
+    let fake = Fake::start();
+    let addr: std::net::SocketAddr = fake.endpoint()["http://".len()..].parse().unwrap();
+    let endpoint = format!("http://localhost:{}", addr.port());
+    let config = Config::new("s3://my-bucket/pre", &endpoint, "us-east-1", Style::Virtual).unwrap();
+    let c = Client::new(config, Fake::key())
+        .unwrap()
+        .resolving("my-bucket.localhost", addr);
+    let key = c.key("a b+c.dlc");
+    c.put(&key, b"virtual".to_vec(), Only::Always, soon())
+        .unwrap();
+    assert_eq!(
+        fake.object("my-bucket/pre/a b+c.dlc"),
+        Some(b"virtual".to_vec())
+    );
+    let back = c.get(&key, soon()).unwrap().expect("found");
+    assert_eq!(back.bytes, b"virtual");
+    let listed = c.list(&c.key(""), soon()).unwrap();
+    assert_eq!(listed, [(key, 7)]);
+}
+
+#[test]
 fn a_conditional_put_that_raced_another_write_is_tried_again() {
     let fake = Fake::start();
     let c = client(&fake);

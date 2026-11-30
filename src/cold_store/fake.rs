@@ -296,7 +296,11 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
     if let Some(failed) = injected(&mut inner.faults) {
         return failed;
     }
-    let Some((bucket, key)) = split(&path) else {
+    let host = parts
+        .headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok());
+    let Some((bucket, key)) = split(host, &path) else {
         return error(StatusCode::BAD_REQUEST, "InvalidURI");
     };
     let denied = match inner.faults.denied {
@@ -366,9 +370,18 @@ fn skewed(headers: &HeaderMap, now: jiff::Timestamp) -> bool {
 }
 
 /// The bucket and the decoded key of a path-style path.
-fn split(path: &str) -> Option<(String, String)> {
+/// The bucket and the key a request names: both in the path, or the
+/// bucket in a host `BUCKET.localhost`, as a virtual-hosted request names
+/// it.
+fn split(host: Option<&str>, path: &str) -> Option<(String, String)> {
     let rest = path.strip_prefix('/')?;
-    let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
+    let named = host
+        .map(|h| h.rsplit_once(':').map_or(h, |(name, _)| name))
+        .and_then(|name| name.strip_suffix(".localhost"));
+    let (bucket, key) = match named {
+        Some(bucket) => (bucket, rest),
+        None => rest.split_once('/').unwrap_or((rest, "")),
+    };
     let key = url::form_urlencoded::parse(format!("k={}", key.replace('+', "%2B")).as_bytes())
         .next()
         .map(|(_, v)| v.into_owned())

@@ -104,6 +104,15 @@ pub struct Object {
     pub modified: Option<jiff::Timestamp>,
 }
 
+/// The HTTP client every store client starts from.
+fn http() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(crate::net::USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .pool_idle_timeout(Duration::from_secs(50))
+}
+
 impl Client {
     pub fn new(config: Config, key: Key) -> anyhow::Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -111,19 +120,22 @@ impl Client {
             .thread_name("davy-cold-store")
             .enable_all()
             .build()?;
-        let http = reqwest::Client::builder()
-            .user_agent(crate::net::USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .pool_idle_timeout(Duration::from_secs(50))
-            .build()?;
         Ok(Self {
             config,
             key,
-            http,
+            http: http().build()?,
             rt: Arc::new(Rt(Some(rt))),
             clock: jiff::Timestamp::now,
         })
+    }
+
+    /// The same client, connecting to `addr` for `host`: a virtual-hosted
+    /// name of the fake store, which no resolver knows.
+    #[cfg(test)]
+    #[must_use]
+    pub fn resolving(mut self, host: &str, addr: std::net::SocketAddr) -> Self {
+        self.http = http().resolve(host, addr).build().expect("an HTTP client");
+        self
     }
 
     /// The same client, its requests signed with the time `clock` says.
