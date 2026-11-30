@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     cold_store::{
-        Kind, StoreError,
+        StoreError,
         client::{Cancel, REQUEST_CAP},
     },
     retention::Lock,
@@ -51,6 +51,16 @@ const WATCH: Duration = if cfg!(test) {
 };
 /// How often an upload in flight looks whether the server stops.
 const POLL: Duration = Duration::from_millis(500);
+/// How long the end of an upload waits before it tries a failed request
+/// again: none in tests, which wait for nothing.
+const AGAIN: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_secs(30)
+};
+/// How many times the end of an upload sends a request the store failed,
+/// 5 minutes of tries at [`AGAIN`].
+const TRIES: u32 = 10;
 
 /// A file the store holds and checked, for the writer's steps 6 and 7.
 pub(in crate::logs::store) struct Uploaded {
@@ -89,6 +99,9 @@ pub(in crate::logs::store) struct Uploader {
     /// could, given the lock.
     #[cfg(test)]
     window: Option<Window>,
+    /// The warnings of [`Uploader::warn`], for a test to read.
+    #[cfg(test)]
+    warned: Vec<String>,
 }
 
 /// The writer's side of the uploader.
@@ -154,6 +167,8 @@ impl Link {
             stop: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             window: None,
+            #[cfg(test)]
+            warned: Vec::new(),
         };
         let link = Self {
             done: rx,
@@ -377,7 +392,7 @@ impl Uploader {
         };
         self.lease.hold(&self.remote)?;
         let key = self.remote.object(day, seq, project);
-        let sent = self.send_held(&key, path, &stub);
+        let sent = self.send_held(&key, path, &stub, &format!("{day}/{seq}/{project}"));
         match sent {
             Ok(()) => {}
             Err(_) if !path.exists() => return Ok(()),
@@ -400,10 +415,11 @@ impl Uploader {
     /// due, then renews it if it is half due and checks the object. A
     /// server whose marker was taken meanwhile, whose renewals kept
     /// failing until another server may take it, or that stops, cancels
-    /// the upload, so the writer settles nothing.
-    fn send_held(&mut self, key: &str, path: &Path, stub: &Stub) -> Result<()> {
+    /// the upload, so the writer settles nothing. `what` names the file in
+    /// a warning.
+    fn send_held(&mut self, key: &str, path: &Path, stub: &Stub, what: &str) -> Result<()> {
         let etag = self.watched(key, path, stub)?;
-        self.finish(key, stub, &etag)
+        self.finish(key, stub, &etag, what)
     }
 
     /// Sends the file at `path` as `key`, and looks at the lease every
@@ -443,21 +459,32 @@ impl Uploader {
         })
     }
 
-    /// Renews the lease when it is half due, then checks the object `key`.
-    /// A request the store failed, or did not answer, is tried again every
-    /// 30 s until the lease is late or the server stops.
-    fn finish(&mut self, key: &str, stub: &Stub, etag: &str) -> Result<()> {
+    /// Renews the lease when it is half due, then checks the object `key`,
+    /// the file `what`. A request the store failed with a `5xx` or a `409`,
+    /// or did not answer, is tried again every 30 s, 10 times at most and
+    /// while the lease is not late, with a warning at the first failure;
+    /// then the pass fails, and the uploader backs off. Any other failure,
+    /// as a `403`, fails it at once.
+    fn finish(&mut self, key: &str, stub: &Stub, etag: &str, what: &str) -> Result<()> {
+        let mut tried = 0;
         loop {
-            let tried = (self.lease.hold_fresh(&self.remote))
+            tried += 1;
+            let checked = (self.lease.hold_fresh(&self.remote))
                 .map_err(during)
                 .and_then(|()| check(&self.remote, key, stub, etag));
-            let Err(e) = tried else {
+            let Err(e) = checked else {
                 return Ok(());
             };
-            let unavailable = e
-                .downcast_ref::<StoreError>()
-                .is_some_and(|s| s.kind() == Kind::Unavailable);
-            if !unavailable || marker::is_lost(&e) || self.lease.expiring() || !self.pause(WATCH) {
+            if !again(&e) || self.lease.expiring() || tried >= TRIES {
+                return Err(e);
+            }
+            if tried == 1 {
+                self.warn(format_args!(
+                    "checking {what} after its upload: {e:#}; tried again every {} s, {TRIES} times at most",
+                    AGAIN.as_secs()
+                ));
+            }
+            if !self.pause(AGAIN) {
                 return Err(e);
             }
         }
@@ -474,6 +501,17 @@ impl Uploader {
             std::thread::sleep(left.min(POLL));
         }
         false
+    }
+
+    /// Warns under "cold store", and keeps the warning for a test.
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "a test reads the warnings")
+    )]
+    fn warn(&mut self, message: std::fmt::Arguments<'_>) {
+        #[cfg(test)]
+        self.warned.push(message.to_string());
+        self_report::warn("cold store", message);
     }
 
     fn skip(&mut self, path: &Path, e: &anyhow::Error) {
@@ -493,6 +531,14 @@ fn during(e: anyhow::Error) -> anyhow::Error {
     } else {
         e.context("renewing the marker during the upload")
     }
+}
+
+/// Whether `e` is a failure of the store that the same request may not
+/// meet again: a `5xx`, a `409`, or no answer at all.
+fn again(e: &anyhow::Error) -> bool {
+    !marker::is_lost(e)
+        && e.downcast_ref::<StoreError>()
+            .is_some_and(|s| s.again() || s.status().is_none())
 }
 
 /// Renews `lease` when due during an upload. A renewal that failed is

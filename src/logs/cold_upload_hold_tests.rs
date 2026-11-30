@@ -6,7 +6,7 @@ use super::{
     Link,
     tests::{MARKER, objects, on_disk, with_store},
 };
-use crate::cold_store::fake::Fake;
+use crate::cold_store::fake::{Denied, Fake};
 use std::{
     sync::{
         Arc,
@@ -132,6 +132,42 @@ fn a_check_the_store_fails_after_an_upload_is_tried_again() {
 }
 
 #[test]
+fn a_check_that_keeps_failing_is_tried_ten_times_and_warns_once() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-check-tries");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    // The marker answers, so the lease stays young; the HEAD never does.
+    fake.faults().fail_heads = u32::MAX;
+    let e = up.pass().unwrap_err();
+    let text = format!("{e:#}");
+    assert!(text.contains("503"), "{text}");
+    assert_eq!(fake.counts().heads, 10, "tried 10 times");
+    assert_eq!(up.warned.len(), 1, "{:?}", up.warned);
+    assert!(up.warned[0].contains("after its upload"), "{:?}", up.warned);
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_check_the_store_refuses_is_not_tried_again() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-check-refused");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    fake.faults().denied = Denied::Heads;
+    let e = up.pass().unwrap_err();
+    let text = format!("{e:#}");
+    assert!(text.contains("answered 403"), "{text}");
+    // A retry warns first; the fake counts no request it refuses.
+    assert!(up.warned.is_empty(), "not tried again: {:?}", up.warned);
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_check_that_keeps_failing_ends_once_the_lease_is_late_and_is_not_called_lost() {
     let (dir, mut state, day) = ten_days_back("cold-upload-check-late");
     let fake = Fake::start();
@@ -146,7 +182,9 @@ fn a_check_that_keeps_failing_ends_once_the_lease_is_late_and_is_not_called_lost
     // the renewal nor the check, and another server may soon take over.
     LATE.store(10 * 60, Ordering::SeqCst);
     fake.faults().down = true;
-    let e = up.finish("davy/logs/x.dlc", &stub, "\"x\"").unwrap_err();
+    let e = up
+        .finish("davy/logs/x.dlc", &stub, "\"x\"", "x")
+        .unwrap_err();
     let text = format!("{e:#}");
     assert!(!marker::is_lost(&e), "{text}");
     assert!(

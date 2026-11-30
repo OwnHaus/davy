@@ -77,6 +77,8 @@ pub enum Denied {
     Deletes,
     /// Every GET of an object, as for a key that may write but not read.
     Reads,
+    /// Every HEAD, as for a key that may not read an object's metadata.
+    Heads,
 }
 
 /// What the fake does with a conditional PUT.
@@ -311,6 +313,7 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
     let denied = match inner.faults.denied {
         Denied::Deletes => parts.method == Method::DELETE,
         Denied::Reads => parts.method == Method::GET && !key.is_empty(),
+        Denied::Heads => parts.method == Method::HEAD,
         Denied::Nothing | Denied::All => false,
     };
     if denied {
