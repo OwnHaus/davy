@@ -257,3 +257,21 @@ fn a_marker_gone_at_a_renewal_is_lost_and_not_written_again() {
     lease.hold(&remote).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_bucket_that_is_gone_fails_a_renewal_without_calling_the_marker_lost() {
+    let root = scratch("cold-marker-no-bucket-renewal");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut lease = Lease::new(&root).unwrap();
+    lease.hold(&remote).unwrap();
+    lease.always_due();
+    fake.faults().no_bucket = true;
+    let e = lease.hold(&remote).unwrap_err();
+    let text = format!("{e:#}");
+    assert!(!is_lost(&e), "{text}");
+    assert!(text.contains("404 NoSuchBucket"), "{text}");
+    fake.faults().no_bucket = false;
+    lease.hold(&remote).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}

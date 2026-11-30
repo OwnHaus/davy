@@ -347,7 +347,13 @@ fn a_404_refuses_an_if_match_but_fails_an_if_none_match() {
     let e = c.put(&key, b"one".to_vec(), Only::New, soon()).unwrap_err();
     assert_eq!(e.status(), Some(404), "{e}");
     assert!(e.to_string().contains("NoSuchBucket"), "{e}");
-    // An object that is gone answers an If-Match with 404 too.
+    // A bucket that is gone fails an If-Match too.
     let only = Only::Matching("\"gone\"".into());
+    let e = c
+        .put(&key, b"two".to_vec(), only.clone(), soon())
+        .unwrap_err();
+    assert!(e.to_string().contains("404 NoSuchBucket"), "{e}");
+    // An object that is gone refuses it with 404.
+    fake.faults().no_bucket = false;
     assert_eq!(c.put(&key, b"two".to_vec(), only, soon()).unwrap(), None);
 }

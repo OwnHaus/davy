@@ -222,14 +222,17 @@ impl Client {
             }
         };
         // A store answers an `If-Match` of an object that is gone with 404;
-        // a 404 to `If-None-Match: *` is another failure, as of a bucket
-        // that is gone.
+        // a 404 to `If-None-Match: *` is another failure, and so is a 404
+        // `NoSuchBucket` to either, of a bucket that is gone.
         let refused: &[StatusCode] = if matching {
             &[StatusCode::PRECONDITION_FAILED, StatusCode::NOT_FOUND]
         } else {
             &[StatusCode::PRECONDITION_FAILED]
         };
-        if conditional && refused.contains(&sent.status) {
+        let no_bucket = sent.status == StatusCode::NOT_FOUND
+            && list::tag(&String::from_utf8_lossy(&sent.body), "Code").as_deref()
+                == Some("NoSuchBucket");
+        if conditional && refused.contains(&sent.status) && !no_bucket {
             return Ok(None);
         }
         if sent.status == StatusCode::CONFLICT {
