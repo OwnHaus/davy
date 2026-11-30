@@ -12,7 +12,10 @@ use super::{
     stub::Stub,
 };
 use crate::{
-    cold_store::client::{Cancel, REQUEST_CAP},
+    cold_store::{
+        Kind, StoreError,
+        client::{Cancel, REQUEST_CAP},
+    },
     retention::Lock,
     self_report,
 };
@@ -46,6 +49,8 @@ const WATCH: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30)
 };
+/// How often an upload in flight looks whether the server stops.
+const POLL: Duration = Duration::from_millis(500);
 
 /// A file the store holds and checked, for the writer's steps 6 and 7.
 pub(in crate::logs::store) struct Uploaded {
@@ -172,9 +177,10 @@ impl Link {
         }
     }
 
-    /// Stops the uploader. A request in flight gets a few seconds; past
-    /// them the thread is left to end on its own, which loses nothing: a
-    /// file is local until the writer settles it.
+    /// Stops the uploader. An upload in flight is cancelled within half a
+    /// second, and the thread lets the marker go; a request in flight gets
+    /// a few seconds. Past them the thread is left to end on its own,
+    /// which loses nothing: a file is local until the writer settles it.
     pub(in crate::logs::store) fn stop(&mut self) {
         let Some(r) = self.thread.take() else {
             return;
@@ -223,6 +229,8 @@ impl Uploader {
                     retry = EVERY;
                     EVERY
                 }
+                // A stop cancels what the pass did: nothing to warn of.
+                Err(_) if self.stopped() => return,
                 Err(e) => {
                     let wait = retry;
                     retry = (retry * 2).min(MAX_WAIT);
@@ -389,39 +397,83 @@ impl Uploader {
     }
 
     /// Sends the file at `path` as `key` while the lease is renewed when
-    /// due, then checks the lease once more and the object. A server whose
-    /// marker was taken meanwhile, or whose renewals kept failing until
-    /// another server may take it, cancels the upload, so the writer
-    /// settles nothing.
+    /// due, then renews it if it is half due and checks the object. A
+    /// server whose marker was taken meanwhile, whose renewals kept
+    /// failing until another server may take it, or that stops, cancels
+    /// the upload, so the writer settles nothing.
     fn send_held(&mut self, key: &str, path: &Path, stub: &Stub) -> Result<()> {
-        let (remote, lease) = (&*self.remote, &mut self.lease);
+        let etag = self.watched(key, path, stub)?;
+        self.finish(key, stub, &etag)
+    }
+
+    /// Sends the file at `path` as `key`, and looks at the lease every
+    /// 30 s meanwhile, whether the server stops more often.
+    fn watched(&mut self, key: &str, path: &Path, stub: &Stub) -> Result<String> {
+        let (remote, lease, stop) = (&*self.remote, &mut self.lease, &*self.stop);
         let cancel = Cancel::new();
-        let etag = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let sending = &cancel;
             scope.spawn(move || {
                 let _gone = tx.send(send(remote, key, path, stub, sending));
             });
-            let mut lost = None;
+            let (mut lost, mut looked) = (None, Instant::now());
             let sent = loop {
-                match rx.recv_timeout(WATCH) {
+                match rx.recv_timeout(POLL.min(WATCH)) {
                     Ok(sent) => break sent,
-                    Err(mpsc::RecvTimeoutError::Timeout) if lost.is_none() => {
-                        lost = renew_during(lease, remote, &cancel);
+                    Err(mpsc::RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => {
+                        cancel.cancel();
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if lost.is_none() && looked.elapsed() >= WATCH {
+                            looked = Instant::now();
+                            lost = renew_during(lease, remote, &cancel);
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the upload stopped"),
                 }
             };
+            if stop.load(Ordering::Relaxed) {
+                bail!("the server stops: the upload is cancelled, and sent again after a restart");
+            }
             match lost {
-                Some(e) => Err(e.context("the marker was lost during the upload")),
+                Some(e) => Err(during(e)),
                 None => sent,
             }
-        })?;
-        lease
-            .hold(remote)
-            .context("the marker was lost during the upload")?;
-        check(remote, key, stub, &etag)
+        })
+    }
+
+    /// Renews the lease when it is half due, then checks the object `key`.
+    /// A request the store failed, or did not answer, is tried again every
+    /// 30 s until the lease is late or the server stops.
+    fn finish(&mut self, key: &str, stub: &Stub, etag: &str) -> Result<()> {
+        loop {
+            let tried = (self.lease.hold_fresh(&self.remote))
+                .map_err(during)
+                .and_then(|()| check(&self.remote, key, stub, etag));
+            let Err(e) = tried else {
+                return Ok(());
+            };
+            let unavailable = e
+                .downcast_ref::<StoreError>()
+                .is_some_and(|s| s.kind() == Kind::Unavailable);
+            if !unavailable || marker::is_lost(&e) || self.lease.expiring() || !self.pause(WATCH) {
+                return Err(e);
+            }
+        }
+    }
+
+    /// Waits `wait`, less when the server stops: whether it did not.
+    fn pause(&self, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        while !self.stopped() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::sleep(left.min(POLL));
+        }
+        false
     }
 
     fn skip(&mut self, path: &Path, e: &anyhow::Error) {
@@ -430,6 +482,16 @@ impl Uploader {
             format_args!("{} stays on the disk: {e:#}", path.display()),
         );
         self.skipped.insert(path.to_path_buf());
+    }
+}
+
+/// The error of a renewal during an upload, said as a lost marker only
+/// when it is one.
+fn during(e: anyhow::Error) -> anyhow::Error {
+    if marker::is_lost(&e) {
+        e.context("the marker was lost during the upload")
+    } else {
+        e.context("renewing the marker during the upload")
     }
 }
 

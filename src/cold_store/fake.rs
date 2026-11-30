@@ -59,6 +59,8 @@ pub struct Faults {
     /// This many next HEADs that find their object answer with another
     /// `ETag`, as after another write of the key.
     pub other_etags: u32,
+    /// This many next HEADs fail with 503.
+    pub fail_heads: u32,
 }
 
 /// Which requests the fake refuses with 403 `AccessDenied`.

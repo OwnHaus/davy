@@ -237,8 +237,19 @@ impl Lease {
     /// when it failed. A failed renewal is tried again on the next call;
     /// only a lost marker forgets the last one.
     pub(in crate::logs::store) fn hold(&mut self, remote: &Remote) -> Result<()> {
+        self.hold_within(remote, self.every)
+    }
+
+    /// [`Lease::hold`], but renews once the last renewal is half as old
+    /// as one is due: an upload that ends hands its file to the writer
+    /// with at least 2.5 of the 5 minutes left to settle it.
+    pub(in crate::logs::store) fn hold_fresh(&mut self, remote: &Remote) -> Result<()> {
+        self.hold_within(remote, self.every / 2)
+    }
+
+    fn hold_within(&mut self, remote: &Remote, every: Duration) -> Result<()> {
         self.check_conditions(remote)?;
-        if self.age().is_some_and(|a| a < self.every) {
+        if self.age().is_some_and(|a| a < every) {
             return Ok(());
         }
         let held = self.renew(remote);

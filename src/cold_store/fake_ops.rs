@@ -58,6 +58,10 @@ pub(super) fn run(
         ("GET", false) => get(inner, headers, &name, date),
         ("HEAD", false) => {
             inner.counts.heads += 1;
+            if inner.faults.fail_heads > 0 {
+                inner.faults.fail_heads -= 1;
+                return error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown");
+            }
             match inner.objects.get(&name) {
                 Some((bytes, _)) => {
                     let mut out = date;

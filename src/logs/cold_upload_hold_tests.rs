@@ -1,13 +1,35 @@
-//! The uploader and the store marker: a server that lost it, and one
-//! that stops.
+//! The uploader and the store marker: a server that lost it, one that
+//! stops, and the end of an upload.
 
 use super::{
-    super::{marker, marker::Lease, remote, turn::tests::ten_days_back},
+    super::{layout, marker, marker::Lease, remote, stub::Stub, turn::tests::ten_days_back},
     Link,
     tests::{MARKER, objects, on_disk, with_store},
 };
 use crate::cold_store::fake::Fake;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+/// How far ahead of the real one the wall clock of [`ahead`] is, in
+/// seconds. Only one test reads it.
+static AHEAD: AtomicI64 = AtomicI64::new(0);
+
+fn ahead() -> jiff::Timestamp {
+    jiff::Timestamp::now() + jiff::SignedDuration::from_secs(AHEAD.load(Ordering::SeqCst))
+}
+
+/// The same as [`AHEAD`] for [`late`], which another test reads.
+static LATE: AtomicI64 = AtomicI64::new(0);
+
+fn late() -> jiff::Timestamp {
+    jiff::Timestamp::now() + jiff::SignedDuration::from_secs(LATE.load(Ordering::SeqCst))
+}
 
 #[test]
 fn a_copy_of_the_data_directory_that_lost_the_marker_uploads_nothing() {
@@ -48,5 +70,89 @@ fn a_stopped_uploader_lets_the_marker_go_and_a_restart_takes_it_at_once() {
     let before = fake.counts().puts;
     Lease::new(&dir).unwrap().hold(&r).unwrap();
     assert!(fake.counts().puts > before, "taken at once");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_server_that_stops_cancels_its_upload_and_lets_the_marker_go() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-stop");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let (hung, hangs) = mpsc::sync_channel(4);
+    fake.faults().hang_uploads = Some(hung);
+    let r = remote::fake(&fake);
+    let mut link = Link::start(&dir, r, state.overrides.lock.clone()).unwrap();
+    hangs.recv().unwrap();
+    // The upload hangs; the stop cancels it, well before the 10 s it
+    // waits for the thread and the PUT itself may take, and the thread
+    // then lets the marker go.
+    let stopping = Instant::now();
+    link.stop();
+    assert!(stopping.elapsed() < Duration::from_secs(5), "cancelled");
+    let text = String::from_utf8(fake.object(MARKER).unwrap()).unwrap();
+    fake.faults().hang_uploads = None;
+    assert!(text.contains(r#""released":true"#), "{text}");
+    assert!(objects(&fake).is_empty(), "nothing written");
+    assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_upload_that_ends_past_half_the_lease_renews_it_before_the_hand_over() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-half");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.lease.set_clock(ahead);
+    up.pass().unwrap();
+    state.turn_cold(day).unwrap();
+    // 3 minutes after the last renewal: not due, but over half of it, so
+    // the writer would have under 2.5 minutes to settle the file.
+    AHEAD.store(3 * 60, Ordering::SeqCst);
+    let before = fake.object(MARKER).unwrap();
+    up.pass().unwrap();
+    assert_ne!(fake.object(MARKER).unwrap(), before, "renewed");
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (0, 2));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_check_the_store_fails_after_an_upload_is_tried_again() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-check-again");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    fake.faults().fail_heads = 2;
+    up.pass().unwrap();
+    assert_eq!(fake.faults().fail_heads, 0);
+    state.settle_uploads().unwrap();
+    assert_eq!(objects(&fake).len(), 2);
+    assert_eq!(on_disk(&dir, day), (0, 2));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_check_that_keeps_failing_ends_once_the_lease_is_late_and_is_not_called_lost() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-check-late");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.lease.set_clock(late);
+    up.pass().unwrap();
+    state.turn_cold(day).unwrap();
+    let seq = layout::segments(&dir, day).unwrap()[0];
+    let (_, path) = layout::local_files(&layout::segment_dir(&dir, day, seq)).unwrap()[0].clone();
+    let stub = Stub::of(&path).unwrap();
+    // The store answers nothing for 10 minutes after the upload: neither
+    // the renewal nor the check, and another server may soon take over.
+    LATE.store(10 * 60, Ordering::SeqCst);
+    fake.faults().down = true;
+    let e = up.finish("davy/logs/x.dlc", &stub, "\"x\"").unwrap_err();
+    let text = format!("{e:#}");
+    assert!(!marker::is_lost(&e), "{text}");
+    assert!(
+        text.starts_with("renewing the marker during the upload: "),
+        "{text}"
+    );
+    assert!(text.contains("503") && !text.contains("lost"), "{text}");
     std::fs::remove_dir_all(dir).unwrap();
 }
