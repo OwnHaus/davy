@@ -74,24 +74,26 @@ fn a_stopped_uploader_lets_the_marker_go_and_a_restart_takes_it_at_once() {
 }
 
 #[test]
-fn a_server_that_stops_cancels_its_upload_and_lets_the_marker_go() {
+fn a_server_that_stops_cancels_its_upload_and_keeps_the_marker() {
     let (dir, mut state, day) = ten_days_back("cold-upload-stop");
     state.turn_cold(day).unwrap();
     let fake = Fake::start();
     let (hung, hangs) = mpsc::sync_channel(4);
     fake.faults().hang_uploads = Some(hung);
     let r = remote::fake(&fake);
-    let mut link = Link::start(&dir, r, state.overrides.lock.clone()).unwrap();
+    let mut link = Link::start(&dir, Arc::clone(&r), state.overrides.lock.clone()).unwrap();
     hangs.recv().unwrap();
     // The upload hangs; the stop cancels it, well before the 10 s it
-    // waits for the thread and the PUT itself may take, and the thread
-    // then lets the marker go.
+    // waits for the thread and the PUT itself may take. The PUT may still
+    // land, so the thread keeps the marker, and a restart waits.
     let stopping = Instant::now();
     link.stop();
     assert!(stopping.elapsed() < Duration::from_secs(5), "cancelled");
     let text = String::from_utf8(fake.object(MARKER).unwrap()).unwrap();
     fake.faults().hang_uploads = None;
-    assert!(text.contains(r#""released":true"#), "{text}");
+    assert!(text.contains(r#""released":false"#), "{text}");
+    let e = Lease::new(&dir).unwrap().hold(&r).unwrap_err();
+    assert!(marker::is_lost(&e), "{e:#}");
     assert!(objects(&fake).is_empty(), "nothing written");
     assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
     std::fs::remove_dir_all(dir).unwrap();

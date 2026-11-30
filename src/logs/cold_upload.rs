@@ -19,7 +19,7 @@ use crate::{
     retention::Lock,
     self_report,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::civil::Date;
 use std::{
     collections::HashSet,
@@ -94,6 +94,10 @@ pub(in crate::logs::store) struct Uploader {
     /// Tombstones whose delete failed, warned of once and tried again on
     /// each pass.
     undeleted: HashSet<String>,
+    /// Whether this pass sent a PUT or a DELETE the store did not answer,
+    /// as a cancelled upload: it may still land, so a stop keeps the
+    /// marker rather than let the next start write meanwhile.
+    unanswered: bool,
     stop: Arc<AtomicBool>,
     /// Runs between a tombstone's check and its removal, as retention
     /// could, given the lock.
@@ -164,6 +168,7 @@ impl Link {
             handed: HashSet::new(),
             skipped: HashSet::new(),
             undeleted: HashSet::new(),
+            unanswered: false,
             stop: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             window: None,
@@ -193,8 +198,9 @@ impl Link {
     }
 
     /// Stops the uploader. An upload in flight is cancelled within half a
-    /// second, and the thread lets the marker go; a request in flight gets
-    /// a few seconds. Past them the thread is left to end on its own,
+    /// second, and the thread lets the marker go unless the last pass sent
+    /// a write the store did not answer; a request in flight gets a few
+    /// seconds. Past them the thread is left to end on its own,
     /// which loses nothing: a file is local until the writer settles it.
     pub(in crate::logs::store) fn stop(&mut self) {
         let Some(r) = self.thread.take() else {
@@ -217,10 +223,19 @@ impl Drop for Link {
 impl Uploader {
     /// Passes until the link stops: each minute, and after a failure a
     /// minute, then twice as long each time up to an hour. Then lets the
-    /// marker go.
+    /// marker go, unless the last pass sent a write the store did not
+    /// answer, as the upload the stop cancelled: one that lands late
+    /// could land after the next start took the marker.
     fn run(&mut self, wake: &mpsc::Receiver<()>) {
         self.passes(wake);
-        self.release();
+        if self.unanswered {
+            self_report::info(
+                "cold store",
+                "keeping the store marker as the server stops, as a write the store did not answer may still land: the next start uploads nothing until 15 min after its last renewal",
+            );
+        } else {
+            self.release();
+        }
     }
 
     /// Lets the marker go, so the next start takes it at once. One that
@@ -274,6 +289,7 @@ impl Uploader {
     /// deletes the tombstones ask for, then the uploads, oldest day first.
     /// Stops at the first failure of the store.
     pub(in crate::logs::store) fn pass(&mut self) -> Result<()> {
+        self.unanswered = false;
         self.lease.hold(&self.remote)?;
         self.deletes()?;
         self.uploads()
@@ -297,6 +313,7 @@ impl Uploader {
                     .client
                     .delete(&key, Instant::now() + REQUEST_CAP);
                 if let Err(e) = deleted {
+                    self.unanswered |= e.status().is_none();
                     if self.undeleted.insert(name.clone()) {
                         self_report::warn(
                             "cold store",
@@ -418,7 +435,9 @@ impl Uploader {
     /// the upload, so the writer settles nothing. `what` names the file in
     /// a warning.
     fn send_held(&mut self, key: &str, path: &Path, stub: &Stub, what: &str) -> Result<()> {
-        let etag = self.watched(key, path, stub)?;
+        let etag = self
+            .watched(key, path, stub)
+            .inspect_err(|e| self.unanswered |= unanswered(e))?;
         self.finish(key, stub, &etag, what)
     }
 
@@ -450,7 +469,11 @@ impl Uploader {
                 }
             };
             if stop.load(Ordering::Relaxed) {
-                bail!("the server stops: the upload is cancelled, and sent again after a restart");
+                let stops =
+                    "the server stops: the upload is cancelled, and sent again after a restart";
+                return Err(sent
+                    .err()
+                    .map_or_else(|| anyhow!(stops), |e| e.context(stops)));
             }
             match lost {
                 Some(e) => Err(during(e)),
@@ -539,6 +562,12 @@ fn again(e: &anyhow::Error) -> bool {
     !marker::is_lost(e)
         && e.downcast_ref::<StoreError>()
             .is_some_and(|s| s.again() || s.status().is_none())
+}
+
+/// Whether `e` is a request the store may have taken without answering:
+/// one cancelled, timed out, or cut off.
+fn unanswered(e: &anyhow::Error) -> bool {
+    (e.downcast_ref::<StoreError>()).is_some_and(|s| s.status().is_none())
 }
 
 /// Renews `lease` when due during an upload. A renewal that failed is
