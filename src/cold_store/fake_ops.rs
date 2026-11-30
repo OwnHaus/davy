@@ -1,6 +1,6 @@
 //! What the fake store does with a request whose signature passed.
 
-use super::fake::{Inner, body, error};
+use super::fake::{Conditions, Inner, body, error};
 use axum::{
     body::Bytes,
     http::{HeaderMap, Method, StatusCode, header},
@@ -37,17 +37,8 @@ pub(super) fn run(
                 }
                 inner.counts.checksums += 1;
             }
-            let only_new = headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == "*");
-            if only_new && inner.objects.contains_key(&name) {
-                return error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed");
-            }
-            if let Some(want) = headers.get(header::IF_MATCH) {
-                let Some((bytes, _)) = inner.objects.get(&name) else {
-                    return error(StatusCode::NOT_FOUND, "NoSuchKey");
-                };
-                if want.as_bytes() != etag(bytes).as_bytes() {
-                    return error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed");
-                }
+            if let Some(refused) = conditions(inner, headers, &name) {
+                return refused;
             }
             let mut out = date;
             out.push((header::ETAG, etag(payload)));
@@ -69,6 +60,29 @@ pub(super) fn run(
         }
         _ => error(StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
     }
+}
+
+/// The answer to a PUT whose `If-None-Match` or `If-Match` fails, or that
+/// the faults refuse, or `None` when it writes.
+fn conditions(inner: &Inner, headers: &HeaderMap, name: &str) -> Option<Response> {
+    let conditional =
+        headers.contains_key(header::IF_NONE_MATCH) || headers.contains_key(header::IF_MATCH);
+    match inner.faults.conditions {
+        _ if !conditional => return None,
+        Conditions::Ignored => return None,
+        Conditions::Refused => return Some(error(StatusCode::NOT_IMPLEMENTED, "NotImplemented")),
+        Conditions::Honoured => {}
+    }
+    let only_new = headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == "*");
+    if only_new && inner.objects.contains_key(name) {
+        return Some(error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed"));
+    }
+    let want = headers.get(header::IF_MATCH)?;
+    let Some((bytes, _)) = inner.objects.get(name) else {
+        return Some(error(StatusCode::NOT_FOUND, "NoSuchKey"));
+    };
+    (want.as_bytes() != etag(bytes).as_bytes())
+        .then(|| error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed"))
 }
 
 fn get(

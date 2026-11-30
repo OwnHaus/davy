@@ -13,9 +13,16 @@
 //! with `If-Match` on the marker it wrote last, so a holder whose marker
 //! was taken finds out before it writes, and two holders never write
 //! within the same 10 minutes.
+//!
+//! All of it rests on conditional PUTs, so before its first write the
+//! lease checks that the store refuses them when it must, and refuses to
+//! write to a store that does not.
 
 use super::{layout, remote::Remote};
-use crate::cold_store::client::{Only, REQUEST_CAP};
+use crate::cold_store::{
+    client::{Only, REQUEST_CAP},
+    precondition::{self, Ignored},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -55,6 +62,9 @@ pub(in crate::logs::store) struct Lease {
     renewed: Option<(Instant, String)>,
     /// How long a renewal lasts: [`RENEW`], shorter in tests.
     every: Duration,
+    /// What the store did with conditional PUTs, once checked: a store
+    /// that ignores them stays refused until the server restarts.
+    conditions: Option<Result<(), Ignored>>,
 }
 
 impl Lease {
@@ -74,6 +84,7 @@ impl Lease {
             holder,
             renewed: None,
             every: RENEW,
+            conditions: None,
         })
     }
 
@@ -89,6 +100,7 @@ impl Lease {
     /// server wrote the marker since this one did and renewed it within 15
     /// minutes, or the store failed.
     pub(in crate::logs::store) fn hold(&mut self, remote: &Remote) -> Result<()> {
+        self.check_conditions(remote)?;
         if self
             .renewed
             .as_ref()
@@ -111,6 +123,29 @@ impl Lease {
             }
         }
         self.take(remote, started)
+    }
+
+    /// Checks once that the store honours conditional PUTs. A store that
+    /// does not is refused from then on; one that failed is checked again
+    /// on the next call.
+    fn check_conditions(&mut self, remote: &Remote) -> Result<()> {
+        match &self.conditions {
+            Some(Ok(())) => return Ok(()),
+            Some(Err(ignored)) => return Err(ignored.clone().into()),
+            None => {}
+        }
+        match precondition::check(&remote.client, &remote.probe()?) {
+            Ok(()) => {
+                self.conditions = Some(Ok(()));
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(ignored) = e.downcast_ref::<Ignored>() {
+                    self.conditions = Some(Err(ignored.clone()));
+                }
+                Err(e.context("checking that the store honours conditional PUTs"))
+            }
+        }
     }
 
     /// Reads the marker and writes it as this server's when it may: when

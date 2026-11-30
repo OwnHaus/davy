@@ -11,7 +11,7 @@ use super::{
     Link,
 };
 use crate::{
-    cold_store::fake::Fake,
+    cold_store::fake::{Conditions, Fake},
     logs::store::{State, no_overrides},
     time::now_ns,
 };
@@ -201,6 +201,8 @@ fn a_cut_file_whose_upload_was_on_the_way_is_deleted_after_it() {
     let fake = Fake::start();
     let mut up = with_store(&fake, &dir2, &mut state);
     state.tombstones(day, 1, &[1]).unwrap();
+    // The check of conditional PUTs deletes its probe before the pass.
+    up.lease.hold(state.cold.remote.as_ref().unwrap()).unwrap();
     let deletes = fake.counts().deletes;
     up.pass().unwrap();
     assert_eq!(fake.counts().deletes, deletes);
@@ -298,6 +300,28 @@ fn a_holder_whose_marker_was_taken_writes_nothing() {
     assert!(up.pass().is_err());
     state.settle_uploads().unwrap();
     assert!(objects(&fake).is_empty(), "nothing written");
+    assert_eq!(on_disk(&dir, day), (2, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_store_that_ignores_conditions_gets_nothing_written() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-conditions");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    fake.faults().conditions = Conditions::Ignored;
+    let e = up.pass().unwrap_err();
+    assert!(
+        format!("{e:#}").contains("s3://bucket/davy/logs wrote a PUT with If-None-Match: *"),
+        "{e:#}"
+    );
+    assert_eq!(fake.objects(), [], "no marker, no segment, no probe");
+    // The verdict holds until a restart, even if the store seems to mend.
+    fake.faults().conditions = Conditions::Honoured;
+    assert!(up.pass().is_err());
+    state.settle_uploads().unwrap();
+    assert_eq!(fake.objects(), []);
     assert_eq!(on_disk(&dir, day), (2, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }

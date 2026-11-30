@@ -504,7 +504,8 @@ pub(super) fn status_error(sent: &Sent) -> StoreError {
     let e = StoreError::new(
         kind,
         format!("the store answered {}{code}", sent.status.as_u16()),
-    );
+    )
+    .with_status(sent.status.as_u16());
     if sent.status.is_server_error() {
         e.transient()
     } else {

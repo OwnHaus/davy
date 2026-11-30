@@ -1,6 +1,7 @@
 //! The doctor check `cold store`, there only when the data directory has a
 //! store: that its key can write, read, list and delete under the prefix,
-//! who holds its marker, and what waits on the disk for the uploader.
+//! that the store honours conditional PUTs, who holds its marker, and what
+//! waits on the disk for the uploader.
 
 use super::{Check, Status, not_ok, ok};
 use crate::logs::store::cold::probe::{self, Holder, Waiting};
@@ -10,6 +11,8 @@ const NAME: &str = "cold store";
 /// A file that waited longer than this for its upload warns.
 const LATE: Duration = Duration::from_hours(24);
 /// The fix when the store refused a request's signature or its time.
+/// The fix when the store ignores conditional PUTs.
+const CONDITIONS: &str = "use a store that honours If-Match and If-None-Match on a PUT, as AWS S3 and Cloudflare R2 do; older MinIO releases may not. Until then the server uploads and deletes nothing there, and its cold files stay on the disk";
 const SKEWED: &str = "check this machine's clock, which `timedatectl` shows synced or not: a store refuses a request signed more than 15 min off its own clock; a refused signature can also mean a wrong secret or region";
 
 /// The check for the data directory `data`, which `d` names for a shell,
@@ -36,7 +39,9 @@ pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
         Ok(holder) => holder,
         Err(e) => {
             let detail = format!("{name}: {e:#}");
-            let fix = if detail.contains("RequestTimeTooSkewed")
+            let fix = if e.downcast_ref::<probe::Ignored>().is_some() {
+                CONDITIONS
+            } else if detail.contains("RequestTimeTooSkewed")
                 || detail.contains("SignatureDoesNotMatch")
             {
                 SKEWED

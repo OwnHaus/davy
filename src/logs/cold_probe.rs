@@ -4,7 +4,10 @@
 //! backup and restore" under "Object storage" in docs/design.md.
 
 use super::{layout, marker, remote::Remote};
-use crate::cold_store::client::{Only, REQUEST_CAP};
+use crate::cold_store::{
+    client::{Only, REQUEST_CAP},
+    precondition,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     path::Path,
@@ -12,6 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+pub use crate::cold_store::precondition::Ignored;
 pub use marker::Holder;
 
 /// What [`waiting`] found on the disk.
@@ -32,12 +36,14 @@ pub fn store(root: &Path) -> Result<Option<Arc<Remote>>> {
 }
 
 /// Writes, reads, lists and deletes a probe under `PREFIX/STORE_ID/doctor/`,
-/// then reads the marker. An error names the step that failed.
+/// checks that the store honours conditional PUTs, then reads the marker.
+/// An error names the step that failed; a store that ignores conditional
+/// PUTs fails with [`Ignored`].
 pub fn probe(root: &Path, remote: &Remote) -> Result<Holder> {
     let client = &remote.client;
     let deadline = || Instant::now() + REQUEST_CAP;
     let dir = client.key(&format!("{}/doctor/", remote.store_id));
-    let key = format!("{dir}{}", &crate::secret::random_hex()?[..16]);
+    let key = remote.probe()?;
     let body = b"davy doctor".to_vec();
     client
         .put(&key, body.clone(), Only::Always, deadline())
@@ -58,6 +64,7 @@ pub fn probe(root: &Path, remote: &Remote) -> Result<Holder> {
         "the probe is not listed"
     );
     deleted?;
+    precondition::check(client, &remote.probe()?).context("checking conditional PUTs")?;
     marker::holder(root, remote).context("reading the marker")
 }
 

@@ -22,6 +22,8 @@ pub struct StoreError {
     /// Whether the same request may work at once: a `5xx`, or a
     /// connection that failed.
     again: bool,
+    /// The status the store answered, when it answered.
+    status: Option<u16>,
 }
 
 impl StoreError {
@@ -30,7 +32,20 @@ impl StoreError {
             kind,
             text: text.into(),
             again: false,
+            status: None,
         }
+    }
+
+    /// The same error, of an answer with the status `status`.
+    #[must_use]
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    /// The status the store answered, `None` when it did not answer.
+    pub fn status(&self) -> Option<u16> {
+        self.status
     }
 
     /// The same error, marked as one worth trying again at once.

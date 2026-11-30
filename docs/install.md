@@ -310,6 +310,8 @@ On a new host, follow steps 1 to 3, copy the backup over, run the same `davy res
 
 Optional. Davy can move cold log files, days older than `--hot-days`, to an S3-compatible bucket on Cloudflare R2, Hetzner Object Storage, AWS S3, Backblaze B2 or MinIO. Searches read them from there by byte range, with the same results, and the disk keeps only a stub per file, its footer, about 45 bytes per MiB of logs in the file. Without these flags nothing changes. Ingest and searches of hot days never wait for the bucket. When it is down, files stay on the disk, where searches read them as before, and Davy tries again later. How it works is in [docs/design.md](design.md), "Object storage".
 
+The store must honour conditional PUTs, `If-Match` and `If-None-Match: *`, which keep two servers from writing over each other's files. AWS S3 and Cloudflare R2 honour them; older MinIO releases may not. Davy checks it before it writes anything, and on a store that does not it uploads nothing and the doctor's check `cold store` fails and says so.
+
 Give Davy a bucket, or a prefix in one, of its own. Turn off versioning and lifecycle rules on it: Davy deletes objects when retention cuts them, and a rule that deletes or moves objects takes logs that searches still read.
 
 ### On Cloudflare R2
@@ -346,7 +348,7 @@ sudo systemctl restart davy
 sudo runuser -u davy -- davy doctor --data /var/lib/davy
 ```
 
-`s3://davy-logs/davy` is the bucket and a prefix under which Davy writes. Each cold file moves within a minute or so of its day turning cold. The doctor's check `cold store` writes, reads, lists and deletes a test object, says who holds the store's marker and how many files wait for their upload, and warns when one waited more than a day. Its check `cold` counts the files in the bucket. `davy logs`, `davy usage` and `davy doctor` read the store from `/var/lib/davy/logs/cold/remote.json` and the key file, so they take no flag.
+`s3://davy-logs/davy` is the bucket and a prefix under which Davy writes. Each cold file moves within a minute or so of its day turning cold. The doctor's check `cold store` writes, reads, lists and deletes a test object, checks conditional PUTs, says who holds the store's marker and how many files wait for their upload, and warns when one waited more than a day. Its check `cold` counts the files in the bucket. `davy logs`, `davy usage` and `davy doctor` read the store from `/var/lib/davy/logs/cold/remote.json` and the key file, so they take no flag.
 
 Once a data directory has files in a bucket, `davy serve` refuses to start without `--cold-store`, or with another bucket or prefix, as its stubs would point nowhere. A backup holds the stubs and the key file but no object: the bucket is the copy of the cold files. Restored onto a new host with the same flags, the server searches the same objects.
 

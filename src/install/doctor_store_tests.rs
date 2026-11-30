@@ -2,7 +2,7 @@ use super::{super::Status, judge, store};
 use crate::{
     cold_store::{
         KEY_FILE,
-        fake::{Fake, KEY_ID, SECRET},
+        fake::{Conditions, Fake, KEY_ID, SECRET},
     },
     logs::store::cold::{
         probe::{Holder, Waiting},
@@ -48,7 +48,8 @@ fn the_check_probes_the_store_and_fails_on_what_the_key_cannot_do() {
     assert_eq!(c.status, Status::Ok, "{c:?}");
     assert!(c.detail.contains("s3://bucket/davy: the key writes, reads, lists and deletes, no marker yet, 0 files wait"), "{c:?}");
     let counts = fake.counts();
-    assert_eq!((counts.puts, counts.deletes, counts.lists), (1, 1, 1));
+    // One probe for the key, three PUTs over another for the conditions.
+    assert_eq!((counts.puts, counts.deletes, counts.lists), (4, 2, 1));
     assert_eq!(fake.objects(), [], "the probe is gone");
 
     fake.faults().deny = true;
@@ -69,6 +70,27 @@ fn the_check_probes_the_store_and_fails_on_what_the_key_cannot_do() {
         c.detail.contains("another Davy, store 0123456789abcdef"),
         "{c:?}"
     );
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_store_that_ignores_conditional_puts_fails_by_name() {
+    let fake = Fake::start();
+    let data = with_store("doctor-store-conditions", &fake);
+    fake.faults().conditions = Conditions::Ignored;
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Fail, "{c:?}");
+    assert!(
+        c.detail
+            .contains("s3://bucket/davy wrote a PUT with If-None-Match: * that it had to refuse"),
+        "{c:?}"
+    );
+    assert!(
+        c.fix
+            .unwrap()
+            .contains("honours If-Match and If-None-Match")
+    );
+    assert_eq!(fake.objects(), [], "the probes are gone");
     std::fs::remove_dir_all(data).unwrap();
 }
 

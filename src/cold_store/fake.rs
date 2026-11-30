@@ -1,8 +1,9 @@
 //! A store in the same process, for tests and for the end-to-end run
 //! (`examples/fake_s3.rs`): PUT, whole and ranged GET, HEAD, DELETE and one
 //! page of ListObjectsV2, path style, each request's signature checked.
-//! Faults are set by hand: latency, failures, a refused key, wrong bytes
-//! and short reads. No network beyond the loopback address.
+//! Faults are set by hand: latency, failures, a refused key, wrong bytes,
+//! short reads, and conditions ignored or refused. No network beyond the
+//! loopback address.
 
 use super::{
     Config, Style,
@@ -45,6 +46,20 @@ pub struct Faults {
     pub wrong_range: u32,
     /// How far the store's clock runs ahead of this one.
     pub clock_ahead: Duration,
+    /// What the store does with `If-Match` and `If-None-Match` on a PUT.
+    pub conditions: Conditions,
+}
+
+/// What the fake does with a conditional PUT.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Conditions {
+    /// Writes only when the condition holds, as S3 does.
+    #[default]
+    Honoured,
+    /// Writes whatever the condition says, as a store that ignores it does.
+    Ignored,
+    /// Fails with 501, as a store that does not take the header does.
+    Refused,
 }
 
 /// How many requests of each kind the store answered.

@@ -10,6 +10,7 @@ pub mod fake;
 #[cfg(any(test, feature = "fake-store"))]
 mod fake_ops;
 mod list;
+pub mod precondition;
 pub mod sigv4;
 
 use anyhow::{Context as _, bail, ensure};

@@ -44,6 +44,12 @@ impl Remote {
     pub fn marker(&self) -> String {
         self.client.key(MARKER)
     }
+
+    /// A new key for a probe, under `PREFIX/STORE_ID/doctor/`.
+    pub fn probe(&self) -> Result<String> {
+        let name = &crate::secret::random_hex()?[..16];
+        Ok(self.client.key(&format!("{}/doctor/{name}", self.store_id)))
+    }
 }
 
 /// The marker's name under the prefix.
