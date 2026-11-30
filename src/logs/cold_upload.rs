@@ -195,8 +195,27 @@ impl Drop for Link {
 
 impl Uploader {
     /// Passes until the link stops: each minute, and after a failure a
-    /// minute, then twice as long each time up to an hour.
+    /// minute, then twice as long each time up to an hour. Then lets the
+    /// marker go.
     fn run(&mut self, wake: &mpsc::Receiver<()>) {
+        self.passes(wake);
+        self.release();
+    }
+
+    /// Lets the marker go, so the next start takes it at once. One that
+    /// fails leaves it to go stale: the next server waits 15 minutes.
+    pub(in crate::logs::store) fn release(&mut self) {
+        if let Err(e) = self.lease.release(&self.remote) {
+            self_report::warn(
+                "cold store",
+                format_args!(
+                    "letting the store marker go as the server stops: {e:#}; the next start uploads nothing until 15 min after its last renewal"
+                ),
+            );
+        }
+    }
+
+    fn passes(&mut self, wake: &mpsc::Receiver<()>) {
         let mut retry = EVERY;
         loop {
             let wait = match self.pass() {
@@ -490,3 +509,7 @@ fn file_sha256(path: &Path) -> Result<[u8; 32]> {
 #[cfg(test)]
 #[path = "cold_upload_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cold_upload_hold_tests.rs"]
+mod hold_tests;

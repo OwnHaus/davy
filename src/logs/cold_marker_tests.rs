@@ -1,4 +1,4 @@
-use super::{super::remote, Lease};
+use super::{super::remote, Lease, is_lost};
 use crate::{cold_store::fake::Fake, test_support::scratch};
 use std::{
     sync::atomic::{AtomicI64, Ordering},
@@ -37,7 +37,73 @@ fn a_wall_clock_that_jumped_ahead_makes_the_lease_due_then_possibly_lost() {
     Lease::new(&root.join("b")).unwrap().hold(&remote).unwrap();
     let theirs = fake.object(MARKER).unwrap();
     let e = lease.hold(&remote).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("refused this server's renewal"),
+        "{e:#}"
+    );
+    assert_eq!(fake.object(MARKER).unwrap(), theirs, "nothing written");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn two_servers_of_a_copied_data_directory_never_both_hold() {
+    let root = scratch("cold-marker-copy");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    // Two leases of one root share its holder id, as two servers of a data
+    // directory copied file by file do.
+    let mut a = Lease::new(&root).unwrap();
+    let mut b = Lease::new(&root).unwrap();
+    a.hold(&remote).unwrap();
+    a.always_due();
+    for _ in 0..2 {
+        let e = b.hold(&remote).unwrap_err();
+        assert!(is_lost(&e), "{e:#}");
+        assert!(format!("{e:#}").contains("a copy of it"), "{e:#}");
+        a.hold(&remote).unwrap();
+    }
+    // A stalls past 15 minutes and B takes the marker over. A's renewal is
+    // refused: it is lost, not taken back, and A waits as any server does.
+    fake.backdate(MARKER, Duration::from_mins(16));
+    b.hold(&remote).unwrap();
+    let theirs = fake.object(MARKER).unwrap();
+    let e = a.hold(&remote).unwrap_err();
+    assert!(is_lost(&e), "{e:#}");
+    assert!(
+        format!("{e:#}").contains("refused this server's renewal"),
+        "{e:#}"
+    );
+    let e = a.hold(&remote).unwrap_err();
+    assert!(is_lost(&e), "{e:#}");
     assert!(format!("{e:#}").contains("another server holds"), "{e:#}");
     assert_eq!(fake.object(MARKER).unwrap(), theirs, "nothing written");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_clean_stop_is_taken_over_at_once_and_a_crash_after_15_minutes() {
+    let root = scratch("cold-marker-restart");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut first = Lease::new(&root).unwrap();
+    first.hold(&remote).unwrap();
+    first.release(&remote).unwrap();
+    // Restarted after a clean stop: held at once.
+    let mut second = Lease::new(&root).unwrap();
+    second.hold(&remote).unwrap();
+    // Restarted after a crash, which let nothing go: it waits until the
+    // marker has not been renewed for 15 minutes.
+    drop(second);
+    let mut third = Lease::new(&root).unwrap();
+    let e = third.hold(&remote).unwrap_err();
+    assert!(is_lost(&e), "{e:#}");
+    fake.backdate(MARKER, Duration::from_mins(16));
+    third.hold(&remote).unwrap();
+    // A marker let go is anyone's at once, another holder's too.
+    third.release(&remote).unwrap();
+    Lease::new(&root.join("elsewhere"))
+        .unwrap()
+        .hold(&remote)
+        .unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }

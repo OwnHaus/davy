@@ -87,6 +87,7 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
             );
         }
         Holder::Nobody => "no marker yet".to_owned(),
+        Holder::Released => "the server that held the marker let it go as it stopped".to_owned(),
         Holder::Here(_) => "this server holds the marker".to_owned(),
         Holder::There(_) => "this server takes the marker over at its next upload".to_owned(),
     };

@@ -30,11 +30,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const MARKER: &str = "bucket/davy/logs/davy-store.json";
+pub(super) const MARKER: &str = "bucket/davy/logs/davy-store.json";
 
 /// A store on `fake` for the log root `dir`, known to searches and to
 /// `state`, and an uploader to run passes of by hand.
-fn with_store(fake: &Fake, dir: &Path, state: &mut State) -> super::Uploader {
+pub(super) fn with_store(fake: &Fake, dir: &Path, state: &mut State) -> super::Uploader {
     let r = remote::fake(fake);
     remote::register(dir, Arc::clone(&r));
     state.cold.remote = Some(Arc::clone(&r));
@@ -44,7 +44,7 @@ fn with_store(fake: &Fake, dir: &Path, state: &mut State) -> super::Uploader {
 }
 
 /// The local files and the stubs of each segment of `day`.
-fn on_disk(dir: &Path, day: Date) -> (usize, usize) {
+pub(super) fn on_disk(dir: &Path, day: Date) -> (usize, usize) {
     let (mut local, mut stubs) = (0, 0);
     for seq in layout::segments(dir, day).unwrap() {
         let seg = layout::segment_dir(dir, day, seq);
@@ -56,7 +56,7 @@ fn on_disk(dir: &Path, day: Date) -> (usize, usize) {
 }
 
 /// The segment objects the fake holds, the marker aside.
-fn objects(fake: &Fake) -> Vec<String> {
+pub(super) fn objects(fake: &Fake) -> Vec<String> {
     let mut keys: Vec<String> = fake
         .objects()
         .into_iter()
@@ -151,6 +151,9 @@ fn a_crash_after_any_upload_step_loses_and_doubles_nothing() {
         }
         drop((state, up));
 
+        // A crash lets the marker go stale, not free: the restart waits
+        // until it has not been renewed for 15 minutes.
+        fake.backdate(MARKER, Duration::from_mins(16));
         let mut state = State::new(dir.clone(), 30, no_overrides());
         let mut up = with_store(&fake, &dir, &mut state);
         state.recover_cold().unwrap();
@@ -459,7 +462,10 @@ fn a_marker_taken_during_an_upload_cancels_it_and_leaves_the_file() {
     });
     let e = ended.expect("the upload was cancelled, not waited for");
     let e = e.unwrap_err();
-    assert!(format!("{e:#}").contains("another server holds"), "{e:#}");
+    assert!(
+        format!("{e:#}").contains("refused this server's renewal"),
+        "{e:#}"
+    );
     state.settle_uploads().unwrap();
     assert!(objects(&fake).is_empty(), "nothing written");
     assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");

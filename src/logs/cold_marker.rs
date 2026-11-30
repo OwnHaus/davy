@@ -3,19 +3,25 @@
 //! docs/design.md.
 //!
 //! The marker, `PREFIX/davy-store.json`, holds the format, the store id,
-//! the holder, a random id this server keeps in `logs/cold/.holder`, and
-//! a random id of each write. A marker of another store id is another
-//! Davy's prefix: nothing is written there. One of this store id and
-//! another holder is the same store restored or copied onto another
-//! machine, and is taken over once its holder has not renewed it for 15
-//! minutes by the store's clock. A holder renews it on every pass of the
-//! uploader and before each write when it last did over 5 minutes ago,
-//! by the monotonic or the wall clock, whichever counted more,
-//! with `If-Match` on the marker it wrote last, so a holder whose marker
-//! was taken finds out before it writes, and two holders never write
-//! within the same 10 minutes. After each write it reads the marker back
-//! and checks that it holds the write's id. A renewal the store fails
-//! is tried again; only a marker found taken fails with [`Lost`].
+//! the holder, a random id this data directory keeps in
+//! `logs/cold/.holder`, the run, a random id this process made as it
+//! started, a random id of each write, and whether its writer let it go
+//! as it stopped. A marker of another store id is another Davy's prefix:
+//! nothing is written there. One of this store id and another holder or
+//! run is another server of the same store: restored, copied file by file
+//! with the holder, or this data directory's own server before a crash.
+//! It is taken over at once when its writer let it go, and otherwise once
+//! it has not been renewed for 15 minutes by the store's clock. A holder
+//! renews it on every pass of the uploader and before each write when it
+//! last did over 5 minutes ago, by the monotonic or the wall clock,
+//! whichever counted more, with `If-Match` on the marker it wrote last,
+//! so a holder whose marker was taken finds out before it writes, and two
+//! holders never write within the same 10 minutes. A renewal the store
+//! refuses fails with [`Lost`], whoever wrote the marker since, and is
+//! never a takeover: the next pass takes the marker only on the terms of
+//! any other server. After each write it reads the marker back and checks
+//! that it holds the write's id. A renewal the store fails is tried
+//! again. A server that stops lets the marker go with one more write.
 //!
 //! All of it rests on conditional PUTs, so before its first write the
 //! lease checks that the store refuses them when it must, and refuses to
@@ -36,7 +42,9 @@ use std::{
 };
 
 /// The holder's file in the cold root. Its dot name keeps it out of
-/// backups, so a restored server holds the marker as a new holder.
+/// backups, so a restored server holds the marker as a new holder. A copy
+/// of the data directory file by file keeps it: the run tells the two
+/// servers apart.
 pub(in crate::logs::store) const HOLDER: &str = ".holder";
 const FORMAT: u32 = 1;
 /// How long a holder writes on after it last renewed the marker.
@@ -47,6 +55,8 @@ const STALE: Duration = Duration::from_mins(15);
 /// failing stops: 5 minutes short of [`STALE`], as the store's clock and
 /// this one's may differ, and the upload's last requests take time too.
 const LATE: Duration = Duration::from_mins(10);
+/// How long a stopping server waits to let the marker go.
+const RELEASE_CAP: Duration = Duration::from_secs(5);
 /// The longest marker read.
 const MAX_MARKER: usize = 4096;
 
@@ -56,10 +66,18 @@ struct Marker {
     format: u32,
     store_id: String,
     holder: String,
+    /// A random id of the process that wrote it, new on each start. Empty
+    /// in a marker without it.
+    #[serde(default)]
+    run: String,
     /// A random id of this write, so each write has its own `ETag` and an
     /// `If-Match` on an older one fails. Empty in a marker without it.
     #[serde(default)]
     write: String,
+    /// Whether its writer let it go as it stopped, so that any server of
+    /// the store may take it at once.
+    #[serde(default)]
+    released: bool,
 }
 
 /// The marker is another server's, or another Davy's: this server writes
@@ -87,6 +105,8 @@ fn lost(text: String) -> anyhow::Error {
 /// This server's hold on the marker of its store.
 pub(in crate::logs::store) struct Lease {
     holder: String,
+    /// This process's id in the marker, made when the lease is.
+    run: String,
     /// When this server last wrote the marker, and its `ETag`.
     renewed: Option<Renewed>,
     /// How long a renewal lasts: [`RENEW`], shorter in tests.
@@ -147,7 +167,7 @@ impl Held {
 
 impl Lease {
     /// The lease of the log root `root`, its holder id read, or made and
-    /// written when there is none.
+    /// written when there is none, and a run id of its own.
     pub(in crate::logs::store) fn new(root: &Path) -> Result<Self> {
         let dir = layout::cold_root(root);
         std::fs::create_dir_all(&dir)?;
@@ -160,6 +180,7 @@ impl Lease {
         };
         Ok(Self {
             holder,
+            run: crate::secret::random_hex()?[..16].to_owned(),
             renewed: None,
             every: RENEW,
             clock: jiff::Timestamp::now,
@@ -200,10 +221,11 @@ impl Lease {
     /// Makes sure this server holds the marker of `remote` before it
     /// writes or deletes there: a request only when it last renewed over
     /// 5 minutes ago. Fails with [`Lost`] when the prefix is another
-    /// Davy's, or another server wrote the marker since this one did and
-    /// renewed it within 15 minutes, and with the store's error when it
-    /// failed. A failed renewal is tried again on the next call; only a
-    /// lost marker forgets the last one.
+    /// Davy's, when another server holds the marker and did not let it go
+    /// and renewed it within 15 minutes, and when a renewal finds that
+    /// another server wrote it since this one did; with the store's error
+    /// when it failed. A failed renewal is tried again on the next call;
+    /// only a lost marker forgets the last one.
     pub(in crate::logs::store) fn hold(&mut self, remote: &Remote) -> Result<()> {
         self.check_conditions(remote)?;
         if self.age().is_some_and(|a| a < self.every) {
@@ -216,25 +238,48 @@ impl Lease {
         held
     }
 
+    /// Lets the marker go as this server stops, so the next server, this
+    /// one restarted or another, takes it at once: one write with
+    /// `If-Match` on its last, which marks it released. Nothing when this
+    /// server does not hold it.
+    pub(in crate::logs::store) fn release(&mut self, remote: &Remote) -> Result<()> {
+        let Some(last) = self.renewed.take() else {
+            return Ok(());
+        };
+        // Without an `ETag` the write could go over another server's.
+        if last.etag.is_empty() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + RELEASE_CAP;
+        let (body, _write) = self.body(remote, true)?;
+        let only = Only::Matching(last.etag);
+        let released = remote.client.put(&remote.marker(), body, only, deadline)?;
+        released.map(drop).ok_or_else(|| {
+            lost("another server wrote the marker since this one last renewed it".into())
+        })
+    }
+
     fn renew(&mut self, remote: &Remote) -> Result<()> {
         let started = Instant::now();
         let deadline = started + REQUEST_CAP;
+        let Some(last) = self.renewed.as_ref().map(|r| r.etag.clone()) else {
+            return self.take(remote, started, Why::Take);
+        };
         // A store that sent no `ETag` gets no `If-Match`: an empty one
         // matches no object, and some stores refuse it as malformed. The
         // marker is read for its `ETag` instead.
-        let last = self.renewed.as_ref().map(|r| r.etag.clone());
-        if let Some(etag) = last.filter(|e| !e.is_empty()) {
+        if !last.is_empty() {
             // Still the marker this server wrote last: one write.
-            let (body, write) = self.body(remote)?;
+            let (body, write) = self.body(remote, false)?;
             let renewed =
                 remote
                     .client
-                    .put(&remote.marker(), body, Only::Matching(etag), deadline)?;
+                    .put(&remote.marker(), body, Only::Matching(last), deadline)?;
             if let Some(etag) = renewed {
                 return self.confirm(remote, &write, etag, started);
             }
         }
-        self.take(remote, started)
+        self.take(remote, started, Why::Renewal)
     }
 
     /// Reads the marker back after a write the store took, and holds the
@@ -256,7 +301,7 @@ impl Lease {
             .get(&remote.marker(), deadline)?
             .ok_or_else(|| lost("the marker is gone right after this server wrote it".into()))?;
         let back = parse(&found.bytes)?;
-        if back.holder != self.holder || back.write != write {
+        if !self.ours(&back) || back.write != write {
             return Err(lost(
                 "another server wrote the marker over this one's write: this server writes nothing more there".into(),
             ));
@@ -298,15 +343,23 @@ impl Lease {
     }
 
     /// Reads the marker and writes it as this server's when it may: when
-    /// there is none, or it is this store's and its holder is this server
-    /// or one that has not renewed it for 15 minutes. Each write holds
-    /// only if the marker is still the one read.
-    fn take(&mut self, remote: &Remote, started: Instant) -> Result<()> {
+    /// there is none, or it is this store's and its writer is this
+    /// process, let it go, or has not renewed it for 15 minutes. On a
+    /// renewal, `why`, only a marker this process wrote may be written
+    /// over: a store that refused the renewal and holds this process's
+    /// write lost the answer to an earlier one. Each write holds only if
+    /// the marker is still the one read.
+    fn take(&mut self, remote: &Remote, started: Instant, why: Why) -> Result<()> {
         let deadline = started + REQUEST_CAP;
         let key = remote.marker();
         let client = &remote.client;
-        let (body, write) = self.body(remote)?;
+        let (body, write) = self.body(remote, false)?;
         let written = match client.get(&key, deadline)? {
+            None if why == Why::Renewal => {
+                return Err(lost(
+                    "the store refused this server's renewal of the marker, which is gone: this server writes and deletes nothing there until it takes the marker again".into(),
+                ));
+            }
             None => client.put(&key, body, Only::New, deadline)?,
             Some(found) => {
                 let theirs = parse(&found.bytes)?;
@@ -316,18 +369,12 @@ impl Lease {
                         theirs.store_id
                     )));
                 }
-                if theirs.holder != self.holder {
-                    let age = match (found.date, found.modified) {
-                        (Some(now), Some(then)) => now.duration_since(then),
-                        _ => bail!("the store does not say when its marker was written"),
-                    };
-                    let stale = jiff::SignedDuration::try_from(STALE)?;
-                    if age < stale {
-                        return Err(lost(format!(
-                            "another server holds this store: it renewed the marker {} s ago, and this one takes it over once it has not for 15 min",
-                            age.as_secs()
-                        )));
-                    }
+                let age = found
+                    .date
+                    .zip(found.modified)
+                    .map(|(now, then)| now.duration_since(then));
+                if !self.ours(&theirs) {
+                    self.may_take(&theirs, age, why)?;
                 }
                 ensure!(
                     !found.etag.is_empty(),
@@ -341,16 +388,70 @@ impl Lease {
         self.confirm(remote, &write, etag, started)
     }
 
-    /// The marker this server writes, and its new write id.
-    fn body(&self, remote: &Remote) -> Result<(Vec<u8>, String)> {
+    /// Whether `theirs` was written by this process.
+    fn ours(&self, theirs: &Marker) -> bool {
+        theirs.holder == self.holder && theirs.run == self.run
+    }
+
+    /// Fails with [`Lost`] unless this server may take over `theirs`,
+    /// another server's marker written `age` ago by the store's clock: on
+    /// a take, when its writer let it go or has not renewed it for 15
+    /// minutes; on a renewal, never.
+    fn may_take(&self, theirs: &Marker, age: Option<jiff::SignedDuration>, why: Why) -> Result<()> {
+        let who = if theirs.holder == self.holder {
+            format!(
+                "a server of this data directory or of a copy of it (run {})",
+                theirs.run
+            )
+        } else {
+            format!("the server of holder {}", theirs.holder)
+        };
+        let ago = age.map_or_else(
+            || "at a time the store does not say".to_owned(),
+            |a| format!("{} s ago", a.as_secs()),
+        );
+        if why == Why::Renewal {
+            return Err(lost(format!(
+                "the store refused this server's renewal of the marker: {who} wrote it {ago}; this server writes and deletes nothing there until it takes the marker again"
+            )));
+        }
+        if theirs.released {
+            return Ok(());
+        }
+        let Some(age) = age else {
+            bail!("the store does not say when its marker was written");
+        };
+        if age < jiff::SignedDuration::try_from(STALE)? {
+            return Err(lost(format!(
+                "another server holds this store: {who} renewed the marker {ago}, and this one takes it over once it has not for 15 min"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The marker this server writes, let go when `released`, and its new
+    /// write id.
+    fn body(&self, remote: &Remote, released: bool) -> Result<(Vec<u8>, String)> {
         let ours = Marker {
             format: FORMAT,
             store_id: remote.store_id.clone(),
             holder: self.holder.clone(),
+            run: self.run.clone(),
             write: crate::secret::random_hex()?[..16].to_owned(),
+            released,
         };
         Ok((serde_json::to_vec(&ours)?, ours.write))
     }
+}
+
+/// Why the marker is read before a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// To take it: this server does not hold it.
+    Take,
+    /// To renew it: this server held it, and the store refused its
+    /// `If-Match`, or gave no `ETag` to send one.
+    Renewal,
 }
 
 /// Who holds the marker of a store, as `davy doctor` says it.
@@ -358,6 +459,9 @@ impl Lease {
 pub enum Holder {
     /// No marker yet: nothing was uploaded.
     Nobody,
+    /// A marker its last server let go as it stopped: the next server of
+    /// the store takes it at once.
+    Released,
     /// This data directory's server, last renewed this long ago by the
     /// store's clock.
     Here(Option<jiff::SignedDuration>),
@@ -376,6 +480,9 @@ pub(in crate::logs::store) fn holder(root: &Path, remote: &Remote) -> Result<Hol
     let marker = parse(&found.bytes)?;
     if marker.store_id != remote.store_id {
         return Ok(Holder::Other(marker.store_id));
+    }
+    if marker.released {
+        return Ok(Holder::Released);
     }
     let age = found
         .date
