@@ -10,6 +10,10 @@
 //! nothing is written there. One of this store id and another holder or
 //! run is another server of the same store: restored, copied file by file
 //! with the holder, or this data directory's own server before a crash.
+//! One of this holder and run is this process's own only when it holds
+//! the id of a write this process sent and did not see hold yet, so a
+//! clone of the running process, which shares both, is another server
+//! too.
 //! It is taken over at once when its writer let it go, and otherwise once
 //! it has not been renewed for 15 minutes by the store's clock. A holder
 //! renews it on every pass of the uploader and before each write when it
@@ -62,6 +66,8 @@ const RELEASE_CAP: Duration = Duration::from_secs(5);
 const NO_ETAG: &str = "a store must send one for every write and read of the marker, as each write sends it back as If-Match so it never goes over another server's; this server uploads and deletes nothing there";
 /// The longest marker read.
 const MAX_MARKER: usize = 4096;
+/// How many unanswered writes of the marker a lease keeps the ids of.
+const MAX_SENT: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +116,12 @@ pub(in crate::logs::store) struct Lease {
     holder: String,
     /// This process's id in the marker, made when the lease is.
     run: String,
+    /// The ids of the writes of the marker this lease sent since a write
+    /// last held, the newest last: a marker is this process's own only if
+    /// it holds one of them. A clone of the running process, as a VM
+    /// snapshot with its memory makes, shares the holder and the run, but
+    /// each clone sends writes of its own.
+    sent: Vec<String>,
     /// When this server last wrote the marker, and its `ETag`.
     renewed: Option<Renewed>,
     /// How long a renewal lasts: [`RENEW`], shorter in tests.
@@ -185,6 +197,7 @@ impl Lease {
         Ok(Self {
             holder,
             run: crate::secret::random_hex()?[..16].to_owned(),
+            sent: Vec::new(),
             renewed: None,
             every: RENEW,
             clock: jiff::Timestamp::now,
@@ -202,6 +215,24 @@ impl Lease {
     #[cfg(test)]
     pub(in crate::logs::store) fn skip_conditions(&mut self) {
         self.conditions = Some(Ok(()));
+    }
+
+    /// A clone of this lease, as of a process whose memory was copied
+    /// while it ran.
+    #[cfg(test)]
+    pub(in crate::logs::store) fn clone_process(&self) -> Self {
+        Self {
+            holder: self.holder.clone(),
+            run: self.run.clone(),
+            sent: self.sent.clone(),
+            renewed: self.renewed.as_ref().map(|r| Renewed {
+                held: r.held,
+                etag: r.etag.clone(),
+            }),
+            every: self.every,
+            clock: self.clock,
+            conditions: self.conditions.clone(),
+        }
     }
 
     /// Reads the wall clock from `clock`.
@@ -283,7 +314,7 @@ impl Lease {
             return self.take(remote, started, Why::Take);
         };
         // Still the marker this server wrote last: one write.
-        let (body, write) = self.body(remote, false)?;
+        let (body, write) = self.sending(remote)?;
         let only = Only::Matching(last);
         if let Some(etag) = remote.client.put(&remote.marker(), body, only, deadline)? {
             return self.confirm(remote, &write, etag, started);
@@ -327,6 +358,7 @@ impl Lease {
             found.etag
         };
         let wall = (self.clock)() - started.elapsed();
+        self.sent.clear();
         self.renewed = Some(Renewed {
             held: Held { at: started, wall },
             etag,
@@ -358,18 +390,19 @@ impl Lease {
     }
 
     /// Reads the marker and writes it as this server's when it may: when
-    /// there is none, or it is this store's and its writer is this
-    /// process, let it go, or has not renewed it for 15 minutes. On a
-    /// renewal, `why`, only a marker this process wrote may be written
-    /// over: a store that refused the renewal and holds this process's
-    /// write lost the answer to an earlier one. Each write holds only if
-    /// the marker is still the one read.
+    /// there is none, or it is this store's and holds a write this lease
+    /// sent, or its writer let it go, or has not renewed it for 15
+    /// minutes. On a renewal, `why`, only a marker of a write this lease
+    /// sent may be written over: a store that refused the renewal and
+    /// holds it lost the answer to that write or its read back. Each write
+    /// holds only if the marker is still the one read.
     fn take(&mut self, remote: &Remote, started: Instant, why: Why) -> Result<()> {
         let deadline = started + REQUEST_CAP;
         let key = remote.marker();
         let client = &remote.client;
-        let (body, write) = self.body(remote, false)?;
-        let written = match client.get(&key, deadline)? {
+        let found = client.get(&key, deadline)?;
+        let (body, write) = self.sending(remote)?;
+        let written = match found {
             None if why == Why::Renewal => {
                 return Err(lost(
                     "the store refused this server's renewal of the marker, which is gone: this server writes and deletes nothing there until it takes the marker again".into(),
@@ -403,9 +436,10 @@ impl Lease {
         self.confirm(remote, &write, etag, started)
     }
 
-    /// Whether `theirs` was written by this process.
+    /// Whether `theirs` was written by this process: its holder, its run
+    /// and the id of a write this lease sent and did not see hold.
     fn ours(&self, theirs: &Marker) -> bool {
-        theirs.holder == self.holder && theirs.run == self.run
+        theirs.holder == self.holder && theirs.run == self.run && self.sent.contains(&theirs.write)
     }
 
     /// Fails with [`Lost`] unless this server may take over `theirs`,
@@ -442,6 +476,16 @@ impl Lease {
             )));
         }
         Ok(())
+    }
+
+    /// [`Lease::body`] of a write that may hold, its id kept in `sent`.
+    fn sending(&mut self, remote: &Remote) -> Result<(Vec<u8>, String)> {
+        let (body, write) = self.body(remote, false)?;
+        if self.sent.len() == MAX_SENT {
+            self.sent.remove(0);
+        }
+        self.sent.push(write.clone());
+        Ok((body, write))
     }
 
     /// The marker this server writes, let go when `released`, and its new

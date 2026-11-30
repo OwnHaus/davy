@@ -1,5 +1,8 @@
 use super::{super::remote, Lease, is_lost};
-use crate::{cold_store::fake::Fake, test_support::scratch};
+use crate::{
+    cold_store::fake::{Denied, Fake},
+    test_support::scratch,
+};
 use std::{
     sync::atomic::{AtomicI64, Ordering},
     time::Duration,
@@ -142,5 +145,48 @@ fn a_bucket_that_is_gone_fails_a_take_without_calling_the_marker_lost() {
     let text = format!("{e:#}");
     assert!(!is_lost(&e), "{text}");
     assert!(text.contains("404 NoSuchBucket"), "{text}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_clone_of_the_running_process_never_takes_the_marker_back() {
+    let root = scratch("cold-marker-clone");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut a = Lease::new(&root).unwrap();
+    a.hold(&remote).unwrap();
+    a.always_due();
+    // A VM snapshot with its memory: the clone shares the holder, the run
+    // and the last ETag.
+    let mut clone = a.clone_process();
+    a.hold(&remote).unwrap();
+    let ours = fake.object(MARKER).unwrap();
+    for _ in 0..2 {
+        let e = clone.hold(&remote).unwrap_err();
+        assert!(is_lost(&e), "{e:#}");
+        assert_eq!(fake.object(MARKER).unwrap(), ours, "nothing written");
+    }
+    a.hold(&remote).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_renewal_whose_read_back_failed_is_written_over_on_the_next() {
+    let root = scratch("cold-marker-read-back");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut lease = Lease::new(&root).unwrap();
+    lease.hold(&remote).unwrap();
+    lease.always_due();
+    // The store takes the renewal, but its read back fails: the lease
+    // keeps the ETag before it, which the store now refuses.
+    fake.faults().denied = Denied::Reads;
+    let e = lease.hold(&remote).unwrap_err();
+    assert!(!is_lost(&e), "{e:#}");
+    fake.faults().denied = Denied::Nothing;
+    let landed = fake.object(MARKER).unwrap();
+    lease.hold(&remote).unwrap();
+    assert_ne!(fake.object(MARKER).unwrap(), landed, "written over");
+    lease.hold(&remote).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
