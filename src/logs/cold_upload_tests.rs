@@ -269,6 +269,24 @@ fn a_file_cut_while_its_tombstone_is_checked_keeps_the_tombstone() {
 }
 
 #[test]
+fn a_file_that_cannot_be_sent_is_skipped_until_it_is_gone() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-skipped");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    let broken = layout::file(&layout::segment_dir(&dir, day, 1), 1);
+    std::fs::write(&broken, b"not a cold file").unwrap();
+    up.pass().unwrap();
+    state.settle_uploads().unwrap();
+    assert_eq!(objects(&fake).len(), 1, "the other file went on");
+    assert_eq!(up.skipped.len(), 1);
+    std::fs::remove_file(&broken).unwrap();
+    up.pass().unwrap();
+    assert_eq!(up.skipped.len(), 0, "forgotten once it is gone");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_delete_the_store_refuses_holds_back_no_upload() {
     let (dir, mut state, day) = ten_days_back("cold-upload-undeleted");
     state.turn_cold(day).unwrap();

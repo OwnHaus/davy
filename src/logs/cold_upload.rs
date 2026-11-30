@@ -73,7 +73,8 @@ pub(in crate::logs::store) struct Uploader {
     failed: mpsc::Receiver<PathBuf>,
     /// Files sent to the writer whose `.dlc` may still be there.
     handed: HashSet<PathBuf>,
-    /// Files that cannot be uploaded, warned of once.
+    /// Files that cannot be uploaded, warned of once, each until it is
+    /// gone from the disk.
     skipped: HashSet<PathBuf>,
     /// Tombstones whose delete failed, warned of once and tried again on
     /// each pass.
@@ -308,6 +309,9 @@ impl Uploader {
             self.handed.remove(&path);
         }
         self.handed.retain(|p| p.exists());
+        // Retention cuts a skipped file in time, and a server that runs
+        // for years would otherwise keep every path it ever skipped.
+        self.skipped.retain(|p| p.exists());
         for day in layout::days(&self.root)? {
             for seq in layout::segments(&self.root, day)? {
                 let seg = layout::segment_dir(&self.root, day, seq);
