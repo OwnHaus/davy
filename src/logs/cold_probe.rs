@@ -5,6 +5,7 @@
 
 use super::{layout, marker, remote::Remote};
 use crate::cold_store::{
+    Client,
     client::{Only, REQUEST_CAP},
     precondition,
 };
@@ -38,34 +39,46 @@ pub fn store(root: &Path) -> Result<Option<Arc<Remote>>> {
 /// Writes, reads, lists and deletes a probe under `PREFIX/STORE_ID/doctor/`,
 /// checks that the store honours conditional PUTs, then reads the marker.
 /// An error names the step that failed; a store that ignores conditional
-/// PUTs fails with [`Ignored`].
+/// PUTs fails with [`Ignored`]. The probe is deleted whatever failed, a
+/// failed write too, as the store may have written it all the same.
 pub fn probe(root: &Path, remote: &Remote) -> Result<Holder> {
     let client = &remote.client;
-    let deadline = || Instant::now() + REQUEST_CAP;
-    let dir = client.key(&format!("{}/doctor/", remote.store_id));
     let key = remote.probe()?;
     let body = b"davy doctor".to_vec();
-    client
+    let tried = client
         .put(&key, body.clone(), Only::Always, deadline())
-        .context("writing a probe")?;
-    let back = client
-        .get(&key, deadline())
-        .context("reading the probe back")?;
-    let listed = client.list(&dir, deadline()).context("listing the probes");
+        .context("writing a probe")
+        .and_then(|_| read_and_list(client, &key, &body));
     let deleted = client
         .delete(&key, deadline())
         .context("deleting the probe");
+    tried?;
+    deleted?;
+    precondition::check(client, &remote.probe()?).context("checking conditional PUTs")?;
+    marker::holder(root, remote).context("reading the marker")
+}
+
+/// Reads the probe `key` back as `body` and finds it listed. The list
+/// names the probe's own key as its prefix: the probes a crash left
+/// under `doctor/` could fill every page before it.
+fn read_and_list(client: &Client, key: &str, body: &[u8]) -> Result<()> {
+    let back = client
+        .get(key, deadline())
+        .context("reading the probe back")?;
     ensure!(
         back.is_some_and(|o| o.bytes == body),
         "the probe read back is not what was written"
     );
+    let listed = client.list(key, deadline()).context("listing the probe")?;
     ensure!(
-        listed?.iter().any(|(k, _)| *k == key),
+        listed.iter().any(|(k, _)| k == key),
         "the probe is not listed"
     );
-    deleted?;
-    precondition::check(client, &remote.probe()?).context("checking conditional PUTs")?;
-    marker::holder(root, remote).context("reading the marker")
+    Ok(())
+}
+
+fn deadline() -> Instant {
+    Instant::now() + REQUEST_CAP
 }
 
 /// The cold files under `root` that wait for their upload, how long by

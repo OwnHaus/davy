@@ -34,10 +34,8 @@ pub struct Faults {
     pub down: bool,
     /// This many next requests fail with 503.
     pub fail_next: u32,
-    /// Every request fails with 403, as after the key was revoked.
-    pub deny: bool,
-    /// Every DELETE fails with 403, as for a key that may not delete.
-    pub deny_deletes: bool,
+    /// Which requests fail with 403.
+    pub denied: Denied,
     /// This many next ranged reads return their bytes changed.
     pub wrong_bytes: u32,
     /// This many next ranged reads return one byte too few.
@@ -61,6 +59,19 @@ pub struct Faults {
     /// This many next HEADs that find their object answer with another
     /// `ETag`, as after another write of the key.
     pub other_etags: u32,
+}
+
+/// Which requests the fake refuses with 403 `AccessDenied`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Denied {
+    #[default]
+    Nothing,
+    /// Every request, as after the key was revoked.
+    All,
+    /// Every DELETE, as for a key that may not delete.
+    Deletes,
+    /// Every GET of an object, as for a key that may write but not read.
+    Reads,
 }
 
 /// What the fake does with a conditional PUT.
@@ -285,12 +296,17 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
     if let Some(failed) = injected(&mut inner.faults) {
         return failed;
     }
-    if inner.faults.deny_deletes && parts.method == Method::DELETE {
-        return error(StatusCode::FORBIDDEN, "AccessDenied");
-    }
     let Some((bucket, key)) = split(&path) else {
         return error(StatusCode::BAD_REQUEST, "InvalidURI");
     };
+    let denied = match inner.faults.denied {
+        Denied::Deletes => parts.method == Method::DELETE,
+        Denied::Reads => parts.method == Method::GET && !key.is_empty(),
+        Denied::Nothing | Denied::All => false,
+    };
+    if denied {
+        return error(StatusCode::FORBIDDEN, "AccessDenied");
+    }
     super::fake_ops::run(
         &mut inner,
         &parts.method,
@@ -324,7 +340,7 @@ async fn hang(state: &Shared) -> bool {
 
 /// The failure a fault injects into this request, if any.
 fn injected(faults: &mut Faults) -> Option<Response> {
-    if faults.deny {
+    if faults.denied == Denied::All {
         return Some(error(StatusCode::FORBIDDEN, "AccessDenied"));
     }
     if faults.down {

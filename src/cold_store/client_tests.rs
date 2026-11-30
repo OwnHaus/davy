@@ -1,5 +1,5 @@
 use super::*;
-use crate::cold_store::fake::Fake;
+use crate::cold_store::fake::{Denied, Fake};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -137,11 +137,11 @@ fn a_wrong_answer_is_bad_and_a_failing_store_unavailable() {
         c.range(&key, 0, 10, 100, soon()).unwrap(),
         vec![7 ^ 0x5a; 10]
     );
-    fake.faults().deny = true;
+    fake.faults().denied = Denied::All;
     let denied = c.get(&key, soon()).err().unwrap();
     assert_eq!(denied.kind(), Kind::Unavailable);
     assert_eq!(denied.to_string(), "the store answered 403 AccessDenied");
-    fake.faults().deny = false;
+    fake.faults().denied = Denied::Nothing;
     fake.faults().fail_next = 1;
     assert!(
         c.head(&key, soon())

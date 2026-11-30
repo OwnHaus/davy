@@ -2,7 +2,7 @@ use super::{super::Status, judge, store};
 use crate::{
     cold_store::{
         KEY_FILE,
-        fake::{Conditions, Fake, KEY_ID, SECRET},
+        fake::{Conditions, Denied, Fake, KEY_ID, SECRET},
     },
     logs::store::cold::{
         probe::{Holder, Waiting},
@@ -52,7 +52,7 @@ fn the_check_probes_the_store_and_fails_on_what_the_key_cannot_do() {
     assert_eq!((counts.puts, counts.deletes, counts.lists), (4, 2, 1));
     assert_eq!(fake.objects(), [], "the probe is gone");
 
-    fake.faults().deny = true;
+    fake.faults().denied = Denied::All;
     let c = store(&data, "D").unwrap();
     assert_eq!(c.status, Status::Fail, "{c:?}");
     assert!(c.detail.contains("writing a probe"), "{c:?}");
@@ -60,7 +60,7 @@ fn the_check_probes_the_store_and_fails_on_what_the_key_cannot_do() {
         !c.detail.contains(SECRET) && !c.detail.contains(KEY_ID),
         "{c:?}"
     );
-    fake.faults().deny = false;
+    fake.faults().denied = Denied::Nothing;
 
     let marker = r#"{"format":1,"store_id":"0123456789abcdef","holder":"0123456789abcdef"}"#;
     fake.put("bucket/davy/davy-store.json", marker.into());
@@ -116,6 +116,30 @@ fn a_store_without_its_key_fails() {
     let c = store(&data, "D").unwrap();
     assert_eq!(c.status, Status::Fail, "{c:?}");
     assert!(c.fix.unwrap().contains("D/cold-store-key"));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn probes_a_crash_left_hide_no_probe_and_a_failed_one_is_deleted() {
+    let fake = Fake::start();
+    let data = with_store("doctor-store-left", &fake);
+    let root = crate::logs::dir(&data);
+    let id = remote::of(&root).unwrap().unwrap().store_id.clone();
+    // As many probes as a list reads, pages of 1,000, each sorted before
+    // a new one.
+    let left = crate::cold_store::client::MAX_PAGES * 1000;
+    for n in 0..left {
+        fake.put(&format!("bucket/davy/{id}/doctor/!{n:05}"), Vec::new());
+    }
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Ok, "{c:?}");
+    assert_eq!(fake.objects().len(), left, "the probe is gone");
+
+    fake.faults().denied = Denied::Reads;
+    let c = store(&data, "D").unwrap();
+    assert_eq!(c.status, Status::Fail, "{c:?}");
+    assert!(c.detail.contains("reading the probe back"), "{c:?}");
+    assert_eq!(fake.objects().len(), left, "the probe is gone");
     std::fs::remove_dir_all(data).unwrap();
 }
 

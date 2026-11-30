@@ -13,7 +13,7 @@ use super::{
 use crate::{
     cold_store::{
         client::Cancel,
-        fake::{Conditions, Fake},
+        fake::{Conditions, Denied, Fake},
     },
     logs::store::{State, no_overrides},
     retention::Lock,
@@ -279,14 +279,14 @@ fn a_delete_the_store_refuses_holds_back_no_upload() {
     let key = state.cold.remote.as_ref().unwrap().object(gone, 1, 1);
     fake.put(&format!("bucket/{key}"), b"cut".to_vec());
     state.tombstones(gone, 1, &[1]).unwrap();
-    fake.faults().deny_deletes = true;
+    fake.faults().denied = Denied::Deletes;
     up.pass().unwrap();
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (0, 2), "the uploads went on");
     assert_eq!(layout::tombstones(&dir).unwrap().len(), 1, "kept");
     assert_eq!(objects(&fake).len(), 3);
 
-    fake.faults().deny_deletes = false;
+    fake.faults().denied = Denied::Nothing;
     up.pass().unwrap();
     assert_eq!(layout::tombstones(&dir).unwrap().len(), 0);
     assert_eq!(objects(&fake).len(), 2, "deleted on a later pass");
