@@ -48,8 +48,9 @@ pub struct Faults {
     pub clock_ahead: Duration,
     /// What the store does with `If-Match` and `If-None-Match` on a PUT.
     pub conditions: Conditions,
-    /// This many next PUTs that write answer with no `ETag`.
-    pub etagless_puts: u32,
+    /// This many next PUTs that write, and whole GETs that find their
+    /// object, answer with no `ETag`.
+    pub etagless: u32,
 }
 
 /// What the fake does with a conditional PUT.
@@ -62,6 +63,9 @@ pub enum Conditions {
     Ignored,
     /// Fails with 501, as a store that does not take the header does.
     Refused,
+    /// Answers 200 to a PUT whose condition fails and writes nothing, as
+    /// a store that lost a write does.
+    Silent,
 }
 
 /// How many requests of each kind the store answered.

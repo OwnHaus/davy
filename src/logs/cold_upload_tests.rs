@@ -287,16 +287,17 @@ fn a_marker_written_without_an_etag_is_renewed_after_a_read() {
     let (dir, mut state, _day) = ten_days_back("cold-upload-etagless");
     let fake = Fake::start();
     let mut up = with_store(&fake, &dir, &mut state);
-    // The probe and the first marker come back with no ETag.
-    fake.faults().etagless_puts = 2;
+    // The marker's first write, and its read back, come with no ETag.
+    fake.faults().etagless = u32::MAX;
     up.pass().unwrap();
+    fake.faults().etagless = 0;
     assert!(fake.object(MARKER).is_some());
     let before = fake.counts();
     up.lease.always_due();
     up.pass().unwrap();
     let after = fake.counts();
-    // Read for its ETag, then written with it: no empty If-Match.
-    assert_eq!((after.gets - before.gets, after.puts - before.puts), (1, 1));
+    // Read for its ETag, written with it and read back: no empty If-Match.
+    assert_eq!((after.gets - before.gets, after.puts - before.puts), (2, 1));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -318,6 +319,36 @@ fn a_holder_whose_marker_was_taken_writes_nothing() {
     assert!(up.pass().is_err());
     state.settle_uploads().unwrap();
     assert!(objects(&fake).is_empty(), "nothing written");
+    assert_eq!(on_disk(&dir, day), (2, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_holder_whose_renewal_the_store_lost_finds_out_by_reading_it_back() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-read-back");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.pass().unwrap();
+    // Taken over by another server, then a store that answers 200 to the
+    // renewal whose If-Match fails, and writes nothing.
+    fake.backdate(MARKER, Duration::from_mins(16));
+    let remote = state.cold.remote.clone().unwrap();
+    Lease::new(&dir.join("other"))
+        .unwrap()
+        .hold(&remote)
+        .unwrap();
+    let theirs = fake.object(MARKER).unwrap();
+    fake.faults().conditions = Conditions::Silent;
+    state.turn_cold(day).unwrap();
+    up.lease.always_due();
+    let e = up.pass().unwrap_err();
+    assert!(
+        format!("{e:#}").contains("another server wrote the marker over this one's write"),
+        "{e:#}"
+    );
+    state.settle_uploads().unwrap();
+    assert!(objects(&fake).is_empty(), "nothing written");
+    assert_eq!(fake.object(MARKER).unwrap(), theirs);
     assert_eq!(on_disk(&dir, day), (2, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }

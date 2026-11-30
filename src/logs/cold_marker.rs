@@ -12,7 +12,8 @@
 //! uploader and before each write when it last did over 5 minutes ago,
 //! with `If-Match` on the marker it wrote last, so a holder whose marker
 //! was taken finds out before it writes, and two holders never write
-//! within the same 10 minutes.
+//! within the same 10 minutes. After each write it reads the marker back
+//! and checks that it holds the write's id.
 //!
 //! All of it rests on conditional PUTs, so before its first write the
 //! lease checks that the store refuses them when it must, and refuses to
@@ -115,18 +116,49 @@ impl Lease {
         // matches no object, and some stores refuse it as malformed. The
         // marker is read for its `ETag` instead.
         if let Some((_, etag)) = self.renewed.take().filter(|(_, e)| !e.is_empty()) {
-            // Still the marker this server wrote last: one request.
-            let body = self.body(remote)?;
+            // Still the marker this server wrote last: one write.
+            let (body, write) = self.body(remote)?;
             let renewed =
                 remote
                     .client
                     .put(&remote.marker(), body, Only::Matching(etag), deadline)?;
             if let Some(etag) = renewed {
-                self.renewed = Some((started, etag));
-                return Ok(());
+                return self.confirm(remote, &write, etag, started);
             }
         }
         self.take(remote, started)
+    }
+
+    /// Reads the marker back after a write the store took, and holds the
+    /// lease only if the marker is that write, `write` its id. The store
+    /// passed the check of conditional PUTs, but one that lost the write,
+    /// or ignores a condition now and then, would have another server's
+    /// marker there, and two servers writing. Keeps the `ETag` the read
+    /// gives, the write's when it gives none.
+    fn confirm(
+        &mut self,
+        remote: &Remote,
+        write: &str,
+        etag: String,
+        started: Instant,
+    ) -> Result<()> {
+        let deadline = Instant::now() + REQUEST_CAP;
+        let found = remote
+            .client
+            .get(&remote.marker(), deadline)?
+            .context("the marker is gone right after this server wrote it")?;
+        let back = parse(&found.bytes)?;
+        ensure!(
+            back.holder == self.holder && back.write == write,
+            "another server wrote the marker over this one's write: this server writes nothing more there"
+        );
+        let etag = if found.etag.is_empty() {
+            etag
+        } else {
+            found.etag
+        };
+        self.renewed = Some((started, etag));
+        Ok(())
     }
 
     /// Checks once that the store honours conditional PUTs. A store that
@@ -160,7 +192,7 @@ impl Lease {
         let deadline = started + REQUEST_CAP;
         let key = remote.marker();
         let client = &remote.client;
-        let body = self.body(remote)?;
+        let (body, write) = self.body(remote)?;
         let written = match client.get(&key, deadline)? {
             None => client.put(&key, body, Only::New, deadline)?,
             Some(found) => {
@@ -190,19 +222,18 @@ impl Lease {
             }
         };
         let etag = written.context("another server wrote the marker at the same time")?;
-        self.renewed = Some((started, etag));
-        Ok(())
+        self.confirm(remote, &write, etag, started)
     }
 
-    /// The marker this server writes, with a new write id.
-    fn body(&self, remote: &Remote) -> Result<Vec<u8>> {
+    /// The marker this server writes, and its new write id.
+    fn body(&self, remote: &Remote) -> Result<(Vec<u8>, String)> {
         let ours = Marker {
             format: FORMAT,
             store_id: remote.store_id.clone(),
             holder: self.holder.clone(),
             write: crate::secret::random_hex()?[..16].to_owned(),
         };
-        Ok(serde_json::to_vec(&ours)?)
+        Ok((serde_json::to_vec(&ours)?, ours.write))
     }
 }
 

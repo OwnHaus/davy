@@ -37,12 +37,12 @@ pub(super) fn run(
                 }
                 inner.counts.checksums += 1;
             }
-            if let Some(refused) = conditions(inner, headers, &name) {
+            if let Some(refused) = conditions(inner, headers, &name, payload) {
                 return refused;
             }
             let mut out = date;
-            if inner.faults.etagless_puts > 0 {
-                inner.faults.etagless_puts -= 1;
+            if inner.faults.etagless > 0 {
+                inner.faults.etagless -= 1;
             } else {
                 out.push((header::ETAG, etag(payload)));
             }
@@ -68,15 +68,23 @@ pub(super) fn run(
 
 /// The answer to a PUT whose `If-None-Match` or `If-Match` fails, or that
 /// the faults refuse, or `None` when it writes.
-fn conditions(inner: &Inner, headers: &HeaderMap, name: &str) -> Option<Response> {
+fn conditions(inner: &Inner, headers: &HeaderMap, name: &str, payload: &Bytes) -> Option<Response> {
     let conditional =
         headers.contains_key(header::IF_NONE_MATCH) || headers.contains_key(header::IF_MATCH);
     match inner.faults.conditions {
-        _ if !conditional => return None,
-        Conditions::Ignored => return None,
-        Conditions::Refused => return Some(error(StatusCode::NOT_IMPLEMENTED, "NotImplemented")),
-        Conditions::Honoured => {}
+        _ if !conditional => None,
+        Conditions::Ignored => None,
+        Conditions::Refused => Some(error(StatusCode::NOT_IMPLEMENTED, "NotImplemented")),
+        Conditions::Honoured => failed(inner, headers, name),
+        Conditions::Silent => failed(inner, headers, name).map(|_| {
+            let tag = vec![(header::ETAG, etag(payload))];
+            body(StatusCode::OK, tag, Vec::new())
+        }),
     }
+}
+
+/// The answer to a PUT whose condition fails, as S3 gives it.
+fn failed(inner: &Inner, headers: &HeaderMap, name: &str) -> Option<Response> {
     let only_new = headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == "*");
     if only_new && inner.objects.contains_key(name) {
         return Some(error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed"));
@@ -105,11 +113,17 @@ fn get(
     } else {
         inner.counts.gets += 1;
     }
+    let etagless = range.is_none() && inner.faults.etagless > 0 && inner.objects.contains_key(name);
+    if etagless {
+        inner.faults.etagless -= 1;
+    }
     let Some((bytes, modified)) = inner.objects.get(name) else {
         return error(StatusCode::NOT_FOUND, "NoSuchKey");
     };
     out.push((header::LAST_MODIFIED, http_date(*modified)));
-    out.push((header::ETAG, etag(bytes)));
+    if !etagless {
+        out.push((header::ETAG, etag(bytes)));
+    }
     let Some(range) = range else {
         return body(StatusCode::OK, out, bytes.clone());
     };
