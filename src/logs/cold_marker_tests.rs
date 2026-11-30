@@ -18,6 +18,13 @@ fn ahead() -> jiff::Timestamp {
     jiff::Timestamp::now() + jiff::SignedDuration::from_secs(AHEAD.load(Ordering::SeqCst))
 }
 
+/// The same as [`AHEAD`] for [`due`], which another test reads.
+static DUE: AtomicI64 = AtomicI64::new(0);
+
+fn due() -> jiff::Timestamp {
+    jiff::Timestamp::now() + jiff::SignedDuration::from_secs(DUE.load(Ordering::SeqCst))
+}
+
 #[test]
 fn a_wall_clock_that_jumped_ahead_makes_the_lease_due_then_possibly_lost() {
     let root = scratch("cold-marker-wall");
@@ -188,5 +195,30 @@ fn a_renewal_whose_read_back_failed_is_written_over_on_the_next() {
     lease.hold(&remote).unwrap();
     assert_ne!(fake.object(MARKER).unwrap(), landed, "written over");
     lease.hold(&remote).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_refused_renewal_whose_read_failed_stays_due() {
+    let root = scratch("cold-marker-refused-due");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut a = Lease::new(&root.join("a")).unwrap();
+    a.set_clock(due);
+    a.hold(&remote).unwrap();
+    // A stalls past 15 minutes, and B takes the marker over.
+    fake.backdate(MARKER, Duration::from_mins(16));
+    Lease::new(&root.join("b")).unwrap().hold(&remote).unwrap();
+    // A's renewal is refused, and the read of the marker after it fails.
+    DUE.store(6 * 60, Ordering::SeqCst);
+    fake.faults().denied = Denied::Reads;
+    let e = a.hold(&remote).unwrap_err();
+    assert!(!is_lost(&e), "{e:#}");
+    fake.faults().denied = Denied::Nothing;
+    // The wall clock is back, so the last renewal is young again: still
+    // due, and the renewal finds the marker lost.
+    DUE.store(0, Ordering::SeqCst);
+    let e = a.hold(&remote).unwrap_err();
+    assert!(is_lost(&e), "{e:#}");
     std::fs::remove_dir_all(&root).unwrap();
 }

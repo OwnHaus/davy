@@ -139,6 +139,9 @@ struct Renewed {
     /// The marker's `ETag`, never empty: a store that sends none is
     /// refused before this server holds.
     etag: String,
+    /// Whether the store refused a renewal with this `ETag`: the lease is
+    /// due until a renewal holds, however young.
+    refused: bool,
 }
 
 /// When this server last renewed the marker, by two clocks.
@@ -228,6 +231,7 @@ impl Lease {
             renewed: self.renewed.as_ref().map(|r| Renewed {
                 held: r.held,
                 etag: r.etag.clone(),
+                refused: r.refused,
             }),
             every: self.every,
             clock: self.clock,
@@ -265,8 +269,9 @@ impl Lease {
     /// Davy's, when another server holds the marker and did not let it go
     /// and renewed it within 15 minutes, and when a renewal finds that
     /// another server wrote it since this one did; with the store's error
-    /// when it failed. A failed renewal is tried again on the next call;
-    /// only a lost marker forgets the last one.
+    /// when it failed. A failed renewal is tried again on the next call,
+    /// and one the store refused is due until one holds; only a lost
+    /// marker forgets the last one.
     pub(in crate::logs::store) fn hold(&mut self, remote: &Remote) -> Result<()> {
         self.hold_within(remote, self.every)
     }
@@ -280,7 +285,8 @@ impl Lease {
 
     fn hold_within(&mut self, remote: &Remote, every: Duration) -> Result<()> {
         self.check_conditions(remote)?;
-        if self.age().is_some_and(|a| a < every) {
+        let refused = self.renewed.as_ref().is_some_and(|r| r.refused);
+        if !refused && self.age().is_some_and(|a| a < every) {
             return Ok(());
         }
         let held = self.renew(remote);
@@ -318,6 +324,10 @@ impl Lease {
         let only = Only::Matching(last);
         if let Some(etag) = remote.client.put(&remote.marker(), body, only, deadline)? {
             return self.confirm(remote, &write, etag, started);
+        }
+        // Due until a renewal holds, though the read below may fail.
+        if let Some(r) = &mut self.renewed {
+            r.refused = true;
         }
         self.take(remote, started, Why::Renewal)
     }
@@ -362,6 +372,7 @@ impl Lease {
         self.renewed = Some(Renewed {
             held: Held { at: started, wall },
             etag,
+            refused: false,
         });
         Ok(())
     }
