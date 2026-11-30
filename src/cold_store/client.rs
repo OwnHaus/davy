@@ -59,6 +59,40 @@ pub enum Only {
     Matching(String),
 }
 
+/// Stops a request in flight from another thread: [`Client::put_file`]
+/// waits no longer once it is cancelled. The request may have reached the
+/// store, so the caller treats the object as unknown.
+#[derive(Clone)]
+pub struct Cancel(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self(Arc::new(tokio::sync::watch::Sender::new(false)))
+    }
+
+    pub fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+}
+
+impl Default for Cancel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// An object as a HEAD described it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub size: u64,
+    /// Its `ETag`, empty when the store sent none.
+    pub etag: String,
+}
+
 /// A whole object as a GET returned it.
 pub struct Object {
     pub bytes: Vec<u8>,
@@ -113,7 +147,9 @@ impl Client {
     }
 
     /// Sends the file at `path`, `size` bytes whose SHA-256 is `sha256`, as
-    /// `key`. The store checks the body against the hash.
+    /// `key`, until `deadline` or `cancel`, and returns the object's `ETag`,
+    /// empty when the store sent none. The store checks the body against
+    /// the hash.
     pub fn put_file(
         &self,
         key: &str,
@@ -121,13 +157,17 @@ impl Client {
         size: u64,
         sha256: &[u8; 32],
         deadline: Instant,
-    ) -> Result<(), StoreError> {
+        cancel: &Cancel,
+    ) -> Result<String, StoreError> {
         let mut call = Call::new(Method::PUT, Some(key));
         call.headers.push(("content-length", size.to_string()));
         call.checked(sha256);
         call.body = Some(Payload::File(path, size));
         call.limit = upload_time(size);
-        expect(&self.call(call, deadline)?, &[StatusCode::OK])
+        call.cancel = Some(cancel.0.subscribe());
+        let sent = self.call(call, deadline)?;
+        expect(&sent, &[StatusCode::OK])?;
+        Ok(etag(&sent.headers))
     }
 
     /// Writes `bytes` as `key` when `only` allows, and returns the new
@@ -226,17 +266,21 @@ impl Client {
         Ok(sent.body)
     }
 
-    /// The size of `key`, or `None` when there is no such object.
-    pub fn head(&self, key: &str, deadline: Instant) -> Result<Option<u64>, StoreError> {
+    /// The size and `ETag` of `key`, or `None` when there is no such object.
+    pub fn head(&self, key: &str, deadline: Instant) -> Result<Option<Head>, StoreError> {
         let sent = self.call(Call::new(Method::HEAD, Some(key)), deadline)?;
         if sent.status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         expect(&sent, &[StatusCode::OK])?;
         let len = sent.headers.get(reqwest::header::CONTENT_LENGTH);
-        len.and_then(|v| v.to_str().ok()?.parse().ok())
-            .map(Some)
-            .ok_or_else(|| StoreError::new(Kind::Bad, "a HEAD answer without a length"))
+        let size = len
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .ok_or_else(|| StoreError::new(Kind::Bad, "a HEAD answer without a length"))?;
+        Ok(Some(Head {
+            size,
+            etag: etag(&sent.headers),
+        }))
     }
 
     /// Deletes `key`. An object that is gone is deleted.
@@ -293,6 +337,8 @@ struct Call<'a> {
     cap: usize,
     /// The longest the request may take, whatever the deadline.
     limit: Duration,
+    /// Turns `true` when the caller waits no longer.
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl<'a> Call<'a> {
@@ -316,6 +362,7 @@ impl<'a> Call<'a> {
             body: None,
             cap: SMALL_BODY,
             limit: REQUEST_CAP,
+            cancel: None,
         }
     }
 }
@@ -346,6 +393,7 @@ impl Client {
         }
         let cap = call.cap.max(SMALL_BODY);
         let payload = call.body.take();
+        let cancel = call.cancel.take();
         let mut request = self.request(&call)?;
         self.wait(left, async move {
             request = match payload {
@@ -353,8 +401,21 @@ impl Client {
                 Some(Payload::File(path, size)) => request.body(super::body::file(path, size)),
                 None => request,
             };
-            let response = request.send().await.map_err(|e| transport(&e))?;
-            read(response, cap).await
+            let sent = async {
+                let response = request.send().await.map_err(|e| transport(&e))?;
+                read(response, cap).await
+            };
+            let Some(mut cancel) = cancel else {
+                return sent.await;
+            };
+            // Dropping the request closes its connection, so the store
+            // sees the body cut short.
+            tokio::select! {
+                sent = sent => sent,
+                _cancelled = cancel.wait_for(|c| *c) => {
+                    Err(StoreError::new(Kind::Unavailable, "the request was cancelled"))
+                }
+            }
         })
     }
 

@@ -2,8 +2,8 @@
 //! (`examples/fake_s3.rs`): PUT, whole and ranged GET, HEAD, DELETE and one
 //! page of ListObjectsV2, path style, each request's signature checked.
 //! Faults are set by hand: latency, failures, a refused key, wrong bytes,
-//! short reads, and conditions ignored or refused. No network beyond the
-//! loopback address.
+//! short reads, conditions ignored or refused, and uploads that hang. No
+//! network beyond the loopback address.
 
 use super::{
     Config, Style,
@@ -18,7 +18,7 @@ use axum::{
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 
@@ -54,6 +54,13 @@ pub struct Faults {
     /// This many next PUTs that write, and whole GETs that find their
     /// object, answer with no `ETag`.
     pub etagless: u32,
+    /// Each PUT of a `.dlc` key, its body read, sends on this channel and
+    /// hangs until the fault is cleared, then fails with 503 and writes
+    /// nothing: an upload the store never finishes.
+    pub hang_uploads: Option<mpsc::SyncSender<()>>,
+    /// This many next HEADs that find their object answer with another
+    /// `ETag`, as after another write of the key.
+    pub other_etags: u32,
 }
 
 /// What the fake does with a conditional PUT.
@@ -90,6 +97,8 @@ pub(super) struct Inner {
     pub(super) objects: BTreeMap<String, (Vec<u8>, jiff::Timestamp)>,
     pub(super) faults: Faults,
     pub(super) counts: Counts,
+    /// Wakes the hung uploads when the faults change.
+    changed: Arc<tokio::sync::Notify>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -210,6 +219,8 @@ impl Fake {
 
 impl Drop for Fake {
     fn drop(&mut self) {
+        // A hung upload would keep the graceful shutdown waiting.
+        drop(self.faults().hang_uploads.take());
         if let Some(stop) = self.stop.take() {
             let _sent = stop.send(());
         }
@@ -220,6 +231,12 @@ impl Drop for Fake {
 }
 
 pub struct FaultsGuard<'a>(MutexGuard<'a, Inner>);
+
+impl Drop for FaultsGuard<'_> {
+    fn drop(&mut self) {
+        self.0.changed.notify_waiters();
+    }
+}
 
 impl std::ops::Deref for FaultsGuard<'_> {
     type Target = Faults;
@@ -252,6 +269,12 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
     if let Err(code) = verify(&parts.method, &path, &query, &parts.headers, &body) {
         return error(StatusCode::FORBIDDEN, code);
     }
+    let upload = std::path::Path::new(&path)
+        .extension()
+        .is_some_and(|e| e == "dlc");
+    if parts.method == Method::PUT && upload && hang(state).await {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown");
+    }
     let mut inner = lock(state);
     if skewed(
         &parts.headers,
@@ -277,6 +300,26 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
         &key,
         &body,
     )
+}
+
+/// Waits while `hang_uploads` is set, after it says an upload hangs.
+/// Whether it was set.
+async fn hang(state: &Shared) -> bool {
+    let Some(hung) = lock(state).faults.hang_uploads.clone() else {
+        return false;
+    };
+    let _gone = hung.send(());
+    loop {
+        let changed = Arc::clone(&lock(state).changed);
+        let woken = changed.notified();
+        tokio::pin!(woken);
+        // Registered before the look, so a change between the two wakes it.
+        woken.as_mut().enable();
+        if lock(state).faults.hang_uploads.is_none() {
+            return true;
+        }
+        woken.await;
+    }
 }
 
 /// The failure a fault injects into this request, if any.

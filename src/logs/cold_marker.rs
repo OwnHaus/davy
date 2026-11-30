@@ -14,7 +14,8 @@
 //! with `If-Match` on the marker it wrote last, so a holder whose marker
 //! was taken finds out before it writes, and two holders never write
 //! within the same 10 minutes. After each write it reads the marker back
-//! and checks that it holds the write's id.
+//! and checks that it holds the write's id. A renewal the store fails
+//! is tried again; only a marker found taken fails with [`Lost`].
 //!
 //! All of it rests on conditional PUTs, so before its first write the
 //! lease checks that the store refuses them when it must, and refuses to
@@ -42,6 +43,10 @@ const FORMAT: u32 = 1;
 const RENEW: Duration = Duration::from_mins(5);
 /// How long a marker goes unrenewed before another holder takes it.
 const STALE: Duration = Duration::from_mins(15);
+/// How old the last renewal gets before an upload whose renewals keep
+/// failing stops: 5 minutes short of [`STALE`], as the store's clock and
+/// this one's may differ, and the upload's last requests take time too.
+const LATE: Duration = Duration::from_mins(10);
 /// The longest marker read.
 const MAX_MARKER: usize = 4096;
 
@@ -55,6 +60,28 @@ struct Marker {
     /// `If-Match` on an older one fails. Empty in a marker without it.
     #[serde(default)]
     write: String,
+}
+
+/// The marker is another server's, or another Davy's: this server writes
+/// and deletes nothing there until it holds it again.
+#[derive(Debug)]
+pub(in crate::logs::store) struct Lost(String);
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Lost {}
+
+/// Whether `e` says the marker is lost, rather than that the store failed.
+pub(in crate::logs::store) fn is_lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Lost>().is_some()
+}
+
+fn lost(text: String) -> anyhow::Error {
+    Lost(text).into()
 }
 
 /// This server's hold on the marker of its store.
@@ -127,22 +154,39 @@ impl Lease {
         Some(r.at.elapsed().max(wall))
     }
 
+    /// Whether a renewal is so late that another server may take the
+    /// marker over soon, or this one never held it: an upload stops then.
+    pub(in crate::logs::store) fn expiring(&self) -> bool {
+        self.age().is_none_or(|a| a >= LATE)
+    }
+
     /// Makes sure this server holds the marker of `remote` before it
     /// writes or deletes there: a request only when it last renewed over
-    /// 5 minutes ago. Fails when the prefix is another Davy's, another
-    /// server wrote the marker since this one did and renewed it within 15
-    /// minutes, or the store failed.
+    /// 5 minutes ago. Fails with [`Lost`] when the prefix is another
+    /// Davy's, or another server wrote the marker since this one did and
+    /// renewed it within 15 minutes, and with the store's error when it
+    /// failed. A failed renewal is tried again on the next call; only a
+    /// lost marker forgets the last one.
     pub(in crate::logs::store) fn hold(&mut self, remote: &Remote) -> Result<()> {
         self.check_conditions(remote)?;
         if self.age().is_some_and(|a| a < self.every) {
             return Ok(());
         }
+        let held = self.renew(remote);
+        if held.as_ref().is_err_and(is_lost) {
+            self.renewed = None;
+        }
+        held
+    }
+
+    fn renew(&mut self, remote: &Remote) -> Result<()> {
         let started = Instant::now();
         let deadline = started + REQUEST_CAP;
         // A store that sent no `ETag` gets no `If-Match`: an empty one
         // matches no object, and some stores refuse it as malformed. The
         // marker is read for its `ETag` instead.
-        if let Some(Renewed { etag, .. }) = self.renewed.take().filter(|r| !r.etag.is_empty()) {
+        let last = self.renewed.as_ref().map(|r| r.etag.clone());
+        if let Some(etag) = last.filter(|e| !e.is_empty()) {
             // Still the marker this server wrote last: one write.
             let (body, write) = self.body(remote)?;
             let renewed =
@@ -173,12 +217,13 @@ impl Lease {
         let found = remote
             .client
             .get(&remote.marker(), deadline)?
-            .context("the marker is gone right after this server wrote it")?;
+            .ok_or_else(|| lost("the marker is gone right after this server wrote it".into()))?;
         let back = parse(&found.bytes)?;
-        ensure!(
-            back.holder == self.holder && back.write == write,
-            "another server wrote the marker over this one's write: this server writes nothing more there"
-        );
+        if back.holder != self.holder || back.write != write {
+            return Err(lost(
+                "another server wrote the marker over this one's write: this server writes nothing more there".into(),
+            ));
+        }
         let etag = if found.etag.is_empty() {
             etag
         } else {
@@ -229,22 +274,24 @@ impl Lease {
             None => client.put(&key, body, Only::New, deadline)?,
             Some(found) => {
                 let theirs = parse(&found.bytes)?;
-                ensure!(
-                    theirs.store_id == remote.store_id,
-                    "the prefix holds the cold files of another Davy (store {}): nothing is written or deleted there",
-                    theirs.store_id
-                );
+                if theirs.store_id != remote.store_id {
+                    return Err(lost(format!(
+                        "the prefix holds the cold files of another Davy (store {}): nothing is written or deleted there",
+                        theirs.store_id
+                    )));
+                }
                 if theirs.holder != self.holder {
                     let age = match (found.date, found.modified) {
                         (Some(now), Some(then)) => now.duration_since(then),
                         _ => bail!("the store does not say when its marker was written"),
                     };
                     let stale = jiff::SignedDuration::try_from(STALE)?;
-                    ensure!(
-                        age >= stale,
-                        "another server holds this store: it renewed the marker {} s ago, and this one takes it over once it has not for 15 min",
-                        age.as_secs()
-                    );
+                    if age < stale {
+                        return Err(lost(format!(
+                            "another server holds this store: it renewed the marker {} s ago, and this one takes it over once it has not for 15 min",
+                            age.as_secs()
+                        )));
+                    }
                 }
                 ensure!(
                     !found.etag.is_empty(),
@@ -253,7 +300,8 @@ impl Lease {
                 client.put(&key, body, Only::Matching(found.etag), deadline)?
             }
         };
-        let etag = written.context("another server wrote the marker at the same time")?;
+        let etag = written
+            .ok_or_else(|| lost("another server wrote the marker at the same time".into()))?;
         self.confirm(remote, &write, etag, started)
     }
 

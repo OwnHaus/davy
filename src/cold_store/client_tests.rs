@@ -41,7 +41,14 @@ fn every_request_reaches_the_store_signed() {
         fake.object("davy-test/pre/fix/a b/c+d.dlc"),
         Some(bytes.clone())
     );
-    assert_eq!(c.head(&key, soon()).unwrap(), Some(5000));
+    let head = c.head(&key, soon()).unwrap().unwrap();
+    assert_eq!(
+        head,
+        Head {
+            size: 5000,
+            etag: etag.clone()
+        }
+    );
     assert_eq!(
         c.range(&key, 100, 50, 5000, soon()).unwrap(),
         bytes[100..150]
@@ -69,8 +76,10 @@ fn a_file_uploads_in_pieces_checked_by_its_hash() {
     std::fs::write(&path, &bytes).unwrap();
     let sha = sigv4::sha256(&bytes);
     let key = c.key("f.dlc");
-    c.put_file(&key, path.clone(), bytes.len() as u64, &sha, soon())
-        .unwrap();
+    let size = bytes.len() as u64;
+    let etag = c.put_file(&key, path.clone(), size, &sha, soon(), &Cancel::new());
+    let etag = etag.unwrap();
+    assert_eq!(c.head(&key, soon()).unwrap().unwrap().etag, etag);
     assert_eq!(fake.object("davy-test/pre/fix/f.dlc"), Some(bytes.clone()));
     assert_eq!(fake.counts().checksums, 1, "with its checksum, checked");
     let wrong = sigv4::sha256(b"other");
@@ -80,13 +89,21 @@ fn a_file_uploads_in_pieces_checked_by_its_hash() {
         bytes.len() as u64,
         &wrong,
         soon(),
+        &Cancel::new(),
     );
     assert!(
         e.unwrap_err()
             .to_string()
             .contains("XAmzContentSHA256Mismatch")
     );
-    let short = c.put_file(&c.key("h.dlc"), path, bytes.len() as u64 + 1, &sha, soon());
+    let short = c.put_file(
+        &c.key("h.dlc"),
+        path,
+        size + 1,
+        &sha,
+        soon(),
+        &Cancel::new(),
+    );
     assert!(short.is_err());
     assert!(fake.object("davy-test/pre/fix/h.dlc").is_none());
 }
@@ -132,7 +149,29 @@ fn a_wrong_answer_is_bad_and_a_failing_store_unavailable() {
             .to_string()
             .contains("503")
     );
-    assert_eq!(c.head(&key, soon()).unwrap(), Some(100));
+    assert_eq!(c.head(&key, soon()).unwrap().map(|h| h.size), Some(100));
+}
+
+#[test]
+fn a_cancelled_upload_waits_no_longer() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    let path = tempdir().join("c.dlc");
+    std::fs::write(&path, b"cold").unwrap();
+    let (hung, hangs) = std::sync::mpsc::sync_channel(1);
+    fake.faults().hang_uploads = Some(hung);
+    let cancel = Cancel::new();
+    let sha = sigv4::sha256(b"cold");
+    // Far off, so only the cancel ends the wait.
+    let deadline = Instant::now() + Duration::from_secs(600);
+    std::thread::scope(|s| {
+        let put = s.spawn(|| c.put_file(&c.key("c.dlc"), path, 4, &sha, deadline, &cancel));
+        hangs.recv().unwrap();
+        cancel.cancel();
+        let e = put.join().unwrap().unwrap_err();
+        assert_eq!(e.to_string(), "the request was cancelled");
+    });
+    assert!(fake.object("davy-test/pre/fix/c.dlc").is_none());
 }
 
 #[test]

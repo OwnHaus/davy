@@ -8,17 +8,24 @@ use super::{
             tests::{read, ten_days_back, ten_days_back_in},
         },
     },
-    Link,
+    Link, renew_during,
 };
 use crate::{
-    cold_store::fake::{Conditions, Fake},
+    cold_store::{
+        client::Cancel,
+        fake::{Conditions, Fake},
+    },
     logs::store::{State, no_overrides},
     time::now_ns,
 };
 use jiff::civil::Date;
 use std::{
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+        mpsc,
+    },
     time::{Duration, SystemTime},
 };
 
@@ -320,6 +327,95 @@ fn a_holder_whose_marker_was_taken_writes_nothing() {
     state.settle_uploads().unwrap();
     assert!(objects(&fake).is_empty(), "nothing written");
     assert_eq!(on_disk(&dir, day), (2, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// How far ahead of the real one the wall clock of [`ahead`] is, in
+/// seconds. Only one test reads it.
+static AHEAD: AtomicI64 = AtomicI64::new(0);
+
+fn ahead() -> jiff::Timestamp {
+    jiff::Timestamp::now() + jiff::SignedDuration::from_secs(AHEAD.load(Ordering::SeqCst))
+}
+
+#[test]
+fn a_renewal_that_fails_during_an_upload_is_tried_again_until_it_is_late() {
+    let (dir, _state, _day) = ten_days_back("cold-upload-renew-again");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut lease = Lease::new(&dir).unwrap();
+    lease.set_clock(ahead);
+    lease.hold(&remote).unwrap();
+    lease.always_due();
+    let cancel = Cancel::new();
+    // A store that fails a renewal: tried again at the next look.
+    fake.faults().fail_next = 1;
+    assert!(renew_during(&mut lease, &remote, &cancel).is_none());
+    assert!(!cancel.cancelled());
+    assert!(renew_during(&mut lease, &remote, &cancel).is_none());
+    // Failing for 10 minutes, past which another server may take the
+    // marker over before the upload ends: cancelled.
+    AHEAD.store(10 * 60, Ordering::SeqCst);
+    fake.faults().fail_next = 1;
+    let e = renew_during(&mut lease, &remote, &cancel).expect("cancelled");
+    assert!(cancel.cancelled());
+    assert!(format!("{e:#}").contains("503"), "{e:#}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_marker_taken_during_an_upload_cancels_it_and_leaves_the_file() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-cancel");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.pass().unwrap();
+    state.turn_cold(day).unwrap();
+    let (hung, hangs) = mpsc::sync_channel(4);
+    fake.faults().hang_uploads = Some(hung);
+    up.lease.always_due();
+    let ended = std::thread::scope(|s| {
+        let (tx, rx) = mpsc::channel();
+        let up = &mut up;
+        s.spawn(move || {
+            let _gone = tx.send(up.pass());
+        });
+        hangs.recv().unwrap();
+        // Another server writes the marker while the upload hangs, as one
+        // that took it over and renews it.
+        let theirs = r#"{"format":1,"store_id":"5eed5eed5eed5eed","holder":"0123456789abcdef","write":"ab"}"#;
+        fake.put(MARKER, theirs.as_bytes().to_vec());
+        // Well before the 10 s the PUT itself may take.
+        let ended = rx.recv_timeout(Duration::from_secs(5));
+        fake.faults().hang_uploads = None;
+        ended
+    });
+    let e = ended.expect("the upload was cancelled, not waited for");
+    let e = e.unwrap_err();
+    assert!(format!("{e:#}").contains("another server holds"), "{e:#}");
+    state.settle_uploads().unwrap();
+    assert!(objects(&fake).is_empty(), "nothing written");
+    assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_object_written_over_after_its_upload_is_not_settled() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-etag");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    fake.faults().other_etags = 1;
+    let e = up.pass().unwrap_err();
+    assert!(
+        format!("{e:#}").contains("another write came after it"),
+        "{e:#}"
+    );
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    // The next pass sends it again and settles it.
+    up.pass().unwrap();
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (0, 2));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

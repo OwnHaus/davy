@@ -5,8 +5,17 @@
 //! writer's, see `settle`. See "Lifecycle" under "Object storage" in
 //! docs/design.md.
 
-use super::{layout, marker::Lease, remote::Remote, stub::Stub};
-use crate::{cold_store::client::REQUEST_CAP, retention::Lock, self_report};
+use super::{
+    layout,
+    marker::{self, Lease},
+    remote::Remote,
+    stub::Stub,
+};
+use crate::{
+    cold_store::client::{Cancel, REQUEST_CAP},
+    retention::Lock,
+    self_report,
+};
 use anyhow::{Context, Result, bail, ensure};
 use jiff::civil::Date;
 use std::{
@@ -31,7 +40,7 @@ const MAX_PUT: u64 = 5 << 30;
 /// How long a stopping server waits for a request in flight.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How often an upload in flight looks at the lease, which renews it when
-/// it is due.
+/// it is due, and tries again a renewal that failed.
 const WATCH: Duration = if cfg!(test) {
     Duration::from_millis(20)
 } else {
@@ -327,33 +336,39 @@ impl Uploader {
     }
 
     /// Sends the file at `path` as `key` while the lease is renewed when
-    /// due, and checked once more at the end. A server whose marker was
-    /// taken meanwhile fails the upload, so the writer settles nothing.
+    /// due, then checks the lease once more and the object. A server whose
+    /// marker was taken meanwhile, or whose renewals kept failing until
+    /// another server may take it, cancels the upload, so the writer
+    /// settles nothing.
     fn send_held(&mut self, key: &str, path: &Path, stub: &Stub) -> Result<()> {
         let (remote, lease) = (&*self.remote, &mut self.lease);
-        std::thread::scope(|scope| {
+        let cancel = Cancel::new();
+        let etag = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
+            let sending = &cancel;
             scope.spawn(move || {
-                let _gone = tx.send(send(remote, key, path, stub));
+                let _gone = tx.send(send(remote, key, path, stub, sending));
             });
             let mut lost = None;
             let sent = loop {
                 match rx.recv_timeout(WATCH) {
                     Ok(sent) => break sent,
                     Err(mpsc::RecvTimeoutError::Timeout) if lost.is_none() => {
-                        lost = lease.hold(remote).err();
+                        lost = renew_during(lease, remote, &cancel);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the upload stopped"),
                 }
             };
-            let lost = match lost {
-                Some(e) => Err(e),
-                None => lease.hold(remote),
-            };
-            sent?;
-            lost.context("the marker was lost during the upload")
-        })
+            match lost {
+                Some(e) => Err(e.context("the marker was lost during the upload")),
+                None => sent,
+            }
+        })?;
+        lease
+            .hold(remote)
+            .context("the marker was lost during the upload")?;
+        check(remote, key, stub, &etag)
     }
 
     fn skip(&mut self, path: &Path, e: &anyhow::Error) {
@@ -365,19 +380,49 @@ impl Uploader {
     }
 }
 
-/// Sends the file at `path` as `key`, signed with its SHA-256, then
-/// checks the object: its size, and its tail byte for byte.
-fn send(remote: &Remote, key: &str, path: &Path, stub: &Stub) -> Result<()> {
-    let sha256 = file_sha256(path)?;
-    let client = &remote.client;
-    let deadline = Instant::now() + REQUEST_CAP + Duration::from_secs(stub.size / (256 << 10));
-    client.put_file(key, path.to_path_buf(), stub.size, &sha256, deadline)?;
-    let deadline = Instant::now() + REQUEST_CAP;
-    match client.head(key, deadline)? {
-        Some(size) if size == stub.size => {}
-        Some(size) => bail!("the store holds {size} bytes of {} sent", stub.size),
-        None => bail!("the store does not hold the object it took"),
+/// Renews `lease` when due during an upload. A renewal that failed is
+/// tried again at the next look, until the marker is lost or the lease is
+/// expiring: then the upload is cancelled, with that error.
+fn renew_during(lease: &mut Lease, remote: &Remote, cancel: &Cancel) -> Option<anyhow::Error> {
+    let e = lease.hold(remote).err()?;
+    if marker::is_lost(&e) || lease.expiring() {
+        cancel.cancel();
+        return Some(e);
     }
+    None
+}
+
+/// Sends the file at `path` as `key`, signed with its SHA-256, until
+/// `cancel`, and returns the object's `ETag`.
+fn send(remote: &Remote, key: &str, path: &Path, stub: &Stub, cancel: &Cancel) -> Result<String> {
+    let sha256 = file_sha256(path)?;
+    let deadline = Instant::now() + REQUEST_CAP + Duration::from_secs(stub.size / (256 << 10));
+    let file = path.to_path_buf();
+    let etag = remote
+        .client
+        .put_file(key, file, stub.size, &sha256, deadline, cancel)?;
+    Ok(etag)
+}
+
+/// Checks the object `key` against what was sent: the `ETag` the PUT got,
+/// so no other write came after it, the size, and the tail byte for byte.
+fn check(remote: &Remote, key: &str, stub: &Stub, etag: &str) -> Result<()> {
+    let client = &remote.client;
+    let deadline = Instant::now() + REQUEST_CAP;
+    let Some(head) = client.head(key, deadline)? else {
+        bail!("the store does not hold the object it took");
+    };
+    ensure!(
+        head.size == stub.size,
+        "the store holds {} bytes of {} sent",
+        head.size,
+        stub.size
+    );
+    // A store that sent no `ETag` for one of the two has nothing to match.
+    ensure!(
+        etag.is_empty() || head.etag.is_empty() || head.etag == etag,
+        "the store holds another object than the one sent: another write came after it"
+    );
     let tail = client.range(
         key,
         stub.tail_at,

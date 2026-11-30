@@ -59,7 +59,17 @@ pub(super) fn run(
         ("HEAD", false) => {
             inner.counts.heads += 1;
             match inner.objects.get(&name) {
-                Some((bytes, _)) => body(StatusCode::OK, date, bytes.clone()),
+                Some((bytes, _)) => {
+                    let mut out = date;
+                    let tag = if inner.faults.other_etags > 0 {
+                        inner.faults.other_etags -= 1;
+                        etag(b"another write")
+                    } else {
+                        etag(bytes)
+                    };
+                    out.push((header::ETAG, tag));
+                    body(StatusCode::OK, out, bytes.clone())
+                }
                 None => body(StatusCode::NOT_FOUND, date, Vec::new()),
             }
         }
