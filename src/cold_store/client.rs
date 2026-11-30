@@ -26,6 +26,13 @@ const SMALL_BODY: usize = 1 << 20;
 pub const MAX_PAGES: usize = 10;
 /// How often a conditional PUT is tried again after a 409.
 const CONFLICT_RETRIES: u32 = 3;
+/// How long the first retry after a 409 waits, doubled for each next one;
+/// none in tests, which check the waits apart.
+const CONFLICT_WAIT: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_millis(100)
+};
 
 /// A store, ready to send requests.
 pub struct Client {
@@ -193,6 +200,7 @@ impl Client {
         deadline: Instant,
     ) -> Result<Option<String>, StoreError> {
         let conditional = only != Only::Always;
+        let matching = matches!(only, Only::Matching(_));
         let call = put_call(key, bytes, only);
         let mut conflicts = 0;
         let sent = loop {
@@ -200,15 +208,27 @@ impl Client {
             // AWS answers 409 ConditionalRequestConflict to a conditional
             // PUT that raced another write of the key, and asks for a retry.
             // It says nothing of the condition, so it is never taken as one
-            // refused: after the retries it fails as the store's error.
-            if conditional && sent.status == StatusCode::CONFLICT && conflicts < CONFLICT_RETRIES {
-                conflicts += 1;
-                continue;
+            // refused: after the retries, or when the wait before the next
+            // leaves no time for it, it fails as the store's error.
+            let retry = (conditional && sent.status == StatusCode::CONFLICT)
+                .then(|| conflict_wait(CONFLICT_WAIT, conflicts, Instant::now(), deadline))
+                .flatten();
+            let Some(wait) = retry else {
+                break sent;
+            };
+            conflicts += 1;
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
             }
-            break sent;
         };
-        // A store answers an `If-Match` of an object that is gone with 404.
-        let refused = [StatusCode::PRECONDITION_FAILED, StatusCode::NOT_FOUND];
+        // A store answers an `If-Match` of an object that is gone with 404;
+        // a 404 to `If-None-Match: *` is another failure, as of a bucket
+        // that is gone.
+        let refused: &[StatusCode] = if matching {
+            &[StatusCode::PRECONDITION_FAILED, StatusCode::NOT_FOUND]
+        } else {
+            &[StatusCode::PRECONDITION_FAILED]
+        };
         if conditional && refused.contains(&sent.status) {
             return Ok(None);
         }
@@ -533,6 +553,14 @@ fn put_call(key: &str, bytes: Vec<u8>, only: Only) -> Call<'_> {
     }
     call.body = Some(Payload::Bytes(bytes));
     call
+}
+
+/// How long to wait after the 409 of try `tried`, counted from 0, before
+/// the next: `first`, doubled for each try after. `None` after the last
+/// retry, and when the wait would leave no time before `deadline`.
+fn conflict_wait(first: Duration, tried: u32, now: Instant, deadline: Instant) -> Option<Duration> {
+    let wait = first * 2u32.pow(tried);
+    (tried < CONFLICT_RETRIES && now + wait < deadline).then_some(wait)
 }
 
 /// How long an upload of `size` bytes may take: half a minute plus a

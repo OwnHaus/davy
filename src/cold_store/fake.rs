@@ -34,6 +34,9 @@ pub struct Faults {
     pub down: bool,
     /// This many next requests fail with 503.
     pub fail_next: u32,
+    /// Every request fails with 404 `NoSuchBucket`, as after the bucket
+    /// was deleted.
+    pub no_bucket: bool,
     /// Which requests fail with 403.
     pub denied: Denied,
     /// This many next ranged reads return their bytes changed.
@@ -355,6 +358,9 @@ fn injected(faults: &mut Faults) -> Option<Response> {
     if faults.fail_next > 0 {
         faults.fail_next -= 1;
         return Some(error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown"));
+    }
+    if faults.no_bucket {
+        return Some(error(StatusCode::NOT_FOUND, "NoSuchBucket"));
     }
     None
 }

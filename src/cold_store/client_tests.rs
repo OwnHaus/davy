@@ -324,3 +324,30 @@ fn a_conditional_put_that_raced_another_write_is_tried_again() {
         Some(b"one".to_vec())
     );
 }
+
+#[test]
+fn the_retries_after_a_409_wait_longer_each_time_within_the_deadline() {
+    let first = Duration::from_millis(100);
+    let now = Instant::now();
+    let far = now + Duration::from_secs(10);
+    let waits: Vec<_> = (0..4).map(|n| conflict_wait(first, n, now, far)).collect();
+    let ms = Duration::from_millis;
+    assert_eq!(waits, [Some(ms(100)), Some(ms(200)), Some(ms(400)), None]);
+    // A wait that would reach the deadline is not waited: the 409 fails.
+    assert_eq!(conflict_wait(first, 2, now, now + ms(400)), None);
+    assert_eq!(conflict_wait(first, 1, now, now + ms(400)), Some(ms(200)));
+}
+
+#[test]
+fn a_404_refuses_an_if_match_but_fails_an_if_none_match() {
+    let fake = Fake::start();
+    let c = client(&fake);
+    let key = c.key("marker");
+    fake.faults().no_bucket = true;
+    let e = c.put(&key, b"one".to_vec(), Only::New, soon()).unwrap_err();
+    assert_eq!(e.status(), Some(404), "{e}");
+    assert!(e.to_string().contains("NoSuchBucket"), "{e}");
+    // An object that is gone answers an If-Match with 404 too.
+    let only = Only::Matching("\"gone\"".into());
+    assert_eq!(c.put(&key, b"two".to_vec(), only, soon()).unwrap(), None);
+}

@@ -129,3 +129,18 @@ fn a_store_that_never_sends_etags_is_refused_before_holding() {
     }
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_bucket_that_is_gone_fails_a_take_without_calling_the_marker_lost() {
+    let root = scratch("cold-marker-no-bucket");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut lease = Lease::new(&root).unwrap();
+    lease.skip_conditions();
+    fake.faults().no_bucket = true;
+    let e = lease.hold(&remote).unwrap_err();
+    let text = format!("{e:#}");
+    assert!(!is_lost(&e), "{text}");
+    assert!(text.contains("404 NoSuchBucket"), "{text}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
