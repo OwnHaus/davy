@@ -1,6 +1,6 @@
 //! Whether a store honours conditional PUTs and sends `ETag`s, which the
-//! marker that keeps two servers off one prefix rests on. See "Failures" under "Object
-//! storage" in docs/design.md.
+//! marker that keeps two servers off one prefix rests on. See "Failures"
+//! under "Object storage" in docs/design.md.
 
 use super::{
     Client,
@@ -13,8 +13,9 @@ use std::{fmt, time::Instant};
 const OTHER_ETAG: &str = "\"davy-no-such-etag\"";
 
 /// A store that writes a conditional PUT it should refuse, does not take
-/// the condition at all, or sends no `ETag` to put in one. Two servers on its prefix could then both
-/// write the same keys and lose each other's logs.
+/// the condition at all, or sends no `ETag` to put in one. Two servers on
+/// its prefix could then both write the same keys and lose each other's
+/// logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ignored(String);
 
@@ -34,8 +35,8 @@ impl std::error::Error for Ignored {}
 /// and with an `If-Match` of another `ETag`. The store must refuse both
 /// and keep the probe as it was. The probe is deleted whatever happened.
 /// Fails with [`Ignored`] when the store wrote either PUT, did not take
-/// its header (400 or 501), or sent an `ETag` neither for the probe's
-/// write nor for its read back, and with the store's error when it failed.
+/// its header (400 or 501), or sent no `ETag` for the probe's write or for
+/// its read back, and with the store's error when it failed.
 /// A delete the store refuses fails nothing: the verdict stands, and a
 /// key that cannot delete is the doctor's to report, not a reason to stop
 /// uploads.
@@ -79,7 +80,7 @@ fn conditions(client: &Client, key: &str, first: &[u8], etag: &str) -> Result<()
         let what = format!("{store} refused a conditional PUT and wrote it all the same");
         return Err(Ignored(what).into());
     };
-    if etag.is_empty() && back.etag.is_empty() {
+    if etag.is_empty() || back.etag.is_empty() {
         let what = format!("{store} sent no ETag for a PUT or for a GET of what it wrote");
         return Err(Ignored(what).into());
     }

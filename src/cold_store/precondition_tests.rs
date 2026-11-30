@@ -73,3 +73,14 @@ fn a_store_that_sends_no_etags_is_refused_by_name() {
     assert!(text.contains("use a store that sends ETags"), "{text}");
     assert_eq!(fake.objects(), [], "the probe is deleted");
 }
+
+#[test]
+fn a_store_that_sends_no_etag_for_one_write_is_refused() {
+    let fake = Fake::start();
+    // The probe's write comes with no ETag, its read back with one.
+    fake.faults().etagless = 1;
+    let e = check(&client(&fake), KEY).unwrap_err();
+    let text = e.downcast_ref::<Ignored>().expect("refused").to_string();
+    assert!(text.contains("sent no ETag"), "{text}");
+    assert_eq!(fake.objects(), [], "the probe is deleted");
+}
