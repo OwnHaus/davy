@@ -283,6 +283,24 @@ fn an_idle_holder_renews_its_lease_on_every_pass() {
 }
 
 #[test]
+fn a_marker_written_without_an_etag_is_renewed_after_a_read() {
+    let (dir, mut state, _day) = ten_days_back("cold-upload-etagless");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    // The probe and the first marker come back with no ETag.
+    fake.faults().etagless_puts = 2;
+    up.pass().unwrap();
+    assert!(fake.object(MARKER).is_some());
+    let before = fake.counts();
+    up.lease.always_due();
+    up.pass().unwrap();
+    let after = fake.counts();
+    // Read for its ETag, then written with it: no empty If-Match.
+    assert_eq!((after.gets - before.gets, after.puts - before.puts), (1, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_holder_whose_marker_was_taken_writes_nothing() {
     let (dir, mut state, day) = ten_days_back("cold-upload-taken");
     let fake = Fake::start();

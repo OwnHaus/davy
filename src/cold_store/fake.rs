@@ -48,6 +48,8 @@ pub struct Faults {
     pub clock_ahead: Duration,
     /// What the store does with `If-Match` and `If-None-Match` on a PUT.
     pub conditions: Conditions,
+    /// This many next PUTs that write answer with no `ETag`.
+    pub etagless_puts: u32,
 }
 
 /// What the fake does with a conditional PUT.

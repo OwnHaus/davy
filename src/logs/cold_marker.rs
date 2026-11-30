@@ -58,7 +58,8 @@ struct Marker {
 /// This server's hold on the marker of its store.
 pub(in crate::logs::store) struct Lease {
     holder: String,
-    /// When this server last wrote the marker, and the marker's `ETag`.
+    /// When this server last wrote the marker, and the marker's `ETag`,
+    /// empty when the store sent none.
     renewed: Option<(Instant, String)>,
     /// How long a renewal lasts: [`RENEW`], shorter in tests.
     every: Duration,
@@ -110,7 +111,10 @@ impl Lease {
         }
         let started = Instant::now();
         let deadline = started + REQUEST_CAP;
-        if let Some((_, etag)) = self.renewed.take() {
+        // A store that sent no `ETag` gets no `If-Match`: an empty one
+        // matches no object, and some stores refuse it as malformed. The
+        // marker is read for its `ETag` instead.
+        if let Some((_, etag)) = self.renewed.take().filter(|(_, e)| !e.is_empty()) {
             // Still the marker this server wrote last: one request.
             let body = self.body(remote)?;
             let renewed =

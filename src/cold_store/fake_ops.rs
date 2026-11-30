@@ -41,7 +41,11 @@ pub(super) fn run(
                 return refused;
             }
             let mut out = date;
-            out.push((header::ETAG, etag(payload)));
+            if inner.faults.etagless_puts > 0 {
+                inner.faults.etagless_puts -= 1;
+            } else {
+                out.push((header::ETAG, etag(payload)));
+            }
             inner.objects.insert(name, (payload.to_vec(), now));
             body(StatusCode::OK, out, Vec::new())
         }
@@ -78,6 +82,10 @@ fn conditions(inner: &Inner, headers: &HeaderMap, name: &str) -> Option<Response
         return Some(error(StatusCode::PRECONDITION_FAILED, "PreconditionFailed"));
     }
     let want = headers.get(header::IF_MATCH)?;
+    // No object has an empty `ETag`: S3 refuses the header as malformed.
+    if want.is_empty() {
+        return Some(error(StatusCode::BAD_REQUEST, "InvalidArgument"));
+    }
     let Some((bytes, _)) = inner.objects.get(name) else {
         return Some(error(StatusCode::NOT_FOUND, "NoSuchKey"));
     };
