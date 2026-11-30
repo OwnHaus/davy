@@ -206,3 +206,38 @@ fn a_listing_reads_pages_of_a_thousand_up_to_its_cap() {
     assert_eq!(found.len(), MAX_PAGES * 1_000);
     assert_eq!(fake.counts().lists - lists, 10);
 }
+
+#[test]
+fn a_virtual_store_names_its_bucket_in_the_host() {
+    let endpoint = "https://s3.example.com:9000";
+    let config = Config::new("s3://my-bucket/pre", endpoint, "auto", Style::Virtual).unwrap();
+    let c = Client::new(config, Fake::key()).unwrap();
+    let query = [("list-type", "2".to_owned())];
+    let (url, host, path) = c.url(Some(&c.key("a b+c.dlc")), &query).unwrap();
+    assert_eq!(host, "my-bucket.s3.example.com:9000");
+    assert_eq!(path, "/pre/a%20b%2Bc.dlc");
+    assert_eq!(
+        url.as_str(),
+        "https://my-bucket.s3.example.com:9000/pre/a%20b%2Bc.dlc?list-type=2"
+    );
+    let (url, host, path) = c.url(None, &query).unwrap();
+    assert_eq!(
+        (host.as_str(), path.as_str()),
+        ("my-bucket.s3.example.com:9000", "/")
+    );
+    assert_eq!(
+        url.as_str(),
+        "https://my-bucket.s3.example.com:9000/?list-type=2"
+    );
+
+    let path_style = Config {
+        style: Style::Path,
+        ..c.config().clone()
+    };
+    let c = Client::new(path_style, Fake::key()).unwrap();
+    let (_, host, path) = c.url(None, &query).unwrap();
+    assert_eq!(
+        (host.as_str(), path.as_str()),
+        ("s3.example.com:9000", "/my-bucket")
+    );
+}

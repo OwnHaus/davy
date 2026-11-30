@@ -5,7 +5,7 @@ use super::{
         probe, remote,
         turn::{
             Step,
-            tests::{read, ten_days_back},
+            tests::{read, ten_days_back, ten_days_back_in},
         },
     },
     Link,
@@ -319,4 +319,55 @@ fn a_store_that_is_down_leaves_the_files_local() {
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (0, 2));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_backup_holds_the_stubs_and_restores_to_logs_read_from_the_store() {
+    use crate::backup::{restore::restore, take::take};
+    use std::os::unix::fs::OpenOptionsExt;
+    let data = crate::test_support::scratch("cold-upload-backup");
+    drop(crate::store::open(&data).unwrap());
+    let dir = crate::logs::dir(&data);
+    let (mut state, day) = ten_days_back_in(dir.clone());
+    let fake = Fake::start();
+    remote::settle(&dir, &fake.config("bucket", "davy/logs")).unwrap();
+    let key = format!(
+        "{}:{}",
+        crate::cold_store::fake::KEY_ID,
+        crate::cold_store::fake::SECRET
+    );
+    let mut f = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(data.join(crate::cold_store::KEY_FILE))
+        .unwrap();
+    std::io::Write::write_all(&mut f, key.as_bytes()).unwrap();
+    let r = probe::store(&dir).unwrap().unwrap();
+    state.cold.remote = Some(Arc::clone(&r));
+    let (link, mut up) = Link::inline(&dir, r, state.overrides.lock.clone()).unwrap();
+    state.cold.upload = Some(link);
+    let before = read(&dir);
+    state.turn_cold(day).unwrap();
+    up.pass().unwrap();
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (0, 2));
+
+    let backup = take(&data, Vec::new()).unwrap().0;
+    let copy = crate::test_support::scratch("cold-upload-restored");
+    restore(backup.as_slice(), &copy, false).unwrap();
+    let root = crate::logs::dir(&copy);
+    assert_eq!(on_disk(&root, day), (0, 2), "the stubs, no object");
+    assert!(copy.join(crate::cold_store::KEY_FILE).exists());
+    assert!(!layout::cold_root(&root).join(".holder").exists());
+    assert_eq!(objects(&fake).len(), 2);
+    probe::store(&root).unwrap().unwrap();
+    assert_eq!(read(&root), before, "read from the store through the stubs");
+    // The restored server waits for the old one's lease to go stale.
+    let remote = probe::store(&root).unwrap().unwrap();
+    let e = Lease::new(&root).unwrap().hold(&remote).unwrap_err();
+    assert!(format!("{e:#}").contains("another server holds"), "{e:#}");
+    state.close_all().unwrap();
+    std::fs::remove_dir_all(data).unwrap();
+    std::fs::remove_dir_all(copy).unwrap();
 }

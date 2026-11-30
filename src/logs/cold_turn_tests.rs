@@ -37,8 +37,14 @@ pub(in crate::logs::store) fn record(project_id: i64, timestamp: i64, message: &
 /// A day ten days back, and a state with 30 logs of two projects in it.
 pub(in crate::logs::store) fn ten_days_back(name: &str) -> (std::path::PathBuf, State, Date) {
     let dir = scratch(name);
+    let (state, day) = ten_days_back_in(dir.clone());
+    (dir, state, day)
+}
+
+/// The same in the log root `dir`.
+pub(in crate::logs::store) fn ten_days_back_in(dir: std::path::PathBuf) -> (State, Date) {
     let day = day_of(now_ns() - 10 * DAY_NS);
-    let mut state = State::new(dir.clone(), 30, no_overrides());
+    let mut state = State::new(dir, 30, no_overrides());
     let start = midnight(day) + 3_600_000_000_000;
     let batch = (0..30)
         .map(|i| {
@@ -51,7 +57,7 @@ pub(in crate::logs::store) fn ten_days_back(name: &str) -> (std::path::PathBuf, 
         .collect();
     state.add(batch).unwrap();
     state.commit().unwrap();
-    (dir, state, day)
+    (state, day)
 }
 
 pub(in crate::logs::store) fn query(text: Option<&str>) -> LogQuery {
