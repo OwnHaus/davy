@@ -7,7 +7,7 @@
 
 use super::{
     layout,
-    marker::{self, Lease},
+    marker::{self, Held, Lease},
     remote::Remote,
     stub::Stub,
 };
@@ -53,6 +53,9 @@ pub(in crate::logs::store) struct Uploaded {
     pub(in crate::logs::store) path: PathBuf,
     /// Its stub, encoded.
     pub(in crate::logs::store) stub: Vec<u8>,
+    /// When the marker was last renewed, as the upload ended: the writer
+    /// settles nothing once the renewal is due again.
+    pub(in crate::logs::store) held: Held,
 }
 
 /// The uploader's side: what it needs to work, apart from the writer.
@@ -324,9 +327,11 @@ impl Uploader {
             Err(_) if !path.exists() => return Ok(()),
             Err(e) => return Err(e.context(format!("uploading {day}/{seq}/{project}"))),
         }
+        let held = self.lease.held().context("the marker is not held")?;
         let done = Uploaded {
             path: path.to_path_buf(),
             stub: stub.encode(),
+            held,
         };
         // A writer that stopped settles nothing: the file is sent again.
         if self.done.send(done).is_ok() {

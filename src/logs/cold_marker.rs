@@ -100,14 +100,49 @@ pub(in crate::logs::store) struct Lease {
 
 /// A write of the marker this server read back.
 struct Renewed {
-    /// When it was sent, by the monotonic clock.
-    at: Instant,
-    /// The same by the wall clock, which counts the time a suspended
-    /// machine slept, as the store's clock does and the monotonic one may
-    /// not.
-    wall: jiff::Timestamp,
+    held: Held,
     /// The marker's `ETag`, empty when the store sent none.
     etag: String,
+}
+
+/// When this server last renewed the marker, by two clocks.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::logs::store) struct Held {
+    /// By the monotonic clock.
+    at: Instant,
+    /// By the wall clock, which counts the time a suspended machine slept,
+    /// as the store's clock does and the monotonic one may not.
+    wall: jiff::Timestamp,
+}
+
+impl Held {
+    /// How long ago, the wall clock reading `now`: the longer of the two
+    /// clocks, so a wall clock that jumped ahead counts, and one that went
+    /// back changes nothing.
+    fn age_by(self, now: jiff::Timestamp) -> Duration {
+        let wall = Duration::try_from(now.duration_since(self.wall)).unwrap_or(Duration::ZERO);
+        self.at.elapsed().max(wall)
+    }
+
+    pub(in crate::logs::store) fn age(self) -> Duration {
+        self.age_by(jiff::Timestamp::now())
+    }
+
+    /// Whether this server still holds the marker for sure: renewed
+    /// within the 5 minutes a renewal lasts, so 10 more pass before
+    /// another server may take it over.
+    pub(in crate::logs::store) fn fresh(self) -> bool {
+        self.age() < RENEW
+    }
+
+    /// A renewal `ago` back by the wall clock.
+    #[cfg(test)]
+    pub(in crate::logs::store) fn ago(ago: Duration) -> Self {
+        Self {
+            at: Instant::now(),
+            wall: jiff::Timestamp::now() - ago,
+        }
+    }
 }
 
 impl Lease {
@@ -144,14 +179,16 @@ impl Lease {
         self.clock = clock;
     }
 
-    /// How long ago the marker was last written, the longer of the two
-    /// clocks: a wall clock that jumped ahead, as after a suspend, makes a
-    /// renewal due, and one that went back changes nothing.
+    /// How long ago the marker was last written: a wall clock that jumped
+    /// ahead, as after a suspend, makes a renewal due.
     fn age(&self) -> Option<Duration> {
         let r = self.renewed.as_ref()?;
-        let wall = (self.clock)().duration_since(r.wall);
-        let wall = Duration::try_from(wall).unwrap_or(Duration::ZERO);
-        Some(r.at.elapsed().max(wall))
+        Some(r.held.age_by((self.clock)()))
+    }
+
+    /// When this server last renewed the marker, if it holds it.
+    pub(in crate::logs::store) fn held(&self) -> Option<Held> {
+        self.renewed.as_ref().map(|r| r.held)
     }
 
     /// Whether a renewal is so late that another server may take the
@@ -231,8 +268,7 @@ impl Lease {
         };
         let wall = (self.clock)() - started.elapsed();
         self.renewed = Some(Renewed {
-            at: started,
-            wall,
+            held: Held { at: started, wall },
             etag,
         });
         Ok(())

@@ -4,13 +4,17 @@ use super::{
         file::{Params, Writer},
         format::Meta,
         layout,
+        marker::Held,
         stub::Stub,
         upload::Uploaded,
     },
     recover_segment, settle,
 };
 use crate::test_support::scratch;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// Project 3's cold file of `n` rows in `dir`, written over any before.
 fn write(dir: &Path, n: i64) -> PathBuf {
@@ -68,6 +72,7 @@ fn a_file_is_swapped_for_its_stub_only_when_it_is_the_file_sent() {
     let done = Uploaded {
         path: path.clone(),
         stub: sent.encode(),
+        held: Held::ago(Duration::ZERO),
     };
     let e = settle(&done, None).unwrap_err();
     assert!(
@@ -79,10 +84,36 @@ fn a_file_is_swapped_for_its_stub_only_when_it_is_the_file_sent() {
     let done = Uploaded {
         path,
         stub: Stub::of(&dir.join("3.dlc")).unwrap().encode(),
+        held: Held::ago(Duration::ZERO),
     };
     settle(&done, None).unwrap();
     assert_eq!(names(&dir), ["3.dlr"]);
     assert_eq!(Stub::read(&dir.join("3.dlr")).unwrap().encode(), done.stub);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_is_not_settled_once_the_marker_is_due_for_renewal() {
+    let dir = scratch("cold-settle-held");
+    let path = write(&dir, 100);
+    let stub = Stub::of(&path).unwrap().encode();
+    // Renewed 5 minutes ago by the wall clock, as after a suspend between
+    // the upload and the settle: the marker may be lost by now.
+    let done = Uploaded {
+        path: path.clone(),
+        stub: stub.clone(),
+        held: Held::ago(Duration::from_mins(5)),
+    };
+    let e = settle(&done, None).unwrap_err();
+    assert!(format!("{e:#}").contains("last renewed 300 s ago"), "{e:#}");
+    assert_eq!(names(&dir), ["3.dlc"], "the file stays, with no stub");
+    let done = Uploaded {
+        path,
+        stub,
+        held: Held::ago(Duration::from_mins(4)),
+    };
+    settle(&done, None).unwrap();
+    assert_eq!(names(&dir), ["3.dlr"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

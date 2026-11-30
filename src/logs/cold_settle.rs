@@ -3,8 +3,9 @@
 //! and the tombstones of cut files. See "Lifecycle" and "Retention" under
 //! "Object storage" in docs/design.md.
 //!
-//! 6. Under the retention lock, if the `.dlc` is still there, its stub is
-//!    written beside it: as `.<project>.dlr.tmp`, synced, renamed and the
+//! 6. Under the retention lock, if the `.dlc` is still there and the
+//!    store marker was renewed within 5 minutes, its stub is written
+//!    beside it: as `.<project>.dlr.tmp`, synced, renamed and the
 //!    directory synced.
 //! 7. The `.dlc` is removed and the directory synced.
 //!
@@ -127,6 +128,14 @@ fn settle(done: &Uploaded, crash: Option<Step>) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     }
+    // Under the lock, right before the local file goes: a renewal 5
+    // minutes old is due, and the marker may be lost by the time it is
+    // made, so the uploader renews it and sends the file again.
+    ensure!(
+        done.held.fresh(),
+        "the store marker was last renewed {} s ago, so the file is sent again after a renewal",
+        done.held.age().as_secs()
+    );
     // The file must be the one sent: the path alone may name another.
     ensure!(
         Stub::of(path)?.encode() == done.stub,
