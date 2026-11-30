@@ -10,6 +10,7 @@
 //! machine, and is taken over once its holder has not renewed it for 15
 //! minutes by the store's clock. A holder renews it on every pass of the
 //! uploader and before each write when it last did over 5 minutes ago,
+//! by the monotonic or the wall clock, whichever counted more,
 //! with `If-Match` on the marker it wrote last, so a holder whose marker
 //! was taken finds out before it writes, and two holders never write
 //! within the same 10 minutes. After each write it reads the marker back
@@ -59,14 +60,27 @@ struct Marker {
 /// This server's hold on the marker of its store.
 pub(in crate::logs::store) struct Lease {
     holder: String,
-    /// When this server last wrote the marker, and the marker's `ETag`,
-    /// empty when the store sent none.
-    renewed: Option<(Instant, String)>,
+    /// When this server last wrote the marker, and its `ETag`.
+    renewed: Option<Renewed>,
     /// How long a renewal lasts: [`RENEW`], shorter in tests.
     every: Duration,
+    /// The wall clock, which a test sets.
+    clock: fn() -> jiff::Timestamp,
     /// What the store did with conditional PUTs, once checked: a store
     /// that ignores them stays refused until the server restarts.
     conditions: Option<Result<(), Ignored>>,
+}
+
+/// A write of the marker this server read back.
+struct Renewed {
+    /// When it was sent, by the monotonic clock.
+    at: Instant,
+    /// The same by the wall clock, which counts the time a suspended
+    /// machine slept, as the store's clock does and the monotonic one may
+    /// not.
+    wall: jiff::Timestamp,
+    /// The marker's `ETag`, empty when the store sent none.
+    etag: String,
 }
 
 impl Lease {
@@ -86,6 +100,7 @@ impl Lease {
             holder,
             renewed: None,
             every: RENEW,
+            clock: jiff::Timestamp::now,
             conditions: None,
         })
     }
@@ -96,6 +111,22 @@ impl Lease {
         self.every = Duration::ZERO;
     }
 
+    /// Reads the wall clock from `clock`.
+    #[cfg(test)]
+    pub(in crate::logs::store) fn set_clock(&mut self, clock: fn() -> jiff::Timestamp) {
+        self.clock = clock;
+    }
+
+    /// How long ago the marker was last written, the longer of the two
+    /// clocks: a wall clock that jumped ahead, as after a suspend, makes a
+    /// renewal due, and one that went back changes nothing.
+    fn age(&self) -> Option<Duration> {
+        let r = self.renewed.as_ref()?;
+        let wall = (self.clock)().duration_since(r.wall);
+        let wall = Duration::try_from(wall).unwrap_or(Duration::ZERO);
+        Some(r.at.elapsed().max(wall))
+    }
+
     /// Makes sure this server holds the marker of `remote` before it
     /// writes or deletes there: a request only when it last renewed over
     /// 5 minutes ago. Fails when the prefix is another Davy's, another
@@ -103,11 +134,7 @@ impl Lease {
     /// minutes, or the store failed.
     pub(in crate::logs::store) fn hold(&mut self, remote: &Remote) -> Result<()> {
         self.check_conditions(remote)?;
-        if self
-            .renewed
-            .as_ref()
-            .is_some_and(|(t, _)| t.elapsed() < self.every)
-        {
+        if self.age().is_some_and(|a| a < self.every) {
             return Ok(());
         }
         let started = Instant::now();
@@ -115,7 +142,7 @@ impl Lease {
         // A store that sent no `ETag` gets no `If-Match`: an empty one
         // matches no object, and some stores refuse it as malformed. The
         // marker is read for its `ETag` instead.
-        if let Some((_, etag)) = self.renewed.take().filter(|(_, e)| !e.is_empty()) {
+        if let Some(Renewed { etag, .. }) = self.renewed.take().filter(|r| !r.etag.is_empty()) {
             // Still the marker this server wrote last: one write.
             let (body, write) = self.body(remote)?;
             let renewed =
@@ -157,7 +184,12 @@ impl Lease {
         } else {
             found.etag
         };
-        self.renewed = Some((started, etag));
+        let wall = (self.clock)() - started.elapsed();
+        self.renewed = Some(Renewed {
+            at: started,
+            wall,
+            etag,
+        });
         Ok(())
     }
 
@@ -298,3 +330,7 @@ fn read_holder(path: &Path) -> Result<Option<String>> {
     let ok = text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit());
     Ok(ok.then_some(text))
 }
+
+#[cfg(test)]
+#[path = "cold_marker_tests.rs"]
+mod tests;
