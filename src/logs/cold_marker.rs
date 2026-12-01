@@ -438,14 +438,18 @@ impl Lease {
         let key = remote.marker();
         let client = &remote.client;
         let found = client.get(&key, deadline)?;
-        let (body, write) = self.sending(remote)?;
-        let written = match found {
+        // An id goes into `sent` only for a write that is sent, so reads
+        // that end without one push out no id of a write that may hold.
+        let (written, write) = match found {
             None if why == Why::Renewal => {
                 return Err(lost(
                     "the store refused this server's renewal of the marker, which is gone: this server writes and deletes nothing there until it takes the marker again".into(),
                 ));
             }
-            None => client.put(&key, body, Only::New, deadline)?,
+            None => {
+                let (body, write) = self.sending(remote)?;
+                (client.put(&key, body, Only::New, deadline)?, write)
+            }
             Some(found) => {
                 let theirs = parse(&found.bytes)?;
                 if theirs.store_id != remote.store_id {
@@ -465,7 +469,9 @@ impl Lease {
                     !found.etag.is_empty(),
                     "the store answered a read of the marker without an ETag: {NO_ETAG}"
                 );
-                client.put(&key, body, Only::Matching(found.etag), deadline)?
+                let (body, write) = self.sending(remote)?;
+                let only = Only::Matching(found.etag);
+                (client.put(&key, body, only, deadline)?, write)
             }
         };
         let etag = written

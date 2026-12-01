@@ -275,3 +275,19 @@ fn a_bucket_that_is_gone_fails_a_renewal_without_calling_the_marker_lost() {
     lease.hold(&remote).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_take_that_writes_nothing_keeps_no_write_id() {
+    let root = scratch("cold-marker-no-id");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    Lease::new(&root.join("a")).unwrap().hold(&remote).unwrap();
+    // B waits on A's marker for longer than it keeps ids, which would
+    // push out the id of a write of B's that may hold.
+    let mut b = Lease::new(&root.join("b")).unwrap();
+    for _ in 0..20 {
+        assert!(is_lost(&b.hold(&remote).unwrap_err()));
+    }
+    assert!(b.sent.is_empty(), "{:?}", b.sent);
+    std::fs::remove_dir_all(&root).unwrap();
+}
