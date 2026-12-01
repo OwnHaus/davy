@@ -36,8 +36,11 @@ pub(super) use turn::Cold;
 #[path = "cold_search.rs"]
 mod search;
 pub use search::{BUDGET, ColdScan};
+#[path = "cold_group.rs"]
+mod group;
 #[path = "cold_note.rs"]
 mod note;
+pub(super) use group::group;
 pub use layout::DIR;
 
 /// Whether `name`, in a cold day directory, is a finished segment: not
@@ -47,6 +50,8 @@ pub fn segment_name(name: &str) -> bool {
 }
 pub(super) use layout::segments as cold_segments;
 pub use note::ColdNote;
+#[cfg(test)]
+pub(super) use search::BLOCKS_LEFT;
 pub(super) use search::{CHANGED, Parts, Scan, days};
 #[path = "cold_verify.rs"]
 mod verify;

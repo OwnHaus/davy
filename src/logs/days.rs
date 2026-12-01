@@ -24,7 +24,7 @@ const KEEP_OPEN: usize = 400;
 /// Decompressed docstore blocks a day keeps. A search reads at most 500
 /// logs, mostly from one or two days, and tantivy's default of 100 blocks
 /// per segment would let 400 open days hold gigabytes.
-const DOC_BLOCKS: usize = 8;
+pub(super) const DOC_BLOCKS: usize = 8;
 
 /// One day index, read as it was when opened.
 #[derive(Clone)]

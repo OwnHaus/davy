@@ -71,7 +71,7 @@ pub struct Histogram {
 /// The first bucket's start and the narrowest step of [`STEPS`] that covers
 /// `since..=until` in at most [`MAX_BUCKETS`] buckets starting on a multiple
 /// of the step, or whole days past the widest.
-fn buckets_for(since: i64, until: i64) -> (i64, i64) {
+pub(super) fn buckets_for(since: i64, until: i64) -> (i64, i64) {
     let max = i64::try_from(MAX_BUCKETS).unwrap_or(i64::MAX);
     let fits = |step: i64| (until - since.div_euclid(step) * step) / step < max;
     let step = STEPS.into_iter().find(|s| fits(*s)).unwrap_or_else(|| {

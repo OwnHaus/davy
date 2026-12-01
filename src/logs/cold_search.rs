@@ -24,6 +24,7 @@
 
 use super::{
     super::{LogQuery, days, hit::Row},
+    block::Block,
     file::ColdFile,
     format::Header,
     layout,
@@ -141,6 +142,9 @@ pub(in crate::logs::store) struct Scan<'q> {
     q: &'q LogQuery,
     budget: Duration,
     started: Option<Instant>,
+    /// When the budget started, if before the first cold file: a grouped
+    /// count's one budget covers its hot days too.
+    clock: Option<Instant>,
     /// One matcher for each kind of day: with or without `values` and
     /// `pattern`.
     matchers: Vec<((bool, bool), Matcher)>,
@@ -155,10 +159,28 @@ impl<'q> Scan<'q> {
             q,
             budget,
             started: None,
+            clock: None,
             matchers: Vec::new(),
             info: ColdScan::default(),
             store: None,
         }
+    }
+
+    /// A pass whose budget started at `clock`, before it opened a file.
+    pub(in crate::logs::store) fn with_clock(
+        q: &'q LogQuery,
+        budget: Duration,
+        clock: Instant,
+    ) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::new(q, budget)
+        }
+    }
+
+    /// When the budget started.
+    fn begun(&self) -> Option<Instant> {
+        self.clock.or(self.started)
     }
 
     /// Whether the budget ran out.
@@ -217,20 +239,22 @@ impl<'q> Scan<'q> {
         (from, step): (i64, i64),
         counts: &mut [u64],
     ) -> Result<()> {
+        self.each(root, parts, &mut Buckets { from, step, counts })
+    }
+
+    /// Hands each block of `parts`' segments that may match to `sink`:
+    /// from its header when every row matches and `sink` takes it whole,
+    /// once its checksum holds, else as the rows that match.
+    pub(super) fn each(&mut self, root: &Path, parts: &Parts, sink: &mut dyn Rows) -> Result<()> {
         if parts.segments.is_empty() {
             return Ok(());
         }
-        let bucket = |ts: i64| {
-            let b = ts.checked_sub(from)?.checked_div(step)?;
-            usize::try_from(b).ok()
-        };
         let (mut files, mut candidates) = self.open(root, parts)?;
         candidates.sort_by_key(|c| std::cmp::Reverse(c.header.max_ts));
         for c in candidates {
-            let h = c.header;
-            let whole = bucket(h.min_ts).filter(|b| bucket(h.max_ts) == Some(*b));
+            let (h, project) = (c.header, files[c.file].project);
             let matcher = &self.matchers[files[c.file].matcher].1;
-            if let Some(b) = whole.filter(|_| matcher.counts_whole(&h)) {
+            if matcher.counts_whole(&h) && sink.whole(project, &h) {
                 if self.spent(c) {
                     break;
                 }
@@ -240,20 +264,18 @@ impl<'q> Scan<'q> {
                 match files[c.file].file.checked(c.block) {
                     Err(e) if self.failed(&mut files[c.file], c, &e)? => break,
                     Err(_) => {}
-                    Ok(_) => {
-                        if let Some(n) = counts.get_mut(b) {
-                            *n += u64::from(h.rows);
-                        }
-                    }
+                    Ok(_) => sink.take_whole(project, &h),
                 }
                 continue;
             }
-            let Some(rows) = self.read(&mut files, c)? else {
-                break;
-            };
-            for b in rows.iter().filter_map(|r| bucket(r.ts)) {
-                if let Some(n) = counts.get_mut(b) {
-                    *n += 1;
+            match self.block(&mut files, c)? {
+                Read::Stop => break,
+                Read::Left => {}
+                Read::Rows(block, rows) => {
+                    if !sink.take(project, &block, &rows)? {
+                        self.stop_at(c);
+                        break;
+                    }
                 }
             }
         }
@@ -272,7 +294,7 @@ impl<'q> Scan<'q> {
         self.info.to_ns = self.info.to_ns.max(last);
         let mut files = Vec::new();
         let mut candidates = Vec::new();
-        let started = self.started.unwrap_or_else(Instant::now);
+        let started = self.begun().unwrap_or_else(Instant::now);
         // A budget too large to add means none: a day from now will do.
         let deadline = started
             .checked_add(self.budget)
@@ -351,35 +373,48 @@ impl<'q> Scan<'q> {
     /// The rows of block `c` that match. `None` once the budget ran out;
     /// an empty list for a block that fails its checks, reported.
     fn read(&mut self, files: &mut [Open], c: Candidate) -> Result<Option<Vec<Row>>> {
+        match self.block(files, c)? {
+            Read::Stop => Ok(None),
+            Read::Left => Ok(Some(Vec::new())),
+            Read::Rows(block, found) => {
+                let rows = found.into_iter().map(|i| block.row(i));
+                Ok(Some(rows.collect::<Result<_>>()?))
+            }
+        }
+    }
+
+    /// Block `c` and the rows of it that match.
+    fn block(&mut self, files: &mut [Open], c: Candidate) -> Result<Read> {
         if files[c.file].gone {
-            return Ok(Some(Vec::new()));
+            return Ok(Read::Left);
         }
         if self.spent(c) {
-            return Ok(None);
+            return Ok(Read::Stop);
         }
         let open = &mut files[c.file];
         let block = match open.file.block(c.block) {
             Ok(b) => b,
-            Err(e) if self.failed(open, c, &e)? => return Ok(None),
-            Err(_) => return Ok(Some(Vec::new())),
+            Err(e) if self.failed(open, c, &e)? => return Ok(Read::Stop),
+            Err(_) => return Ok(Read::Left),
         };
         self.info.rows += block.len() as u64;
-        let matcher = &self.matchers[open.matcher].1;
-        let mut rows = Vec::new();
-        for i in matcher.rows(open.project, &block)? {
-            rows.push(block.row(i)?);
-        }
-        Ok(Some(rows))
+        let found = self.matchers[open.matcher].1.rows(open.project, &block)?;
+        Ok(Read::Rows(Box::new(block), found))
     }
 
     /// Whether the budget ran out before block `c`, which is then where
     /// the pass stops.
     fn spent(&mut self, c: Candidate) -> bool {
-        if self.started.is_some_and(|s| s.elapsed() > self.budget) || blocks_spent() {
-            self.info.unscanned_to_ns = Some(c.header.max_ts.min(self.q.until));
+        if self.begun().is_some_and(|s| s.elapsed() > self.budget) || blocks_spent() {
+            self.stop_at(c);
             return true;
         }
         false
+    }
+
+    /// Stops the pass at block `c`: logs up to its newest may be missing.
+    fn stop_at(&mut self, c: Candidate) {
+        self.info.unscanned_to_ns = Some(c.header.max_ts.min(self.q.until));
     }
 
     /// Takes in a failure to read block `c` of `open`, and returns whether
@@ -391,8 +426,8 @@ impl<'q> Scan<'q> {
     fn failed(&mut self, open: &mut Open, c: Candidate, e: &anyhow::Error) -> Result<bool> {
         match source::store_kind(e) {
             Some(Kind::Unavailable) => {
-                self.info.unscanned_to_ns = Some(c.header.max_ts.min(self.q.until));
-                if self.started.is_some_and(|s| s.elapsed() >= self.budget) {
+                self.stop_at(c);
+                if self.begun().is_some_and(|s| s.elapsed() >= self.budget) {
                     return Ok(true);
                 }
                 if !self.info.store_failed {
@@ -425,6 +460,66 @@ impl<'q> Scan<'q> {
         self.info.corrupt_blocks += 1;
         self.info.corrupt_rows += u64::from(c.header.rows);
         corrupt(format_args!("project {project}, {e:#}"));
+    }
+}
+
+/// What reading one block gave.
+enum Read {
+    /// The budget ran out or the store failed: the pass stops.
+    Stop,
+    /// The block failed a check and is left out, reported.
+    Left,
+    /// The block and the rows of it that match.
+    Rows(Box<Block>, Vec<usize>),
+}
+
+/// What [`Scan::each`] hands blocks to.
+pub(super) trait Rows {
+    /// Whether a block of `project` whose rows all match, under header
+    /// `h`, is taken from its header alone.
+    fn whole(&self, project: u64, h: &Header) -> bool;
+    /// Takes such a block.
+    fn take_whole(&mut self, project: u64, h: &Header);
+    /// Takes rows `rows` of `block`, the ones that match. False when it
+    /// stopped before the last, out of time: the pass stops at the block.
+    fn take(&mut self, project: u64, block: &Block, rows: &[usize]) -> Result<bool>;
+}
+
+/// Counts per bucket of `step` nanoseconds from `from`.
+struct Buckets<'c> {
+    from: i64,
+    step: i64,
+    counts: &'c mut [u64],
+}
+
+impl Buckets<'_> {
+    fn bucket(&self, ts: i64) -> Option<usize> {
+        let b = ts.checked_sub(self.from)?.checked_div(self.step)?;
+        usize::try_from(b).ok()
+    }
+
+    fn add(&mut self, ts: i64, n: u64) {
+        if let Some(c) = self.bucket(ts).and_then(|b| self.counts.get_mut(b)) {
+            *c += n;
+        }
+    }
+}
+
+impl Rows for Buckets<'_> {
+    fn whole(&self, _: u64, h: &Header) -> bool {
+        self.bucket(h.min_ts)
+            .is_some_and(|b| self.bucket(h.max_ts) == Some(b))
+    }
+
+    fn take_whole(&mut self, _: u64, h: &Header) {
+        self.add(h.min_ts, u64::from(h.rows));
+    }
+
+    fn take(&mut self, _: u64, block: &Block, rows: &[usize]) -> Result<bool> {
+        for &i in rows {
+            self.add(block.ts[i], 1);
+        }
+        Ok(true)
     }
 }
 

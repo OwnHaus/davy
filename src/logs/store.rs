@@ -577,6 +577,10 @@ mod histogram;
 pub use histogram::histogram_all;
 pub use histogram::{Histogram, LogCounts, MAX_BUCKETS, histogram, histogram_for};
 
+#[path = "aggregate.rs"]
+pub mod aggregate;
+pub use aggregate::{GroupBy, Grouped, GroupedCounts, Grouping, group};
+
 #[path = "queue.rs"]
 mod queue;
 pub use queue::{Held, LogInbox, LogQueue, QueueError};
