@@ -2665,6 +2665,29 @@ An agent asks "which service throws these timeouts", "which status codes did che
 - With fewer distinct values than the cap and no cut, every number is exact, `other` and `missing` included.
 - The marks of one segment, the values kept and one decompressed cold block are all a call holds; nothing grows with the window or the number of logs.
 
+### Measured
+
+`bench/log-aggregations.sh` writes 4,000,000 pino-shaped logs over the last 96 hours in 4 projects (`examples/fill_logs.rs`, 767 MB in five daily indexes), then times `count_logs` over MCP on the window from 72 h to 48 h ago, which holds 1,000,000 logs across two days. Each case runs once ("first"), then 5 times. The hot run reads every day from its index. Then a server with `--hot-days 1` turns the older days cold (18 s, 76 MB of cold files) and the same cases read them. Measured on 2026-12-01 on an M2 Max (Mac14,5, 12 cores), release build, load average 8 to 10 from other work. Times are the median of the 5 runs, in ms:
+
+| case | matched | hot | cold |
+|---|---|---|---|
+| no `by` | 1,000,000 | 7.4 | 160 |
+| `by` level | 1,000,000 | 27 | 173 |
+| `by` project | 1,000,000 | 26 | 184 |
+| `by` service | 1,000,000 | 14 | 182 |
+| `by` pattern | 1,000,000 | 14 | 163 |
+| `by` service, level warn | 100,472 | 15 | 151 |
+| `by` service, text `timeout` | 30,292 | 4.6 | 810 |
+| `by` service, `per_bucket` | 1,000,000 | 14 | 173 |
+| `by` attributes.res.statusCode | 1,000,000 | 3,252 | 1,006 |
+| `by` attributes.res.statusCode, level error | 30,287 | 256 | 184 |
+| `by` attributes.user, level info, text `cache` | 200,090 | 929 | 1,849 |
+
+- The fields read from fast fields and postings cost 2 to 4 times a count without `by` on hot days, and about the same on cold days, where decompressing the blocks dominates. Every one of these answers was whole and exact.
+- The attribute read is the slow path the budget is for: on hot days about 3.3 µs per matching log, so a hot window with more than about 1.5 million matching logs on this machine runs out of the 5 s and answers with `unscanned_to`. A filter shrinks it by the same factor: 256 ms for the errors alone. Cold days read the attributes column without the rest of the document and took a third of the hot time.
+- `attributes.user` holds 50,000 values in this data, so the answer had `capped` with the top counts as lower bounds. The text filter is slower cold, as for a search, because every message block of the window is decompressed.
+- The first call of a case took up to 3 times the median on the hot cases that take under 30 ms (22 ms against 7.4 for the count), and within 1.03 times on the others. The capped case spread most under the load, from 600 to 2,600 ms.
+
 ### Rejected
 
 - **A tool of its own, `aggregate_logs`.** One more tool to choose between, with the same filters and an answer that holds a count's. `count_logs` without `by` answers as before, so callers that know it keep working.
