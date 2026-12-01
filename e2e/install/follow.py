@@ -47,6 +47,10 @@ for page, cwd in PAGES:
         if 'davy issues' in code:
             outputs['issues'] = r.stdout
 
+journal = subprocess.run(['journalctl', '-u', 'davy', '--no-pager'], capture_output=True, text=True).stdout
+assert 'serving on 127.0.0.1:8000, the socket systemd passed' in journal, journal[-2000:]
+print('verified: after the socket unit of install.md, davy serves on the socket systemd passed')
+
 doctor = run(['davy', 'doctor', '--data', '/var/lib/davy', '--json'], '/', env, user='davy')
 checks = json.loads(doctor.stdout)['checks']
 bad = [c for c in checks if c['status'] != 'ok']

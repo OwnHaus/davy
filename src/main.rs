@@ -269,17 +269,32 @@ fn shared_help(c: clap::Command) -> clap::Command {
     })
     .mut_subcommands(shared_help)
 }
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     // Every file Davy creates holds events, logs, sessions or keys.
     #[cfg(unix)]
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
-    let mut out = std::io::stdout();
     let parsed = Cli::from_arg_matches(&cli().get_matches()).unwrap_or_else(|e| e.exit());
-    match parsed.command {
+    // Before the runtime starts its threads, as taking the socket clears
+    // its variables from the environment.
+    #[cfg(unix)]
+    let inherited = match parsed.command {
+        Command::Serve(_) => davy::activation::take()?,
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let inherited = None;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(parsed.command, inherited))
+}
+
+async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyhow::Result<()> {
+    let mut out = std::io::stdout();
+    match command {
         Command::Connect(args) => davy::connect::run(&mut out.lock(), &args)?,
         Command::Project { command } => run_project(&mut out.lock(), command)?,
-        Command::Serve(args) => davy::serve::run(args).await?,
+        Command::Serve(args) => davy::serve::run(args, inherited).await?,
         Command::SystemdUnit(args) => install::unit::run(&mut out.lock(), &args)?,
         Command::Setup(args) => install::setup::run(&mut out.lock(), &args)?,
         Command::Doctor(args) => install::doctor::run(&mut out.lock(), &args).await?,

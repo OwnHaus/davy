@@ -161,7 +161,9 @@ fn retention_defaults(args: &Args) -> anyhow::Result<retention::Defaults> {
     })
 }
 
-pub async fn run(args: Args) -> anyhow::Result<()> {
+/// Runs the server on `inherited`, the socket systemd passed, if any,
+/// else on the listen address.
+pub async fn run(args: Args, inherited: Option<std::net::TcpListener>) -> anyhow::Result<()> {
     // Before anything reads the data directory: a restore stopped halfway
     // finishes here, so the settings and token below are the restored ones.
     let claim = crate::backup::swap::Claim::serve(&args.data)?;
@@ -185,9 +187,13 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         smtp,
         oidc,
     };
+    let listen = match inherited {
+        Some(socket) => http::Listen::Inherited(socket),
+        None => http::Listen::Bind(settings.listen),
+    };
     http::serve(
         &claim,
-        &settings.listen,
+        listen,
         &settings.public_url,
         retention,
         secrets,

@@ -1,5 +1,7 @@
 pub mod access;
 pub mod accounts;
+#[cfg(unix)]
+pub mod activation;
 pub mod alert;
 pub mod backup;
 pub mod beat;

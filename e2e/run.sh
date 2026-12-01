@@ -700,6 +700,38 @@ up --hot-days 1 "${STORE[@]}"
 node "$ROOT/e2e/cold.mjs" gone "$BIN" "$COLD" "$URL" "$TOKEN" "$SCRATCH/cold-before.json" "$SCRATCH/objects.log" || { cat "$SCRATCH/cold.log" "$SCRATCH/objects.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
 kill "$FAKE"; wait "$FAKE" 2>/dev/null || true; FAKE=''
+# Socket activation as systemd does it: a listening socket at descriptor
+# 3, LISTEN_FDS=1 and LISTEN_PID of the server's own process. The server
+# serves on it, not on --listen, and /healthz answers there; two sockets
+# stop it with the reason.
+python3 - "$BIN" "$SCRATCH/activated" <<'PY'
+import json,os,signal,socket,subprocess,sys,time,urllib.request
+binary,data=sys.argv[1],sys.argv[2]
+def start(fds):
+    s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(16)
+    # sh puts the socket at 3 and its own pid, which exec keeps, in LISTEN_PID.
+    line=f'LISTEN_PID=$$ exec "$0" "$@" 3<&{s.fileno()}'
+    args=[binary,'serve','--data',data,'--listen','127.0.0.1:1','--public-url','http://127.0.0.1:1','--no-self-report']
+    with open(data+'.log','ab') as log:
+        p=subprocess.Popen(['sh','-c',line,*args],env=dict(os.environ,LISTEN_FDS=str(fds)),pass_fds=[s.fileno()],stdout=log,stderr=log)
+    port=s.getsockname()[1]; s.close()
+    return p,port
+p,port=start(1)
+answer=None
+for _ in range(100):
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz',timeout=2) as r: answer=(r.status,json.load(r)); break
+    except OSError: time.sleep(0.1)
+p.send_signal(signal.SIGTERM); status=p.wait(60)
+log=open(data+'.log').read()
+assert answer==(200,{'status':'ok'}),(answer,log)
+assert 'the socket systemd passed' in log,log
+assert status==0,(status,log)
+p,_=start(2); status=p.wait(60)
+log=open(data+'.log').read()
+assert status!=0 and 'systemd passed 2 sockets' in log,log
+print('socket activation: davy serve serves /healthz on the socket at descriptor 3, ignores --listen, and refuses two sockets')
+PY
 OPEN=$(find "$SCRATCH/data" "$COLD" \( -perm -004 -o -perm -040 \) -print)
 [ -z "$OPEN" ] || { echo "readable by other users: $OPEN"; exit 1; }
 echo 'data directories: no file is readable by other users'

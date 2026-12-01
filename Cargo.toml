@@ -47,6 +47,7 @@ jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["dir", "fs", "user"] }
+listenfd = "1.0.2"
 
 [dev-dependencies]
 brotli = "9"

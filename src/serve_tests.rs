@@ -116,7 +116,7 @@ fn no_self_report_installs_no_panic_hook() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let stopped = runtime.block_on(run(flags)).unwrap_err();
+        let stopped = runtime.block_on(run(flags, None)).unwrap_err();
         assert!(
             format!("{stopped:#}").starts_with("cannot read "),
             "{stopped:#}"
@@ -157,7 +157,7 @@ fn serve_on(data: &Path, flags: bool) -> String {
     };
     a.no_self_report = true;
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let e = rt.block_on(run(a)).unwrap_err();
+    let e = rt.block_on(run(a, None)).unwrap_err();
     format!("{e:#}")
 }
 

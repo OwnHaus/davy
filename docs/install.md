@@ -425,6 +425,30 @@ sudo runuser -u davy -- davy healthcheck --data /var/lib/davy
 
 It prints nothing when the server is healthy. Give it a URL, such as `davy healthcheck https://davy.example.com/healthz`, to ask through the proxy.
 
+## Socket activation
+
+Optional. With a systemd socket unit, systemd holds the listening socket and hands it to Davy, so during a restart or an upgrade connections wait in the socket's queue instead of being refused. Use the address `listen` in `/var/lib/davy/setup.json`, `127.0.0.1:8000` unless you changed it, so `davy healthcheck` and `davy doctor` still find the server. Stop the service first, as it holds that address:
+
+```sh
+sudo tee /etc/systemd/system/davy.socket > /dev/null <<'EOF'
+[Unit]
+Description=Davy's listening socket
+
+[Socket]
+ListenStream=127.0.0.1:8000
+
+[Install]
+WantedBy=sockets.target
+EOF
+sudo systemctl stop davy
+sudo systemctl daemon-reload
+sudo systemctl enable --now davy.socket
+sudo systemctl start davy
+sudo runuser -u davy -- davy healthcheck --data /var/lib/davy
+```
+
+The service unit stays as it is. `sudo journalctl -u davy -n 20` shows `serving on 127.0.0.1:8000, the socket systemd passed`. While the socket unit runs, Davy serves on its socket and not on `--listen`; to change the address, edit `ListenStream=` and `setup.json` together. Give the unit one `ListenStream=` and leave `Accept=` out: Davy refuses to start on more than one socket, or on a connection per process. `sudo systemctl disable --now davy.socket` and `sudo systemctl restart davy` go back to Davy binding the address itself.
+
 ## Limits for senders you do not trust
 
 A server only your own apps and people send to needs none of this. When others you do not control send to it, these flags of `davy serve` bound what they can cost. Add them to the `ExecStart` line with `sudo systemctl edit --full davy`, then `sudo systemctl restart davy`. `davy serve --help` lists every flag.

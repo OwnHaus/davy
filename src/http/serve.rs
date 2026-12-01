@@ -300,6 +300,33 @@ pub struct Secrets {
     pub oidc: Option<crate::oidc::Provider>,
 }
 
+/// Where `davy serve` takes connections.
+pub enum Listen {
+    /// The address of `--listen` or `setup.json`, to bind.
+    Bind(String),
+    /// The listening socket systemd passed, see src/activation.rs.
+    Inherited(std::net::TcpListener),
+}
+
+impl Listen {
+    async fn listener(self) -> anyhow::Result<tokio::net::TcpListener> {
+        match self {
+            Self::Bind(addr) => Ok(tokio::net::TcpListener::bind(addr).await?),
+            Self::Inherited(socket) => {
+                let listener = tokio::net::TcpListener::from_std(socket)?;
+                let addr = listener.local_addr()?;
+                self_report::info(
+                    "serve",
+                    format_args!(
+                        "serving on {addr}, the socket systemd passed; --listen is not used"
+                    ),
+                );
+                Ok(listener)
+            }
+        }
+    }
+}
+
 /// How `davy serve` runs, past where it listens and what it keeps.
 pub struct Options {
     /// Whether Davy records its own warnings, errors and crashes.
@@ -318,7 +345,7 @@ pub struct Options {
 /// restore runs under it.
 pub async fn serve(
     claim: &crate::backup::swap::Claim,
-    listen: &str,
+    listen: Listen,
     public_url: &url::Url,
     retention: crate::retention::Defaults,
     secrets: Secrets,
@@ -363,7 +390,7 @@ pub async fn serve(
         confirm: options.confirm_email_recipients,
     };
     alert::confirm_task::start(&writer.sender, &mailing).await?;
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let listener = listen.listener().await?;
     crate::ready::notify()?;
     let (tasks, flusher) = tasks(
         data,

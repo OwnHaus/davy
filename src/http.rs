@@ -42,7 +42,7 @@ use crate::scrub::{Item, Policy};
 use heartbeat::{fail, ping};
 use logs::{ingest_logs, logtail_ingest, otlp_ingest};
 use sdk::{check_in, scrubbed, scrubbed_logs, sdk_item};
-pub use serve::{Options, Secrets, serve};
+pub use serve::{Listen, Options, Secrets, serve};
 
 /// Sentry's limit for one event or log item, so a client that works with Sentry fits.
 const MAX_ITEM: usize = 1024 * 1024;
