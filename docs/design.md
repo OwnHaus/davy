@@ -379,7 +379,7 @@ A coding agent should get from "there is an error" to a fix without a human copy
 | `schema` | none | The `CREATE TABLE` statements of the SQLite tables, what the columns mean, and the log query syntax. |
 | `sql` | `query` | `{columns, rows, truncated}`. One read-only statement. |
 | `search_logs` | `query?`, `project?`, `since?`, `until?`, `level?`, `pattern?`, `limit?` | Hits as `davy logs --json` prints them, oldest first. When more match than `limit`, the newest win. |
-| `count_logs` | `query?`, `project?`, `since?`, `until?`, `level?`, `pattern?` | `{total, step, buckets}` as `davy logs --count --json` prints it. At most 200 buckets of a round width, and only those with logs, as `[start, count]`. |
+| `count_logs` | `query?`, `project?`, `since?`, `until?`, `level?`, `pattern?`, `by?`, `top?`, `per_bucket?` | `{total, step, buckets}` as `davy logs --count --json` prints it. At most 200 buckets of a round width, and only those with logs, as `[start, count]`. With `by`, also the `top` values of that field with their counts, `other`, `missing` and `distinct`, see [Aggregations over logs](#aggregations-over-logs). |
 | `log_patterns` | `project?`, `since?`, `until?`, `level?`, `limit?` | The patterns with the most bytes, as "Log patterns" says: id, template, example, records, bytes, share, levels and services. `since` defaults to `24h`, `limit` to 20, at most 100. |
 | `connect_project` | `slug`, `sdk?` | Existing project DSN, SDK instructions and test command. New projects require local CLI access. |
 | `project_status` | `slug` | Event count, last event time (ms), issue count, last log time (ns), `retention`: the days of logs and errors the project keeps, `issue_cap`: what the cap on new issues did this hour, and `davy`: Davy's own warnings, errors and crashes of the last 24 hours (see "Self-monitoring"). |
@@ -2607,3 +2607,68 @@ What the numbers say (derived from the tables):
 - **A limit per client address on sign-ins.** See above.
 - **Setting `MALLOC_ARENA_MAX` in the image or the unit.** The image and the release binaries are musl, where it does nothing. For a glibc build it trades a quarter of the ingest rate for a quarter of the peak and keeps the memory it holds after a burst, see above, so the person chooses it.
 - **A memory cap in Davy, or `MemoryMax=` in the unit.** No measurement showed growth to cap, and a cap the kernel enforces kills the server in the middle of a write instead of slowing ingest with `429`, which the bounded queues already do.
+
+## Aggregations over logs
+
+An agent asks "which service throws these timeouts", "which status codes did checkout answer since the deploy" or "which tenants fill the warnings". A search answers with 500 lines at most, and counting them by hand is wrong as soon as more match. `count_logs` and `davy logs --count` group the logs a search matches by one field and answer with the top values and their counts, over hot and cold days alike.
+
+### The call
+
+- `count_logs` takes three more inputs next to the filters of `search_logs`:
+  - `by`: `level`, `service`, `pattern`, `project`, or `attributes.<path>` such as `attributes.res.statusCode`. Anything else is an error that names these. A path has at most 16 parts and 256 bytes; a longer one is an error that names both limits.
+  - `top`: how many values to list, 1 to 100, default 10.
+  - `per_bucket`: true to give each listed value its own buckets.
+  - `top` and `per_bucket` without `by` are an error, not ignored.
+- Without `by` it answers `{total, step, buckets, cold?}` as before, byte for byte. With `by` it adds:
+
+```json
+{"total": 1200, "step": "1h", "buckets": [["2026-12-01T10:00:00Z", 1200]],
+ "by": "service",
+ "groups": [{"value": "api", "count": 800}, {"value": "worker", "count": 300}],
+ "other": 60, "missing": 40, "distinct": 4}
+```
+
+  - `groups`: the `top` values with the most logs, most first, ties by value. `value` is text: a level by its name, a project by its slug, a pattern by its id as `log_patterns` gives it, a service as sent, an attribute as below. With `per_bucket` each group has `buckets` like the top level's, only those with logs.
+  - `other`: the matching logs with a value not listed. `missing`: those without the field, such as a log without `service` or without the attribute, or a pattern in a day written before patterns. `total` = the counts listed + `other` + `missing`.
+  - `distinct`: how many values the logs had, `missing` aside.
+  - `capped`, present only when the logs held more distinct values than Davy keeps (below): the most values a call keeps, 10,000, or 1,000 with `per_bucket`. `distinct` is absent then, and each group whose count may be higher has `up_to`, the most it can be.
+  - `unscanned_to`, present only when the read stopped early (below), because the time budget ran out or the object store failed: from the window's start to there, logs may be missing from every number. `cold` says the same for the cold part, as before, and `cold.store_failed` is true when the store stopped it.
+- `davy logs --count --by FIELD [--top N] [--per-bucket] [--json]` prints the same object with `--json`, and as text the line `1200 logs by service, 4 values` (`over 10000 values` when capped), one `value<TAB>count` line per group with ` (up to N)` after a bounded count, and `(other)` and `(missing)` lines. A value's control characters and bidirectional marks print as U+FFFD, as a log line's do, so a value cannot steer the terminal; `--json` keeps the value as sent. On stderr it prints one line: the cold note as `--count` prints it, and when the read stopped early, why, the time budget or the cold store, and up to when logs may be missing. `--by` needs `--count`, and `--top` and `--per-bucket` need `--by`.
+- Access, recording and the ledger stay those of `count_logs`: a tool of level `read`, recorded in the search history for the savings view like any count, and like every read it leaves no ledger row. The call runs on the blocking pool of the MCP server like the other log reads.
+
+### The fields
+
+- `level`, `project`, `service` and `pattern` are columns of every log, and the four that tell logs apart in a way a person names.
+- `attributes.<path>` reaches any attribute, the ones pino, OTLP and Sentry send. The path is split on dots. At each object the longest run of the remaining parts that is a key wins, so `attributes.http.status_code` finds the flat key `http.status_code` OpenTelemetry writes and the nested `{"http": {"status_code": ...}}` pino writes. The rest of the path is looked up in that key's value only: with both `{"a.b": {"x": 1}}` and `{"a": {"b": {"c": 2}}}`, `a.b.c` is missing. Going back to a shorter key would cost a lookup per way of splitting the path, which attributes built for it could make millions per log; this way an object costs at most one lookup per part, and the limit of 16 parts and 256 bytes keeps a call's cost per log small. A string is its value, a number or boolean its JSON text (`500`, `true`), an object or array its compact JSON, and `null` or an absent key counts as missing.
+- A service or attribute value is cut at 200 characters, so values that share their first 200 count as one. A service longer than 65,530 bytes counts as missing, hot and cold: tantivy keeps no term longer than that, so a hot day has no value for it to count, and a cold day leaves it out to answer the same. Search still shows such a service in full.
+- Not groupable: `message` (nearly every line is its own; `pattern` groups lines by shape), `trace_id` and `span_id` (one per request; search for one instead), `source` (one of four sender kinds, which no filter takes either) and `observed`.
+
+### How it reads
+
+- Hot days, one segment at a time. The query runs as for a count, and marks each matching document with its bucket, one byte per document of the segment. Buckets are at most 200, so a byte holds one, and a segment of 10 million documents takes 10 MB while it is read.
+  - `level` and `project` are fast fields, read per marked document.
+  - `service` and `pattern` are indexed, not fast. Davy walks the terms of the segment's field and each term's postings, block by block, and counts the marked documents, so it reads no stored document. A marked document no term named has no value.
+  - `attributes.<path>` reads the stored document of each marked one, in document order, as a search reads a hit. It is the slow path and the one the budget can cut: Davy looks at the clock before each document.
+- Cold days read the blocks a count reads. A block whose rows all match, lie in one bucket and share one value counts from its header, after its checksum, as a count does: always for `project`, as each file holds one project, and for `level` when the header's level set has one level. Any other block is decompressed and each matching row's value read from its column: the level and pattern columns, the service column, or the attributes column parsed as JSON. For an attribute Davy looks at the clock before each row, and stops inside the block when the budget is spent.
+- Files in the object store are read through their stubs by range, as a search reads them.
+- A day that changes tier during the read makes the pass start over, as a search does, so no log is counted twice or missed. The pass that starts over keeps the deadline of the first, so the call still takes at most one budget.
+
+### Time budget
+
+- One budget of 5 s for the whole call, the same as a search's cold budget, counted from the start of the call. The marking pass and the `level`, `project`, `service` and `pattern` passes of a hot day always finish: they read fast fields and postings, as a count does. Reading stored documents for an attribute, and reading cold blocks, stop when it is spent. An object store that fails stops the cold read the same way.
+- When it stops, `total`, `buckets` and `groups` hold what was read, and `unscanned_to` is where the read stopped: the end of the hot day it stopped in, or the newest log of the cold block it stopped in or did not read. Days are read newest first, so every older day is unread. The day it stopped in is not read by time: a hot day goes in the order its logs were written, segment by segment, and a cold day block by block, so logs of that day newer than some it counted may be missing too. That is why `unscanned_to` names the end of that day or block, not the last log counted. A smaller window or a filter makes the answer whole.
+- A count without `by` is unchanged: it never had a budget on hot days and has the cold one.
+
+### Bounded memory, exact or said
+
+- Davy keeps at most 10,000 distinct values per call, 1,000 with `per_bucket`, each with up to 200 counts. Past that, it drops the half with the fewest logs, and a value seen again starts at the highest count dropped, as the Space-Saving algorithm does: no value with more logs than that floor is ever missed, and a value's count stays between the logs it was seen with since it last came in and that plus the floor. `count` is the lower end, logs Davy saw with the value; `up_to` the upper end. Groups rank by `count`, ties by value, as below the cap: ranking by `up_to` would put a value seen 3 times after it came back above one seen 4,000 times. The answer then has `capped`.
+- With fewer distinct values than the cap and no cut, every number is exact, `other` and `missing` included.
+- The marks of one segment, the values kept and one decompressed cold block are all a call holds; nothing grows with the window or the number of logs.
+
+### Rejected
+
+- **A tool of its own, `aggregate_logs`.** One more tool to choose between, with the same filters and an answer that holds a count's. `count_logs` without `by` answers as before, so callers that know it keep working.
+- **tantivy's terms aggregation.** It reads fast fields only, and `service` and the attributes are not fast fields; making them fast would grow every index and still not cover the days written before. Its top values across segments are approximate without a bound it reports.
+- **Values of attributes from the inverted index.** The attributes field is tokenized and lowercased, so `/api/orders` is indexed as words, not as the value.
+- **Grouping by two fields at once.** The values multiply, and two calls with a filter answer the question. Left for later, with sums and percentiles of a numeric attribute.
+- **Exact counts for any number of values.** An id-like attribute has millions, and the memory would grow with them.
