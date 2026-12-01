@@ -488,7 +488,9 @@ fn an_object_written_over_after_its_upload_is_not_settled() {
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
     // The next pass sends it again and settles it.
+    let sent = fake.counts().checksums;
     up.pass().unwrap();
+    assert_eq!(fake.counts().checksums - sent, 2, "sent again");
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (0, 2));
     std::fs::remove_dir_all(dir).unwrap();

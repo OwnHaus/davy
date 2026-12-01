@@ -227,6 +227,14 @@ fn a_check_that_keeps_failing_is_tried_ten_times_and_warns_once() {
     assert!(up.warned[0].contains("after its upload"), "{:?}", up.warned);
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    // The next pass checks the object it sent before, and sends only the
+    // other file.
+    let sent = fake.counts().checksums;
+    fake.faults().fail_heads = 0;
+    up.pass().unwrap();
+    assert_eq!(fake.counts().checksums - sent, 1, "not sent again");
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (0, 2));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

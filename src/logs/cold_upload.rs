@@ -75,6 +75,9 @@ pub(in crate::logs::store) struct Uploader {
     /// stop within [`LANDS`] of it keeps the marker rather than let the
     /// next start write meanwhile.
     unanswered: Option<Instant>,
+    /// The last object sent whose check failed only as the store or the
+    /// renewal did, so the next try checks it before it sends it again.
+    unchecked: Option<send::Unchecked>,
     stop: Arc<AtomicBool>,
     /// Runs between a tombstone's check and its removal, as retention
     /// could, given the lock.
@@ -146,6 +149,7 @@ impl Link {
             skipped: HashSet::new(),
             undeleted: HashSet::new(),
             unanswered: None,
+            unchecked: None,
             stop: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             window: None,

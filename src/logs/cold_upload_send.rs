@@ -38,13 +38,24 @@ const AGAIN: Duration = if cfg!(test) {
 /// 5 minutes of tries at [`AGAIN`].
 const TRIES: u32 = 10;
 
+/// An object the store took whose check failed as the store or the
+/// renewal did, not as the object did.
+pub(super) struct Unchecked {
+    key: String,
+    stub: Stub,
+    /// The `ETag` its PUT got, which the check matches.
+    etag: String,
+}
+
 impl Uploader {
     /// Sends the file at `path` as `key` while the lease is renewed when
     /// due, then renews it if it is half due and checks the object. A
     /// server whose marker was taken meanwhile, whose renewals kept
     /// failing until another server may take it, or that stops, cancels
-    /// the upload, so the writer settles nothing. `what` names the file in
-    /// a warning.
+    /// the upload, so the writer settles nothing. An object of the same
+    /// file sent before, whose check failed only as the store did, is
+    /// checked again rather than sent: the check finds any write after
+    /// it by its `ETag`. `what` names the file in a warning.
     pub(super) fn send_held(
         &mut self,
         key: &str,
@@ -52,8 +63,19 @@ impl Uploader {
         stub: &Stub,
         what: &str,
     ) -> Result<()> {
-        let etag = self.watched(key, path, stub)?;
-        self.finish(key, stub, &etag, what)
+        let etag = match self.unchecked.take() {
+            Some(u) if u.key == key && u.stub == *stub => u.etag,
+            _ => self.watched(key, path, stub)?,
+        };
+        let checked = self.finish(key, stub, &etag, what);
+        if checked.as_ref().is_err_and(again) {
+            self.unchecked = Some(Unchecked {
+                key: key.to_owned(),
+                stub: stub.clone(),
+                etag,
+            });
+        }
+        checked
     }
 
     /// Sends the file at `path` as `key`, and looks at the lease every
