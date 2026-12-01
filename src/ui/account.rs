@@ -14,7 +14,7 @@ use crate::{
         store::{self, Change},
         verify_password,
     },
-    http::{body, internal},
+    http::{body, client::ClientAddr, internal},
     time,
 };
 use axum::{
@@ -104,16 +104,29 @@ pub(super) struct Login {
     next: Option<String>,
 }
 
-async fn login(State(local): State<Arc<Local>>, body: Body) -> Result<Response, Refusal> {
+/// Signs in with a password. Each sign-in, each wrong e-mail or
+/// password, and each attempt refused while its e-mail waits after wrong
+/// ones is a log line with the client's address right after `a sign-in
+/// from` and without the e-mail, so an operator sees where they came from
+/// and `fail2ban` can match the failures.
+async fn login(
+    State(local): State<Arc<Local>>,
+    client: ClientAddr,
+    body: Body,
+) -> Result<Response, Refusal> {
     local.password_allowed()?;
     let req: Login = read(body).await?;
     let email = Email::parse(&req.email).map_err(Refusal::bad)?;
     let found = store::password(&*local.db()?, &email)?;
     let (user, hash) = found.map_or((None, None), |(id, hash)| (Some(id), hash));
     let target = user.map_or(Target::Unknown(&email), Target::User);
-    local.check(Guess::Login, target)?;
+    local
+        .check(Guess::Login, target)
+        .map_err(|r| waiting(client, r))?;
     let slot = local.slot().await?;
-    local.attempt(Guess::Login, target)?;
+    local
+        .attempt(Guess::Login, target)
+        .map_err(|r| waiting(client, r))?;
     let checked = hash.clone();
     let password = req.password;
     let matched = hashing(slot, move || {
@@ -121,7 +134,7 @@ async fn login(State(local): State<Arc<Local>>, body: Body) -> Result<Response, 
     })
     .await?;
     let (true, Some(user), Some(hash)) = (matched, user, hash) else {
-        return Err(Refusal::new(StatusCode::UNAUTHORIZED, WRONG));
+        return Err(wrong(client));
     };
     let secret = Secret::random().map_err(internal)?;
     let change = Change::Login {
@@ -132,14 +145,38 @@ async fn login(State(local): State<Arc<Local>>, body: Body) -> Result<Response, 
     };
     write(&local.writes, change)
         .await?
-        .map_err(|_password_changed| Refusal::new(StatusCode::UNAUTHORIZED, WRONG))?;
+        .map_err(|_password_changed| wrong(client))?;
     local.succeeded(Guess::Login, user);
+    crate::self_report::info(
+        "login",
+        format_args!("a person signed in from {client} with a password"),
+    );
     let next = next_page(req.next.as_deref());
     let body = LoggedIn {
         email: email.as_str().to_owned(),
         next,
     };
     signed_in(&secret, &body)
+}
+
+/// The refusal of a wrong e-mail or password, logged.
+fn wrong(client: ClientAddr) -> Refusal {
+    crate::self_report::warn(
+        "login",
+        format_args!("a sign-in from {client} with a wrong e-mail or password"),
+    );
+    Refusal::new(StatusCode::UNAUTHORIZED, WRONG)
+}
+
+/// `refusal`, of an attempt while its e-mail waits after wrong passwords,
+/// logged. No password was tried, but a guesser that keeps trying is
+/// still one for `fail2ban` to count.
+fn waiting(client: ClientAddr, refusal: Refusal) -> Refusal {
+    crate::self_report::warn(
+        "login",
+        format_args!("a sign-in from {client} for an e-mail that waits after wrong passwords"),
+    );
+    refusal
 }
 
 /// `next` when it is a path under `/ui/`, else `/ui/`, so a login link

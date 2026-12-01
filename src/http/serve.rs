@@ -337,6 +337,9 @@ pub struct Options {
     /// Whether a new e-mail channel waits until its recipient confirms,
     /// see src/alert/confirm.rs.
     pub confirm_email_recipients: bool,
+    /// The proxies whose X-Forwarded-For names the client, see
+    /// src/http/client.rs.
+    pub trusted_proxies: super::client::TrustedProxies,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -403,6 +406,7 @@ pub async fn serve(
     )?;
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let routes = super::client::service(routes, options.trusted_proxies);
     let result = axum::serve(listener, routes)
         .with_graceful_shutdown(async move {
             #[cfg(unix)]

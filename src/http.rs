@@ -30,6 +30,7 @@ use std::{
 };
 
 pub mod body;
+pub mod client;
 mod confirm;
 mod health;
 mod heartbeat;

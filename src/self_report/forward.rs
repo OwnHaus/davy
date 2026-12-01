@@ -1,7 +1,8 @@
 //! The thread that turns Davy's own lines into log records of Davy's own
 //! project, and its crash files into issues. `davy serve` finds or makes
 //! the project before its writers start, see [`super::own`]. The thread
-//! scrubs with the project's policy and queues like any other ingest,
+//! scrubs with the project's policy, keeping the addresses in lines, and
+//! queues like any other ingest,
 //! counted in the project's usage. It asks the quota gate like any sender:
 //! past the project's log quota its lines are dropped and counted as
 //! refused. Every failure here goes to stderr only.
@@ -147,8 +148,7 @@ impl Forwarder {
             .into_iter()
             .map(|line| record(self.own.id, line, now))
             .collect();
-        let policy = self.policy();
-        policy.logs(&mut records, &mut Meter::unmetered());
+        keeping_addresses(&self.policy()).logs(&mut records, &mut Meter::unmetered());
         let count = Count::new(records.len(), records.iter().map(size).sum());
         let n = records.len();
         match self.logs.push(records) {
@@ -173,6 +173,17 @@ impl Forwarder {
             );
             Arc::new(own::policy())
         })
+    }
+}
+
+/// `policy` without its filter of addresses. Davy's own lines are the
+/// server's own log, written by its code, and an address in one, such as
+/// where a wrong password came from or the proxy to trust, is what the
+/// operator reads it for. Every other filter still applies.
+fn keeping_addresses(policy: &Policy) -> Policy {
+    Policy {
+        ip: false,
+        ..policy.clone()
     }
 }
 

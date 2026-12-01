@@ -696,6 +696,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac",
  "http-body-util",
+ "ipnet",
  "jiff",
  "jsonwebtoken",
  "lettre",

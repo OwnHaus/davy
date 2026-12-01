@@ -81,6 +81,14 @@ pub struct Args {
     /// project. They still go to stderr.
     #[arg(long)]
     pub no_self_report: bool,
+    /// A reverse proxy whose X-Forwarded-For names the client, by address
+    /// or network, such as 127.0.0.1 or 10.0.0.0/8; repeat it for each.
+    /// Without one, a request's client is the peer of its connection.
+    /// Replaces the proxies in DATA/setup.json, which are used without
+    /// the flag when the file is read: when --listen or --public-url is
+    /// missing.
+    #[arg(long = "trusted-proxy", value_name = "CIDR", value_parser = http::client::proxy)]
+    pub trusted_proxy: Vec<ipnet::IpNet>,
 }
 
 /// What the server listens on and where it is reached.
@@ -89,6 +97,7 @@ pub struct Resolved {
     pub listen: String,
     pub public_url: Url,
     pub mail_from: Option<String>,
+    pub trusted_proxies: Vec<ipnet::IpNet>,
 }
 
 /// Fills the flags that are not given from DATA/setup.json. The file is read
@@ -98,15 +107,22 @@ pub fn resolve(args: &Args) -> anyhow::Result<Resolved> {
         (Some(_), Some(_)) => None,
         _ => Some(Settings::load(&args.data)?),
     };
-    let (listen, public_url, mail_from) = match saved {
-        None => (args.listen.clone(), args.public_url.clone(), None),
+    let (listen, public_url, mail_from, proxies) = match saved {
+        None => (args.listen.clone(), args.public_url.clone(), None, vec![]),
         Some(s) => (
             Some(args.listen.clone().unwrap_or(s.listen.clone())),
             Some(match &args.public_url {
                 Some(url) => url.clone(),
                 None => s.public_url()?,
             }),
-            s.mail_from,
+            s.mail_from.clone(),
+            // The flag replaces them, so a saved one it replaces is not
+            // checked.
+            if args.trusted_proxy.is_empty() {
+                s.trusted_proxies()?
+            } else {
+                vec![]
+            },
         ),
     };
     let (Some(listen), Some(public_url)) = (listen, public_url) else {
@@ -117,6 +133,11 @@ pub fn resolve(args: &Args) -> anyhow::Result<Resolved> {
         listen,
         public_url,
         mail_from: args.mail_from.clone().or(mail_from),
+        trusted_proxies: if args.trusted_proxy.is_empty() {
+            proxies
+        } else {
+            args.trusted_proxy.clone()
+        },
     })
 }
 
@@ -201,6 +222,7 @@ pub async fn run(args: Args, inherited: Option<std::net::TcpListener>) -> anyhow
             self_report: !args.no_self_report,
             new_issues_per_hour: args.max_new_issues_per_hour,
             confirm_email_recipients: args.confirm_email_recipients,
+            trusted_proxies: http::client::TrustedProxies::new(settings.trusted_proxies),
         },
     )
     .await

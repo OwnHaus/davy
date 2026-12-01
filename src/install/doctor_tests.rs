@@ -53,6 +53,7 @@ fn install(url: &Url, mail_from: Option<&str>) -> PathBuf {
         public_url: url.clone(),
         listen: "127.0.0.1:8000".to_owned(),
         mail_from: mail_from.map(str::to_owned),
+        trusted_proxy: vec![],
         service: Service::None,
     };
     setup::setup(&args, Path::new("/usr/local/bin/davy"), Some("davy")).unwrap();
@@ -363,6 +364,7 @@ async fn a_refused_smtp_server_fails_with_its_error() {
             public_url: url.clone(),
             listen: "127.0.0.1:8000".to_owned(),
             mail_from: Some("alerts@example.com".to_owned()),
+            trusted_proxy: vec![],
             service: Service::None,
         };
         setup::setup(&args, Path::new("/usr/local/bin/davy"), Some("davy")).unwrap();
@@ -401,6 +403,7 @@ async fn an_smtp_reply_cannot_write_control_characters_to_the_terminal() {
         public_url: url.clone(),
         listen: "127.0.0.1:8000".to_owned(),
         mail_from: Some("alerts@example.com".to_owned()),
+        trusted_proxy: vec![],
         service: Service::None,
     };
     setup::setup(&args, Path::new("/usr/local/bin/davy"), Some("davy")).unwrap();

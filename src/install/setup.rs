@@ -27,6 +27,10 @@ pub struct Args {
     /// The sender of alert e-mail. Write the SMTP URL to DATA/smtp-url first.
     #[arg(long)]
     pub mail_from: Option<String>,
+    /// A reverse proxy whose X-Forwarded-For names the client, by address
+    /// or network, such as 127.0.0.1 or 10.0.0.0/8; repeat it for each.
+    #[arg(long = "trusted-proxy", value_name = "CIDR", value_parser = crate::http::client::proxy)]
+    pub trusted_proxy: Vec<ipnet::IpNet>,
     /// How the server is started: the commands for a systemd unit, a launchd
     /// job written into the data directory, or a shell command.
     #[arg(long, value_enum, default_value_t = Service::None)]
@@ -104,6 +108,7 @@ pub fn setup(args: &Args, exe: &Path, user: Option<&str>) -> anyhow::Result<Repo
         public_url: args.public_url.to_string(),
         listen: args.listen.clone(),
         mail_from: args.mail_from.clone(),
+        trusted_proxies: args.trusted_proxy.iter().map(ToString::to_string).collect(),
     };
     let mut json = serde_json::to_string_pretty(&settings)?;
     json.push('\n');

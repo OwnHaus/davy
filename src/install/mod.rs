@@ -28,9 +28,22 @@ pub struct Settings {
     pub public_url: String,
     pub listen: String,
     pub mail_from: Option<String>,
+    /// `--trusted-proxy`, left out of the file when there is none, so a
+    /// setup without it writes what it wrote before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Settings {
+    /// The trusted proxies, each checked as `--trusted-proxy` checks it.
+    pub fn trusted_proxies(&self) -> anyhow::Result<Vec<ipnet::IpNet>> {
+        self.trusted_proxies
+            .iter()
+            .map(|p| crate::http::client::proxy(p).map_err(anyhow::Error::msg))
+            .collect::<anyhow::Result<_>>()
+            .with_context(|| format!("trusted_proxies in {SETTINGS_FILE}, run `davy setup` again"))
+    }
+
     pub fn load(data: &Path) -> anyhow::Result<Self> {
         let path = data.join(SETTINGS_FILE);
         let text = std::fs::read_to_string(&path).with_context(|| {

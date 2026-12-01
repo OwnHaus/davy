@@ -74,6 +74,8 @@ Nine kinds of caller reach the server. Each route belongs to exactly one.
 
 The pages under `/ui/` and the login, logout, welcome, `sign-in` and `oidc/*` routes need no credential. The admin token opens nothing under `/ui/`, and the session cookie opens nothing outside it. A UI write also needs `Content-Type: application/json` and the exact `Origin` of the public URL.
 
+No route trusts a header for the caller's address. The client's address, which sign-in log lines name, is the peer of the TCP connection, or, from a peer named with `--trusted-proxy`, the rightmost `X-Forwarded-For` address that is not a trusted proxy; `client_addr` in `src/http/client.rs` is the one place it is worked out.
+
 The CLI is a tenth caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
 
 ## Invariants

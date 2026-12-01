@@ -25,6 +25,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         cold_store_region: None,
         cold_store_style: crate::cold_store::Style::Path,
         no_self_report: false,
+        trusted_proxy: vec![],
     }
 }
 
@@ -42,6 +43,7 @@ fn missing_flags_come_from_the_settings_setup_wrote() {
             listen: "127.0.0.1:9000".to_owned(),
             public_url: Url::parse("https://flags.example/").unwrap(),
             mail_from: None,
+            trusted_proxies: vec![],
         }
     );
     assert_eq!(
@@ -63,8 +65,51 @@ fn missing_flags_come_from_the_settings_setup_wrote() {
             listen: "127.0.0.1:8000".to_owned(),
             public_url: Url::parse("https://flags.example/").unwrap(),
             mail_from: Some("alerts@saved.example".to_owned()),
+            trusted_proxies: vec![],
         }
     );
+}
+
+#[test]
+fn trusted_proxies_come_from_the_flag_else_the_settings() {
+    let data = dir();
+    std::fs::write(
+        data.join("setup.json"),
+        r#"{"public_url":"https://saved.example/","listen":"127.0.0.1:8000","trusted_proxies":["127.0.0.1/32","10.0.0.0/8"]}"#,
+    )
+    .unwrap();
+    let net = |s: &str| http::client::proxy(s).unwrap();
+    let saved = resolve(&args(&data, None, None)).unwrap();
+    assert_eq!(saved.trusted_proxies, [net("127.0.0.1"), net("10.0.0.0/8")]);
+    let mut flags = args(&data, None, None);
+    flags.trusted_proxy = vec![net("172.16.0.0/12")];
+    let flagged = resolve(&flags).unwrap();
+    assert_eq!(flagged.trusted_proxies, [net("172.16.0.0/12")]);
+    // A file edited by hand is checked as the flag is.
+    std::fs::write(
+        data.join("setup.json"),
+        r#"{"public_url":"https://saved.example/","listen":"127.0.0.1:8000","trusted_proxies":["0.0.0.0/0"]}"#,
+    )
+    .unwrap();
+    let refused = format!("{:#}", resolve(&args(&data, None, None)).unwrap_err());
+    assert!(
+        refused.starts_with("trusted_proxies in setup.json"),
+        "{refused}"
+    );
+    // The flag replaces the saved ones, so a bad saved one does not stop it.
+    assert_eq!(
+        resolve(&flags).unwrap().trusted_proxies,
+        flags.trusted_proxy
+    );
+    // With both flags, the file is not read, and no proxy is trusted.
+    let mut both = args(
+        &data,
+        Some("127.0.0.1:9000"),
+        Some("https://flags.example/"),
+    );
+    assert_eq!(resolve(&both).unwrap().trusted_proxies, []);
+    both.trusted_proxy = vec![net("10.0.0.0/8")];
+    assert_eq!(resolve(&both).unwrap().trusted_proxies, [net("10.0.0.0/8")]);
 }
 
 #[test]

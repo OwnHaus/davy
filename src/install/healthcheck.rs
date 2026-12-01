@@ -111,6 +111,7 @@ mod tests {
                 public_url: "https://davy.example.com".to_owned(),
                 listen: listen.to_owned(),
                 mail_from: None,
+                trusted_proxies: vec![],
             };
             let text = serde_json::to_string(&settings).unwrap();
             std::fs::write(data.join(super::super::SETTINGS_FILE), text).unwrap();

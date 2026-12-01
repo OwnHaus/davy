@@ -138,3 +138,53 @@ async fn a_login_does_not_pay_from_the_ingest_budget() {
     held.take(32 << 20).unwrap();
     assert_eq!(s.login("ann@example.com", PASSWORD).await.status, 200);
 }
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the lock keeps other tests' sinks out for the whole test, and no task of this runtime takes it"
+)]
+async fn logins_are_logged_with_the_client_address_and_without_the_email() {
+    let _lock = crate::self_report::install_lock();
+    let (sink, lines) = crate::self_report::Sink::unlimited(4096);
+    let _installed = crate::self_report::install(&sink);
+    let s = ui();
+    s.person("ann@example.com", time::now_ms());
+    let proxy = crate::http::client::proxy("127.0.0.1").unwrap();
+    let trusted = crate::http::client::TrustedProxies::new(vec![proxy]);
+    let app = crate::http::client::layer(s.app.clone(), trusted);
+    let login = async |password: &str| {
+        let body = json!({ "email": "ann@example.com", "password": password });
+        let mut req = request(
+            "POST",
+            "/ui/api/login",
+            &[("x-forwarded-for", "192.0.2.77")],
+        )
+        .body(Body::from(body.to_string()))
+        .unwrap();
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 40_000));
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        app.clone().oneshot(req).await.unwrap().status().as_u16()
+    };
+    assert_eq!(login("not the password").await, 401);
+    assert_eq!(login(PASSWORD).await, 429, "the e-mail waits a second");
+    s.clock.advance(Duration::from_hours(1));
+    assert_eq!(login(PASSWORD).await, 200);
+    let logged: Vec<String> = lines
+        .try_iter()
+        .filter(|l| l.component == "login" && l.message.contains("192.0.2.77"))
+        .map(|l| l.message)
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            "a sign-in from 192.0.2.77 with a wrong e-mail or password",
+            "a sign-in from 192.0.2.77 for an e-mail that waits after wrong passwords",
+            "a person signed in from 192.0.2.77 with a password",
+        ]
+    );
+    let bans: Vec<_> = logged.iter().map(|l| super::banned("login", l)).collect();
+    let host = Some("192.0.2.77".to_owned());
+    assert_eq!(bans, [host.clone(), host, None]);
+}

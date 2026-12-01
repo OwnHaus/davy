@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 
 PAGES = [('/docs/install.md', '/home/agent'), ('/docs/connect/node.md', '/app'), ('/docs/connect/agents.md', '/app')]
 PUBLIC_URL = 'https://davy.example.com'
@@ -50,6 +52,22 @@ for page, cwd in PAGES:
 journal = subprocess.run(['journalctl', '-u', 'davy', '--no-pager'], capture_output=True, text=True).stdout
 assert 'serving on 127.0.0.1:8000, the socket systemd passed' in journal, journal[-2000:]
 print('verified: after the socket unit of install.md, davy serves on the socket systemd passed')
+
+settings = json.load(open('/var/lib/davy/setup.json'))
+assert settings['trusted_proxies'] == ['127.0.0.1/32'], settings
+login = urllib.request.Request(
+    TEST_URL + '/ui/api/login',
+    data=json.dumps({'email': 'nobody@example.com', 'password': 'not the password'}).encode(),
+    headers={'Content-Type': 'application/json', 'Origin': TEST_URL, 'X-Forwarded-For': '6.6.6.6, 198.51.100.7'},
+)
+try:
+    urllib.request.urlopen(login, timeout=10)
+    sys.exit('FAIL a wrong password signed in')
+except urllib.error.HTTPError as e:
+    assert e.code == 401, e.code
+journal = subprocess.run(['journalctl', '-u', 'davy', '--no-pager'], capture_output=True, text=True).stdout
+assert 'a sign-in from 198.51.100.7 with a wrong e-mail or password' in journal, journal[-2000:]
+print('verified: behind the trusted proxy of install.md, a failed sign-in is logged with the address the proxy appended')
 
 doctor = run(['davy', 'doctor', '--data', '/var/lib/davy', '--json'], '/', env, user='davy')
 checks = json.loads(doctor.stdout)['checks']

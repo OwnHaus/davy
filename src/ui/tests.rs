@@ -126,6 +126,38 @@ fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
     }
 }
 
+/// `app` behind the layer that finds each request's client, with every
+/// request coming from `peer` and no proxy trusted, as the server serves it.
+fn connected(app: Router, peer: &str) -> Router {
+    let peer = std::net::SocketAddr::new(peer.parse().unwrap(), 40_000);
+    let trusted = crate::http::client::TrustedProxies::default();
+    crate::http::client::layer(app, trusted).layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| async move {
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+            req
+        },
+    ))
+}
+
+/// The address the `fail2ban` filter in docs/install.md bans for the
+/// stderr line `component: message`, if one of its `failregex` matches.
+fn banned(component: &str, message: &str) -> Option<String> {
+    let install = include_str!("../../docs/install.md");
+    let (_, rest) = install.split_once("failregex = ").unwrap();
+    let line = format!("{component}: {message}");
+    rest.lines()
+        .map(str::trim)
+        .take_while(|l| l.starts_with('^'))
+        .find_map(|failregex| {
+            let pattern = failregex
+                .replace("%(__prefix_line)s", "")
+                .replace("<HOST>", "(?P<host>[0-9a-fA-F.:]+)");
+            let found = regex::Regex::new(&pattern).unwrap().captures(&line)?;
+            Some(found["host"].to_owned())
+        })
+}
+
 /// A request from the browser at the public URL. A write carries JSON and
 /// the public origin.
 fn request(method: &str, uri: &str, headers: &[(&str, &str)]) -> axum::http::request::Builder {

@@ -116,14 +116,21 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
   });
 
   await test.step("the Logs page finds a log by its attribute, zooms and goes live", async () => {
+    // Davy's own lines reach its log store on the log writer's next commit,
+    // so wait for the sign-in of the step before to be searchable.
+    const signedIn = () => davy("logs", "--project", "davy", "--since", "1h").split("a person signed in from 127.0.0.1 with a password").length - 1;
+    await expect.poll(signedIn, { timeout: 15_000 }).toBe(1);
     await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Logs" }).click();
     await expect(page).toHaveURL(`${URL}/ui/logs`);
     const rows = page.locator(".lrow");
-    // The 11 logs the senders sent, and the line Davy recorded in its own
-    // project when it made it at start.
-    const shown = 12;
+    // The 11 logs the senders sent, and the lines Davy recorded in its own
+    // project: the one when it made it at start, and the wrong password and
+    // the sign-in of the step before, with the address they came from.
+    const shown = 14;
     await expect(rows).toHaveCount(shown);
     await expect(rows.filter({ hasText: 'created project "davy"' })).toHaveCount(1);
+    await expect(rows.filter({ hasText: "a sign-in from 127.0.0.1 with a wrong e-mail or password" })).toHaveCount(1);
+    await expect(rows.filter({ hasText: "a person signed in from 127.0.0.1 with a password" })).toHaveCount(1);
     await expect(rows.filter({ hasText: "sentry payment provider timed out" })).toHaveCount(1);
     await noAxeViolations(page, "logs");
 

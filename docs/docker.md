@@ -45,6 +45,16 @@ davy.example.com {
 
 Leave the port bound to `127.0.0.1`. Davy leaves slow and idle connections to the proxy, so it should not face the internet on its own.
 
+Through the published port, the proxy's requests reach Davy from the gateway of Docker's network, such as `172.17.0.1`, not from `127.0.0.1`, and Davy takes that address for the client's. The first request the proxy sends with `X-Forwarded-For` makes `docker logs davy` name the address and the flag. Run `setup` again with it, then restart, so sign-in log lines show the visitor's address:
+
+```sh
+docker run --rm -v davy:/data ghcr.io/ownhaus/davy:0.1.0 \
+  setup --data /data --public-url https://davy.example.com --listen 0.0.0.0:8000 --trusted-proxy 172.17.0.1
+docker restart davy
+```
+
+Give the one address the log names, not a whole network such as `172.16.0.0/12`: every container on that network could then name any client address it likes. Anything on this machine that connects to the published port comes from that address too, so trust it only when the proxy is the one way in. With nginx, add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, as nginx does not append the address it saw on its own; Caddy does.
+
 ## Check it
 
 ```sh

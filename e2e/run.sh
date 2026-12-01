@@ -732,6 +732,40 @@ log=open(data+'.log').read()
 assert status!=0 and 'systemd passed 2 sockets' in log,log
 print('socket activation: davy serve serves /healthz on the socket at descriptor 3, ignores --listen, and refuses two sockets')
 PY
+# The client's address: a failed sign-in through a trusted proxy is logged
+# with the address the proxy appended; without --trusted-proxy the header
+# is the client's word and the peer is logged, with one hint for the flag.
+python3 - "$BIN" "$SCRATCH/proxied" <<'PY'
+import json,signal,socket,subprocess,sys,time,urllib.error,urllib.request
+binary,data=sys.argv[1],sys.argv[2]
+def failed_login(trusted):
+    s=socket.socket(); s.bind(('127.0.0.1',0)); port=s.getsockname()[1]; s.close()
+    url=f'http://127.0.0.1:{port}'
+    with open(data+'.log','w') as log:
+        p=subprocess.Popen([binary,'serve','--data',data,'--listen',f'127.0.0.1:{port}','--public-url',url,'--no-self-report',*trusted],stdout=log,stderr=log)
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(url+'/healthz',timeout=2); break
+        except OSError: time.sleep(0.1)
+    body=json.dumps({'email':'nobody@example.com','password':'not the password'}).encode()
+    headers={'Content-Type':'application/json','Origin':url,'X-Forwarded-For':'6.6.6.6, 198.51.100.7'}
+    try:
+        urllib.request.urlopen(urllib.request.Request(url+'/ui/api/login',data=body,headers=headers),timeout=10)
+        status=200
+    except urllib.error.HTTPError as e: status=e.code
+    p.send_signal(signal.SIGTERM); p.wait(60)
+    log=open(data+'.log').read()
+    assert status==401,(status,log)
+    return log
+log=failed_login(['--trusted-proxy','127.0.0.1'])
+assert 'login: a sign-in from 198.51.100.7 with a wrong e-mail or password' in log,log
+assert 'carried X-Forwarded-For' not in log,log
+log=failed_login([])
+assert 'login: a sign-in from 127.0.0.1 with a wrong e-mail or password' in log,log
+assert '198.51.100.7' not in log and '6.6.6.6' not in log,log
+assert 'start davy serve with --trusted-proxy 127.0.0.1' in log,log
+print('client address: behind --trusted-proxy a failed sign-in names the address the proxy appended; without it, the peer, and a hint names the flag')
+PY
 OPEN=$(find "$SCRATCH/data" "$COLD" \( -perm -004 -o -perm -040 \) -print)
 [ -z "$OPEN" ] || { echo "readable by other users: $OPEN"; exit 1; }
 echo 'data directories: no file is readable by other users'

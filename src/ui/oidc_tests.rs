@@ -335,7 +335,8 @@ async fn sign_ins_and_people_turned_away_are_logged() {
     let _lock = crate::self_report::install_lock();
     let (sink, lines) = crate::self_report::Sink::unlimited(64);
     let _installed = crate::self_report::install(&sink);
-    let (s, fake) = sso(|_| {}).await;
+    let (mut s, fake) = sso(|_| {}).await;
+    s.app = super::connected(s.app, "192.0.2.5");
     let back = async |claims: serde_json::Value| {
         fake.with(|p| p.claims = claims.as_object().unwrap().clone());
         let (pending, callback) = s.started(&fake, "/ui/").await;
@@ -354,14 +355,17 @@ async fn sign_ins_and_people_turned_away_are_logged() {
         .filter(|l| l.component == "oidc" && l.message.contains(&issuer))
         .map(|l| l.message)
         .collect();
-    let refused = format!("a sign-in through {issuer} was refused");
+    let refused = format!("a sign-in from 192.0.2.5 through {issuer} was refused");
     assert_eq!(
         logged,
         [
             format!("{refused} (unknown): no user has this e-mail"),
-            format!("a person signed in through {issuer}"),
+            format!("a person signed in from 192.0.2.5 through {issuer}"),
             format!("{refused} (linked): the user signs in as another account of the provider"),
             format!("{refused} (unverified): the token has no verified e-mail"),
         ]
     );
+    let bans: Vec<_> = logged.iter().map(|l| super::banned("oidc", l)).collect();
+    let host = Some("192.0.2.5".to_owned());
+    assert_eq!(bans, [host.clone(), None, host.clone(), host]);
 }

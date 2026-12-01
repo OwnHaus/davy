@@ -77,10 +77,12 @@ Both print nothing. If `useradd` says the user already exists, go on.
 ## 4. Run setup
 
 ```sh
-sudo runuser -u davy -- davy setup --data /var/lib/davy --public-url https://davy.example.com --service systemd
+sudo runuser -u davy -- davy setup --data /var/lib/davy --public-url https://davy.example.com --service systemd --trusted-proxy 127.0.0.1
 ```
 
-It prints JSON with the files it wrote and the commands to run next. It writes a random admin token to `/var/lib/davy/token` and the settings to `/var/lib/davy/setup.json`, which the server reads at start. Running it again keeps the token.
+It prints JSON with the files it wrote and the commands to run next. It writes a random admin token to `/var/lib/davy/token` and the settings to `/var/lib/davy/setup.json`, which the server reads at start. Running it again keeps the token and replaces the settings, so give every flag again.
+
+`--trusted-proxy 127.0.0.1` says that the TLS proxy runs on this machine, so Davy believes the visitor's address the proxy writes in `X-Forwarded-For` and puts it in sign-in log lines instead of `127.0.0.1`. When the proxy runs on another machine, give its address or network instead, such as `--trusted-proxy 10.0.0.0/24`, and repeat the flag for each. Davy reads the header only from these addresses, so leave out a network that machines you do not control share. The proxy must append the address it saw to the header, as Caddy does on its own; nginx needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, or it passes on what the visitor wrote and the visitor names the address Davy logs. Without the flag, every client is the address its connection came from, and when a proxy on this machine or a private network sends the header anyway, `sudo journalctl -u davy` names the flag to add once per start.
 
 On a Mac for one person, run it as that person:
 
@@ -106,7 +108,7 @@ When the person says it is done, run setup again with the sender:
 
 <!-- e2e: skip, the test has no SMTP server -->
 ```sh
-sudo runuser -u davy -- davy setup --data /var/lib/davy --public-url https://davy.example.com --service systemd --mail-from 'Davy <alerts@example.com>'
+sudo runuser -u davy -- davy setup --data /var/lib/davy --public-url https://davy.example.com --service systemd --trusted-proxy 127.0.0.1 --mail-from 'Davy <alerts@example.com>'
 ```
 
 Setup prints the same JSON as before. Step 8 checks that the SMTP server accepts the login.
@@ -448,6 +450,40 @@ sudo runuser -u davy -- davy healthcheck --data /var/lib/davy
 ```
 
 The service unit stays as it is. `sudo journalctl -u davy -n 20` shows `serving on 127.0.0.1:8000, the socket systemd passed`. While the socket unit runs, Davy serves on its socket and not on `--listen`; to change the address, edit `ListenStream=` and `setup.json` together. Give the unit one `ListenStream=` and leave `Accept=` out: Davy refuses to start on more than one socket, or on a connection per process. `sudo systemctl disable --now davy.socket` and `sudo systemctl restart davy` go back to Davy binding the address itself.
+
+## Ban password guessers
+
+Optional. Davy waits longer after each wrong password for an e-mail, but limits per address are the job of the proxy or the firewall. Each wrong e-mail or password, each attempt refused while its e-mail waits, and each person the identity provider vouched for and Davy turned away is a line on stderr with the client's address right after `a sign-in from`, so `fail2ban` can ban an address that keeps failing. Behind a proxy on this machine the address is the visitor's only with `--trusted-proxy` (step 4); without it every line names `127.0.0.1`, and a ban would lock out everyone. The filter matches only these lines:
+
+<!-- e2e: skip, the test container does not install fail2ban -->
+```sh
+sudo apt-get install -y fail2ban
+sudo tee /etc/fail2ban/filter.d/davy.conf > /dev/null <<'EOF'
+[INCLUDES]
+before = common.conf
+
+[Definition]
+_daemon = davy
+failregex = ^%(__prefix_line)slogin: a sign-in from <HOST> with a wrong e-mail or password$
+            ^%(__prefix_line)slogin: a sign-in from <HOST> for an e-mail that waits after wrong passwords$
+            ^%(__prefix_line)soidc: a sign-in from <HOST> through ".*" was refused \((?:unverified|domain|unknown|linked)\):
+journalmatch = _SYSTEMD_UNIT=davy.service
+EOF
+sudo tee /etc/fail2ban/jail.d/davy.conf > /dev/null <<'EOF'
+[davy]
+enabled = true
+backend = systemd
+filter = davy
+port = http,https
+maxretry = 10
+findtime = 10m
+bantime = 1h
+EOF
+sudo systemctl restart fail2ban
+sudo fail2ban-client status davy
+```
+
+`sudo fail2ban-regex systemd-journal[journalmatch=_SYSTEMD_UNIT=davy.service] davy` shows which lines of the journal the filter matches. The jail bans at the firewall of this machine, so it works when visitors reach Davy through a proxy on it; a proxy on another machine must ban there instead.
 
 ## Limits for senders you do not trust
 

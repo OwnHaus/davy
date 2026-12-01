@@ -7,6 +7,7 @@ fn args(data: &Path, service: Service, mail_from: Option<&str>) -> Args {
         public_url: Url::parse("https://davy.example.com").unwrap(),
         listen: "127.0.0.1:8000".to_owned(),
         mail_from: mail_from.map(str::to_owned),
+        trusted_proxy: vec![],
         service,
     }
 }
@@ -213,4 +214,18 @@ fn mail_from_and_the_smtp_file_come_together() {
         report.next[0],
         format!("/usr/local/bin/davy serve --data {d}")
     );
+}
+
+#[test]
+fn trusted_proxies_are_written_as_networks() {
+    let data = scratch("setup-proxies");
+    let mut given = args(&data, Service::None, None);
+    given.trusted_proxy = ["127.0.0.1", "10.1.2.3/8"]
+        .iter()
+        .map(|p| crate::http::client::proxy(p).unwrap())
+        .collect();
+    setup(&given, exe(), Some("davy")).unwrap();
+    let saved = Settings::load(&data).unwrap();
+    assert_eq!(saved.trusted_proxies, ["127.0.0.1/32", "10.0.0.0/8"]);
+    assert_eq!(saved.trusted_proxies().unwrap(), given.trusted_proxy);
 }

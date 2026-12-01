@@ -14,7 +14,7 @@ use crate::{
         sso::{self, SignIn},
         store::Change,
     },
-    http::internal,
+    http::{client::ClientAddr, internal},
     oidc::{self, Failure, Provider},
     time,
 };
@@ -181,6 +181,7 @@ fn query(raw: Option<String>) -> HashMap<String, String> {
 
 async fn start(
     State(local): State<Arc<Local>>,
+    client: ClientAddr,
     RawQuery(raw): RawQuery,
 ) -> Result<Response, Refusal> {
     let sso = enabled(&local)?;
@@ -196,7 +197,7 @@ async fn start(
     let challenge = oidc::challenge(&verifier);
     let url = match sso.provider.authorize_url(&state, &nonce, &challenge).await {
         Ok(url) => url,
-        Err(failure) => return refused(sso, &failure),
+        Err(failure) => return refused(sso, &failure, client),
     };
     let key = Secret::random().map_err(internal)?;
     let started = Started {
@@ -217,6 +218,7 @@ async fn start(
 
 async fn callback(
     State(local): State<Arc<Local>>,
+    client: ClientAddr,
     headers: HeaderMap,
     RawQuery(raw): RawQuery,
 ) -> Result<Response, Refusal> {
@@ -247,7 +249,7 @@ async fn callback(
         .await
     {
         Ok(who) => who,
-        Err(failure) => return refused(sso, &failure),
+        Err(failure) => return refused(sso, &failure, client),
     };
     let secret = Secret::random().map_err(internal)?;
     let at = time::now_ms();
@@ -263,10 +265,10 @@ async fn callback(
     match write(&local.writes, change).await {
         Ok(Ok(())) => crate::self_report::info(
             "oidc",
-            format_args!("a person signed in through {}", issuer(sso)),
+            format_args!("a person signed in from {client} through {}", issuer(sso)),
         ),
-        Ok(Err(why)) if why == sso::LINKED => return turned_away(sso, "linked", &why),
-        Ok(Err(why)) => return turned_away(sso, "unknown", &why),
+        Ok(Err(why)) if why == sso::LINKED => return turned_away(sso, "linked", &why, client),
+        Ok(Err(why)) => return turned_away(sso, "unknown", &why, client),
         // A full writer queue: the browser lands on a page, not on JSON.
         Err(refusal) if refusal.retry_after.is_some() => return failed("busy"),
         Err(refusal) => return Err(refusal),
@@ -291,19 +293,22 @@ fn same(a: &str, b: &str) -> bool {
 /// The login page with the code of `failure`, and its reason in the log,
 /// one line per [`WARN_EVERY_MS`] at most, as anyone can make a callback
 /// fail. The reason is Davy's text, with the provider's quoted and cut.
-fn refused(sso: &Sso, failure: &Failure) -> Result<Response, Refusal> {
+fn refused(sso: &Sso, failure: &Failure, client: ClientAddr) -> Result<Response, Refusal> {
     if matches!(failure, Failure::Unverified | Failure::Domain) {
-        return turned_away(sso, failure.code(), &failure.to_string());
+        return turned_away(sso, failure.code(), &failure.to_string(), client);
     }
     if matches!(failure, Failure::Provider(_) | Failure::Token(_)) {
         match sso.may_warn(time::now_ms()) {
             Some(0) => {
-                crate::self_report::warn("oidc", format_args!("a sign-in failed: {failure}"));
+                crate::self_report::warn(
+                    "oidc",
+                    format_args!("a sign-in from {client} failed: {failure}"),
+                );
             }
             Some(skipped) => crate::self_report::warn(
                 "oidc",
                 format_args!(
-                    "a sign-in failed: {failure}; {skipped} more failed before, not logged"
+                    "a sign-in from {client} failed: {failure}; {skipped} more failed before, not logged"
                 ),
             ),
             None => {}
@@ -316,11 +321,11 @@ fn refused(sso: &Sso, failure: &Failure) -> Result<Response, Refusal> {
 /// Davy does not let in, and a line in the log with `why`, Davy's own
 /// text. Each one is logged, as each takes a sign-in at the provider, and
 /// `linked` can be someone who tries to take over a user.
-fn turned_away(sso: &Sso, code: &str, why: &str) -> Result<Response, Refusal> {
+fn turned_away(sso: &Sso, code: &str, why: &str, client: ClientAddr) -> Result<Response, Refusal> {
     crate::self_report::warn(
         "oidc",
         format_args!(
-            "a sign-in through {} was refused ({code}): {why}",
+            "a sign-in from {client} through {} was refused ({code}): {why}",
             issuer(sso)
         ),
     );

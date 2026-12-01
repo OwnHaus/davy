@@ -79,6 +79,35 @@ fn each_line_becomes_a_record_scrubbed_with_the_projects_policy() {
 }
 
 #[test]
+fn a_line_keeps_its_addresses_and_loses_what_other_filters_take() {
+    let (forwarder, inbox, _usage) = forwarder("self-report-forward-ip");
+    let data = forwarder.data.clone();
+    let (sink, lines) = Sink::new(8);
+    let lines_sent = [
+        "a sign-in from 198.51.100.7 with a wrong e-mail or password",
+        "a request from 172.17.0.1 carried X-Forwarded-For; start davy serve with --trusted-proxy 172.17.0.1",
+        "a sign-in from 2001:db8::7 as ops@example.com",
+    ];
+    for line in lines_sent {
+        sink.offer(LogLevel::Warn, "login", line, AT);
+    }
+    drop(sink);
+    forwarder.start(lines).unwrap().join().unwrap();
+
+    let batch = inbox.try_recv().unwrap();
+    let messages: Vec<&str> = batch.iter().map(|r| r.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            lines_sent[0],
+            lines_sent[1],
+            "a sign-in from 2001:db8::7 as [Filtered: email]",
+        ]
+    );
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+#[test]
 fn a_record_counts_what_was_suppressed_and_dropped() {
     let line = Line {
         at_ns: AT,
