@@ -14,7 +14,7 @@
       "title": "Aggregations over logs",
       "what": "Count, group by a field and top values over any search, for agents over MCP and in the CLI.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.4.0",
       "date": "2026-12-01"
     },
     {

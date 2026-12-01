@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.4.0 (2026-12-01)
+
 ### Added
 
 - Aggregations over logs. `count_logs` takes `by`, one of `level`, `service`, `pattern`, `project` or `attributes.<path>` such as `attributes.res.statusCode`, and then also lists the `top` values with the most matching logs, 10 by default and at most 100, with `other` for the logs of values not listed, `missing` for those without the field and `distinct` for how many values there were; `per_bucket` gives each value buckets of its own. It reads hot and cold days, cold files in an object store too, with the filters, the 5 s budget and the access of `count_logs`; without `by` the answer is unchanged. An attribute's path has at most 16 parts and 256 bytes, and at each level of it the longest dotted key wins, so a flat `http.status_code` and a nested one both match. Values are text, service and attribute values alike cut at 200 characters; a service over 65,530 bytes, which the hot index cannot hold, counts as missing on hot and cold days alike. Davy keeps at most 10,000 values per call, 1,000 with `per_bucket`: past that the answer has `capped`, leaves out `distinct`, ranks by the counts Davy saw, and a count that may be low has `up_to`. When the budget runs out, as it can while reading attributes or cold blocks, or the object store fails, `unscanned_to` says up to when logs may be missing. `davy logs --count --by FIELD [--top N] [--per-bucket]` prints a line and each value with its count, control characters and bidirectional marks as U+FFFD, and one line on stderr when cold days were read or the read stopped early; with `--json` it prints the same object as the tool.
