@@ -53,6 +53,8 @@ docker exec davy /davy doctor --data /data
 
 It checks the data directory, the token, TLS, that the server answers at the public URL, and free disk. Each failed check prints the fix.
 
+The image has a `HEALTHCHECK`: every 30 s it runs `davy healthcheck --data /data`, which asks `/healthz` on the address `setup` wrote. `docker ps` shows the container `healthy` or `unhealthy`, and `docker inspect --format '{{json .State.Health}}' davy` the last answers. Docker only marks the container; a restart on `unhealthy` is the job of whatever runs it, such as Swarm, Kubernetes or a watchdog. `/healthz` answers `503` when the database does not answer or a writer is stuck for 2 minutes, and never for load: a server that refuses ingest with `429` is healthy. A container started with `serve --listen` and no `setup` needs `--health-cmd '/davy healthcheck http://127.0.0.1:PORT/healthz'`.
+
 ## Connect a coding agent
 
 The admin token turns on MCP at `/mcp`. Copy it out of the volume and print the config for the agent:

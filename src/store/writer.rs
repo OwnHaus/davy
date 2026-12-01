@@ -2,7 +2,7 @@
 //! batches, from two queues.
 
 use super::{Job, NewIssues, Outcome, Sender, UI_QUEUE, Write, apply, latest::Latest};
-use crate::time;
+use crate::{beat::Beat, time};
 use anyhow::Result;
 use crossbeam_channel::{Receiver, TrySendError, select_biased};
 use rusqlite::{Connection, TransactionBehavior};
@@ -16,8 +16,9 @@ const BATCH: usize = 64;
 /// [`Job::LogDays`], [`Job::Search`] and [`Job::Quota`] in one of its own,
 /// so counting and search history can neither roll back ingest nor be rolled back with it.
 /// A database failure fails every job of its transaction, a problem with
-/// one job only that job. `issues` counts the issues opened across batches.
-fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues) -> Vec<Outcome> {
+/// one job only that job. `issues` counts the issues opened across batches,
+/// and `beat` whether writes reach the disk.
+fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues, beat: &Beat) -> Vec<Outcome> {
     let (alone, shared): (Vec<_>, Vec<_>) = batch.iter().enumerate().partition(|(_, w)| {
         matches!(
             w.job,
@@ -26,11 +27,11 @@ fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues) -> Vec<Out
     });
     let mut outcomes = vec![Ok(()); batch.len()];
     let jobs: Vec<&Job> = shared.iter().map(|(_, w)| &w.job).collect();
-    for ((i, _), outcome) in shared.iter().zip(transaction(c, &jobs, issues)) {
+    for ((i, _), outcome) in shared.iter().zip(transaction(c, &jobs, issues, beat)) {
         outcomes[*i] = outcome;
     }
     for (i, w) in alone {
-        if let Some(outcome) = transaction(c, &[&w.job], issues).pop() {
+        if let Some(outcome) = transaction(c, &[&w.job], issues, beat).pop() {
             outcomes[i] = outcome;
         }
     }
@@ -39,12 +40,18 @@ fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues) -> Vec<Out
 /// [`write`] with the default cap on new issues, counted from none.
 #[cfg(test)]
 pub(crate) fn write_batch(c: &mut Connection, batch: &[Write]) -> Vec<Outcome> {
-    write(c, batch, &mut NewIssues::default())
+    write(c, batch, &mut NewIssues::default(), &Beat::default())
 }
 
 /// Runs `jobs` in one transaction. `issues` warns of the caps it reached
-/// once it is stored, and forgets them when it rolls back.
-fn transaction(c: &mut Connection, jobs: &[&Job], issues: &mut NewIssues) -> Vec<Outcome> {
+/// once it is stored, and forgets them when it rolls back. `beat` hears
+/// of a commit and of a failure on the disk.
+fn transaction(
+    c: &mut Connection,
+    jobs: &[&Job],
+    issues: &mut NewIssues,
+    beat: &Beat,
+) -> Vec<Outcome> {
     if jobs.is_empty() {
         return Vec::new();
     }
@@ -60,12 +67,33 @@ fn transaction(c: &mut Connection, jobs: &[&Job], issues: &mut NewIssues) -> Vec
         latest.keep(&tx)?;
         tx.commit()?;
         issues.stored();
+        beat.wrote();
         Ok(outcomes)
     })()
     .unwrap_or_else(|e| {
         issues.rolled_back();
+        if on_the_disk(&e) {
+            beat.failed_write();
+        }
         vec![Err(e.to_string()); jobs.len()]
     })
+}
+
+/// Whether `e` is SQLite failing to write the file, rather than refusing
+/// what a job holds.
+fn on_the_disk(e: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{
+        CannotOpen, DatabaseCorrupt, DiskFull, NotADatabase, ReadOnly, SystemIoFailure,
+    };
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<rusqlite::Error>())
+        .filter_map(rusqlite::Error::sqlite_error_code)
+        .any(|code| {
+            matches!(
+                code,
+                CannotOpen | DatabaseCorrupt | DiskFull | NotADatabase | ReadOnly | SystemIoFailure
+            )
+        })
 }
 pub struct Writer {
     /// Ingest, checks, deliveries and sweeps.
@@ -75,6 +103,9 @@ pub struct Writer {
     /// Held while a batch that changes a retention setting is written.
     pub retention: crate::retention::Lock,
     pub thread: thread::JoinHandle<()>,
+    /// Whether the thread is alive, not stuck in a batch and its writes
+    /// reach the disk, for `/healthz`.
+    pub beat: Beat,
 }
 impl Writer {
     /// A writer with the default cap on new issues.
@@ -86,14 +117,18 @@ impl Writer {
         let (ui, people) = crossbeam_channel::bounded::<Write>(UI_QUEUE);
         let retention = crate::retention::Lock::default();
         let settings = retention.clone();
+        let beat = Beat::default();
+        let shared = beat.clone();
         let thread = thread::spawn(move || {
+            let _gone = shared.guard();
             let mut queues = Queues::new(people, ingest);
             while let Some(batch) = queues.next_batch() {
+                shared.busy();
                 // Held until the change is committed, so the log writer
                 // reads either the old setting before it or the new one.
                 let changes = batch.iter().any(|w| w.job.sets_retention());
                 let held = changes.then(|| settings.hold());
-                let outcomes = write(&mut c, &batch, &mut issues);
+                let outcomes = write(&mut c, &batch, &mut issues, &shared);
                 drop(held);
                 for (write, outcome) in batch.into_iter().zip(outcomes) {
                     #[expect(
@@ -102,6 +137,7 @@ impl Writer {
                     )]
                     let _ = write.done.send(outcome);
                 }
+                shared.idle();
             }
         });
         Self {
@@ -109,6 +145,7 @@ impl Writer {
             ui,
             retention,
             thread,
+            beat,
         }
     }
 }

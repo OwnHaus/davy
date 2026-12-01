@@ -27,6 +27,8 @@ pub struct LogWriter {
     pub log_days: LogDays,
     /// Where the drop rules are put in force, see src/drops.rs.
     pub drops: crate::drops::Live,
+    /// Whether the thread is alive and not stuck, for `/healthz`.
+    pub beat: crate::beat::Beat,
 }
 
 impl LogWriter {
@@ -66,12 +68,18 @@ impl LogWriter {
         state.cold.remote = remote;
         let log_days = state.log_days.clone();
         let drops = state.drops.clone();
-        let thread = thread::spawn(move || run(state, &inbox, gate));
+        let beat = crate::beat::Beat::default();
+        let shared = beat.clone();
+        let thread = thread::spawn(move || {
+            let _gone = shared.guard();
+            run(state, &inbox, gate, &shared);
+        });
         Ok(Self {
             queue,
             thread,
             log_days,
             drops,
+            beat,
         })
     }
 }
@@ -79,7 +87,7 @@ impl LogWriter {
 /// The writer's loop, on its own thread: until the queue closes it takes
 /// batches, commits, runs retention and the cold tier, and waits for backups
 /// between turns.
-fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>) {
+fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>, beat: &crate::beat::Beat) {
     if let Some(gate) = &mut gate {
         report(LogLevel::Warn, "backup pause", gate.check(), false);
     }
@@ -90,6 +98,7 @@ fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>) {
     let mut next_retention = Instant::now();
     let mut retry = RETENTION_RETRY;
     loop {
+        beat.busy();
         // Retention goes first, so the first batch is settled with
         // each project's own retention.
         if Instant::now() >= next_retention {
@@ -106,7 +115,10 @@ fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>) {
             report(LogLevel::Warn, "retention", pass, false);
         }
         let wait = next_commit.saturating_duration_since(Instant::now());
-        match inbox.recv_timeout(wait) {
+        beat.idle();
+        let got = inbox.recv_timeout(wait);
+        beat.busy();
+        match got {
             Ok((batch, _held)) => {
                 let own = batch.iter().all(|r| r.source == LogSource::Davy);
                 report(LogLevel::Error, "write", state.add(batch), own);

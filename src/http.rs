@@ -31,6 +31,7 @@ use std::{
 
 pub mod body;
 mod confirm;
+mod health;
 mod heartbeat;
 mod limit;
 mod logs;

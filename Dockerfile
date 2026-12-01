@@ -12,4 +12,8 @@ COPY --chown=65532:65532 dist/image/data /data
 USER nonroot
 VOLUME /data
 EXPOSE 8000
+# The image has no shell and no curl, so Davy asks its own /healthz, on the
+# listen address setup wrote. The start period covers an upgrade's migrations.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=2m --retries=3 \
+  CMD ["/davy", "healthcheck", "--data", "/data"]
 ENTRYPOINT ["/davy"]

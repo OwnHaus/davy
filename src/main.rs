@@ -33,6 +33,9 @@ enum Command {
     /// Checks a running install. Each check that is not ok prints its fix. The
     /// exit code is 1 when a check fails.
     Doctor(install::doctor::Args),
+    /// Asks a running server's /healthz. The exit code is 0 when it answers
+    /// 200, else 1, for Docker's HEALTHCHECK and other supervisors.
+    Healthcheck(install::healthcheck::Args),
     /// Prints the MCP config for Claude Code, Codex or Cursor. The config
     /// reads the token from DAVY_TOKEN, so it can be committed.
     McpConfig(install::client::Args),
@@ -280,6 +283,7 @@ async fn main() -> anyhow::Result<()> {
         Command::SystemdUnit(args) => install::unit::run(&mut out.lock(), &args)?,
         Command::Setup(args) => install::setup::run(&mut out.lock(), &args)?,
         Command::Doctor(args) => install::doctor::run(&mut out.lock(), &args).await?,
+        Command::Healthcheck(args) => install::healthcheck::run(&args).await?,
         Command::McpConfig(args) => install::client::run(&mut out.lock(), &args)?,
         Command::Feedback(args) => feedback::run(&mut out.lock(), &args)?,
         Command::Monitor { command } => monitor::cli::run(&mut out.lock(), command)?,

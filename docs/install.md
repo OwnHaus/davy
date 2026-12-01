@@ -415,6 +415,16 @@ The server holds a marker in the bucket while it uploads and deletes, so two ser
 
 A restored copy shares the bucket with the server it came from. So does a copy of the data directory made file by file, with `rsync`, `cp -a`, a volume or VM snapshot or a copied Docker volume: unlike `davy backup` it carries `logs/cold/.holder`, the data directory's id in the marker, and each process adds an id of its own, so the two servers still tell each other apart. Start `davy serve` on a copy only to replace that server for good, and stop the old one first. The copy takes the marker over once the old server stopped: at once when it stopped cleanly, 15 minutes after its last renewal otherwise. A server that started while the other still renews waits, and tries again as soon as 15 minutes passed since the other's last renewal; while the other keeps renewing, it tries, and warns, ever less often, down to once an hour. One that finds its renewal refused stops writing, with a warning under "cold store" in Davy's own project. From then on it uploads into the same prefix and deletes the object of each file its own retention cuts, objects the old server may still read. The old server, started again, uploads and deletes nothing while the copy holds the marker. As `davy serve` refuses the copy without the flags or with another bucket or prefix, a restore drill serves nothing: [A restore drill](#a-restore-drill) checks a copy with commands that leave the bucket alone.
 
+## Health checks
+
+`/healthz` tells a supervisor, an uptime monitor or a load balancer whether the server serves: `200` with `{"status":"ok"}`, or `503` when the database does not answer within 2 s, a writer has been stuck for 2 minutes, or the store writer's last 3 writes failed on the disk, as on a full or read-only one, with `ok` or `fail` for `database`, `writer` and `log writer`. It needs no credential, says nothing more, reuses its answer for a second and counts as no ingest, so polling it every few seconds costs nothing. A server under more ingest than it takes answers `429` to senders and stays healthy. `davy healthcheck` asks it without curl, on the address setup wrote, and exits 1 when the answer is not `200`:
+
+```sh
+sudo runuser -u davy -- davy healthcheck --data /var/lib/davy
+```
+
+It prints nothing when the server is healthy. Give it a URL, such as `davy healthcheck https://davy.example.com/healthz`, to ask through the proxy.
+
 ## Limits for senders you do not trust
 
 A server only your own apps and people send to needs none of this. When others you do not control send to it, these flags of `davy serve` bound what they can cost. Add them to the `ExecStart` line with `sudo systemctl edit --full davy`, then `sudo systemctl restart davy`. `davy serve --help` lists every flag.

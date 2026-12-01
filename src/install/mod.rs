@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod doctor;
+pub mod healthcheck;
 pub mod setup;
 pub mod unit;
 

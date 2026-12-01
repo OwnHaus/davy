@@ -58,7 +58,7 @@ CLI (main.rs) ──reads──> store.rs, query.rs, context.rs, logs::store::se
 
 ## Trust boundaries
 
-Eight kinds of caller reach the server. Each route belongs to exactly one.
+Nine kinds of caller reach the server. Each route belongs to exactly one.
 
 | Caller | Credential | Routes | May do |
 |---|---|---|---|
@@ -70,10 +70,11 @@ Eight kinds of caller reach the server. Each route belongs to exactly one.
 | Coding agent | Agent token, secret, `davy_agent_...` | `/mcp` | What its level reaches: `read` reads everything, `triage` also marks issues fixed and stages shadow drop rules, `full` also keeps data longer. With destructive changes a person unlocked, it also shortens retention and makes drop rules live |
 | `sentry-cli` | Admin token, secret | `/api/0/organizations/{org}/chunk-upload/`, `.../artifactbundle/assemble/` | Write source map builds |
 | Person in a browser | Session cookie `__Host-davy_session`, secret, from a login, a welcome link or a sign-in through the OpenID Connect provider | `/ui/api/*` but login, logout, welcome, `sign-in` and `oidc/*` | Read everything, change the status of issues, set how long a project keeps its logs and errors, change their own password, end their own sessions, change the level of an agent token, unlock or lock its destructive changes, revoke it, and read the ledger |
+| Supervisor, load balancer or Docker | None | `/healthz` | Learn whether the server serves, its database answers and its writers turn: `200` or `503` with `ok` or `fail` per check, an answer at most 1 s old, nothing more |
 
 The pages under `/ui/` and the login, logout, welcome, `sign-in` and `oidc/*` routes need no credential. The admin token opens nothing under `/ui/`, and the session cookie opens nothing outside it. A UI write also needs `Content-Type: application/json` and the exact `Origin` of the public URL.
 
-The CLI is a ninth caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
+The CLI is a tenth caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
 
 ## Invariants
 

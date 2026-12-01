@@ -272,16 +272,22 @@ fn a_batch_that_rolls_back_takes_back_the_new_issues_it_counted() {
         ingest(9, 3, "other", HOUR).0,
     ];
     assert!(
-        write(&mut c, &batch, &mut issues)
+        write(&mut c, &batch, &mut issues, &Beat::default())
             .iter()
             .all(Result::is_err)
     );
     assert!(issues.reached.is_empty(), "nothing to warn of");
     let batch = [ingest(1, 4, "second", HOUR + 1).0];
-    assert_eq!(write(&mut c, &batch, &mut issues), [Ok(())]);
+    assert_eq!(
+        write(&mut c, &batch, &mut issues, &Beat::default()),
+        [Ok(())]
+    );
     assert_eq!(titles(&c), ["second"]);
     let batch = [ingest(1, 5, "third", HOUR + 2).0];
-    assert_eq!(write(&mut c, &batch, &mut issues), [Ok(())]);
+    assert_eq!(
+        write(&mut c, &batch, &mut issues, &Beat::default()),
+        [Ok(())]
+    );
     assert!(
         issues.reached.is_empty(),
         "warned once the batch was stored"
@@ -327,5 +333,31 @@ async fn a_restart_keeps_the_counts_of_the_hour() {
         thread.join().unwrap();
     }
     assert_eq!(titles(&c), ["first"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn writes_that_fail_on_the_disk_fail_the_writer_and_a_refused_job_does_not() {
+    use crate::beat::{FAILED_WRITES, State};
+    let root = crate::test_support::scratch("store-writer-disk");
+    let mut c = open(&root).unwrap();
+    let beat = Beat::default();
+    // No project 9: the database refuses the job, the disk is fine.
+    for n in 1..=FAILED_WRITES {
+        let batch = [ingest(9, n, "other", HOUR).0];
+        assert!(write(&mut c, &batch, &mut NewIssues::default(), &beat)[0].is_err());
+    }
+    assert_eq!(beat.state(), State::Idle);
+    // A read-only database stands for a disk that takes no writes.
+    c.pragma_update(None, "query_only", true).unwrap();
+    let writer = Writer::start(c, 8);
+    for n in 1..=FAILED_WRITES {
+        let (w, done) = job(n.into());
+        writer.sender.send(w).unwrap();
+        assert!(done.blocking_recv().unwrap().is_err());
+    }
+    assert_eq!(writer.beat.state(), State::Failing);
+    drop((writer.sender, writer.ui));
+    writer.thread.join().unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }

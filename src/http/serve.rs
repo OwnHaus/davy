@@ -92,6 +92,20 @@ fn admin_routes(
     Ok(admin)
 }
 
+/// `/healthz`, on a connection of its own, watching both writers.
+fn health(
+    data: &std::path::Path,
+    writer: &store::Writer,
+    log_writer: &LogWriter,
+) -> anyhow::Result<Router> {
+    let health = super::health::Health::new(
+        store::open(data)?,
+        writer.beat.clone(),
+        log_writer.beat.clone(),
+    );
+    Ok(super::health::routes(health))
+}
+
 type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 6];
 
 /// The usage flusher, stopped between two sends rather than aborted, so a
@@ -342,7 +356,8 @@ pub async fn serve(
         oidc,
     )?;
     let admin = admin_routes(data, &app, token, public_url, retention, shared)?;
-    let routes = router(app, admin.merge(ui));
+    let health = health(data, &writer, &log_writer)?;
+    let routes = router(app, admin.merge(ui).merge(health));
     let mailing = alert::confirm_task::Mailing {
         smtp,
         confirm: options.confirm_email_recipients,
