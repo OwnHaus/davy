@@ -89,6 +89,14 @@ pub struct Args {
     /// missing.
     #[arg(long = "trusted-proxy", value_name = "CIDR", value_parser = http::client::proxy)]
     pub trusted_proxy: Vec<ipnet::IpNet>,
+    /// The addresses HTTP checks, webhooks and Slack channels may connect
+    /// to. `public` refuses loopback, private, link-local and the other
+    /// addresses that are not public, and every address of this host,
+    /// also behind a name or a redirect, for a server where people you
+    /// do not fully trust add checks and channels. The SMTP server, the cold store and the OIDC issuer are
+    /// the operator's and may be at any address.
+    #[arg(long, value_enum, default_value_t = crate::net::Reach::Any)]
+    pub reach: crate::net::Reach,
 }
 
 /// What the server listens on and where it is reached.
@@ -218,14 +226,20 @@ pub async fn run(args: Args, inherited: Option<std::net::TcpListener>) -> anyhow
         &settings.public_url,
         retention,
         secrets,
-        http::Options {
-            self_report: !args.no_self_report,
-            new_issues_per_hour: args.max_new_issues_per_hour,
-            confirm_email_recipients: args.confirm_email_recipients,
-            trusted_proxies: http::client::TrustedProxies::new(settings.trusted_proxies),
-        },
+        options(&args, settings.trusted_proxies),
     )
     .await
+}
+
+/// How the server runs, from the flags and the proxies `resolve` settled.
+fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
+    http::Options {
+        self_report: !args.no_self_report,
+        new_issues_per_hour: args.max_new_issues_per_hour,
+        confirm_email_recipients: args.confirm_email_recipients,
+        trusted_proxies: http::client::TrustedProxies::new(trusted_proxies),
+        reach: args.reach,
+    }
 }
 
 /// Settles the cold store of the flags and registers it for the log

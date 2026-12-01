@@ -2,6 +2,7 @@
 //! user typed: the client, the addresses it may connect to, and the error
 //! text that never holds the URL.
 
+use anyhow::Context as _;
 use reqwest::{
     ClientBuilder, Method, RequestBuilder, Url,
     dns::{Addrs, Name, Resolve, Resolving},
@@ -14,17 +15,21 @@ use url::Host;
 pub const USER_AGENT: &str = concat!("Davy/", env!("CARGO_PKG_VERSION"));
 pub(crate) const MAX_ERROR_CHARS: usize = 200;
 
-/// IPv4 networks that are not public, from the IANA special-purpose
-/// registry, plus multicast.
-const NOT_PUBLIC_V4: [(Ipv4Addr, u8); 14] = [
+/// IPv4 networks that are not public: those the IANA special-purpose
+/// registry marks as not globally reachable, its deprecated 6to4 relay
+/// anycast, multicast, and Azure's WireServer, which serves a VM its
+/// configuration from a public address.
+const NOT_PUBLIC_V4: [(Ipv4Addr, u8); 16] = [
     (Ipv4Addr::UNSPECIFIED, 8),
     (Ipv4Addr::new(10, 0, 0, 0), 8),
     (Ipv4Addr::new(100, 64, 0, 0), 10),
     (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(168, 63, 129, 16), 32),
     (Ipv4Addr::new(169, 254, 0, 0), 16),
     (Ipv4Addr::new(172, 16, 0, 0), 12),
     (Ipv4Addr::new(192, 0, 0, 0), 24),
     (Ipv4Addr::new(192, 0, 2, 0), 24),
+    (Ipv4Addr::new(192, 88, 99, 0), 24),
     (Ipv4Addr::new(192, 168, 0, 0), 16),
     (Ipv4Addr::new(198, 18, 0, 0), 15),
     (Ipv4Addr::new(198, 51, 100, 0), 24),
@@ -46,31 +51,37 @@ const MAPPED: (Ipv6Addr, u8) = (Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96);
 const NAT64: (Ipv6Addr, u8) = (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96);
 const SIX_TO_FOUR: (Ipv6Addr, u8) = (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16);
 
-/// The addresses a check or delivery may connect to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The addresses a check or delivery may connect to, set with `davy serve
+/// --reach`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Reach {
-    /// Any address. A self-hosted server watches internal services.
+    /// Any address, so checks and channels can watch this host and its
+    /// network.
     Any,
-    /// Public addresses only, so a cloud tenant cannot reach the network
-    /// the service runs in.
+    /// Public addresses that are not this host's own, so those who add
+    /// checks and channels cannot reach its loopback, its private networks
+    /// or a service on one of its own public addresses. Other machines with
+    /// public addresses behind the same firewall stay reachable.
     Public,
 }
 
 impl Reach {
+    /// Whether this lets a connection go to `ip`, with `host` the addresses
+    /// of this host's interfaces.
     #[must_use]
-    pub(crate) fn allows(self, ip: IpAddr) -> bool {
-        self == Self::Any || is_public(ip)
+    pub(crate) fn allows(self, ip: IpAddr, host: &[IpAddr]) -> bool {
+        self == Self::Any || (is_public(ip) && !on_host(ip, host))
     }
 
-    /// False when `url`'s host is an address this refuses. A host name is
-    /// checked when it resolves.
+    /// False when `url`'s host is an address this refuses now. A host name
+    /// is checked when it resolves.
     fn allows_url(self, url: &Url) -> bool {
         let ip = match url.host() {
             Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
             Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
             Some(Host::Domain(_)) | None => return true,
         };
-        self.allows(ip)
+        self == Self::Any || host_now().is_some_and(|host| self.allows(ip, &host))
     }
 }
 
@@ -94,6 +105,54 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
 fn in_v6(ip: Ipv6Addr, (net, len): (Ipv6Addr, u8)) -> bool {
     let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
     ip.to_bits() & mask == net.to_bits()
+}
+
+/// Whether `ip`, or the IPv4 address it carries, is one of `host`.
+fn on_host(ip: IpAddr, host: &[IpAddr]) -> bool {
+    let carried = match ip {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(v6) => carried_v4(v6).map(IpAddr::V4),
+    };
+    host.contains(&ip) || carried.is_some_and(|v4| host.contains(&v4))
+}
+
+/// The addresses of this host's interfaces, IPv4 and IPv6, as the
+/// operating system lists them now.
+#[cfg(unix)]
+pub fn host_addrs() -> std::io::Result<Vec<IpAddr>> {
+    Ok(nix::ifaddrs::getifaddrs()?
+        .filter_map(|interface| {
+            let address = interface.address?;
+            address
+                .as_sockaddr_in()
+                .map(|v4| IpAddr::V4(v4.ip()))
+                .or_else(|| address.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip())))
+        })
+        .collect())
+}
+
+/// The addresses of this host's interfaces, which only Unix reads.
+#[cfg(not(unix))]
+pub fn host_addrs() -> std::io::Result<Vec<IpAddr>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "the addresses of this host are read on Unix only",
+    ))
+}
+
+/// The addresses of this host's interfaces now. `None` after a warning
+/// when they cannot be read, so the caller refuses rather than guesses.
+fn host_now() -> Option<Vec<IpAddr>> {
+    host_addrs()
+        .inspect_err(|e| {
+            crate::self_report::warn(
+                "net",
+                format_args!(
+                    "refused a check or delivery, as the addresses of this host were not read: {e}"
+                ),
+            );
+        })
+        .ok()
 }
 
 /// The IPv4 address an IPv4-mapped, NAT64 or 6to4 address reaches.
@@ -120,22 +179,40 @@ impl std::fmt::Display for NotPublic {
 
 impl std::error::Error for NotPublic {}
 
-/// Resolves a name to its public addresses only. The connection goes to
-/// what this returns, so a second DNS answer cannot swap in another address.
+/// Resolves a name to the addresses `Reach::Public` allows. The connection
+/// goes to what this returns, so a second DNS answer cannot swap in another
+/// address.
 struct PublicOnly;
 
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let public: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
-                .await?
-                .filter(|addr| is_public(addr.ip()))
-                .collect();
-            if public.is_empty() {
+            // A failed lookup reads as a name without a public address, so
+            // the outcome does not tell a name that only an internal
+            // resolver knows from one that does not exist.
+            let Ok(answer) = tokio::net::lookup_host((name.as_str(), 0)).await else {
                 return Err(NotPublic.into());
-            }
-            Ok(Box::new(public.into_iter()) as Addrs)
+            };
+            let host = host_now().ok_or(NotPublic)?;
+            Ok(Box::new(reachable(answer, &host)?.into_iter()) as Addrs)
         })
+    }
+}
+
+/// The addresses of a DNS `answer` that `Reach::Public` allows, with `host`
+/// the addresses of this host's interfaces. `NotPublic` when none is left.
+pub(crate) fn reachable(
+    answer: impl IntoIterator<Item = SocketAddr>,
+    host: &[IpAddr],
+) -> Result<Vec<SocketAddr>, NotPublic> {
+    let kept: Vec<SocketAddr> = answer
+        .into_iter()
+        .filter(|addr| Reach::Public.allows(addr.ip(), host))
+        .collect();
+    if kept.is_empty() {
+        Err(NotPublic)
+    } else {
+        Ok(kept)
     }
 }
 
@@ -148,12 +225,14 @@ pub struct Client {
 
 impl Client {
     /// Follows up to `redirects` redirects. With 0, a redirect is the answer.
-    pub fn new(reach: Reach, redirects: usize) -> reqwest::Result<Self> {
+    /// With `Reach::Public`, fails when the addresses of this host cannot be
+    /// read.
+    pub fn new(reach: Reach, redirects: usize) -> anyhow::Result<Self> {
         Self::build(reach, redirects, |builder| builder)
     }
 
     /// Like `new`, and never through a proxy the environment names.
-    pub fn without_proxy(reach: Reach, redirects: usize) -> reqwest::Result<Self> {
+    pub fn without_proxy(reach: Reach, redirects: usize) -> anyhow::Result<Self> {
         Self::build(reach, redirects, ClientBuilder::no_proxy)
     }
 
@@ -165,28 +244,27 @@ impl Client {
         redirects: usize,
         name: &str,
         addr: SocketAddr,
-    ) -> reqwest::Result<Self> {
+    ) -> anyhow::Result<Self> {
         Self::build(reach, redirects, |builder| builder.resolve(name, addr))
+    }
+
+    /// Like `new`, through the proxy at `proxy` as a caller's own setting,
+    /// so a test can show that it does not undo the reach.
+    #[cfg(test)]
+    pub(crate) fn proxied(reach: Reach, proxy: &str) -> anyhow::Result<Self> {
+        let proxy = reqwest::Proxy::all(proxy)?;
+        Self::build(reach, 0, |builder| builder.proxy(proxy))
     }
 
     fn build(
         reach: Reach,
         redirects: usize,
         extra: impl FnOnce(ClientBuilder) -> ClientBuilder,
-    ) -> reqwest::Result<Self> {
-        let policy = if redirects == 0 {
-            Policy::none()
-        } else {
-            let limited = Policy::limited(redirects);
-            Policy::custom(move |attempt| {
-                if reach.allows_url(attempt.url()) {
-                    limited.redirect(attempt)
-                } else {
-                    attempt.error(NotPublic)
-                }
-            })
-        };
-        let mut builder = reqwest::Client::builder()
+    ) -> anyhow::Result<Self> {
+        if reach == Reach::Public {
+            host_addrs().context("--reach public needs the addresses of this host")?;
+        }
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             // A redirect target must not learn the URL it came from, which
             // can hold a token.
@@ -194,14 +272,15 @@ impl Client {
             // A pooled connection can be closed by the server just as a
             // request goes out on it, which fails a check of a service that
             // is up. A fresh connection also times what a new visitor sees.
-            .pool_max_idle_per_host(0)
-            .redirect(policy);
+            .pool_max_idle_per_host(0);
+        // After `extra`, so a caller cannot undo what keeps the reach.
+        let mut builder = extra(builder).redirect(policy(reach, redirects));
         if reach == Reach::Public {
             // A proxy would resolve the name itself, past the check.
             builder = builder.dns_resolver(PublicOnly).no_proxy();
         }
         Ok(Self {
-            http: extra(builder).build()?,
+            http: builder.build()?,
             reach,
         })
     }
@@ -214,6 +293,22 @@ impl Client {
             _ => Ok(self.http.request(method, url)),
         }
     }
+}
+
+/// Follows up to `redirects` redirects to addresses `reach` allows. With 0,
+/// a redirect is the answer.
+fn policy(reach: Reach, redirects: usize) -> Policy {
+    if redirects == 0 {
+        return Policy::none();
+    }
+    let limited = Policy::limited(redirects);
+    Policy::custom(move |attempt| {
+        if reach.allows_url(attempt.url()) {
+            limited.redirect(attempt)
+        } else {
+            attempt.error(NotPublic)
+        }
+    })
 }
 
 fn causes(e: &reqwest::Error) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {

@@ -22,7 +22,7 @@ pub struct Transports {
 impl Transports {
     /// A redirect is a failed send, so a receiver cannot bounce a signed body
     /// to another address. Without `smtp`, e-mail rows fail.
-    pub fn new(reach: net::Reach, smtp: Option<Smtp>) -> reqwest::Result<Self> {
+    pub fn new(reach: net::Reach, smtp: Option<Smtp>) -> anyhow::Result<Self> {
         Ok(Self {
             http: net::Client::new(reach, 0)?,
             smtp,
@@ -61,7 +61,13 @@ pub async fn send(transports: &Transports, due: &Due, now: Timestamp) -> Result<
         .body(due.payload.clone())
         .send()
         .await
-        .map_err(net::error_text)?;
+        .map_err(|e| {
+            if net::not_public(&e) {
+                net::NotPublic.to_string()
+            } else {
+                net::error_text(e)
+            }
+        })?;
     let status = response.status();
     if status.is_success() {
         Ok(())

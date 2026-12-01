@@ -33,7 +33,7 @@ pub struct Checked {
 }
 
 /// The client every check uses.
-pub fn client(reach: net::Reach) -> reqwest::Result<net::Client> {
+pub fn client(reach: net::Reach) -> anyhow::Result<net::Client> {
     net::Client::new(reach, MAX_REDIRECTS)
 }
 

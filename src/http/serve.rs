@@ -124,26 +124,44 @@ impl Flusher {
     }
 }
 
+/// What the timed tasks send through: the mail of confirmations and
+/// alerts, and the addresses checks and deliveries may connect to.
+struct Outbound {
+    mailing: alert::confirm_task::Mailing,
+    reach: net::Reach,
+}
+
 /// Spawns the tasks that queue jobs for the writer on a timer.
 fn tasks(
     data: &std::path::Path,
     sender: &store::Sender,
     retention: crate::retention::Defaults,
-    mailing: alert::confirm_task::Mailing,
+    Outbound { mailing, reach }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
     log_writer: &LogWriter,
 ) -> anyhow::Result<(Tasks, Flusher)> {
     let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
+    self_report::info(
+        "serve",
+        match reach {
+            net::Reach::Any => {
+                "--reach any: checks, webhooks and Slack channels may connect to any address"
+            }
+            net::Reach::Public => {
+                "--reach public: checks, webhooks and Slack channels connect only to public addresses that are not this host's own"
+            }
+        },
+    );
     let checker = monitor::check::run(
         store::open(data)?,
-        monitor::check::client(net::Reach::Any)?,
+        monitor::check::client(reach)?,
         sender.clone(),
         CHECK_EVERY,
     );
     let notifier = alert::deliver::run(
         store::open(data)?,
-        alert::deliver::Transports::new(net::Reach::Any, mailing.smtp.clone())?,
+        alert::deliver::Transports::new(reach, mailing.smtp.clone())?,
         sender.clone(),
         NOTIFY_EVERY,
         public_url.clone(),
@@ -340,6 +358,9 @@ pub struct Options {
     /// The proxies whose X-Forwarded-For names the client, see
     /// src/http/client.rs.
     pub trusted_proxies: super::client::TrustedProxies,
+    /// The addresses HTTP checks and webhook and Slack deliveries may
+    /// connect to, see src/net.rs.
+    pub reach: net::Reach,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -399,7 +420,10 @@ pub async fn serve(
         data,
         &writer.sender,
         retention,
-        mailing,
+        Outbound {
+            mailing,
+            reach: options.reach,
+        },
         public_url,
         &usage,
         &log_writer,

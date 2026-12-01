@@ -47,7 +47,11 @@ async fn site() -> String {
         .route("/to-referer", get(|| async { Redirect::to("/referer") }))
         .route("/loop", get(|| async { Redirect::to("/loop") }))
         .route("/to-literal", to(format!("http://127.0.0.1:{port}/ok")))
-        .route("/to-name", to(format!("http://localhost:{port}/ok")));
+        .route("/to-name", to(format!("http://localhost:{port}/ok")))
+        .route(
+            "/to-userinfo",
+            to(format!("http://user:pass@127.0.0.1:{port}/ok")),
+        );
     let base = format!("http://127.0.0.1:{port}");
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
@@ -154,6 +158,7 @@ async fn a_public_reach_refuses_a_local_address_by_literal_by_name_and_on_a_redi
         format!("{stand_in}/ok"),
         format!("{stand_in}/to-literal"),
         format!("{stand_in}/to-name"),
+        format!("{stand_in}/to-userinfo"),
         format!("{site}/ok"),
         format!("http://localhost:{port}/ok"),
         format!("http://[::ffff:127.0.0.1]:{port}/ok"),
@@ -173,14 +178,41 @@ async fn a_public_reach_refuses_a_local_address_by_literal_by_name_and_on_a_redi
             refused.clone(),
             refused.clone(),
             refused.clone(),
+            refused.clone(),
             refused,
         ]
     );
     let any = client(Reach::Any).unwrap();
-    for hop in ["to-literal", "to-name"] {
+    for hop in ["to-literal", "to-name", "to-userinfo"] {
         let reached = outcome_with(&any, &format!("{site}/{hop}"), Expect::Status).await;
         assert_eq!(reached, (Outcome::Up, Some(200)), "{hop}");
     }
+}
+
+#[tokio::test]
+async fn a_public_reach_tells_a_name_without_an_answer_from_a_private_one_by_nothing() {
+    let site = site().await;
+    let port = site.rsplit(':').next().unwrap();
+    let public = client(Reach::Public).unwrap();
+    let mut got = Vec::new();
+    for url in [
+        "http://nothing.invalid/ok",
+        &format!("http://localhost:{port}/ok"),
+    ] {
+        got.push(outcome_with(&public, url, Expect::Status).await);
+    }
+    let refused = (Outcome::Down(Reason::NotPublic), None);
+    assert_eq!(got, [refused.clone(), refused]);
+    let any = outcome_with(
+        &client(Reach::Any).unwrap(),
+        "http://nothing.invalid/ok",
+        Expect::Status,
+    )
+    .await;
+    assert!(
+        matches!(any, (Outcome::Down(Reason::Connect(_)), None)),
+        "{any:?}"
+    );
 }
 
 #[tokio::test]

@@ -26,6 +26,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         cold_store_style: crate::cold_store::Style::Path,
         no_self_report: false,
         trusted_proxy: vec![],
+        reach: crate::net::Reach::Any,
     }
 }
 
@@ -281,4 +282,49 @@ fn the_maximum_error_retention_holds_a_longer_setting_and_default() {
         "36501",
     ]);
     assert!(refused.is_err());
+}
+
+#[test]
+fn reach_defaults_to_any_and_public_reaches_the_tasks() {
+    #[derive(clap::Parser)]
+    struct Serve {
+        #[command(flatten)]
+        args: Args,
+    }
+    let reach = |extra: &[&str]| {
+        let base = ["serve", "--data", "/nowhere"];
+        <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra))
+            .map(|parsed| options(&parsed.args, vec![]).reach)
+    };
+    assert_eq!(reach(&[]).unwrap(), crate::net::Reach::Any);
+    assert_eq!(reach(&["--reach", "any"]).unwrap(), crate::net::Reach::Any);
+    assert_eq!(
+        reach(&["--reach", "public"]).unwrap(),
+        crate::net::Reach::Public
+    );
+    let refused = reach(&["--reach", "private"]).unwrap_err();
+    assert_eq!(refused.kind(), clap::error::ErrorKind::InvalidValue);
+    assert_eq!(
+        refused.to_string().lines().next().unwrap(),
+        "error: invalid value 'private' for '--reach <REACH>'"
+    );
+}
+
+#[test]
+fn options_carry_the_flags() {
+    let mut flags = args(&dir(), None, None);
+    flags.no_self_report = true;
+    flags.confirm_email_recipients = true;
+    flags.max_new_issues_per_hour = 7;
+    flags.reach = crate::net::Reach::Public;
+    let options = options(&flags, vec![]);
+    assert_eq!(
+        (
+            options.self_report,
+            options.confirm_email_recipients,
+            options.new_issues_per_hour,
+            options.reach,
+        ),
+        (false, true, 7, crate::net::Reach::Public)
+    );
 }

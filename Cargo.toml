@@ -47,7 +47,7 @@ jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_
 ipnet = "2.12"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", default-features = false, features = ["dir", "fs", "user"] }
+nix = { version = "0.32", default-features = false, features = ["dir", "fs", "net", "user"] }
 listenfd = "1.0.2"
 
 [dev-dependencies]

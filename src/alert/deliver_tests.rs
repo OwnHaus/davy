@@ -108,9 +108,23 @@ async fn a_public_reach_sends_nothing_to_a_local_address() {
     assert_eq!(sent, Err("address is not public".to_owned()));
     let port = url.split(':').nth(2).unwrap().split('/').next().unwrap();
     let by_name = format!("http://localhost:{port}/hook/secret-path");
-    let error = send(&public, &webhook(&by_name), 0).await.unwrap_err();
-    assert!(error.ends_with("address is not public"), "{error}");
-    assert!(!error.contains("secret-path"), "{error}");
+    let slack = |url: &str| Due {
+        to: Channel::Slack {
+            url: url.to_owned(),
+        },
+        ..webhook(url)
+    };
+    let mut errors = Vec::new();
+    for due in [
+        webhook(&by_name),
+        slack(&by_name),
+        slack(&url),
+        webhook("http://nothing.invalid/hook/secret-path"),
+    ] {
+        errors.push(send(&public, &due, 0).await);
+    }
+    let refused = Err("address is not public".to_owned());
+    assert_eq!(errors, vec![refused; 4]);
     assert!(seen.try_recv().is_err());
 }
 
