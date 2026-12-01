@@ -774,6 +774,7 @@ assert '198.51.100.7' not in log and '6.6.6.6' not in log,log
 assert 'start davy serve with --trusted-proxy 127.0.0.1' in log,log
 print('client address: behind --trusted-proxy a failed sign-in names the address the proxy appended; without it, the peer, and a hint names the flag')
 PY
+node "$ROOT/e2e/reach.mjs" "$BIN" "$SCRATCH/reach"
 OPEN=$(find "$SCRATCH/data" "$COLD" \( -perm -004 -o -perm -040 \) -print)
 [ -z "$OPEN" ] || { echo "readable by other users: $OPEN"; exit 1; }
 echo 'data directories: no file is readable by other users'
