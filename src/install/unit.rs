@@ -148,7 +148,7 @@ impl Serve {
              LockPersonality=yes\n\
              MemoryDenyWriteExecute=yes\n\
              SystemCallArchitectures=native\n\
-             RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n\
+             RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n\
              CapabilityBoundingSet=\n\
              \n\
              [Install]\n\
