@@ -621,42 +621,6 @@ fn worse(a: Status, b: Status) -> Status {
     if rank(b) > rank(a) { b } else { a }
 }
 
-#[cfg(unix)]
-fn current_user() -> u32 {
-    nix::unistd::geteuid().as_raw()
-}
-
-#[cfg(not(unix))]
-fn current_user() -> u32 {
-    0
-}
-
-/// The owner of `path`, when that is not `me`.
-#[cfg(unix)]
-fn other_owner(path: &Path, me: u32) -> Option<u32> {
-    use std::os::unix::fs::MetadataExt as _;
-    let owner = std::fs::metadata(path).ok()?.uid();
-    (owner != me).then_some(owner)
-}
-
-#[cfg(not(unix))]
-fn other_owner(_path: &Path, _me: u32) -> Option<u32> {
-    None
-}
-
-/// The permission bits that let other users in, when there are any.
-#[cfg(unix)]
-pub(super) fn open_mode(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = std::fs::metadata(path).ok()?.permissions().mode() & 0o777;
-    (mode & 0o077 != 0).then_some(mode)
-}
-
-#[cfg(not(unix))]
-pub(super) fn open_mode(_path: &Path) -> Option<u32> {
-    None
-}
-
 #[path = "doctor_backup.rs"]
 mod backup;
 
@@ -671,6 +635,10 @@ mod store;
 
 #[path = "doctor_oidc.rs"]
 mod oidc;
+
+#[path = "doctor_owner.rs"]
+mod owner;
+use owner::{current_user, open_mode, other_owner};
 
 #[path = "doctor_quota.rs"]
 mod quota;
