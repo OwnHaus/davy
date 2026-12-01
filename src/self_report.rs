@@ -174,10 +174,22 @@ impl Sink {
     /// A sink whose queue holds `capacity` lines, and the receiver the
     /// forwarder reads them from.
     pub fn new(capacity: usize) -> (Arc<Self>, mpsc::Receiver<Line>) {
+        Self::with_limiter(capacity, Limiter::default())
+    }
+
+    /// A sink that records every line, as the sink of a test also takes
+    /// the lines of the tests that run beside it, which can use up the
+    /// limit of a pattern the test looks for.
+    #[cfg(test)]
+    pub fn unlimited(capacity: usize) -> (Arc<Self>, mpsc::Receiver<Line>) {
+        Self::with_limiter(capacity, Limiter::unlimited())
+    }
+
+    fn with_limiter(capacity: usize, limiter: Limiter) -> (Arc<Self>, mpsc::Receiver<Line>) {
         let (queue, lines) = mpsc::sync_channel(capacity);
         let sink = Self {
             queue,
-            limiter: Mutex::new(Limiter::default()),
+            limiter: Mutex::new(limiter),
             dropped: AtomicU64::new(0),
         };
         (Arc::new(sink), lines)

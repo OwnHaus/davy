@@ -27,9 +27,10 @@ pub enum Admit {
     Count,
 }
 
-#[derive(Default)]
 pub struct Limiter {
     windows: HashMap<Key, Window>,
+    /// Lines recorded per key in a window, [`PER_WINDOW`] but in tests.
+    per_window: u32,
     /// Lines counted in windows that were forgotten before a line of their
     /// key carried the count.
     lost: u64,
@@ -41,7 +42,27 @@ struct Window {
     suppressed: u64,
 }
 
+impl Default for Limiter {
+    fn default() -> Self {
+        Self {
+            windows: HashMap::new(),
+            per_window: PER_WINDOW,
+            lost: 0,
+        }
+    }
+}
+
 impl Limiter {
+    /// A limiter that records every line, for a test whose sink also
+    /// takes the lines of tests running beside it.
+    #[cfg(test)]
+    pub fn unlimited() -> Self {
+        Self {
+            per_window: u32::MAX,
+            ..Self::default()
+        }
+    }
+
     /// Whether a line of `key` at `now`, in nanoseconds, is recorded. A
     /// window starts with the first line of its key and lasts
     /// [`WINDOW_NS`]. A clock that went back keeps the window it is in.
@@ -69,7 +90,7 @@ impl Limiter {
             w.start = now;
             w.recorded = 0;
         }
-        if w.recorded >= PER_WINDOW {
+        if w.recorded >= self.per_window {
             w.suppressed = w.suppressed.saturating_add(1);
             return Admit::Count;
         }

@@ -333,7 +333,7 @@ async fn a_callback_waits_in_the_queue_of_password_logins() {
 )]
 async fn sign_ins_and_people_turned_away_are_logged() {
     let _lock = crate::self_report::install_lock();
-    let (sink, lines) = crate::self_report::Sink::new(64);
+    let (sink, lines) = crate::self_report::Sink::unlimited(64);
     let _installed = crate::self_report::install(&sink);
     let (s, fake) = sso(|_| {}).await;
     let back = async |claims: serde_json::Value| {
