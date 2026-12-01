@@ -42,6 +42,8 @@ If either check fails, stop and tell the person. Do not run the file.
 
 For a machine without a release build, build from source instead (needs Rust, Node and pnpm): `git clone https://github.com/OwnHaus/davy && cd davy && scripts/ui && cargo build --release`, then use `target/release/davy` as the file.
 
+A machine with 2 GB of RAM is enough. Idle, the server holds about 25 MB, and at the most logs it takes in on 2 CPUs about 200 MB of heap, with up to 550 MB counting the index files it maps, which the kernel drops when it needs the room. A build from source on Linux uses glibc's allocator, which ingests over twice as fast but keeps about 250 MB after a burst and peaks near 1 GB. On a 2 GB machine, run `sudo systemctl edit davy` after step 6 and add `Environment=MALLOC_ARENA_MAX=2` under `[Service]` for such a build: about a quarter lower peak for about a quarter slower ingest. The release files and the Docker image use musl's allocator, where the variable does nothing. The measurements are in `docs/design.md`, "Memory on a small machine".
+
 ## 2. Put it on the path
 
 <!-- e2e: skip, the test container already has the binary -->

@@ -2561,7 +2561,34 @@ What a server on a small VPS behind a reverse proxy needs from Davy: a health en
 
 - What holds memory, by design (estimated from the constants, not measured): up to 3 open log days with a Tantivy writer heap of 64 MB each, the log queue up to 128 MiB, request bodies up to 256 MiB together, source map parsing and its cache 256 MiB each, password hashing 38 MiB. Tantivy's readers map the index files; those pages count in RSS but are the kernel's to drop.
 - Linux release binaries and the Docker image are static musl builds with musl's allocator, which has no per-thread arenas, so `MALLOC_ARENA_MAX` changes nothing for them. A build against glibc (`cargo install` on Debian) gets up to 8 arenas per core, and freed memory can stay in them.
-- Measured: idle RSS after start, and RSS during and after ingest with searches, for the musl build in Docker and the glibc build, see Measurements below. A cap or a flag comes only where a measurement shows growth.
+- No cap and no allocator setting by default: the measurements below found no growth to cap, and every peak fit a 2 GB machine with room to spare.
+
+Measured on 2026-12-01 on an M2 Max in Docker (Linux arm64, a container limited to 3 GB), a release build of this branch: the musl one as `scripts/build-release` builds it, and a glibc one from `cargo build --release` in `rust:bookworm`. `davy serve` ran pinned to 2 CPUs, the size of a small VPS, and `examples/load_logs.rs` on other CPUs sent 3,000,000 pino-shaped logs in batches of 1,000 over 4 connections, twice, with 140 log searches and histograms in the web UI after each ingest. The queue was full for much of each ingest, so the server ran at its limit and answered thousands of `429`s, which the generator retried. Readings are from `/proc/PID/status`: `VmRSS` is what the process holds now, `RssAnon` its heap, `RssFile` the mapped index files the kernel can drop, and `VmHWM` the highest `VmRSS` it ever had. Other agents kept the host at a load average of 5 to 14, so rates vary by 10% between runs.
+
+| | glibc | glibc, `MALLOC_ARENA_MAX=2` | musl |
+| --- | --- | --- | --- |
+| idle 10 s after start, `VmRSS` / `RssAnon` | 29 / 10 MB | 28 / 9 MB | 24 / 7 MB |
+| `VmHWM` after one password sign-in (argon2) | 48 MB | 47 MB | 43 MB |
+| threads, idle / under load | 12 / 19 | 12 / 19 | 12 / 18 |
+| peak `RssAnon`, sampled every 0.5 s | 367 MB | 280 MB | 198 MB |
+| peak `VmHWM`, with the index files merges map | 938 MB | 724 MB | 529 MB |
+| `VmRSS` / `RssAnon` 11 minutes after the last ingest | 256 / 251 MB | 256 / 251 MB | 20 / 14 MB |
+| store after 6,000,000 logs | 872 MB | 907 MB | 926 MB |
+
+Ingest alone, 1,000,000 logs, the same setup, two ingests per run and two runs per build:
+
+| | logs/s | peak `VmHWM` |
+| --- | --- | --- |
+| glibc | 70,000 to 82,000 | about 400 MB |
+| glibc, `MALLOC_ARENA_MAX=2` | 54,000 to 58,000 | 309 MB |
+| musl | 27,000 to 34,000 | about 200 MB |
+
+What the numbers say (derived from the tables):
+
+- Nothing grows. The second ingest of 3,000,000 did not leave more heap behind than the first, in any build, and a server that idles goes back to its idle threads.
+- glibc keeps about 250 MB of freed heap in its arenas after a burst and does not give it back while the server idles. It is reused by the next burst, so it is a level, not a leak. `MALLOC_ARENA_MAX=2` lowered the peaks by about a quarter, cost about a quarter of the ingest rate, and kept the same 250 MB after the burst, so it is an option for a glibc build on a small machine, documented in `docs/install.md`, not a default.
+- musl gives freed memory back: 14 MB of heap 11 minutes after 6,000,000 logs. Its allocator costs ingest speed: the musl build took in logs at about 0.4 times the rate of the glibc one on the same 2 CPUs. 30,000 logs a second is still about 2.6 billion a day, more than a 2 to 4 GB machine has disk for, so it is left as follow-up work: a faster allocator is a dependency to choose with its own measurements.
+- A 2 GB machine runs Davy at full ingest with over 1 GB left for the kernel's page cache, which the log search reads through. 1 GB would hold the musl build's peak, without room for the cache.
 
 ### Machine-readable output
 
@@ -2578,4 +2605,5 @@ What a server on a small VPS behind a reverse proxy needs from Davy: a health en
 - **Taking the leftmost `X-Forwarded-For` address.** That is the one the client writes.
 - **Trusting loopback by default.** A host proxy on loopback is common, but so is a tunnel or a container network that puts the world on it, and a default that trusts it would let anyone behind such a setup choose the address the logs show.
 - **A limit per client address on sign-ins.** See above.
-- **Setting `MALLOC_ARENA_MAX` in the image.** The image is musl.
+- **Setting `MALLOC_ARENA_MAX` in the image or the unit.** The image and the release binaries are musl, where it does nothing. For a glibc build it trades a quarter of the ingest rate for a quarter of the peak and keeps the memory it holds after a burst, see above, so the person chooses it.
+- **A memory cap in Davy, or `MemoryMax=` in the unit.** No measurement showed growth to cap, and a cap the kernel enforces kills the server in the middle of a write instead of slowing ingest with `429`, which the bounded queues already do.
