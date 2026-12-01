@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.3.0 (2026-12-01)
+
 ### Added
 
 - `davy version`, and `davy version --json` for scripts: the version, the database schema version it migrates to, and the build, as the target triple, the profile and whether the web UI is in the binary. `davy --version` still prints the version alone. `davy backup --json` prints its summary as one JSON object on one line, with the fields `davy doctor` reads from `last-backup.json` and the seconds, the log writer's pause and the names left out; with `-` as the output it goes to stderr, as stdout carries the backup.

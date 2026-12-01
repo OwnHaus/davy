@@ -6,7 +6,7 @@
       "title": "Ready for a server on the internet",
       "what": "A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory measured to fit a 2 GB machine.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.3.0",
       "date": "2026-12-01"
     },
     {
@@ -44,7 +44,7 @@
       "title": "A cold tier for old logs",
       "what": "Old days of logs become compressed files that stay searchable, on the local disk or in an S3-compatible bucket.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.3.0",
       "date": "2026-12-01"
     },
     {
@@ -52,7 +52,7 @@
       "title": "Sign in with any OIDC provider",
       "what": "People sign in to the web UI through the identity provider the team already uses.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.3.0",
       "date": "2026-12-01"
     },
     {
@@ -60,7 +60,7 @@
       "title": "Limits for senders a server does not know",
       "what": "Caps on new issues an hour and on days of errors kept, and e-mail recipients who confirm before a channel mails them.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.3.0",
       "date": "2026-12-01"
     },
     {
@@ -68,7 +68,7 @@
       "title": "Agent tokens with a level",
       "what": "Each agent gets its own token with a level, read, triage or full, and only a person unlocks a change that deletes data.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.3.0",
       "date": "2026-11-28"
     },
     {
@@ -76,7 +76,7 @@
       "title": "An audit log of what agents changed",
       "what": "Every change an agent or a person makes, such as a resolved issue or a new drop rule, is recorded with who made it.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.3.0",
       "date": "2026-11-28"
     },
     {
@@ -84,7 +84,7 @@
       "title": "Backup and restore",
       "what": "One command takes a consistent copy of a running server and another brings it back.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.3.0",
       "date": "2026-11-28"
     },
     {
