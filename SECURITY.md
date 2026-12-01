@@ -69,16 +69,16 @@ What runs when. Items marked planned have a milestone in `docs/design.md`.
 - An internal penetration test of a running server, against OWASP ASVS 5.0 level 2 and the OWASP API Security Top 10, with a written report. Open findings stay private until fixed. Fixed ones are summarized under Security in the changelog.
 - Signed releases with SBOM and build provenance, as described in `RELEASING.md`.
 
-**Before the cloud takes outside users (planned).**
+**Before Davy runs as a service for outside users (planned).**
 
 - Every item under "Before the cloud launch" in `docs/design.md` is closed, and tests show that no key, token or agent tool of one tenant reaches another tenant's data.
-- An internal penetration test of the cloud, grey box with source access, by a review agent that did not write the code, against OWASP ASVS 5.0 level 2 and the OWASP API Security Top 10. It covers the router, the control plane, sign-in and tenant isolation, and ends in a written report like the ones in `docs/security/`. Its critical and high findings are fixed before the beta opens. It repeats every year and after a change to the tenant model.
+- An internal penetration test of that service, grey box with source access, by a review agent that did not write the code, against OWASP ASVS 5.0 level 2 and the OWASP API Security Top 10. It covers the router, the control plane, sign-in and tenant isolation, and ends in a written report like the ones in `docs/security/`. Its critical and high findings are fixed before the beta opens. It repeats every year and after a change to the tenant model.
 
 **After the public release (planned).**
 
 - Private vulnerability reporting is enabled on the public repository, with CodeQL and the OpenSSF Scorecard in CI.
 - The project earns the OpenSSF Best Practices badge, passing first, then silver.
-- A bug bounty program opens once the cloud has paying customers.
+- A bug bounty program opens once Davy has paying customers.
 
 **EU Cyber Resilience Act.** Selling Davy under a commercial license makes the binary a product with digital elements under the CRA. The duty to report an actively exploited vulnerability to ENISA applies from 11 September 2026. The full duties, among them an SBOM, vulnerability handling and security updates for the support period, apply from 11 December 2027. The release pipeline and this program are built to meet them. A lawyer confirms the scope before the first commercial sale.
 

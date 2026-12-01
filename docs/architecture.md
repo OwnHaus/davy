@@ -87,7 +87,7 @@ The CLI is a tenth caller. `davy user add` prints the welcome link a person sets
 - **Readers live in other processes.** The CLI opens the data directory while the server writes. SQLite WAL and Tantivy's segment files make that safe. Search retries once on a missing segment file.
 - **Lenient on fields, strict on framing.** A malformed envelope or body is an error status. A wrong field inside a valid record falls back to a default, and one bad record never fails a batch.
 - **Time is unix nanoseconds for logs and unix milliseconds for error events** (`event::Timestamp`), both `i64`. `src/time.rs` owns clock reads, string parsing and UTC days. Every log source goes through `logs::timestamp`.
-- **The open core boundary.** This crate is the self-hosted product and must stay usable as a library by the closed `davy-cloud` crate. Nothing here may depend on cloud code, and cloud features must not need a fork.
+- **The open core boundary.** This crate is the self-hosted product and must stay usable as a library by code built on it. Nothing here may depend on that code, and what it adds must not need a fork.
 
 ## Where to add things
 
