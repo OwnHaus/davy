@@ -56,7 +56,7 @@ const FORMAT: u32 = 1;
 /// How long a holder writes on after it last renewed the marker.
 const RENEW: Duration = Duration::from_mins(5);
 /// How long a marker goes unrenewed before another holder takes it.
-const STALE: Duration = Duration::from_mins(15);
+pub const STALE: Duration = Duration::from_mins(15);
 /// How long past [`STALE`] a server waiting on another holder tries
 /// again, as the store's clock gives the age in whole seconds.
 const PAST_STALE: Duration = Duration::from_secs(5);

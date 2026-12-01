@@ -4,15 +4,12 @@
 //! waits on the disk for the uploader.
 
 use super::{Check, Status, not_ok, ok};
-use crate::logs::store::cold::probe::{self, Holder, Waiting};
+use crate::logs::store::cold::probe::{self, Holder, STALE, Waiting};
 use std::{path::Path, time::Duration};
 
 const NAME: &str = "cold store";
 /// A file that waited longer than this for its upload warns.
 const LATE: Duration = Duration::from_hours(24);
-/// How long after its last renewal, in seconds, another server may take
-/// the marker over.
-const STALE: i64 = 15 * 60;
 /// The fix when the store ignores conditional PUTs or sends no `ETag`.
 const CONDITIONS: &str = "use a store that sends ETags and honours If-Match and If-None-Match on a PUT, as AWS S3 and Cloudflare R2 do; older MinIO releases may not. Until then the server uploads and deletes nothing there, and its cold files stay on the disk";
 /// The fix when the store refused a request's signature or its time.
@@ -62,6 +59,11 @@ pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
     ))
 }
 
+/// Whether a marker renewed `age` ago may be taken over by another server.
+fn stale(age: jiff::SignedDuration) -> bool {
+    Duration::try_from(age).is_ok_and(|a| a >= STALE)
+}
+
 /// When the marker was last renewed, said for a person.
 fn when(age: Option<jiff::SignedDuration>) -> String {
     age.map_or_else(
@@ -83,7 +85,7 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
                 "give each Davy a bucket or a prefix of its own",
             );
         }
-        Holder::There(age) if age.is_none_or(|a| a.as_secs() < STALE) => {
+        Holder::There(age) if age.is_none_or(|a| !stale(a)) => {
             let when = when(*age);
             return not_ok(
                 NAME,
@@ -98,7 +100,7 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
         Holder::Released => "the server that held the marker let it go as it stopped".to_owned(),
         // The holder id names this data directory, and a copy of it made
         // file by file too; doctor cannot tell whether that server runs.
-        Holder::Here(Some(age)) if age.as_secs() >= STALE => format!(
+        Holder::Here(Some(age)) if stale(*age) => format!(
             "a server of this data directory or of a copy of it last renewed the marker {} s ago, so the next server to upload takes it over",
             age.as_secs()
         ),

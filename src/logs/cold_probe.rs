@@ -17,7 +17,7 @@ use std::{
 };
 
 pub use crate::cold_store::precondition::Ignored;
-pub use marker::Holder;
+pub use marker::{Holder, STALE};
 
 /// What [`waiting`] found on the disk.
 #[derive(Debug, Default, PartialEq, Eq)]
