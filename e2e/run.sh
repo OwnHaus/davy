@@ -706,7 +706,11 @@ kill "$FAKE"; wait "$FAKE" 2>/dev/null || true; FAKE=''
 # Socket activation as systemd does it: a listening socket at descriptor
 # 3, LISTEN_FDS=1 and LISTEN_PID of the server's own process. The server
 # serves on it, not on --listen, and /healthz answers there; two sockets
-# stop it with the reason.
+# stop it with the reason. Not for the image: docker run passes neither
+# the descriptor nor LISTEN_FDS into the container.
+if [ -n "${DAVY_IMAGE:-}" ]; then
+  echo 'socket activation: not tested against the image, docker run passes no descriptor'
+else
 python3 - "$BIN" "$SCRATCH/activated" <<'PY'
 import json,os,signal,socket,subprocess,sys,time,urllib.request
 binary,data=sys.argv[1],sys.argv[2]
@@ -735,6 +739,7 @@ log=open(data+'.log').read()
 assert status!=0 and 'systemd passed 2 sockets' in log,log
 print('socket activation: davy serve serves /healthz on the socket at descriptor 3, ignores --listen, and refuses two sockets')
 PY
+fi
 # The client's address: a failed sign-in through a trusted proxy is logged
 # with the address the proxy appended; without --trusted-proxy the header
 # is the client's word and the peer is logged, with one hint for the flag.
