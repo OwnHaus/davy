@@ -4,9 +4,13 @@
 use super::{
     super::{layout, marker, marker::Lease, remote, stub::Stub, turn::tests::ten_days_back},
     Link,
+    send::renew_during,
     tests::{MARKER, objects, on_disk, with_store},
 };
-use crate::cold_store::fake::{Denied, Fake};
+use crate::cold_store::{
+    client::Cancel,
+    fake::{Denied, Fake},
+};
 use std::{
     sync::{
         Arc,
@@ -288,4 +292,29 @@ fn a_check_that_keeps_failing_ends_once_the_lease_is_late_and_is_not_called_lost
     );
     assert!(text.contains("503") && !text.contains("lost"), "{text}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_renewal_refused_twice_without_a_read_cancels_the_upload() {
+    let root = crate::test_support::scratch("cold-upload-refused-twice");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut a = Lease::new(&root.join("a")).unwrap();
+    a.hold(&remote).unwrap();
+    // A stalls past 15 minutes, and B takes the marker over; A's reads of
+    // the marker fail from then on.
+    fake.backdate(MARKER, Duration::from_mins(16));
+    Lease::new(&root.join("b")).unwrap().hold(&remote).unwrap();
+    a.always_due();
+    fake.faults().denied = Denied::Reads;
+    let cancel = Cancel::new();
+    // One refusal says nothing for sure: the store may have taken a write
+    // of A's whose answer never came. The upload goes on.
+    assert!(renew_during(&mut a, &remote, &cancel).is_none());
+    assert!(!cancel.cancelled());
+    // A second one in a row: most likely another server holds it.
+    let e = renew_during(&mut a, &remote, &cancel).expect("cancelled");
+    assert!(cancel.cancelled());
+    assert!(!marker::is_lost(&e), "{e:#}");
+    std::fs::remove_dir_all(root).unwrap();
 }
