@@ -8,7 +8,8 @@ use super::{
             tests::{read, ten_days_back, ten_days_back_in},
         },
     },
-    Link, file_sha256, next_wait, renew_during,
+    Link, next_wait,
+    send::{file_sha256, renew_during},
 };
 use crate::{
     cold_store::{
