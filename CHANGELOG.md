@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.4.1 (2026-12-01)
+
 ### Fixed
 
 - The systemd unit `davy systemd-unit` writes allows `AF_NETLINK`, which `davy serve --reach public` needs to read the host's addresses. Under a unit from 0.4.0 the server refused to start with `--reach public needs the addresses of this host`. Write the unit again, or add `AF_NETLINK` to its `RestrictAddressFamilies=` line, before adding `--reach public`; `docs/install.md` says how.
