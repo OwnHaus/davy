@@ -61,10 +61,10 @@ fn install(url: &Url, mail_from: Option<&str>) -> PathBuf {
 }
 
 async fn run(data: &Path) -> Vec<Check> {
-    checks(data, retention::Defaults::default())
+    checks(data, retention::Defaults::default(), crate::net::Reach::Any)
         .await
         .into_iter()
-        .filter(|c| !["disk", "backup", "channels"].contains(&c.name))
+        .filter(|c| !["disk", "backup", "channels", "reach"].contains(&c.name))
         .collect()
 }
 

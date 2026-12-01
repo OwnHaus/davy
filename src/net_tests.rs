@@ -207,6 +207,34 @@ fn public_reach_refuses_every_spelling_of_a_local_address() {
     assert_eq!(judged, expected);
 }
 
+#[test]
+fn public_reach_refuses_literal_addresses_and_localhost_without_dns() {
+    let urls = [
+        "http://127.0.0.1:9/",
+        "http://[::1]/",
+        "https://169.254.169.254/latest",
+        "http://localhost:8000/",
+        "http://LOCALHOST./",
+        "http://api.localhost/",
+        "http://203.0.114.7/",
+        "http://[::ffff:203.0.114.7]/",
+        "https://8.8.8.8/",
+        "https://example.com/",
+        "https://localhost.example/",
+        "not a url",
+    ];
+    let host = ["203.0.114.7".parse().unwrap()];
+    let judged =
+        |reach: Reach| -> Vec<bool> { urls.iter().map(|u| reach.refuses(u, &host)).collect() };
+    assert_eq!(
+        judged(Reach::Public),
+        [
+            true, true, true, true, true, true, true, true, false, false, false, false
+        ]
+    );
+    assert_eq!(judged(Reach::Any), [false; 12]);
+}
+
 /// Reads one request without a body from `conn`. False when the peer
 /// closed first.
 async fn read_request(conn: &mut tokio::net::TcpStream) -> bool {

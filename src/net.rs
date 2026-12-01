@@ -83,6 +83,27 @@ impl Reach {
         };
         self == Self::Any || host_now().is_some_and(|host| self.allows(ip, &host))
     }
+
+    /// True when this refuses `url` without asking DNS, with `host` the
+    /// addresses of this host's interfaces: its host is an address this
+    /// refuses, or with `Public` `localhost` or a name under it, which
+    /// RFC 6761 keeps on loopback. A URL that does not parse is not
+    /// refused here.
+    #[must_use]
+    pub fn refuses(self, url: &str, host: &[IpAddr]) -> bool {
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        match url.host() {
+            Some(Host::Domain(name)) => {
+                let name = name.trim_end_matches('.');
+                self == Self::Public && (name == "localhost" || name.ends_with(".localhost"))
+            }
+            Some(Host::Ipv4(ip)) => !self.allows(IpAddr::V4(ip), host),
+            Some(Host::Ipv6(ip)) => !self.allows(IpAddr::V6(ip), host),
+            None => false,
+        }
+    }
 }
 
 fn is_public(ip: IpAddr) -> bool {

@@ -40,6 +40,11 @@ pub struct Args {
     /// The server's `--hot-days`, for the days the forecast takes as cold.
     #[arg(long, default_value_t = retention::HotDays::default())]
     pub hot_days: retention::HotDays,
+    /// The server's `--reach`, which doctor cannot read from the server.
+    /// With `public`, doctor names the checks and channels whose URL the
+    /// server refuses, this host's own addresses included.
+    #[arg(long, value_enum, default_value_t = crate::net::Reach::Any)]
+    pub reach: crate::net::Reach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -104,7 +109,7 @@ impl Args {
 }
 
 pub async fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
-    let checks = checks(&args.data, args.defaults()?).await;
+    let checks = checks(&args.data, args.defaults()?, args.reach).await;
     if args.json {
         #[derive(Serialize)]
         struct Report<'a> {
@@ -131,8 +136,12 @@ pub async fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
 }
 
 /// Runs every check against the data directory `data`, with `defaults`
-/// the retention of the server that serves it.
-pub async fn checks(data: &Path, defaults: retention::Defaults) -> Vec<Check> {
+/// the retention and `reach` the reach of the server that serves it.
+pub async fn checks(
+    data: &Path,
+    defaults: retention::Defaults,
+    reach: crate::net::Reach,
+) -> Vec<Check> {
     let d = sh(&data.to_string_lossy());
     let mut checks = vec![data_dir(data, &d, current_user())];
     let token = std::fs::read_to_string(data.join(TOKEN_FILE)).ok();
@@ -177,6 +186,7 @@ pub async fn checks(data: &Path, defaults: retention::Defaults) -> Vec<Check> {
     checks.push(quota::quotas(data, &d, crate::time::now_ns()));
     checks.push(backup::backup(data, &d, crate::time::now_ms()));
     checks.push(channels::channels(data, &d));
+    checks.push(reach::reach(data, reach, &d));
     let (forecast, assumed) = forecast(data, defaults, crate::time::now_ns()).unzip();
     let errors_only = matches!(&forecast, Some(Ok(f)) if f.errors_only());
     let disk = disk(data, fs4::available_space(data).ok(), forecast);
@@ -657,6 +667,9 @@ use owner::{current_user, open_mode, other_owner};
 
 #[path = "doctor_quota.rs"]
 mod quota;
+
+#[path = "doctor_reach.rs"]
+mod reach;
 
 #[path = "doctor_token.rs"]
 mod token;

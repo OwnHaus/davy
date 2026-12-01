@@ -584,6 +584,8 @@ Heartbeats and check-ins come in and open no connection, and source maps are upl
 
 `davy monitor add`, `davy monitor edit` and `davy channel add` do not refuse a URL the server would refuse. They run beside the server, cannot see its flags, and the server may restart with another reach, so a refusal there would need the reach kept in the database. Such a check fails with `address is not public` at each run, and so does each delivery.
 
+`davy doctor` has a check `reach`. It cannot read a running server's flags, so it takes `--reach` as `davy serve` was given it, as it takes `--hot-days`. No authenticated route tells it the server's real reach, so each detail starts with the reach doctor was given, such as `with --reach public, as given to doctor:`, and `davy serve` logs its own reach at start, to stderr and Davy's own project. With `any` it is ok and says checks and channels may connect to any address, this host and its network included. With `public` it reads the addresses of this host as the server does, fails when it cannot, as the server would not start, then reads the HTTP monitors and the webhook and Slack channels and warns with the id of each whose URL the server refuses without DNS: a literal address that is not public or is one of this host's, or `localhost` and names under it, which RFC 6761 keeps on loopback. It names them by id alone, because a channel URL is a credential, and its fix names `davy monitor edit ID --url` and `davy channel remove ID`. A name that resolves to a private address is not found, as doctor does not ask DNS for each URL.
+
 ### Alerts
 
 - A channel belongs to one project or to all projects and receives every notice kind for them. Channels are a webhook, a Slack incoming webhook URL or an e-mail address.
