@@ -5,7 +5,7 @@
       "id": "server-ready",
       "title": "Ready for a server on the internet",
       "what": "A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory limits that hold on a small machine.",
-      "status": "next"
+      "status": "in progress"
     },
     {
       "id": "log-aggregations",

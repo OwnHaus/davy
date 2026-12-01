@@ -57,13 +57,20 @@
     <p class="intro">Each shipped part carries the day it landed on <code>main</code>. The same list is in <a href="https://github.com/OwnHaus/davy/blob/main/roadmap.json">roadmap.json</a>, which this page is written from, and the <a href="https://github.com/OwnHaus/davy/blob/main/CHANGELOG.md">changelog</a> has every detail.</p>
   </header>
   <div class="stages"><!--roadmap:start-->
+    <section class="stage building" aria-labelledby="st-building">
+      <div class="stage-h">
+        <h2 id="st-building">Being built</h2>
+      </div>
+      <ol class="items">
+        <li id="server-ready"><h3>Ready for a server on the internet</h3><p>A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory limits that hold on a small machine.</p></li>
+      </ol>
+    </section>
     <section class="stage next" aria-labelledby="st-next">
       <div class="stage-h">
         <h2 id="st-next">Next</h2>
         <p>In about this order.</p>
       </div>
       <ol class="items">
-        <li id="server-ready"><h3>Ready for a server on the internet</h3><p>A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory limits that hold on a small machine.</p></li>
         <li id="log-aggregations"><h3>Aggregations over logs</h3><p>Count, group by a field and top values over any search, for agents over MCP and in the CLI.</p></li>
         <li id="traces"><h3>Traces</h3><p>Transactions and spans from the Sentry SDKs and OTLP traces, kept per day like logs, linked to errors and logs by trace ID, with a tool for agents.</p></li>
       </ol>

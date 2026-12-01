@@ -2510,3 +2510,69 @@ On an Apple M2 Max with 32 GB and an internal SSD, macOS 26.5, shared with other
 | zstd on the 2.9 GB tar | level 1: 2.1 GB in 15.1 s; level 3: 2.1 GB in 28.6 s |
 
 A backup reads about 100 MB/s and writes three quarters of what it reads, as the logs are compressed already. The pause is the time to open the snapshot and link about 500 files; on the throttled, shared disk it varies between 0.4 and 2.5 s, well under the 30 s `WRITER_WAIT`, and the server takes requests all along, as logs queue while the writer pauses. In `e2e/run.sh`, on a store of a few MB, the pause was 41 to 110 ms. These numbers were taken before the pause gained the read of the loose count and the links of the crash reports, a few small file operations, so they were not taken again.
+
+## Ready for a server on the internet
+
+What a server on a small VPS behind a reverse proxy needs from Davy: a health endpoint a supervisor can poll, a listening socket systemd holds across restarts, the client's address when a proxy stands in front, memory that fits 2 to 4 GB, and JSON from the commands a script runs.
+
+### Health
+
+- `GET /healthz` (and `HEAD`) answers `200 {"status":"ok"}` when the server serves, its database answers and neither writer is stuck, else `503` with `{"status":"fail","checks":{...}}`, each check `ok` or `fail`. It takes no credential, as a supervisor, a load balancer or Docker has none.
+- The checks:
+  - `database`: `PRAGMA schema_version` on a connection of its own, which starts a read transaction and so reads the file's header and the WAL index. A disk that went away or a database that cannot be read fails it.
+  - `writer`: the store writer has been in one batch for less than 120 s, and its thread is alive. An idle writer waits on its queue and is healthy.
+  - `log writer`: the same for the log writer, whose loop turns at least once a second when idle. A backup may hold it for up to 30 s (`WRITER_WAIT`), and a commit of a large day takes seconds, so 120 s means stuck, not busy.
+  - Each writer marks itself busy with the moment a turn starts and idle when it waits, in an atomic the endpoint reads. A thread that ended, by a panic or otherwise, marks itself gone from a drop guard.
+- A full queue is not a failure. A server under more ingest than it can write refuses with `429` and recovers; a supervisor that restarted it then would lose the queue and help nothing.
+- What it leaks: that Davy runs, and which of three checks fails. No version, no path, no error text, no project or count. `Cache-Control: no-store` like every answer.
+- What it costs: one check at a time, its result kept for 1 s, so a flood of requests reads a cached answer and never queues work on the database. It reads no body, sits outside the ingest middleware, and counts as no ingest and no usage.
+- `davy healthcheck [URL]` asks the endpoint and exits 0 on `200`, 1 otherwise, with the reason on stderr. Without a URL it asks the address in `--data`'s `setup.json`, with `0.0.0.0` or `::` read as the loopback address, and without either `http://127.0.0.1:8000/healthz`. It ignores proxy variables and waits at most 5 s. The Docker image has no shell and no curl, so its `HEALTHCHECK` runs `/davy healthcheck --data /data`.
+- The route goes in the trust boundaries table in `docs/architecture.md`.
+
+### Socket activation
+
+- With `LISTEN_FDS` and `LISTEN_PID` set by systemd, `davy serve` serves on the socket it inherited and ignores `--listen` and the `listen` of `setup.json`. systemd then holds the socket across a restart or an upgrade: connections wait in its backlog instead of being refused.
+- `LISTEN_PID` must be Davy's own process id. A missing one, or another process's, means the variables were meant for someone else, and Davy binds `--listen` as before.
+- Exactly one socket, a listening TCP stream socket (IPv4 or IPv6). `LISTEN_FDS` of 2 or more, a UDP or Unix socket, a file, or a connected socket (`Accept=yes`) stops the server with an error naming what it got. Serving on a socket it did not expect would be worse than not starting.
+- Taken before the tokio runtime starts its threads: the crate removes `LISTEN_FDS` and `LISTEN_PID` from the environment with `remove_var`, which is not safe while another thread may read the environment. `main` parses the command line, takes the socket for `davy serve`, then starts the runtime.
+- The descriptor is marked close-on-exec and the variables are removed, so nothing Davy might start later inherits it or thinks it owns it. Davy starts no child processes today.
+- `Type=notify` and `READY=1` already exist (`src/ready.rs`); with an inherited socket `READY=1` still waits until the routes are built.
+- The crate is `listenfd` 1.0.2 (Apache-2.0, by Armin Ronacher, depends on `libc` only, which the tree has). Turning a descriptor number into a `TcpListener` takes `unsafe`, which Davy forbids in its own code. `listenfd` checks the descriptor is a socket of the right family and type with `fstat`, `getsockname` and `SO_TYPE`, and sets `FD_CLOEXEC`. It also accepts a missing `LISTEN_PID`, for `catflap`, so Davy checks the variables itself first. Davy checks `SO_ACCEPTCONN` with `nix`, already a dependency.
+- `docs/install.md` shows a `davy.socket` unit. The service unit `davy systemd-unit` writes works with it unchanged, and `RestrictAddressFamilies` keeps `AF_INET AF_INET6`.
+
+### The client's address
+
+- Nothing in Davy used the peer's address before. Now one function, `client_addr` in `src/http/client.rs`, computes it once per request in a middleware over every route, from the peer the TCP connection came from and the request's headers, and stores it in the request. Every use reads that.
+- `davy serve --trusted-proxy CIDR`, repeatable, an address or a network such as `127.0.0.1`, `10.0.0.0/8` or `fd00::/8`. `davy setup --trusted-proxy` writes them into `setup.json` as `trusted_proxies`, and `davy serve` reads them from there when the flag is not given, like `--mail-from`. None by default.
+- The rule:
+  - A peer not in the trusted set is the client. Its `X-Forwarded-For` is ignored, whatever it says.
+  - From a trusted peer, the addresses of every `X-Forwarded-For` line, in order, are read from the right. The first one not in the trusted set is the client. Each proxy appends the address it saw, so everything right of the client was written by trusted proxies and everything left of it by the client, who can write anything there.
+  - When every address is trusted, the leftmost is the client. An element that is not an address (`unknown`, an obfuscated name, garbage) ends the walk at the last trusted hop. At most 32 elements are read.
+  - `1.2.3.4`, `1.2.3.4:5678`, `::1`, `[::1]` and `[::1]:5678` are read. IPv4-mapped IPv6 addresses, as a dual-stack socket gives them, are compared as IPv4, so `127.0.0.1` matches `::ffff:127.0.0.1`.
+- Only `X-Forwarded-For`, never `Forwarded`. A header the proxy does not write passes from the client untouched, so a server that read both would take its client's word through the one its proxy leaves alone. Caddy, nginx, HAProxy, Traefik and Cloudflare write `X-Forwarded-For`.
+- What uses it: the sign-in log lines. A sign-in with a password, a wrong password or an unknown e-mail, and each sign-in line of the OIDC flow, end with `from ADDRESS`, so an operator sees where they came from and `fail2ban` can match them on stderr. Every failed password login is a line: stderr takes each one, and Davy's own project records 10 an hour of one pattern, as for every line it reports. No line holds the e-mail.
+- Limits per client address stay the proxy's job, as "Login under attack" and `SECURITY.md` say. A limit in Davy behind a proxy it was not told to trust would see one address for everyone, and let one guesser lock every person out.
+- A request from a peer that is not trusted but sends `X-Forwarded-For` is reported once per start, with the peer's address and the flag to set, as that is what a proxy on the same host looks like before `--trusted-proxy`.
+
+### Memory on a small machine
+
+- What holds memory, by design (estimated from the constants, not measured): up to 3 open log days with a Tantivy writer heap of 64 MB each, the log queue up to 128 MiB, request bodies up to 256 MiB together, source map parsing and its cache 256 MiB each, password hashing 38 MiB. Tantivy's readers map the index files; those pages count in RSS but are the kernel's to drop.
+- Linux release binaries and the Docker image are static musl builds with musl's allocator, which has no per-thread arenas, so `MALLOC_ARENA_MAX` changes nothing for them. A build against glibc (`cargo install` on Debian) gets up to 8 arenas per core, and freed memory can stay in them.
+- Measured: idle RSS after start, and RSS during and after ingest with searches, for the musl build in Docker and the glibc build, see Measurements below. A cap or a flag comes only where a measurement shows growth.
+
+### Machine-readable output
+
+- `davy version` prints the version, the database schema version and the build (target, profile), and `--json` prints them as JSON, for a script that checks what runs before a restore or an upgrade. `davy --version` stays.
+- `davy backup --json` prints the summary of what it wrote as one JSON object: the file, its size, the files and bytes backed up, the schema and Davy version, the seconds it took, the log writer's pause, and the names it left out. With `-`, stdout carries the backup, so the JSON goes to stderr.
+
+### Rejected
+
+- **A health endpoint that checks the disk's free space, the queue's depth or the cold store.** Each is a state a running server handles, and a supervisor that restarts on it makes things worse. `davy doctor` checks them.
+- **A health endpoint with the version or the uptime.** It answers without a credential, and the version tells an attacker which advisories apply. `davy version --json` gives it to someone on the host.
+- **Health checks that send a job through the writer's queue.** They would test the real path, but a full queue would fail them under load, and they would cost a queue slot each.
+- **Writing the descriptor code ourselves.** `FromRawFd` is `unsafe`. `sd-notify`'s `listen_fds` returns raw descriptors too. The `systemd` crate links `libsystemd`, which a static musl binary cannot. `tokio-listener` does far more than one socket.
+- **Reading `Forwarded` too, or instead.** See above. `X-Real-IP` likewise: one value that whoever came first wrote.
+- **Taking the leftmost `X-Forwarded-For` address.** That is the one the client writes.
+- **Trusting loopback by default.** A host proxy on loopback is common, but so is a tunnel or a container network that puts the world on it, and a default that trusts it would let anyone behind such a setup choose the address the logs show.
+- **A limit per client address on sign-ins.** See above.
+- **Setting `MALLOC_ARENA_MAX` in the image.** The image is musl.
