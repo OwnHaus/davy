@@ -93,7 +93,7 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
   await test.step("r resolves it, the store says so and the list drops it", async () => {
     const id = page.url().split("/").at(-1)!;
     await page.keyboard.press("r");
-    await expect(page.locator(".ihead .tags")).toContainText("resolved");
+    await expect(page.locator(".ihead .tags .stt")).toHaveText("resolved");
     expect(JSON.parse(davy("sql", "--json", `SELECT status FROM issues WHERE id = ${Number(id)}`)).rows).toEqual([["resolved"]]);
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(`${URL}/ui/issues`);
