@@ -37,6 +37,12 @@ use serde_json::json;
 use session::Local;
 use std::{path::Path, sync::Arc, time::Duration};
 
+/// Whether this binary holds the web UI, which `build.rs` embeds from
+/// `ui/dist/` when `scripts/ui` built it.
+pub fn embedded() -> bool {
+    assets::embedded()
+}
+
 pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// The routes under `/ui` of the server on `data`. `writes` is the writer's

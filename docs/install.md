@@ -277,7 +277,7 @@ sudo install -d -o davy -g davy -m 700 /var/backups/davy
 sudo runuser -u davy -- davy backup --data /var/lib/davy "/var/backups/davy/davy-$(date +%F).tar.zst"
 ```
 
-It prints how many files and bytes it backed up, how long the log writer paused, and that the file holds secrets. Run it as the user that owns the data directory, or it says which user to run it as, and write the file outside the data directory. `davy backup --data /var/lib/davy -` writes to stdout instead, to pipe it somewhere. Davy 0.2.0 and older cannot pause for a backup: while one of those runs, `davy backup` refuses and says to stop it first.
+It prints how many files and bytes it backed up, how long the log writer paused, and that the file holds secrets. Run it as the user that owns the data directory, or it says which user to run it as, and write the file outside the data directory. `davy backup --data /var/lib/davy -` writes to stdout instead, to pipe it somewhere. With `--json` the summary is one JSON object, for a script: the file, its size as `written`, the `files` and `bytes` backed up, the `schema` and `davy_version`, the `seconds` it took, the `pause_ms` of the log writer and the names it left out; with `-` it goes to stderr. Davy 0.2.0 and older cannot pause for a backup: while one of those runs, `davy backup` refuses and says to stop it first.
 
 ### Every day
 
@@ -495,7 +495,7 @@ A server only your own apps and people send to needs none of this. When others y
 
 ## Updating
 
-Repeat steps 1 and 2 with the new version, then `sudo systemctl restart davy` and step 8. On a Mac, restart with `launchctl kickstart -k "gui/$(id -u)/davy"`. The data directory and the token stay.
+Repeat steps 1 and 2 with the new version, then `sudo systemctl restart davy` and step 8. `davy version --json` prints the version, the database schema version it migrates to and the build, such as `x86_64-unknown-linux-musl`, so a script can check what it is about to run. On a Mac, restart with `launchctl kickstart -k "gui/$(id -u)/davy"`. The data directory and the token stay.
 
 A release that migrates data says so in the [changelog](../CHANGELOG.md). Under systemd the server reports it is ready only once the migration is done, and systemd stops a start that takes longer than 90 s and starts it again from the beginning. Before such an upgrade of a large database, run `sudo systemctl edit davy` and add `TimeoutStartSec=15min` under `[Service]`.
 

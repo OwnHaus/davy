@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod healthcheck;
 pub mod setup;
 pub mod unit;
+pub mod version;
 
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};

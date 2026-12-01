@@ -28,6 +28,10 @@ pub struct Backup {
     /// The file to write, outside the data directory, or - for stdout.
     #[arg(required = true, value_name = "OUT")]
     out: Option<PathBuf>,
+    /// Prints the summary as one JSON object: on stdout, or on stderr when
+    /// OUT is -, as stdout carries the backup.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -104,7 +108,12 @@ pub fn backup(out: &mut impl Write, args: Backup) -> Result<()> {
             "warning: the backup is whole, but its record for davy doctor was not saved: {e:#}"
         )?;
     }
-    let summary = summary(&data, &shown, &taken, written, start);
+    let summary = if args.json {
+        // One line, so it stays one line in a journal when OUT is -.
+        crate::text::json(&Summary::of(&record, &taken, start), false)?
+    } else {
+        summary(&data, &shown, &taken, written, start)
+    };
     if stdout {
         writeln!(io::stderr(), "{summary}")?;
     } else {
@@ -186,6 +195,36 @@ fn leftovers(dir: &Path, name: &str) {
             && file.try_lock().is_ok()
         {
             drop(fs::remove_file(entry.path()));
+        }
+    }
+}
+
+/// What `davy backup --json` prints: the [`Record`] `davy doctor` reads,
+/// and what only this run knows.
+#[derive(serde::Serialize)]
+struct Summary<'a> {
+    #[serde(flatten)]
+    record: &'a Record,
+    seconds: f64,
+    /// How long the log writer was paused.
+    pause_ms: u64,
+    /// Entries that are neither files nor directories, such as symbolic
+    /// links.
+    left_out_not_files: &'a [String],
+    /// Names longer than the 100 bytes a backup holds.
+    left_out_long_names: &'a [String],
+    note: &'static str,
+}
+
+impl<'a> Summary<'a> {
+    fn of(record: &'a Record, taken: &'a Taken, start: Instant) -> Self {
+        Self {
+            record,
+            seconds: start.elapsed().as_secs_f64(),
+            pause_ms: u64::try_from(taken.pause.as_millis()).unwrap_or(u64::MAX),
+            left_out_not_files: &taken.skipped,
+            left_out_long_names: &taken.long,
+            note: SECRETS,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Embeds the built web UI from `ui/dist/` as a table of files. Without a UI
 //! build the table is empty and the server answers `/ui/` with a page that
-//! says so.
+//! says so. Also hands the target and profile to `davy version`.
 
 use std::{
     error::Error,
@@ -10,6 +10,9 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=ui/dist");
+    // The target and profile `davy version` names.
+    println!("cargo:rustc-env=DAVY_TARGET={}", std::env::var("TARGET")?);
+    println!("cargo:rustc-env=DAVY_PROFILE={}", std::env::var("PROFILE")?);
     let dist = Path::new(&std::env::var("CARGO_MANIFEST_DIR")?).join("ui/dist");
     let mut files = Vec::new();
     if dist.is_dir() {

@@ -33,6 +33,17 @@ fn the_admin_token_is_not_a_command_line_flag() {
 }
 
 #[test]
+fn json_is_for_a_backup_and_not_for_verify() {
+    let parse = |args: &[&str]| Cli::try_parse_from(args).is_ok();
+    assert!(parse(&[
+        "davy", "backup", "--data", "d", "--json", "out.davy"
+    ]));
+    assert!(parse(&["davy", "backup", "verify", "out.davy"]));
+    assert!(!parse(&["davy", "backup", "verify", "out.davy", "--json"]));
+    assert!(!parse(&["davy", "backup", "--json", "verify", "out.davy"]));
+}
+
+#[test]
 fn monitor_add_takes_the_flags_of_one_kind() {
     let add = |extra: &[&str]| {
         let base = ["davy", "monitor", "add", "shop", "API", "--data", "d"];

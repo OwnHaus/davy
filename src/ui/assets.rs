@@ -23,6 +23,11 @@ pub(super) const NO_UI: &str = "<!doctype html>
 
 type Files = &'static [(&'static str, &'static [u8])];
 
+/// Whether `build.rs` found a built UI to embed.
+pub(super) fn embedded() -> bool {
+    !FILES.is_empty()
+}
+
 fn file(files: Files, name: &str) -> Option<&'static [u8]> {
     files
         .iter()

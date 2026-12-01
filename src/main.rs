@@ -36,6 +36,9 @@ enum Command {
     /// Asks a running server's /healthz. The exit code is 0 when it answers
     /// 200, else 1, for Docker's HEALTHCHECK and other supervisors.
     Healthcheck(install::healthcheck::Args),
+    /// Prints the version, the database schema version and how this binary
+    /// was built. `davy --version` prints the version alone.
+    Version(install::version::Args),
     /// Prints the MCP config for Claude Code, Codex or Cursor. The config
     /// reads the token from DAVY_TOKEN, so it can be committed.
     McpConfig(install::client::Args),
@@ -299,6 +302,7 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::Setup(args) => install::setup::run(&mut out.lock(), &args)?,
         Command::Doctor(args) => install::doctor::run(&mut out.lock(), &args).await?,
         Command::Healthcheck(args) => install::healthcheck::run(&args).await?,
+        Command::Version(args) => install::version::run(&mut out.lock(), &args)?,
         Command::McpConfig(args) => install::client::run(&mut out.lock(), &args)?,
         Command::Feedback(args) => feedback::run(&mut out.lock(), &args)?,
         Command::Monitor { command } => monitor::cli::run(&mut out.lock(), command)?,

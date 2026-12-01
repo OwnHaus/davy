@@ -2565,8 +2565,8 @@ What a server on a small VPS behind a reverse proxy needs from Davy: a health en
 
 ### Machine-readable output
 
-- `davy version` prints the version, the database schema version and the build (target, profile), and `--json` prints them as JSON, for a script that checks what runs before a restore or an upgrade. `davy --version` stays.
-- `davy backup --json` prints the summary of what it wrote as one JSON object: the file, its size, the files and bytes backed up, the schema and Davy version, the seconds it took, the log writer's pause, and the names it left out. With `-`, stdout carries the backup, so the JSON goes to stderr.
+- `davy version` prints the version, the database schema version and the build: the target triple and profile, which `build.rs` hands over from cargo, and whether the web UI is in the binary. `--json` prints them as `{"version","schema","build":{"target","profile","ui"}}`, for a script that checks what runs before a restore or an upgrade. `davy --version` stays, the version alone. No commit hash: a build from the source archive has no git, and the version names the release.
+- `davy backup --json` prints the summary of what it wrote as one JSON object: the fields of `last-backup.json`, which `davy doctor` reads (`at_ms`, `davy_version`, `schema`, `files`, `bytes`, `written`, `to`), and what only the run knows: `seconds`, `pause_ms`, `left_out_not_files`, `left_out_long_names`, and the `note` that the file holds the server's secrets, which the text summary ends with too. With `-`, stdout carries the backup, so the JSON goes to stderr. `davy backup verify` and `davy restore` print text only: a script checks their exit code.
 
 ### Rejected
 
