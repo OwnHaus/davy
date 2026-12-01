@@ -64,6 +64,9 @@ pub struct Faults {
     pub other_etags: u32,
     /// This many next HEADs fail with 503.
     pub fail_heads: u32,
+    /// This many next PUTs that write lose their answer: the object is
+    /// written, and the connection breaks before the answer is whole.
+    pub lost_answers: u32,
 }
 
 /// Which requests the fake refuses with 403 `AccessDenied`.
@@ -319,7 +322,7 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
     if denied {
         return error(StatusCode::FORBIDDEN, "AccessDenied");
     }
-    super::fake_ops::run(
+    let answered = super::fake_ops::run(
         &mut inner,
         &parts.method,
         &parts.headers,
@@ -327,7 +330,22 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
         &bucket,
         &key,
         &body,
-    )
+    );
+    let wrote = parts.method == Method::PUT && answered.status().is_success();
+    if wrote && inner.faults.lost_answers > 0 {
+        inner.faults.lost_answers -= 1;
+        return cut_off(answered);
+    }
+    answered
+}
+
+/// `answered` with its body broken off: the client gets the status, then
+/// an error where the rest should be, as of a connection that broke.
+fn cut_off(answered: Response) -> Response {
+    let (tx, cut) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+    tx.abort(std::io::Error::other("the connection broke"));
+    let (parts, _body) = answered.into_parts();
+    Response::from_parts(parts, Body::new(cut))
 }
 
 /// Waits while `hang_uploads` is set, after it says an upload hangs.

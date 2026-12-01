@@ -291,3 +291,24 @@ fn a_take_that_writes_nothing_keeps_no_write_id() {
     assert!(b.sent.is_empty(), "{:?}", b.sent);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_take_whose_answer_was_lost_is_written_over_at_once() {
+    let root = scratch("cold-marker-lost-answer");
+    let fake = Fake::start();
+    let remote = remote::fake(&fake);
+    let mut lease = Lease::new(&root.join("a")).unwrap();
+    lease.skip_conditions();
+    // The store writes the marker, and its answer never comes back.
+    fake.faults().lost_answers = 1;
+    let e = lease.hold(&remote).unwrap_err();
+    assert!(!is_lost(&e), "{e:#}");
+    assert!(lease.held().is_none());
+    let landed = fake.object(MARKER).expect("the write landed");
+    // The next take finds its own write, made a moment ago, and writes
+    // over it rather than wait 15 minutes as for another server's.
+    lease.hold(&remote).unwrap();
+    assert!(lease.held().is_some());
+    assert_ne!(fake.object(MARKER).unwrap(), landed, "written over");
+    std::fs::remove_dir_all(&root).unwrap();
+}
