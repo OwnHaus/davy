@@ -52,16 +52,17 @@ impl Uploader {
         stub: &Stub,
         what: &str,
     ) -> Result<()> {
-        let etag = self
-            .watched(key, path, stub)
-            .inspect_err(|e| self.unanswered |= unanswered(e))?;
+        let etag = self.watched(key, path, stub)?;
         self.finish(key, stub, &etag, what)
     }
 
     /// Sends the file at `path` as `key`, and looks at the lease every
-    /// 30 s meanwhile, whether the server stops more often.
+    /// 30 s meanwhile, whether the server stops more often. A PUT the
+    /// store did not answer is noted before a stop's or a renewal's error
+    /// takes its place.
     fn watched(&mut self, key: &str, path: &Path, stub: &Stub) -> Result<String> {
         let (remote, lease, stop) = (&*self.remote, &mut self.lease, &*self.stop);
+        let noted = &mut self.unanswered;
         let cancel = Cancel::new();
         std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
@@ -85,6 +86,11 @@ impl Uploader {
                     Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the upload stopped"),
                 }
             };
+            if let Err(e) = &sent
+                && e.downcast_ref::<StoreError>().is_some_and(unanswered)
+            {
+                *noted = Some(Instant::now());
+            }
             if stop.load(Ordering::Relaxed) {
                 let stops =
                     "the server stops: the upload is cancelled, and sent again after a restart";
@@ -164,10 +170,11 @@ fn again(e: &anyhow::Error) -> bool {
             .is_some_and(|s| s.kind() == Kind::Unavailable && (s.again() || s.status().is_none()))
 }
 
-/// Whether `e` is a request the store may have taken without answering:
-/// one cancelled, timed out, or cut off.
-fn unanswered(e: &anyhow::Error) -> bool {
-    (e.downcast_ref::<StoreError>()).is_some_and(|s| s.status().is_none())
+/// Whether the write that failed with `e` may have been done: one
+/// cancelled, timed out or cut off, or answered with a `5xx`, which a
+/// store may send after it wrote.
+pub(super) fn unanswered(e: &StoreError) -> bool {
+    e.kind() == Kind::Unavailable && e.status().is_none_or(|code| code >= 500)
 }
 
 /// Renews `lease` when due during an upload. A renewal that failed is

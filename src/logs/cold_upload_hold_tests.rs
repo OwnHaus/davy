@@ -31,6 +31,20 @@ fn late() -> jiff::Timestamp {
     jiff::Timestamp::now() + jiff::SignedDuration::from_secs(LATE.load(Ordering::SeqCst))
 }
 
+/// The same as [`AHEAD`] for [`stalled`], which another test reads.
+static STALLED: AtomicI64 = AtomicI64::new(0);
+
+fn stalled() -> jiff::Timestamp {
+    jiff::Timestamp::now() + jiff::SignedDuration::from_secs(STALLED.load(Ordering::SeqCst))
+}
+
+/// Whether the marker on `fake` says its writer let it go.
+fn released(fake: &Fake) -> bool {
+    let text = String::from_utf8(fake.object(MARKER).unwrap()).unwrap();
+    assert!(text.contains(r#""released":"#), "{text}");
+    text.contains(r#""released":true"#)
+}
+
 #[test]
 fn a_copy_of_the_data_directory_that_lost_the_marker_uploads_nothing() {
     let (dir, mut state, day) = ten_days_back("cold-upload-copy");
@@ -96,6 +110,66 @@ fn a_server_that_stops_cancels_its_upload_and_keeps_the_marker() {
     assert!(marker::is_lost(&e), "{e:#}");
     assert!(objects(&fake).is_empty(), "nothing written");
     assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_write_the_store_failed_keeps_the_marker_for_two_minutes_whatever_pass_followed() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-unanswered");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.pass().unwrap();
+    state.settle_uploads().unwrap();
+    // Retention cuts a file. Its DELETE gets a 503, which a store may
+    // send after it deleted; a nudge starts the next pass at once, and
+    // that one deletes it.
+    state.tombstones(day, 1, &[1]).unwrap();
+    std::fs::remove_file(layout::stub(&layout::segment_dir(&dir, day, 1), 1)).unwrap();
+    fake.faults().fail_next = 1;
+    up.pass().unwrap();
+    assert_eq!(objects(&fake).len(), 2, "not deleted");
+    up.pass().unwrap();
+    assert_eq!(objects(&fake).len(), 1, "deleted");
+    up.end();
+    assert!(!released(&fake), "kept");
+    // Past 2 minutes, the write had time to land.
+    up.unanswered = Instant::now().checked_sub(Duration::from_mins(3));
+    up.end();
+    assert!(released(&fake), "let go");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_upload_a_failing_renewal_cancelled_keeps_the_marker() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-renewal-cancel");
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    up.lease.set_clock(stalled);
+    up.pass().unwrap();
+    state.turn_cold(day).unwrap();
+    let (hung, hangs) = mpsc::sync_channel(4);
+    fake.faults().hang_uploads = Some(hung);
+    let e = std::thread::scope(|s| {
+        let (tx, rx) = mpsc::channel();
+        let up = &mut up;
+        s.spawn(move || {
+            let _gone = tx.send(up.pass());
+        });
+        hangs.recv().unwrap();
+        // The store fails every renewal for 10 minutes while the upload
+        // hangs: the upload is cancelled with the renewal's error.
+        STALLED.store(10 * 60, Ordering::SeqCst);
+        fake.faults().down = true;
+        let ended = rx.recv_timeout(Duration::from_secs(5));
+        fake.faults().hang_uploads = None;
+        ended.expect("cancelled").unwrap_err()
+    });
+    assert!(format!("{e:#}").contains("renewing the marker"), "{e:#}");
+    // The cancelled PUT may still land, so the stop keeps the marker.
+    fake.faults().down = false;
+    up.end();
+    assert!(!released(&fake), "kept");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

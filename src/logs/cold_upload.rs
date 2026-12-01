@@ -34,6 +34,9 @@ const MAX_WAIT: Duration = Duration::from_hours(1);
 const MAX_PUT: u64 = 5 << 30;
 /// How long a stopping server waits for a request in flight.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long after a write the store did not answer a stop keeps the
+/// marker: a write cut off longer ago has had time to land.
+const LANDS: Duration = Duration::from_mins(2);
 
 /// A file the store holds and checked, for the writer's steps 6 and 7.
 pub(in crate::logs::store) struct Uploaded {
@@ -67,10 +70,11 @@ pub(in crate::logs::store) struct Uploader {
     /// Tombstones whose delete failed, warned of once and tried again on
     /// each pass.
     undeleted: HashSet<String>,
-    /// Whether this pass sent a PUT or a DELETE the store did not answer,
-    /// as a cancelled upload: it may still land, so a stop keeps the
-    /// marker rather than let the next start write meanwhile.
-    unanswered: bool,
+    /// When the last PUT or DELETE the store did not answer failed, as a
+    /// cancelled upload, whatever pass sent it: it may still land, so a
+    /// stop within [`LANDS`] of it keeps the marker rather than let the
+    /// next start write meanwhile.
+    unanswered: Option<Instant>,
     stop: Arc<AtomicBool>,
     /// Runs between a tombstone's check and its removal, as retention
     /// could, given the lock.
@@ -141,7 +145,7 @@ impl Link {
             handed: HashSet::new(),
             skipped: HashSet::new(),
             undeleted: HashSet::new(),
-            unanswered: false,
+            unanswered: None,
             stop: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             window: None,
@@ -171,9 +175,9 @@ impl Link {
     }
 
     /// Stops the uploader. An upload in flight is cancelled within half a
-    /// second, and the thread lets the marker go unless the last pass sent
-    /// a write the store did not answer; a request in flight gets a few
-    /// seconds. Past them the thread is left to end on its own,
+    /// second, and the thread lets the marker go unless a write the store
+    /// did not answer failed in the last 2 min; a request in flight gets
+    /// a few seconds. Past them the thread is left to end on its own,
     /// which loses nothing: a file is local until the writer settles it.
     pub(in crate::logs::store) fn stop(&mut self) {
         let Some(r) = self.thread.take() else {
@@ -196,13 +200,18 @@ impl Drop for Link {
 impl Uploader {
     /// Passes until the link stops: each minute, and after a failure a
     /// minute, then twice as long each time up to an hour, or, while
-    /// another server holds the marker, until it may be taken over. Then lets the
-    /// marker go, unless the last pass sent a write the store did not
-    /// answer, as the upload the stop cancelled: one that lands late
-    /// could land after the next start took the marker.
+    /// another server holds the marker, until it may be taken over. Then
+    /// ends, see [`Uploader::end`].
     fn run(&mut self, wake: &mpsc::Receiver<()>) {
         self.passes(wake);
-        if self.unanswered {
+        self.end();
+    }
+
+    /// Lets the marker go, unless a write the store did not answer failed
+    /// in the last 2 min, as the upload the stop cancelled: one that lands
+    /// late could land after the next start took the marker.
+    pub(in crate::logs::store) fn end(&mut self) {
+        if self.unanswered.is_some_and(|at| at.elapsed() < LANDS) {
             self_report::info(
                 "cold store",
                 "keeping the store marker as the server stops, as a write the store did not answer may still land: the next start uploads nothing until 15 min after its last renewal",
@@ -262,7 +271,6 @@ impl Uploader {
     /// deletes the tombstones ask for, then the uploads, oldest day first.
     /// Stops at the first failure of the store.
     pub(in crate::logs::store) fn pass(&mut self) -> Result<()> {
-        self.unanswered = false;
         self.lease.hold(&self.remote)?;
         self.deletes()?;
         self.uploads()
@@ -286,7 +294,9 @@ impl Uploader {
                     .client
                     .delete(&key, Instant::now() + REQUEST_CAP);
                 if let Err(e) = deleted {
-                    self.unanswered |= e.status().is_none();
+                    if send::unanswered(&e) {
+                        self.unanswered = Some(Instant::now());
+                    }
                     if self.undeleted.insert(name.clone()) {
                         self_report::warn(
                             "cold store",
