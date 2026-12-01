@@ -4,9 +4,9 @@ use davy::{
     logs::{
         self, LogLevel,
         store::{
-            LogCounts, LogHit, LogQuery, PatternQuery, PatternReport,
+            GroupedCounts, Grouping, LogCounts, LogHit, LogQuery, PatternQuery, PatternReport,
             cold::{self, ColdNote},
-            histogram, search_for, top_patterns,
+            group, histogram, search_for, top_patterns,
         },
     },
     monitor, query, retention, store, text,
@@ -165,6 +165,10 @@ enum Command {
     },
 }
 #[derive(clap::Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent command-line switches"
+)]
 struct Logs {
     /// Without it every log in the window matches.
     query: Option<String>,
@@ -192,6 +196,16 @@ struct Logs {
     /// Prints how many logs match per time bucket instead of the logs.
     #[arg(long)]
     count: bool,
+    /// With --count, also the values with the most logs of level, service,
+    /// pattern, project or attributes.<path>.
+    #[arg(long, requires = "count")]
+    by: Option<String>,
+    /// With --by, how many values to print, 1 to 100. Default 10.
+    #[arg(long, requires = "by")]
+    top: Option<usize>,
+    /// With --by, each value's own buckets under it.
+    #[arg(long, requires = "by")]
+    per_bucket: bool,
     /// Prints the patterns with the most bytes in the window instead of the
     /// logs, counted in whole UTC days.
     #[arg(long, conflicts_with_all = ["count", "query", "pattern"])]
@@ -460,6 +474,10 @@ fn logs(out: &mut impl Write, args: Logs) -> anyhow::Result<()> {
         print_logs(out, found.hits, args.json)?;
         return cold_line(found.cold.as_ref().map(ColdNote::from).as_ref());
     }
+    if let Some(by) = &args.by {
+        let g = Grouping::new(by, args.top, args.per_bucket).map_err(anyhow::Error::msg)?;
+        return print_grouped(out, &args.data, &q, &g, args.json);
+    }
     let counts = LogCounts::from(histogram(&logs::dir(&args.data), &q)?);
     if args.json {
         writeln!(out, "{}", serde_json::to_string(&counts)?)?;
@@ -470,6 +488,28 @@ fn logs(out: &mut impl Write, args: Logs) -> anyhow::Result<()> {
         writeln!(out, "{start}\t{n}")?;
     }
     cold_line(counts.cold.as_ref())
+}
+/// The count of `q` grouped as `g`: the JSON of `count_logs`, or a line
+/// and each value with its count, with what was left unread on stderr.
+fn print_grouped(
+    out: &mut impl Write,
+    data: &Path,
+    q: &LogQuery,
+    g: &Grouping,
+    json: bool,
+) -> anyhow::Result<()> {
+    let grouped = group(&logs::dir(data), q, g)?;
+    let slugs = query::slugs(&store::open(data)?)?;
+    let counts = GroupedCounts::new(grouped, &|id| slugs.get(&id).cloned());
+    if json {
+        writeln!(out, "{}", serde_json::to_string(&counts)?)?;
+        return Ok(());
+    }
+    writeln!(out, "{}", counts.text())?;
+    if let Some(note) = counts.note() {
+        writeln!(std::io::stderr(), "{note}")?;
+    }
+    Ok(())
 }
 /// What a search read of cold days, on stderr so that stdout stays rows.
 fn cold_line(note: Option<&ColdNote>) -> anyhow::Result<()> {

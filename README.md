@@ -129,7 +129,7 @@ Log search takes the same query as `davy logs`. Drag across the histogram to zoo
 - `issue_context`: the stack with source lines, breadcrumbs, releases, the logs around the error and what users wrote about it, in one call.
 - `sql`: one read-only SQLite query, with `schema` to see the tables.
 - `search_logs`: the log search the UI uses. A bare word such as a request ID matches the message and every attribute value.
-- `count_logs`: how many logs match per time bucket, with the filters of `search_logs`, to see how often something happens and since when.
+- `count_logs`: how many logs match per time bucket, with the filters of `search_logs`, to see how often something happens and since when. With `by` it lists the levels, services, patterns, projects or attribute values with the most logs, such as the status codes a route answered.
 - `log_patterns`: what fills the logs. The line shapes with the most bytes in a window, each with an example, its share and its levels and services. Its id filters `search_logs` and `count_logs`.
 - `connect_project`: existing project DSN, SDK setup and a test-event command; creating projects requires local `davy connect`.
 - `project_status`: event and issue counts and last event/log times to confirm ingest, and how long the project keeps its logs and errors.
@@ -147,6 +147,7 @@ davy issues --data ./data
 davy context 12 --data ./data
 davy logs --data ./data --project my-app --since 1h --level warn 'timeout AND attributes.provider:acme'
 davy logs --data ./data --since 30d --count timeout
+davy logs --data ./data --since 1h --level error --count --by attributes.res.statusCode
 davy resolve 12 --data ./data --release 1.4.0
 ```
 

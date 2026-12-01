@@ -112,6 +112,14 @@ assert.deepEqual(logs.map(l => l.message).sort(), ['{"error":"otlp json db timeo
 const counts = JSON.parse((await call('count_logs', { query: 'timeout', project: 'logs', since: '10m', level: 'error' })).text)
 assert.equal(counts.total, 2)
 assert.equal(counts.buckets.reduce((sum, [, n]) => sum + n, 0), 2)
+// The 10 rows run.sh checks and its Logtail curl line, a warning.
+const byLevel = JSON.parse((await call('count_logs', { project: 'logs', since: '10m', by: 'level' })).text)
+assert.deepEqual(
+  [byLevel.total, byLevel.by, byLevel.groups, byLevel.other, byLevel.missing, byLevel.distinct],
+  [11, 'level', [{ value: 'info', count: 4 }, { value: 'error', count: 4 }, { value: 'warn', count: 2 }, { value: 'debug', count: 1 }], 0, 0, 4],
+)
+const byOrder = JSON.parse((await call('count_logs', { project: 'logs', since: '10m', by: 'attributes.order.id', top: 1 })).text)
+assert.deepEqual([byOrder.groups, byOrder.other, byOrder.missing], [[{ value: 'ord-1001', count: 1 }], 0, 10])
 const patterns = JSON.parse((await call('log_patterns', { project: 'logs', since: '10m', level: 'error' })).text)
 const otlpJson = patterns.top.find(p => p.example === '{"error":"otlp json db timeout","ms":5000}')
 assert.deepEqual([otlpJson.template, otlpJson.records, otlpJson.levels], ['{"error":"otlp json db timeout", "ms":<NUM>}', 1, { error: 1 }])
@@ -171,4 +179,4 @@ assert.deepEqual(feedback.rows[0].slice(1), ['e2e tried', 'e2e happened', null])
 assert.ok(feedback.rows[0][0], 'the client name comes from _meta or User-Agent')
 
 await client.close()
-console.log(`mcp: verified 17 tools, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs, log_patterns, release_health, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)
+console.log(`mcp: verified 17 tools, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)

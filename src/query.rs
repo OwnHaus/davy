@@ -11,7 +11,7 @@ use rusqlite::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{io::Read as _, path::Path, sync::mpsc, thread, time::Duration};
+use std::{collections::HashMap, io::Read as _, path::Path, sync::mpsc, thread, time::Duration};
 
 pub const MAX_ROWS: usize = 500;
 const MAX_TEXT_CHARS: usize = 4000;
@@ -263,6 +263,13 @@ fn value(v: ValueRef<'_>) -> Value {
         }
         ValueRef::Blob(b) => json!({ "blob_bytes": b.len() }),
     }
+}
+
+/// Each project's slug by its id, to name the projects of a grouped count.
+pub fn slugs(c: &Connection) -> Result<HashMap<i64, String>> {
+    let mut q = c.prepare("SELECT id, slug FROM projects")?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 #[cfg(test)]

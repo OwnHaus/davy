@@ -437,7 +437,17 @@ async fn both_log_tools_show_every_filter_in_their_schema() {
     );
     assert_eq!(
         fields("count_logs"),
-        ["level", "pattern", "project", "query", "since", "until"]
+        [
+            "by",
+            "level",
+            "pattern",
+            "per_bucket",
+            "project",
+            "query",
+            "since",
+            "top",
+            "until"
+        ]
     );
     assert_eq!(
         fields("log_patterns"),
@@ -610,3 +620,6 @@ mod drops_tests;
 
 #[path = "mcp_cold_tests.rs"]
 mod cold_tests;
+
+#[path = "mcp_group_tests.rs"]
+mod group_tests;

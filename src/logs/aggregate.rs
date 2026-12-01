@@ -93,6 +93,25 @@ pub struct Grouping {
     pub per_bucket: bool,
 }
 
+impl Grouping {
+    /// Values listed when the call names no top.
+    pub const TOP: usize = 10;
+
+    /// Groups by the field `by` names, listing `top` values, [`Self::TOP`]
+    /// when none, each with its own buckets with `per_bucket`.
+    pub fn new(by: &str, top: Option<usize>, per_bucket: bool) -> Result<Self, String> {
+        let top = top.unwrap_or(Self::TOP);
+        if !(1..=MAX_TOP).contains(&top) {
+            return Err(format!("top is 1 to {MAX_TOP}, not {top}"));
+        }
+        Ok(Self {
+            by: GroupBy::parse(by)?,
+            top,
+            per_bucket,
+        })
+    }
+}
+
 /// The logs a query matched, per bucket and per value of one field.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Grouped {

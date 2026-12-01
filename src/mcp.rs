@@ -12,9 +12,9 @@ use crate::{
     logs::{
         self, LogLevel, patterns,
         store::{
-            LogCounts, LogQuery, MAX_PATTERN_ROWS, PatternQuery,
+            GroupedCounts, Grouping, LogCounts, LogQuery, MAX_PATTERN_ROWS, PatternQuery,
             cold::{self, ColdNote},
-            histogram, search_for, top_patterns,
+            group, histogram, search_for, top_patterns,
         },
     },
     query,
@@ -56,7 +56,7 @@ const INSTRUCTIONS: &str = "Davy stores the errors that Sentry SDKs report and t
 To connect an existing app, call `connect_project`, then send its test_event command and poll `project_status`. Create new projects locally with `davy connect SLUG --data DATA`; MCP cannot create ingest keys. \
 To triage, list open issues with `sql` (SELECT id,title,event_count,last_seen FROM issues WHERE status='unresolved' ORDER BY last_seen DESC LIMIT 20), \
 then call `issue_context` on one issue. It returns the stack with source lines, breadcrumbs, releases, the logs around the error and what users wrote about it. \
-Call `schema` before writing other SQL. To see how often a log line happens and since when, call `count_logs` before `search_logs`. To see what fills the logs, call `log_patterns`. To see whether a release crashes more than the one before, call `release_health`. After a fix ships, call `mark_fixed`. \
+Call `schema` before writing other SQL. To see how often a log line happens and since when, call `count_logs` before `search_logs`; to see which service, level or attribute value the logs come from, give it `by`. To see what fills the logs, call `log_patterns`. To see whether a release crashes more than the one before, call `release_health`. After a fix ships, call `mark_fixed`. \
 `project_status` shows how long a project keeps its logs and errors, and `set_retention` changes it. \
 Davy records its own warnings, errors and crashes in a project of its own, `davy` unless a person took that slug: `project_status` sums up its last 24 hours for any slug and names it in davy.project, `search_logs` with that project reads the lines, and a crash is an issue of level fatal there, which `issue_context` opens. \
 To see what each project stores, how fast it grows and when the disk fills, call `usage`; its what_if shows what another retention or log volume would do. \
@@ -70,7 +70,7 @@ Logs are not in SQL. Use search_logs. Its query is Tantivy syntax over these fie
 - attributes.<key> (full text in one attribute, e.g. attributes.provider:acme or attributes.req.id:r-3fa9c2d1)
 - service, trace_id, span_id (exact match, e.g. trace_id:4bf92f3577b34da6a3ce929d0e0e4736)
 Combine with AND, OR, NOT and parentheses. Levels are trace, debug, info, warn, error, fatal.
-count_logs takes the same filters and returns counts per time bucket instead of the logs.
+count_logs takes the same filters and returns counts per time bucket instead of the logs; with by (level, service, pattern, project or attributes.<path>) it also lists the values with the most logs.
 log_patterns lists the shapes of the lines with the most bytes; pass a row's id as pattern to search_logs or count_logs.";
 
 /// `/mcp`, behind the admin token, when there is one, and the agent
@@ -226,6 +226,19 @@ struct SearchLogs {
     filter: LogFilter,
     /// At most 500. Default 100. The newest logs win when there are more.
     limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct CountLogs {
+    #[serde(flatten)]
+    filter: LogFilter,
+    /// Group the logs by level, service, pattern, project or attributes.<path>, such as attributes.res.statusCode, and list the values with the most logs.
+    by: Option<String>,
+    /// With by: how many values to list, 1 to 100. Default 10.
+    top: Option<usize>,
+    /// With by: give each listed value buckets of its own. Default false.
+    per_bucket: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -452,14 +465,26 @@ impl Tools {
     }
 
     #[tool(
-        description = "Count the logs that match, per time bucket, with the filters of search_logs. Returns the total, the bucket width and each bucket that has logs as [start, count], oldest first, at most 200 buckets, and cold as search_logs gives it when it read cold days. Use it to see how often something happens and since when, then read examples with search_logs."
+        description = "Count the logs that match, per time bucket, with the filters of search_logs. Returns the total, the bucket width and each bucket that has logs as [start, count], oldest first, at most 200 buckets, and cold as search_logs gives it when it read cold days. Use it to see how often something happens and since when, then read examples with search_logs. With by (level, service, pattern, project or attributes.<path>) it also returns by and groups: the top values with the most logs, each with value (a level's name, a project's slug, a pattern's id, an attribute as text), count and, with per_bucket, its own buckets; other (logs with a value not listed), missing (logs without the field: total is the sum of the groups, other and missing) and distinct (how many values). Past 10,000 values (1,000 with per_bucket) the count keeps the values with the most logs: distinct is left out, capped gives the cap, and a count that may be low has up_to, the most it can be. Service and attribute values are cut at 200 characters, and a service over 65,530 bytes counts as missing. An attribute path has at most 16 parts and 256 bytes; at each level of it the longest dotted key wins and the rest is looked up in its value, so attributes.http.status_code finds a flat or a nested key. unscanned_to, when present, says the read stopped early, because the 5 s budget ran out or the object store failed (cold.store_failed is then true): logs from the window's start to that time may be missing from every number, so narrow the window or the query and ask again."
     )]
-    async fn count_logs(&self, Parameters(filter): Parameters<LogFilter>) -> Reply {
+    async fn count_logs(&self, Parameters(req): Parameters<CountLogs>) -> Reply {
         let writes = self.writes.clone();
         self.blocking(move |data| {
-            let q = filter.query(data, 0)?;
+            let q = req.filter.query(data, 0)?;
+            let Some(by) = req.by else {
+                anyhow::ensure!(
+                    req.top.is_none() && req.per_bucket.is_none(),
+                    "top and per_bucket group the logs, so they need by"
+                );
+                searches::record(&writes, searches::By::Agent, &q);
+                return json(&LogCounts::from(histogram(&logs::dir(data), &q)?));
+            };
+            let g = Grouping::new(&by, req.top, req.per_bucket.unwrap_or(false))
+                .map_err(anyhow::Error::msg)?;
             searches::record(&writes, searches::By::Agent, &q);
-            json(&LogCounts::from(histogram(&logs::dir(data), &q)?))
+            let grouped = group(&logs::dir(data), &q, &g)?;
+            let slugs = query::slugs(&query::open(data)?)?;
+            json(&GroupedCounts::new(grouped, &|id| slugs.get(&id).cloned()))
         })
         .await
     }

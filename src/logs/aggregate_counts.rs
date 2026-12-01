@@ -2,9 +2,10 @@
 //! print it.
 
 use super::{
-    super::{Histogram, LogCounts, LogLevel, patterns},
+    super::{Histogram, LogCounts, LogLevel, cold::ColdNote, patterns},
     Grouped, Key,
 };
+use crate::text::printable;
 use serde::Serialize;
 
 /// One value of a grouped count.
@@ -36,11 +37,12 @@ pub struct GroupedCounts {
     /// How many values the logs had, absent past the cap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distinct: Option<u64>,
-    /// The values kept, when the logs had more.
+    /// The most values a call keeps, when the logs had more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capped: Option<usize>,
-    /// When the budget or the store stopped the read: logs from the
-    /// window's start to here may be missing from every number.
+    /// When the budget ran out or the object store failed: logs from the
+    /// window's start to here were not all read and may be missing from
+    /// every number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unscanned_to: Option<String>,
 }
@@ -94,19 +96,23 @@ impl GroupedCounts {
     }
 
     /// The count for a person: a line, then each value and its count,
-    /// one per line.
+    /// one per line. A value from a log shows its control characters and
+    /// bidirectional marks as U+FFFD, so it cannot steer the terminal.
     pub fn text(&self) -> String {
-        let values = self.distinct.map_or_else(
-            || format!("over {} values", self.capped.unwrap_or(0)),
-            |n| format!("{n} values"),
-        );
+        let values = match (self.distinct, self.capped) {
+            (Some(1), _) => "1 value".to_owned(),
+            (Some(n), _) => format!("{n} values"),
+            (None, cap) => format!("over {} values", cap.unwrap_or(0)),
+        };
+        let safe = |s| printable(s, char::REPLACEMENT_CHARACTER);
         let mut lines = vec![format!(
             "{} logs by {}, {values}",
-            self.counts.total, self.by
+            self.counts.total,
+            safe(&self.by)
         )];
         for g in &self.groups {
             let up_to = g.up_to.map(|u| format!(" (up to {u})")).unwrap_or_default();
-            lines.push(format!("{}\t{}{up_to}", g.value, g.count));
+            lines.push(format!("{}\t{}{up_to}", safe(&g.value), g.count));
             for (start, n) in g.buckets.iter().flatten() {
                 lines.push(format!("  {start}\t{n}"));
             }
@@ -119,4 +125,27 @@ impl GroupedCounts {
         }
         lines.join("\n")
     }
+
+    /// The one line for a person on stderr: what was read of cold days,
+    /// and when the read stopped early, why and up to when logs may be
+    /// missing. None when there is nothing to say.
+    pub fn note(&self) -> Option<String> {
+        let cold = self.counts.cold.as_ref();
+        // A cut in a cold day is the cold note's to explain; a cut in a hot
+        // day is always the budget's.
+        let hot_cut = self
+            .unscanned_to
+            .as_ref()
+            .filter(|_| cold.is_none_or(|c| c.unscanned_to.is_none()));
+        let hot_cut =
+            hot_cut.map(|to| format!("the time budget ran out, so logs up to {to} may be missing"));
+        match (cold.map(ColdNote::line), hot_cut) {
+            (Some(cold), Some(cut)) => Some(format!("{cold}; {cut}")),
+            (cold, cut) => cold.or(cut),
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "aggregate_counts_tests.rs"]
+mod tests;

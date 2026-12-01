@@ -195,10 +195,12 @@ fn a_discarded_issue_is_marked_and_json_escapes_c1_and_bidi_controls() {
     );
 }
 
-#[test]
-fn logs_count_prints_the_buckets_that_have_logs() {
+const MIN: i64 = 60_000_000_000;
+
+/// A data directory with project api and four error logs in the two hours
+/// before the last whole hour, three of them timeouts; and that start.
+fn count_store() -> (PathBuf, i64) {
     use davy::logs::{LogRecord, LogSource, store::LogWriter};
-    const MIN: i64 = 60_000_000_000;
     let data = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target")
         .join(format!("test-cli-count-{}", uuid::Uuid::new_v4()));
@@ -228,20 +230,30 @@ fn logs_count_prints_the_buckets_that_have_logs() {
     assert!(writer.queue.push(batch).is_ok());
     drop(writer.queue);
     writer.thread.join().unwrap();
-    let run = |extra: &[&str]| {
-        let since = time::rfc3339(base);
-        let until = time::rfc3339(base + 120 * MIN - 1);
-        let d = data.to_str().unwrap();
-        let base_args = ["davy", "logs", "timeout", "--data", d, "--count"];
-        let window = ["--since", &since, "--until", &until];
-        let args = base_args.iter().chain(&window).chain(extra);
-        let Command::Logs(args) = Cli::try_parse_from(args).unwrap().command else {
-            panic!("not the logs command");
-        };
-        let mut out = vec![];
-        logs(&mut out, args).unwrap();
-        String::from_utf8(out).unwrap()
+    (data, base)
+}
+
+/// What `davy logs timeout --count` prints over the two hours from `base`
+/// with `extra`.
+fn run_count(data: &Path, base: i64, extra: &[&str]) -> String {
+    let since = time::rfc3339(base);
+    let until = time::rfc3339(base + 120 * MIN - 1);
+    let d = data.to_str().unwrap();
+    let base_args = ["davy", "logs", "timeout", "--data", d, "--count"];
+    let window = ["--since", &since, "--until", &until];
+    let args = base_args.iter().chain(&window).chain(extra);
+    let Command::Logs(args) = Cli::try_parse_from(args).unwrap().command else {
+        panic!("not the logs command");
     };
+    let mut out = vec![];
+    logs(&mut out, args).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn logs_count_prints_the_buckets_that_have_logs() {
+    let (data, base) = count_store();
+    let run = |extra: &[&str]| run_count(&data, base, extra);
     let (a, b) = (
         time::rfc3339(base + 10 * MIN),
         time::rfc3339(base + 70 * MIN),
@@ -254,6 +266,53 @@ fn logs_count_prints_the_buckets_that_have_logs() {
     assert!(
         Cli::try_parse_from(["davy", "logs", "--data", "d", "--count", "--limit", "5"]).is_err()
     );
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+#[test]
+fn logs_count_by_a_field_prints_each_value_and_the_json_of_count_logs() {
+    let (data, base) = count_store();
+    let run = |extra: &[&str]| run_count(&data, base, extra);
+    let (a, b) = (
+        time::rfc3339(base + 10 * MIN),
+        time::rfc3339(base + 70 * MIN),
+    );
+    assert_eq!(
+        run(&["--by", "level"]),
+        "3 logs by level, 1 value\nerror\t3\n"
+    );
+    assert_eq!(
+        run(&["--by", "service", "--top", "5"]),
+        "3 logs by service, 0 values\n(missing)\t3\n"
+    );
+    assert_eq!(
+        run(&["--by", "project", "--per-bucket"]),
+        format!("3 logs by project, 1 value\napi\t3\n  {a}\t2\n  {b}\t1\n")
+    );
+    assert_eq!(
+        run(&["--by", "project", "--json"]),
+        format!(
+            "{{\"total\":3,\"step\":\"1m\",\"buckets\":[[\"{a}\",2],[\"{b}\",1]],\"by\":\"project\",\"groups\":[{{\"value\":\"api\",\"count\":3}}],\"other\":0,\"missing\":0,\"distinct\":1}}\n"
+        )
+    );
+    let parse = |args: &[&str]| {
+        let all = ["davy", "logs", "--data", "d"].iter().chain(args);
+        Cli::try_parse_from(all).is_ok()
+    };
+    assert!(!parse(&["--by", "level"]), "--by needs --count");
+    assert!(!parse(&["--count", "--top", "3"]), "--top needs --by");
+    assert!(
+        !parse(&["--count", "--per-bucket"]),
+        "--per-bucket needs --by"
+    );
+    assert!(parse(&[
+        "--count",
+        "--by",
+        "level",
+        "--top",
+        "3",
+        "--per-bucket"
+    ]));
     std::fs::remove_dir_all(&data).unwrap();
 }
 
