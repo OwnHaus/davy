@@ -2,12 +2,48 @@
   "about": "What Davy does, what is being built and what comes next. A change that ships or starts an item updates this file in the same commit; node site/tools/roadmap.cjs then rewrites the site.",
   "items": [
     {
+      "id": "server-ready",
+      "title": "Ready for a server on the internet",
+      "what": "A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory limits that hold on a small machine.",
+      "status": "next"
+    },
+    {
+      "id": "log-aggregations",
+      "title": "Aggregations over logs",
+      "what": "Count, group by a field and top values over any search, for agents over MCP and in the CLI.",
+      "status": "next"
+    },
+    {
+      "id": "traces",
+      "title": "Traces",
+      "what": "Transactions and spans from the Sentry SDKs and OTLP traces, kept per day like logs, linked to errors and logs by trace ID, with a tool for agents.",
+      "status": "next"
+    },
+    {
+      "id": "uptime-breadth",
+      "title": "More kinds of uptime checks",
+      "what": "TLS and domain expiry, HTTP methods, headers and auth, TCP and DNS checks, and maintenance windows.",
+      "status": "later"
+    },
+    {
+      "id": "status-page",
+      "title": "A public status page",
+      "what": "A page for the people who use your app, built from the uptime checks.",
+      "status": "later"
+    },
+    {
+      "id": "integrations",
+      "title": "Alert rules and integrations",
+      "what": "Conditions on issues and logs, issues opened in GitHub and Linear, and alerts to Microsoft Teams and PagerDuty.",
+      "status": "later"
+    },
+    {
       "id": "cold-tier",
       "title": "A cold tier for old logs",
       "what": "Old days of logs become compressed files that stay searchable, on the local disk or in an S3-compatible bucket.",
       "status": "shipped",
       "version": "unreleased",
-      "date": "2026-11-29"
+      "date": "2026-12-01"
     },
     {
       "id": "oidc",
@@ -15,7 +51,7 @@
       "what": "People sign in to the web UI through the identity provider the team already uses.",
       "status": "shipped",
       "version": "unreleased",
-      "date": "2026-11-29"
+      "date": "2026-12-01"
     },
     {
       "id": "untrusted-senders",
@@ -23,7 +59,7 @@
       "what": "Caps on new issues an hour and on days of errors kept, and e-mail recipients who confirm before a channel mails them.",
       "status": "shipped",
       "version": "unreleased",
-      "date": "2026-11-29"
+      "date": "2026-12-01"
     },
     {
       "id": "scoped-tokens",

@@ -57,11 +57,25 @@
     <p class="intro">Each shipped part carries the day it landed on <code>main</code>. The same list is in <a href="https://github.com/OwnHaus/davy/blob/main/roadmap.json">roadmap.json</a>, which this page is written from, and the <a href="https://github.com/OwnHaus/davy/blob/main/CHANGELOG.md">changelog</a> has every detail.</p>
   </header>
   <div class="stages"><!--roadmap:start-->
+    <section class="stage next" aria-labelledby="st-next">
+      <div class="stage-h">
+        <h2 id="st-next">Next</h2>
+        <p>In about this order.</p>
+      </div>
+      <ol class="items">
+        <li id="server-ready"><h3>Ready for a server on the internet</h3><p>A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory limits that hold on a small machine.</p></li>
+        <li id="log-aggregations"><h3>Aggregations over logs</h3><p>Count, group by a field and top values over any search, for agents over MCP and in the CLI.</p></li>
+        <li id="traces"><h3>Traces</h3><p>Transactions and spans from the Sentry SDKs and OTLP traces, kept per day like logs, linked to errors and logs by trace ID, with a tool for agents.</p></li>
+      </ol>
+    </section>
     <section class="stage later" aria-labelledby="st-later">
       <div class="stage-h">
         <h2 id="st-later">Later</h2>
       </div>
       <ol class="items">
+        <li id="uptime-breadth"><h3>More kinds of uptime checks</h3><p>TLS and domain expiry, HTTP methods, headers and auth, TCP and DNS checks, and maintenance windows.</p></li>
+        <li id="status-page"><h3>A public status page</h3><p>A page for the people who use your app, built from the uptime checks.</p></li>
+        <li id="integrations"><h3>Alert rules and integrations</h3><p>Conditions on issues and logs, issues opened in GitHub and Linear, and alerts to Microsoft Teams and PagerDuty.</p></li>
         <li id="hosted"><h3>A hosted Davy, run by us</h3><p>The same Davy, for teams that would rather not run a server.</p></li>
       </ol>
     </section>
@@ -71,9 +85,9 @@
         <p>Shipped since the last release, in the next one.</p>
       </div>
       <ol class="items">
-        <li id="cold-tier"><h3>A cold tier for old logs</h3><p>Old days of logs become compressed files that stay searchable, on the local disk or in an S3-compatible bucket.</p><time datetime="2026-11-29">Nov 29</time></li>
-        <li id="oidc"><h3>Sign in with any OIDC provider</h3><p>People sign in to the web UI through the identity provider the team already uses.</p><time datetime="2026-11-29">Nov 29</time></li>
-        <li id="untrusted-senders"><h3>Limits for senders a server does not know</h3><p>Caps on new issues an hour and on days of errors kept, and e-mail recipients who confirm before a channel mails them.</p><time datetime="2026-11-29">Nov 29</time></li>
+        <li id="cold-tier"><h3>A cold tier for old logs</h3><p>Old days of logs become compressed files that stay searchable, on the local disk or in an S3-compatible bucket.</p><time datetime="2026-12-01">Dec 1</time></li>
+        <li id="oidc"><h3>Sign in with any OIDC provider</h3><p>People sign in to the web UI through the identity provider the team already uses.</p><time datetime="2026-12-01">Dec 1</time></li>
+        <li id="untrusted-senders"><h3>Limits for senders a server does not know</h3><p>Caps on new issues an hour and on days of errors kept, and e-mail recipients who confirm before a channel mails them.</p><time datetime="2026-12-01">Dec 1</time></li>
         <li id="scoped-tokens"><h3>Agent tokens with a level</h3><p>Each agent gets its own token with a level, read, triage or full, and only a person unlocks a change that deletes data.</p><time datetime="2026-11-28">Nov 28</time></li>
         <li id="audit-log"><h3>An audit log of what agents changed</h3><p>Every change an agent or a person makes, such as a resolved issue or a new drop rule, is recorded with who made it.</p><time datetime="2026-11-28">Nov 28</time></li>
         <li id="backup"><h3>Backup and restore</h3><p>One command takes a consistent copy of a running server and another brings it back.</p><time datetime="2026-11-28">Nov 28</time></li>
