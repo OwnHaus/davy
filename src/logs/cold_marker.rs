@@ -21,11 +21,13 @@
 //! whichever counted more, with `If-Match` on the marker it wrote last,
 //! so a holder whose marker was taken finds out before it writes, and two
 //! holders never write within the same 10 minutes. A renewal the store
-//! refuses fails with [`Lost`], whoever wrote the marker since, and is
-//! never a takeover: the next pass takes the marker only on the terms of
-//! any other server. After each write it reads the marker back and checks
-//! that it holds the write's id. A renewal the store fails is tried
-//! again. A server that stops lets the marker go with one more write.
+//! refuses is never a takeover: it fails with [`Lost`], whoever wrote the
+//! marker since, unless the marker holds a write of this lease whose
+//! answer or read back failed, which it writes over. The next pass takes
+//! any other marker only on the terms of any other server. After each
+//! write it reads the marker back and checks that it holds the write's
+//! id. A renewal the store fails is tried again. A server that stops
+//! lets the marker go with one more write.
 //!
 //! All of it rests on conditional PUTs, so before its first write the
 //! lease checks that the store refuses them when it must, and refuses to
@@ -378,6 +380,10 @@ impl Lease {
             .client
             .get(&remote.marker(), deadline)?
             .ok_or_else(|| lost("the marker is gone right after this server wrote it".into()))?;
+        // More lenient than the probe, which wants both: the probe showed
+        // that the store sends `ETag`s, and one answer that lost its own,
+        // as to a proxy that strips it, still leaves the other to send as
+        // `If-Match`, all a renewal needs.
         ensure!(
             !(etag.is_empty() && found.etag.is_empty()),
             "the store answered the write of the marker and its read back without an ETag: {NO_ETAG}"
