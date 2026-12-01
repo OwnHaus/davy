@@ -7,7 +7,7 @@ use super::{
     Uploader,
 };
 use crate::cold_store::{
-    StoreError,
+    Kind, StoreError,
     client::{Cancel, REQUEST_CAP},
 };
 use anyhow::{Result, anyhow, bail, ensure};
@@ -155,11 +155,13 @@ fn during(e: anyhow::Error) -> anyhow::Error {
 }
 
 /// Whether `e` is a failure of the store that the same request may not
-/// meet again: a `5xx`, a `409`, or no answer at all.
+/// meet again: a `5xx`, a `409`, or no answer at all. An answer that came
+/// and was wrong, as other bytes than asked or an object that is gone, is
+/// no such failure, though it carries no status either.
 fn again(e: &anyhow::Error) -> bool {
     !marker::is_lost(e)
         && e.downcast_ref::<StoreError>()
-            .is_some_and(|s| s.again() || s.status().is_none())
+            .is_some_and(|s| s.kind() == Kind::Unavailable && (s.again() || s.status().is_none()))
 }
 
 /// Whether `e` is a request the store may have taken without answering:

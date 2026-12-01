@@ -170,6 +170,25 @@ fn a_check_the_store_refuses_is_not_tried_again() {
 }
 
 #[test]
+fn a_check_the_store_answers_wrongly_is_not_tried_again() {
+    let (dir, mut state, day) = ten_days_back("cold-upload-check-wrong");
+    state.turn_cold(day).unwrap();
+    let fake = Fake::start();
+    let mut up = with_store(&fake, &dir, &mut state);
+    // The store answers the ranged GET with other bytes than asked: an
+    // answer, though without a status to tell it from none.
+    fake.faults().wrong_range = 1;
+    let e = up.pass().unwrap_err();
+    let text = format!("{e:#}");
+    assert!(text.contains("other bytes than asked"), "{text}");
+    assert!(up.warned.is_empty(), "not tried again: {:?}", up.warned);
+    assert_eq!(fake.counts().ranges, 1, "one ranged GET");
+    state.settle_uploads().unwrap();
+    assert_eq!(on_disk(&dir, day), (2, 0), "the files stay local");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_check_that_keeps_failing_ends_once_the_lease_is_late_and_is_not_called_lost() {
     let (dir, mut state, day) = ten_days_back("cold-upload-check-late");
     let fake = Fake::start();
