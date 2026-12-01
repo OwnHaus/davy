@@ -4,8 +4,10 @@
     {
       "id": "server-ready",
       "title": "Ready for a server on the internet",
-      "what": "A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory limits that hold on a small machine.",
-      "status": "in progress"
+      "what": "A health endpoint, socket activation under systemd, the client address behind a trusted proxy, and memory measured to fit a 2 GB machine.",
+      "status": "shipped",
+      "version": "unreleased",
+      "date": "2026-12-01"
     },
     {
       "id": "log-aggregations",
