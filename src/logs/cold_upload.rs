@@ -198,10 +198,8 @@ impl Drop for Link {
 }
 
 impl Uploader {
-    /// Passes until the link stops: each minute, and after a failure a
-    /// minute, then twice as long each time up to an hour, or, while
-    /// another server holds the marker, until it may be taken over. Then
-    /// ends, see [`Uploader::end`].
+    /// Passes until the link stops: each minute, and after a failure as
+    /// long as [`Backoff::after`] says. Then ends, see [`Uploader::end`].
     fn run(&mut self, wake: &mpsc::Receiver<()>) {
         self.passes(wake);
         self.end();
@@ -235,17 +233,17 @@ impl Uploader {
     }
 
     fn passes(&mut self, wake: &mpsc::Receiver<()>) {
-        let mut retry = EVERY;
+        let mut backoff = Backoff::new();
         loop {
             let wait = match self.pass() {
                 Ok(()) => {
-                    retry = EVERY;
+                    backoff = Backoff::new();
                     EVERY
                 }
                 // A stop cancels what the pass did: nothing to warn of.
                 Err(_) if self.stopped() => return,
                 Err(e) => {
-                    let wait = next_wait(&e, &mut retry);
+                    let wait = backoff.after(&e);
                     self_report::warn(
                         "cold store",
                         format_args!("{e:#}; tried again in {} min", wait.as_secs().div_ceil(60)),
@@ -431,16 +429,43 @@ impl Uploader {
     }
 }
 
-/// How long to wait after the pass failed with `e`: until the marker may
-/// be taken over when another server holds it, else `retry`, which then
-/// doubles up to an hour.
-fn next_wait(e: &anyhow::Error, retry: &mut Duration) -> Duration {
-    if let Some(left) = marker::free_in(e) {
-        return left.min(MAX_WAIT);
+/// How long the uploader waits after each pass that failed.
+struct Backoff {
+    /// The wait after the next failure, which doubles up to an hour.
+    retry: Duration,
+    /// The write of another server's marker the last failed pass found.
+    seen: Option<String>,
+}
+
+impl Backoff {
+    fn new() -> Self {
+        Self {
+            retry: EVERY,
+            seen: None,
+        }
     }
-    let wait = *retry;
-    *retry = (wait * 2).min(MAX_WAIT);
-    wait
+
+    /// How long to wait after the pass failed with `e`. While another
+    /// server holds the marker, until it may be taken over, unless its
+    /// holder renewed it since the last try: that one lives, and keeps
+    /// it, so its marker is waited on as a failing store is, never less
+    /// than until it may be taken over. Else `retry`, which then doubles
+    /// up to an hour.
+    fn after(&mut self, e: &anyhow::Error) -> Duration {
+        let free = marker::free_in(e);
+        let seen = free.map(|(_, write)| write.to_owned());
+        let renewed = self.seen.is_some() && seen.is_some() && self.seen != seen;
+        self.seen = seen;
+        match free {
+            Some((left, _)) if !renewed => left.min(MAX_WAIT),
+            _ => {
+                let left = free.map_or(Duration::ZERO, |(left, _)| left);
+                let wait = self.retry.max(left).min(MAX_WAIT);
+                self.retry = (wait * 2).min(MAX_WAIT);
+                wait
+            }
+        }
+    }
 }
 
 #[path = "cold_upload_send.rs"]

@@ -98,8 +98,9 @@ struct Marker {
 pub(in crate::logs::store) struct Lost {
     text: String,
     /// How long until this server may take the marker over, when another
-    /// server of the store holds it and the store said when it renewed.
-    free_in: Option<Duration>,
+    /// server of the store holds it and the store said when it renewed,
+    /// and the id of the write it found, which a renewal changes.
+    free_in: Option<(Duration, String)>,
 }
 
 impl std::fmt::Display for Lost {
@@ -116,9 +117,12 @@ pub(in crate::logs::store) fn is_lost(e: &anyhow::Error) -> bool {
 }
 
 /// How long until the marker `e` says another server holds may be taken
-/// over, a few seconds past it, so the try after that wait takes it.
-pub(in crate::logs::store) fn free_in(e: &anyhow::Error) -> Option<Duration> {
-    e.downcast_ref::<Lost>().and_then(|l| l.free_in)
+/// over, a few seconds past it, so the try after that wait takes it, and
+/// the id of the marker's write, which tells whether its holder renewed
+/// it before that try.
+pub(in crate::logs::store) fn free_in(e: &anyhow::Error) -> Option<(Duration, &str)> {
+    let (left, write) = e.downcast_ref::<Lost>()?.free_in.as_ref()?;
+    Some((*left, write))
 }
 
 fn lost(text: String) -> anyhow::Error {
@@ -505,7 +509,7 @@ impl Lease {
                 text: format!(
                     "another server holds this store: {who} renewed the marker {ago}, and this one takes it over once it has not for 15 min"
                 ),
-                free_in: Some(Duration::try_from(left)? + PAST_STALE),
+                free_in: Some((Duration::try_from(left)? + PAST_STALE, theirs.write.clone())),
             }
             .into());
         }

@@ -8,7 +8,7 @@ use super::{
             tests::{read, ten_days_back, ten_days_back_in},
         },
     },
-    Link, next_wait,
+    Backoff, Link,
     send::{file_sha256, renew_during},
 };
 use crate::{
@@ -639,15 +639,53 @@ fn a_server_another_holds_the_marker_of_waits_until_it_may_take_it_over() {
     let r = remote::fake(&fake);
     Lease::new(&root.join("a")).unwrap().hold(&r).unwrap();
     fake.backdate(MARKER, Duration::from_mins(10));
-    let e = Lease::new(&root.join("b")).unwrap().hold(&r).unwrap_err();
-    let mut retry = Duration::from_mins(1);
-    let wait = next_wait(&e, &mut retry);
+    let mut b = Lease::new(&root.join("b")).unwrap();
+    let e = b.hold(&r).unwrap_err();
+    let mut backoff = Backoff::new();
     // 5 min left by the store's clock, in whole seconds, and 5 s past it.
+    let wait = backoff.after(&e);
     let (least, most) = (Duration::from_secs(303), Duration::from_secs(307));
     assert!(least <= wait && wait <= most, "{wait:?}");
-    assert_eq!(retry, Duration::from_mins(1), "no back off");
+    assert_eq!(backoff.retry, Duration::from_mins(1), "no back off");
+    // A pass a nudge started early finds the marker as it was.
+    let e = b.hold(&r).unwrap_err();
+    let wait = backoff.after(&e);
+    assert!(least <= wait && wait <= most, "{wait:?}");
+    assert_eq!(backoff.retry, Duration::from_mins(1), "no back off");
     let e = anyhow::anyhow!("the store answered 503");
-    assert_eq!(next_wait(&e, &mut retry), Duration::from_mins(1));
-    assert_eq!(retry, Duration::from_mins(2));
+    assert_eq!(backoff.after(&e), Duration::from_mins(1));
+    assert_eq!(backoff.retry, Duration::from_mins(2));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_server_whose_holder_keeps_renewing_backs_off_up_to_an_hour() {
+    let root = crate::test_support::scratch("cold-upload-standby");
+    let fake = Fake::start();
+    let r = remote::fake(&fake);
+    let mut a = Lease::new(&root.join("a")).unwrap();
+    a.hold(&r).unwrap();
+    a.always_due();
+    let mut b = Lease::new(&root.join("b")).unwrap();
+    let mut backoff = Backoff::new();
+    // A live holder renewed its marker just now: 15 min left, and 5 s.
+    let e = b.hold(&r).unwrap_err();
+    let wait = backoff.after(&e);
+    let mins = |m: u64| Duration::from_mins(m);
+    assert!(
+        mins(14) < wait && wait <= mins(15) + Duration::from_secs(5),
+        "{wait:?}"
+    );
+    // It renewed it again by the next try: the waits double from there,
+    // so a standby server warns ever less often.
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        a.hold(&r).unwrap();
+        let e = b.hold(&r).unwrap_err();
+        waits.push(backoff.after(&e));
+    }
+    assert!(mins(14) < waits[0] && waits[0] <= mins(16), "{waits:?}");
+    assert!(mins(28) < waits[1] && waits[1] <= mins(32), "{waits:?}");
+    assert_eq!(waits[2], Duration::from_hours(1), "{waits:?}");
     std::fs::remove_dir_all(root).unwrap();
 }
