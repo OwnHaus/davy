@@ -7,6 +7,9 @@ cd "$ROOT"
 if [ -n "${DAVY_BIN:-}" ]; then
   BIN="$(cd "$(dirname "$DAVY_BIN")" && pwd)/$(basename "$DAVY_BIN")"
 else
+  # The binary embeds ui/dist, so the UI is built first: a stale one fails
+  # the browser tests of every page that changed since.
+  scripts/ui
   # With the fake store in one build, so the library builds once; the
   # feature only adds a module the server never calls.
   cargo build --release -j 4 --features fake-store --bin davy --example fake_s3
