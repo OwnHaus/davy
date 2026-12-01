@@ -57,14 +57,6 @@
     <p class="intro">Each shipped part carries the day it landed on <code>main</code>. The same list is in <a href="https://github.com/OwnHaus/davy/blob/main/roadmap.json">roadmap.json</a>, which this page is written from, and the <a href="https://github.com/OwnHaus/davy/blob/main/CHANGELOG.md">changelog</a> has every detail.</p>
   </header>
   <div class="stages"><!--roadmap:start-->
-    <section class="stage building" aria-labelledby="st-building">
-      <div class="stage-h">
-        <h2 id="st-building">Being built</h2>
-      </div>
-      <ol class="items">
-        <li id="log-aggregations"><h3>Aggregations over logs</h3><p>Count, group by a field and top values over any search, for agents over MCP and in the CLI.</p></li>
-      </ol>
-    </section>
     <section class="stage next" aria-labelledby="st-next">
       <div class="stage-h">
         <h2 id="st-next">Next</h2>
@@ -98,6 +90,15 @@
         <li id="scoped-tokens"><h3>Agent tokens with a level</h3><p>Each agent gets its own token with a level, read, triage or full, and only a person unlocks a change that deletes data.</p><time datetime="2026-11-28">Nov 28</time></li>
         <li id="audit-log"><h3>An audit log of what agents changed</h3><p>Every change an agent or a person makes, such as a resolved issue or a new drop rule, is recorded with who made it.</p><time datetime="2026-11-28">Nov 28</time></li>
         <li id="backup"><h3>Backup and restore</h3><p>One command takes a consistent copy of a running server and another brings it back.</p><time datetime="2026-11-28">Nov 28</time></li>
+      </ol>
+    </section>
+    <section class="stage unreleased" aria-labelledby="st-unreleased">
+      <div class="stage-h">
+        <h2 id="st-unreleased">On main</h2>
+        <p>Shipped since the last release, in the next one.</p>
+      </div>
+      <ol class="items">
+        <li id="log-aggregations"><h3>Aggregations over logs</h3><p>Count, group by a field and top values over any search, for agents over MCP and in the CLI.</p><time datetime="2026-12-01">Dec 1</time></li>
       </ol>
     </section>
     <section class="stage v0-2-0" aria-labelledby="st-v0-2-0">
