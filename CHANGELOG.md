@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.4.2 (2026-12-02)
+
 ### Fixed
 
 - A log query with `AND NOT`, such as `service:api AND NOT timeout` or `service:api AND (NOT timeout)`, matched no log and gave no error, in `search_logs`, `count_logs`, `log_patterns`, `davy logs` and the web UI alike. It now matches what `service:api NOT timeout` matches, on hot and cold days. Any group of exclusions alone, as in `service:api OR NOT timeout`, now means every log but those it excludes. A query of exclusions alone, such as `NOT service:noisy` or `-service:noisy`, is accepted and matches every other log in the time range, where it was refused with `Only excluding terms given`. A group that still only excludes because its other terms hold no word to search, such as `(NOT timeout "!!")`, is refused with an error instead of matching nothing.
