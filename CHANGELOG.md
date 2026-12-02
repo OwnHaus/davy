@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Fixed
+
+- `davy serve` tells systemd it is ready only after it has built the clients of its checks and deliveries. With `--reach public` on a host whose addresses it could not read, the server exited after sending `READY=1`, so `systemctl start` reported success for a server that had stopped.
+
 ## 0.4.1 (2026-12-01)
 
 ### Fixed

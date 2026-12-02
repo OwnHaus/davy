@@ -415,7 +415,6 @@ pub async fn serve(
     };
     alert::confirm_task::start(&writer.sender, &mailing).await?;
     let listener = listen.listener().await?;
-    crate::ready::notify()?;
     let (tasks, flusher) = tasks(
         data,
         &writer.sender,
@@ -428,6 +427,10 @@ pub async fn serve(
         &usage,
         &log_writer,
     )?;
+    // After the tasks: building their clients can still fail, as under
+    // `--reach public` without the host's addresses, and systemd must not
+    // hear READY from a server that then exits.
+    crate::ready::notify()?;
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let routes = super::client::service(routes, options.trusted_proxies);
