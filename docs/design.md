@@ -2738,3 +2738,348 @@ An agent asks "which service throws these timeouts", "which status codes did che
 - **Values of attributes from the inverted index.** The attributes field is tokenized and lowercased, so `/api/orders` is indexed as words, not as the value.
 - **Grouping by two fields at once.** The values multiply, and two calls with a filter answer the question. Left for later, with sums and percentiles of a numeric attribute.
 - **Exact counts for any number of values.** An id-like attribute has millions, and the memory would grow with them.
+
+## Traces
+
+An agent that reads an error asks what the request did before it failed: which calls it made, which one was slow, which one threw. Logs answer part of it through `trace_id`. Spans answer all of it. The SDKs Davy already takes errors from send spans too, and Davy answers them today with a 24 h rate limit (`86400:transaction;span;...` in `src/http.rs`), so they stay on the client. This milestone stores spans from Sentry SDKs and OpenTelemetry exporters, links them to errors and logs, and gives agents three tools over them. It is not an APM product: no service map, no dashboards, no flame graphs.
+
+### What an operator gets
+
+- `tracesSampleRate` in a Sentry SDK, or an OTLP trace exporter pointed at `/v1/traces`, and spans land in Davy with the same key as errors and logs.
+- `issue_context` shows the trace of the latest event: the root, the span that threw and its ancestors, and the slowest spans.
+- `get_trace`, `search_spans` and `span_stats` over MCP, and `davy trace` and `davy traces` on the CLI.
+- A waterfall page for one trace in the web UI, linked from an event and from a log line.
+- Retention, usage, quotas, spike protection, cold files and backups for spans, as logs have them.
+- Spans never cost an error or a log: they have their own memory, queue, writer and disk floor, and they give way first.
+
+### Wire protocol
+
+| Source | Route | Auth | Body | Success |
+|---|---|---|---|---|
+| Sentry `transaction` item | the existing envelope route | the existing Sentry key rules | one transaction event (JSON) | the existing `200 {"id":...}` |
+| Sentry `span` item, v2 container | the existing envelope route | the same | `{"version":2,"ingest_settings":{...},"items":[...]}` with `content_type: application/vnd.sentry.items.span.v2+json` | the same |
+| Sentry `span` item, one span | the existing envelope route | the same | one span object in the shape of the JavaScript SDK's `SpanJSON`, as the browser SDK sends standalone INP and CLS spans | the same |
+| OTLP/HTTP traces | `POST /v1/traces` | `Authorization: Bearer <public_key>` | protobuf (`application/x-protobuf`) or JSON (`application/json`) | `200`, `ExportTraceServiceResponse` in the request's encoding |
+
+- `/v1/traces` mirrors `/v1/logs` (`src/http/logs.rs`): the same bearer rule, the same `Content-Encoding` handling and body caps, `415` for another content type, `400` with a `google.rpc.Status` for a body that does not decode, `429` with `RESOURCE_EXHAUSTED` when refused. When Davy drops spans of a request for a fault of the request (`davy_invalid`, `davy_too_large`, `davy_out_of_window`) it still answers `200` and fills `partial_success.rejected_spans` with the count and a reason in `error_message`, as the OTLP spec asks. Spans the keep rate drops are left out of it: they are dropped by the operator's choice, not by a fault, and OTel SDKs and the Collector log a warning for every response with `rejected_spans`, which at a keep rate of 0.1 would be every batch.
+- `/v1/traces` goes into the trust boundaries table of `docs/architecture.md` next to `/v1/logs`.
+- `opentelemetry-proto` gains the `trace` feature. No new crate.
+- `Disposition` gains `StoreSpans`. `ItemKind::Transaction` and `ItemKind::Span` move from `Drop` to it.
+- `Item` gains `content_type`, read from the item header. A `span` item with the v2 content type is a container. Any other `span` item is one span object.
+- `RawHeader` in `src/envelope.rs` gains `trace`, the dynamic sampling context of the envelope header. Its `sample_rate` is the rate the trace was sampled at, for a `transaction` item and for spans alike; span envelopes must carry it.
+- `RATE` becomes `86400:replay;profile;profile_chunk:organization` once the routes open (step 14). Transactions and spans leave it.
+- Who sends what, checked on 2026-12-02. sentry-javascript 10 sends `transaction` items by default and v2 span items with `traceLifecycle: 'stream'`; its 11 line makes streaming the default. sentry-python 2.x sends `transaction` by default and streams with `trace_lifecycle="stream"`, documented from 2.62.0 and a top-level option from 2.66.0; 3.0, out now, streams by default. sentry-rust sends only `transaction`. The browser SDK sends single `span` items. So Davy needs all three Sentry shapes from the first release.
+
+### Data shape
+
+```rust
+pub struct Span {
+    pub project_id: i64,
+    pub trace_id: [u8; 16],      // never all zeros
+    pub span_id: [u8; 8],        // never all zeros
+    pub parent_span_id: Option<[u8; 8]>,
+    pub end: i64,                // unix nanoseconds
+    pub duration: u64,           // nanoseconds, end minus start
+    pub name: String,            // at most 1,024 bytes
+    pub op: Option<String>,      // Sentry op, such as db.query; none from OTLP
+    pub service: Option<String>, // none from Sentry SDKs
+    pub kind: SpanKind,          // Unspecified | Internal | Server | Client | Producer | Consumer
+    pub status: SpanStatus,      // Unset | Ok | Error, stored as 0..=2
+    pub segment: bool,           // the root of a service's part of the trace
+    pub source: SpanSource,      // Transaction | SpanV1 | SpanV2 | Otlp
+    pub attributes: Vec<(String, AttrValue)>, // string, integer, float, bool or an array of them
+}
+```
+
+- One shape for every source, as logs have one `LogRecord`. Each source is an adapter from bytes to spans, a pure function tested on captured fixtures.
+- Adapters parse with serde straight into typed structs, never into a `serde_json::Value` tree, so a span costs its strings and a fixed part (below, "Memory").
+- `segment` is what Sentry calls a segment and OTel a local root: the span a service starts when a request reaches it. Most questions ("which endpoint is slow") are about segments, so stats default to them.
+- Ids are kept as bytes in flight and written as lowercase hex, the form every SDK, log line and error event already uses.
+- The start is `end - duration`. Davy keys spans by their end because a span is sent when it ends (below, "Storage").
+
+### Field mapping
+
+| Span field | Sentry `transaction` | Sentry single `span` | Sentry v2 span | OTLP span |
+|---|---|---|---|---|
+| `trace_id` | `contexts.trace.trace_id`, the same for children | `trace_id` | `trace_id` | `trace_id` (bytes; hex in JSON) |
+| `span_id` | `contexts.trace.span_id`; child `span_id` | `span_id` | `span_id` | `span_id` |
+| `parent_span_id` | `contexts.trace.parent_span_id`; child `parent_span_id` | `parent_span_id` | `parent_span_id` | `parent_span_id`, none when empty |
+| `end` | `timestamp`; child `timestamp` | `timestamp` | `end_timestamp` | `end_time_unix_nano` |
+| `duration` | `timestamp` minus `start_timestamp` | `timestamp` minus `start_timestamp` | `end_timestamp` minus `start_timestamp` | end minus `start_time_unix_nano` |
+| `name` | `transaction` (root); child `description`, else `op` | `description`, else `op` | `name` | `name` |
+| `op` | `contexts.trace.op`; child `op` | `op` | attribute `sentry.op` | none |
+| `service` | none | none | none | resource `service.name` |
+| `kind` | `data["otel.kind"]`, else Unspecified | `data["otel.kind"]`, else Unspecified | attribute `otel.kind`, else Unspecified | `kind` |
+| `status` | `ok` is Ok; absent, `unknown` and `cancelled` are Unset; any other is Error | the same | `ok` is Ok, `error` is Error (the field is required; absent is Unset) | `status.code` 0, 1, 2 |
+| `segment` | true for the root, false for children | `is_segment`, else true when `segment_id` equals `span_id` | `is_segment` (required) | no parent, or a remote parent by `flags` bits 8 and 9; without those bits, kind Server or Consumer |
+| attributes | `contexts.trace.data`, child `data`, `tags` as `tags.<k>`, `measurements` as `measurements.<k>` (value), `transaction_info.source` as `sentry.source`, `origin` as `sentry.origin`, the raw status as `sentry.status` | `data`, `measurements` as `measurements.<k>`, `origin` as `sentry.origin`, `segment_id` as `sentry.segment.id`, `exclusive_time` as `sentry.exclusive_time`, the raw status as `sentry.status` | every attribute's `value`, type dropped, `unit` as `<k>.unit` when set | span attributes; scope name as `otel.scope.name`; `status.message` as `otel.status_message`; `events` and `links` as arrays; `dropped_*_count` when non-zero |
+| release, environment | event `release` and `environment` as `sentry.release` and `sentry.environment` on every span | `data["sentry.release"]` and `data["sentry.environment"]` | attributes `sentry.release` and `sentry.environment` | resource `service.version` as `sentry.release`, `deployment.environment.name` (or the older `deployment.environment`) as `sentry.environment`, on every span |
+| sample rate | `sample_rate` of the envelope header `trace` as `sentry.sample_rate` | the same | the same | the `th` value of `tracestate` as `sentry.sample_rate` |
+
+- Event-level fields of a transaction (`user`, `tags`, `request`, `contexts` other than `trace`, `sdk`) go on its root span only, so a transaction of 500 spans does not copy them 500 times. `user.id` becomes `user.id`, `request.url` becomes `url.full`, `request.method` becomes `http.request.method`.
+- OTLP resource attributes other than the three above go on the request's segment spans only, as `resource.<k>`, for the same reason: a resource is sent once per batch, not once per span. A span whose segment came in another request has none, so a search on `resource.host.name` finds segments; the service and release, on every span, cover the usual filters.
+- Sentry timestamps are RFC 3339 strings or float seconds. Both go through one function, rounded to the microsecond, as for logs: an f64 holds no reliable nanoseconds of a seconds value.
+- The trace statuses Sentry knows other than `ok`, `unknown` and `cancelled` (`internal_error`, `deadline_exceeded`, `not_found` and the others of the gRPC set) count as Error. `unknown` says nothing went wrong and `cancelled` is mostly a client that went away, so both are Unset, as OTel's own mapping does. Every one keeps its name in `sentry.status`, so `attributes.sentry\.status:cancelled` still finds them.
+- A v2 container without `version` is read as version 2, as `version` is only a SHOULD and the content type already says it. `ingest_settings` is read and ignored: Davy infers no IP or user agent for spans.
+- The fixtures of step 2 hold each shape once with every field of its column set, and once with only the required ones, so every row of the table has a test in both directions.
+- An OTLP event named `exception` keeps its `exception.type`, `exception.message` and `exception.stacktrace` in the span's `events`. It does not become an issue in this milestone (out of scope).
+- Server-side scrubbing ("Server-side data scrubbing") runs on span names and attributes with the project's rules, as on log attributes. `scrub::Item` gains `Span`, where `user.*`, `client.address` and `user_agent.original` are personal as in an event's `user` (step 5).
+
+### Limits
+
+- 10,000 spans per request across all items; more is `413`. The same as `MAX_RECORDS` for logs.
+- 1,000 child spans per transaction, the Sentry SDK default. Children past it are dropped and counted as `davy_too_large`.
+- A v2 container holds at most 1,000 spans, as the protocol says; more is dropped whole as `davy_invalid`. The protocol also says one trace per container. Davy keeps a container that mixes traces, span by span: each span carries its own trace id, and dropping them would lose spans for no gain.
+- Item size. A `transaction` item stays at 1 MiB (`MAX_ITEM`). A v2 span container may be up to 10 MiB, because the SDK's span buffer flushes at 5 MB and may reach 10 MB. The request caps (20 MiB compressed, 64 MiB decompressed) still apply.
+- A span name at most 1,024 bytes, cut on a char boundary. At most 128 attributes, 128 events and 128 links per span, the OTel SDK defaults; the rest are dropped and counted in `davy.dropped_attributes` and the like. An attribute string is cut at 8 KiB and the span gets `davy.truncated: true`. Attributes of one span together at most 64 KiB, the same as a log message.
+- A span with a trace or span id that is not 32 or 16 hex digits, or all zeros, or that ends before it starts, is dropped as `davy_invalid`.
+- A span that ends before its project's retention or more than 24 h in the future is dropped as `davy_out_of_window`. Davy does not re-stamp spans as it re-stamps logs from the future: moving one span breaks the tree it belongs to.
+- A duration over 7 days is kept and marked `davy.long_span: true`. Long spans happen (a job, a stuck request) and should be found, not dropped.
+
+### Memory
+
+Spans must never take memory errors and logs need. Today every request shares one body budget of 256 MiB (`body::MEMORY`), and a JSON item holds twice its tree against it (`src/http.rs`). Ten 10 MiB v2 containers in flight, parsed that way, would take most of it, and error envelopes would get `429`.
+
+- **A span budget of its own, 64 MiB** (`body::SPAN_MEMORY`). Everything span parsing builds takes from it: the typed spans, their strings, and the spans waiting for the trace queue. An `/v1/traces` request also reads its body under it. When it is short, `/v1/traces` answers `429` and an envelope's spans are dropped as `davy_busy`; the rest of the envelope goes on.
+- An envelope is read under the shared budget, as every envelope is, because its items are known only once it is split. The bytes of its span items then move to the span budget, and the shared budget gets them back. So a span envelope holds the shared budget only while it is read and split.
+- A typed span costs its strings plus about 200 bytes of fixed part and vectors (estimated), about 1.3 times its JSON for the shapes measured below (estimated). Step 2 measures it with a counting allocator on every fixture and on a synthetic 10 MiB container, and the budget charge is set from that measurement with a margin.
+- `accept` in `src/http.rs` queues spans last, after the event, the other items and the check-in. A full trace queue never fails `accept`: the spans are dropped, counted as `davy_busy`, and the envelope answers `200` when it carried anything else. An envelope of spans only answers `429`, so the SDK backs off. `/v1/traces` answers `429` with `RESOURCE_EXHAUSTED`.
+- The two writers at their limits, estimated. The log writer: 3 open days of 64 MB heap and a queue of 128 MiB, about 320 MB. The trace writer is smaller (below, "Storage"): 2 open days of 32 MB heap and a queue of 32 MiB, about 100 MB. With the shared budget (256 MiB) and the span budget (64 MiB), the worst case is about 740 MB before SQLite and the rest of the process. That leaves room on a 2 GB server. Step 4 measures the resident memory with both writers at their limits on a 2 GB machine, and the limits change if it does not fit.
+
+### Disk
+
+Spans must not fill the disk either. At the default spike rate of 5,000 spans a second a project could send 432 million spans a day, about 82 GB at 190 bytes each (estimated from the measured bytes per span). So:
+
+- **A default span quota.** `davy serve --span-quota-default N`, spans a project may store a UTC day, default 5,000,000: about 0.95 GB hot a day at the measured bytes (estimated), about 58 spans a second all day. `projects.quota_spans` is `NULL` for the server default, `0` for no quota and a number otherwise. A default can be lowered or raised on one flag; a project that needs more says so with `davy project quota <slug> --spans N|off|default`.
+- **A free-disk floor.** The trace writer reads the free space of the data volume every 10 s. Below the larger of 5% of the volume and 1 GiB, it refuses spans with `429` and `davy_low_disk` until free space is back above the floor plus 1%. Errors and logs go on. The doctor's free disk check names the floor.
+- The forecast counts spans (below), so `davy usage` shows before the disk does where spans lead.
+
+### Storage
+
+**A Tantivy day index per UTC day of the span's end, under `data/traces/YYYY-MM-DD/`.** It is the same engine as logs, so the writer, the cold tier and the backup reuse the code that exists.
+
+The day is that of the end, not of the start. An SDK sends a span when it ends, so the end of a span that arrives now is now, within a client's clock drift, and spans land in today's index, or yesterday's just after midnight. Keyed by start, a long span or a browser whose clock runs behind would reopen a closed day, and for a cold day write a new hot index and a new cold segment. By end, that happens only for spans an SDK held back, such as an offline mobile buffer. It is also what Sentry does: a transaction's `timestamp` is its end.
+
+The schema:
+
+| Field | Type | Why |
+|---|---|---|
+| `project` | u64, indexed, fast, stored | filter per project, retention cut |
+| `end` | i64, indexed, fast, stored | windows, newest first |
+| `dur` | u64, indexed, fast, stored | slow-span filters and percentiles without a stored read |
+| `trace_id` | string, stored | trace lookup |
+| `span_id` | string, stored | span lookup |
+| `parent` | stored only | the tree is built after the lookup |
+| `service`, `name`, `op` | string, fast, stored | filters, and grouping by fast field ordinals |
+| `kind`, `status` | u64, indexed, fast, stored | filters and error rates |
+| `segment` | u64, indexed, fast | segment-only stats |
+| `attributes` | JSON, text, stored | the same query language as log attributes |
+
+- Its own writer thread, `TraceWriter`, with a queue of 20,000 spans or 32 MiB, a 32 MB heap and at most 2 open days, below the log writer's 50,000, 128 MiB, 64 MB and 3. Keyed by end, a third open day is rare, and at one commit a second the heap is not what fills a segment (measured below). A span burst fills the trace queue, not the log queue.
+- Commits every second, as the log writer does.
+- A trace that crosses midnight spans two days; the lookup reads both neighbours (below).
+- Dotted OTel keys are flat keys in the JSON field. Davy does not set `expand_dots`, so a query writes the dots escaped (`attributes.http\.response\.status_code:503`), as for logs today. `davy traces` and the tools take the dotted path and escape it.
+
+**Cold span files.** A closed span day past `--hot-days` turns into cold files as a log day does ("Cold tier"): `data/traces/cold/YYYY-MM-DD/N/<project>.dsc`, zstd 9, footer with checksums, the same seal and rename steps, the same object storage upload and stubs. What differs:
+
+- A file holds three kinds of block: segments without an error, error spans (segments or not), and the other spans. A block holds about 1 MiB of rows of one kind. With errors at about 1% of spans and segments at a tenth, mixed blocks would nearly all hold both, and the header bits would skip nothing. Apart, a search for `status:error` reads only error blocks, and segment stats read only segment and error blocks (measured below).
+- A block is a header and two zstd frames: the columns (end as deltas, duration, kind, status and segment as a byte, trace, span and parent ids as raw bytes, then service, op and name), and the attributes as JSON. Stats and the filters on columns decompress the first frame only.
+- The block header adds the longest duration and a bit each for "holds an error" and "holds a segment", so a search for slow or failed spans skips blocks by header.
+- Each block has a bloom filter of its trace ids in the footer, 16 bits per trace id and 11 hashes, about 0.05% false positives per block and per id looked up (estimated from the bloom formula, measured below).
+- Measured, with the bloom and the footer: 36 bytes per span, 4.6% of the raw JSON and 19% of the hot index (below).
+
+### Measured
+
+A throwaway benchmark (not committed) wrote synthetic spans shaped like a web backend through the schema above: traces of one server root and 2 to 16 children (about 10 spans a trace), half database calls, a fifth HTTP clients, a fifth cache calls and a tenth renders, durations log-normal, 2% of roots and 1% of children failed (1.1% of spans). Two projects send as a Sentry SDK (op set, no service, kind Unspecified) and two as OTLP (service and kind set, no op, `resource.*` on segments only). A segment carries 18.0 attributes on average, a child 7.2, `sentry.release` and `sentry.environment` included. Day one holds 5,000,000 spans, day two 1,000,000. The span writer committed every second with a 32 MB heap while a log writer beside it wrote 10,000 logs a second into its own index. It used the crate versions Davy pins (tantivy 0.27.0, rusqlite 0.43, zstd 0.14.5). Measured on 2026-12-02 on an Apple M2 Max (12 cores, 32 GB, macOS 26.5), a release build at background priority (`taskpolicy -b`), while other work kept the load average at about 20 for most of the run. Query times are medians of repeated runs over a warm page cache. Trace lookups are of 200 ids spread over day one and of 200 ids stored nowhere.
+
+| Hot day of 5M spans | Tantivy day index | SQLite (rejected) |
+|---|---|---|
+| Ingest, spans a second | 17,095, with the log writer beside it | 10,665 |
+| Bytes per span on disk | 190 after merges (199 at the last commit) | 501 |
+| Trace by id, found | 1.6 ms | 0.5 ms |
+| Trace by id, not there | 0.7 ms on the 5M day, 0.08 ms on the 1M day | 0.3 ms |
+| Trace by id, newest first: the 1M day, the 5M day, the 1M day again as neighbour | 1.3 ms | not run |
+| Project, service, `status:error`, `duration:>=50ms`, newest 100 | 9 ms | 8,420 ms |
+| Project, op `db`, `duration:>=20ms`, newest 100 | 64 ms | not run |
+| Project, kind client, `status:error`, newest 100 | 13 ms | not run |
+| Project, attribute `http.response.status_code:503`, newest 100 | 5 ms | 176 ms |
+| Project, attribute `user.id` (2 hits) | 1 ms | not run |
+| Project, attribute `resource.host.name` (segments only) | 8 ms | not run |
+| `span_stats` by name, last hour, every project | 60 ms | 88 ms to read the rows of one project, percentiles not counted |
+| `span_stats` by name, the day, one project | 199 ms | 13,163 ms to read the rows, percentiles not counted |
+| `span_stats` by name, the day, every project, all spans | 655 ms | not run |
+| `span_stats` by name, the day, every project, segments | 80 ms | not run |
+
+| Cold files of the same 5M day | Measured |
+|---|---|
+| Size | 35.7 bytes per span: columns 23.1, attributes 12.1, bloom 0.4, footer 0.5 |
+| Blocks | 3,690, of which 721 have the segment bit and 46 the error bit |
+| Trace by id, found | 3.2 ms, 3.9 blocks read, 1.8 of them let through by the bloom |
+| Trace by id, not there | 1.9 ms, 1.7 blocks read, all let through by the bloom |
+| Search `status:error` over the day | 14 ms, 46 blocks read |
+| `span_stats` over the day, segments | 410 ms, 721 blocks read |
+| `span_stats` over the day, all spans | 3,439 ms, every block read |
+
+- Raw JSON of these spans, in the v2 shape, is 774 bytes per span.
+- Percentiles came from the histogram of "Queries", read from the `dur` fast field and the `name` ordinals with no stored document. Against exact percentiles of the same spans the worst error over every group of the day and p50, p95 and p99 was 0.99%.
+- SQLite ran every query with `project` and used its `(project, end)` index (the query plans are in the scratch output), so its times are of a quarter of the day's rows, not of a table scan.
+- The span writer committed 139 times in 292 s: under this load a commit took more than a second and the next one waited for it. A commit held a few seconds of spans, far below the 32 MB heap, so the smaller heap costs nothing at this rate. The day ended with 14 segments.
+- The bloom let 1.7 blocks per lookup through on a day of 3,690 blocks, 0.047% a block, as the formula estimates.
+- Cold sizes are of block files the benchmark wrote in the layout above, with the bloom and the footer, not of Davy's own writer. Step 11 measures that writer with `examples/span_cold.rs`.
+- The benchmark process peaked at 760 MB resident. It held both stores, both writers and the generator, so the figure says nothing about the server; step 4 measures that.
+- Not measured here: ingest through HTTP and the parsers, memory of the server process, and cold files on an object store. Step 2, step 4 and step 11 measure them with `examples/` programs before they are merged, as the log path did.
+
+### Rejected storage
+
+- **SQLite.** Measured above: 2.6 times the bytes and 62% of the ingest rate. A trace by id was about as fast, but every filter over a day took from 0.2 s to 13 s where Tantivy took 5 to 200 ms: attributes are JSON text parsed row by row, and no index serves a service, status and duration filter at once. Each new filter would need its own index, which costs more bytes and slower ingest. It also puts spans in the database every other write goes through, so a span burst would slow error ingest.
+- **Spans in the log index.** One writer, one retention and one cold tier would be less code. But a span is not a log: the schema differs in half its fields, a span burst would refuse logs, and spans want a shorter retention than logs. A separate index with the same code costs little.
+- **Parquet, Arrow or DuckDB.** Good at scans, but each adds a large dependency and a second query engine next to Tantivy, and none indexes the attribute text the way the log language already queries it.
+- **ClickHouse or another server.** Davy is one binary. A second process to install is the thing Davy exists to remove.
+- **Hourly rollups of durations.** They would make `span_stats` over a week cheap. Measured, segment stats over one day of 5M spans take 80 ms hot and 410 ms cold, and stats over all its spans 655 ms hot and 3.4 s cold. A week of such days is estimated at 0.6 s hot or 2.9 s cold for segments, inside the 5 s budget, and 4.6 s hot or 24 s cold for all spans, which then answer `unscanned_to`. Rollups wait until a measured server needs them.
+
+### Retention, usage and backup
+
+- `davy serve --trace-retention-days N`, 1 to 36,500, default 30, the same as logs. A project may set its own: `projects.trace_retention_days`, through `davy project retention <slug> --traces N` and the MCP tool `set_retention` with `traces_days`. The same rules as logs: an agent may only lengthen it unless a person unlocked destructive changes. The stderr line and the ledger summary name traces too: `retention: an agent set project "api" to logs 90 days, errors the default, traces 14 days`.
+- Retention deletes whole days, or cuts one project from a day, as for logs. The count cut goes into `trace_days.cut` so usage stays right.
+- **The trace writer has its own lock, `retention::TraceLock`, not the log writer's.** A cut of one project from a span day commits a delete over the day, up to seconds on a large day (estimated; step 9 measures it). The SQLite writer takes `TraceLock` only for a change of `traces_days`, and only with a try: when a cut holds it, the change is taken out of its batch and tried again on the writer's next tick, so the batch and every error behind it go on. The agent's or person's call waits; error ingest does not. A change the server reports as saved is still never followed by a cut under the setting it replaced.
+- Project removal. `removed_projects` gains `traces_cut`, set once a full trace retention pass cut every span of the project, hot and cold. The forget query (`GONE` in `src/removal/sweep.rs`) asks for `logs_cut=1 AND traces_cut=1`. `trace_days` joins `OWNED`, which a test checks covers every table with a `project_id` column. Migration 33 sets `traces_cut=1` on every row already in `removed_projects`: before it Davy stored no span, so a removal in progress does not wait for a pass that has nothing to cut.
+- `project_status` gains `retention.traces`.
+- Usage. `usage::Signal` gains `Spans`, named `spans`, counted per span and per raw byte, per project and UTC day of receipt, as logs are. `trace_days(day, project_id, spans, bytes, cut)` counts what each index day stores. The disk walk adds `traces_hot` and `traces_cold`. The forecast gets a third basis, `traces`, from the server's own closed days, until then 190 bytes per span hot and 36 cold (measured above).
+- Backup. The pause gate in `src/backup/pause.rs` assumes one writer. It becomes one gate per writer: `data/traces/` gets its own `GATE`, `RUNNING` and `LOOSE`, which the trace writer uses as the log writer uses those of `data/logs/`. A backup takes the log gate, then the trace gate, always in that order, pauses both writers, links `logs/` and `traces/` (hot days and cold files) inside the same pause, ends both, and checks both `LOOSE` counts. A writer that wrote loose fails the backup, as today. So the trace days are as of the pause, never copied while a merge rewrites them. A restore of an older backup has no `data/traces/`, which is an empty store.
+- `davy doctor` gains a check `traces`: days, sizes, open writer, and the cold blocks' checksums as `cold` does for logs.
+
+### Quotas, spike and keep rate
+
+- `quota_spans`: spans a UTC day, with the server default above. Past it, `429` and a rate limit entry `300:transaction;span:project:davy_quota`, and `RESOURCE_EXHAUSTED` on OTLP.
+- `spike_spans`: a bucket of spans per second, default 5,000/s, so a quiet project may send 50,000 at once (estimated: ten times a busy service at a 10% sample rate; logs have no default because log volume varies more). `--spike-spans RATE|off|default`. Refusal is `davy_spike`.
+- The quota gate (`src/quota/gate.rs`) counts errors and logs in arrays of two (`used`, `quota`, `spike`); they become arrays of three with spans, and `capped` gains `Signal::Spans`.
+- Keep rate, `traces_keep`: a number from 0 to 1 per project, `NULL` (the default) keeps every span the SDK sent. `davy project traces <slug> --keep 0.1` keeps a tenth of the traces, whole. The decision is per trace id: the low 56 bits of a W3C trace id are random, so `low56 < keep × 2^56` keeps the same traces in every project and every service, and a lower rate keeps a subset of a higher one. A trace is never cut in half by Davy.
+- A span kept at a keep rate below 1 stores it as `davy.keep`, so the sample rate `span_stats` gives is the SDK's rate times Davy's (below).
+- `--keep 0` turns traces off for the project: Davy answers transactions and spans with `86400:transaction;span:project:davy_traces_off`, so the SDK stops sending, as today.
+- Spans dropped by the keep rate count as `davy_sampled`. They count in `usage` as received and refused, not stored, and never in `partial_success` (above).
+- Rejected: **a cap per trace.** A trace of 50,000 spans (a batch job) is legal and usually the one worth seeing. The per-transaction 1,000, the 10,000 per request, the daily quota and the spike bucket bound what one sender does.
+
+### Client reports and refusals
+
+- Davy's own reasons for spans: `davy_quota`, `davy_spike`, `davy_busy`, `davy_low_disk`, `davy_invalid`, `davy_out_of_window`, `davy_too_large`, `davy_sampled`, `davy_traces_off`.
+- A refused transaction counts 1 under category `transaction` and its children plus one under `span`, as Sentry counts it, so the counts match what the SDK reports.
+- SDK client reports with `sample_rate` and the other reasons for `transaction` and `span` are stored already; `usage` shows them under `sdk_dropped` with the span category.
+
+### Sampling
+
+- The SDK decides. Head sampling at the root, carried to every service in `sentry-trace`, `baggage` or `traceparent`, so a trace is kept whole or not at all. Davy adds only the keep rate above.
+- `davy connect` writes `tracesSampleRate: 0.1` into Sentry snippets and `OTEL_TRACES_SAMPLER=parentbased_traceidratio`, `OTEL_TRACES_SAMPLER_ARG=0.1` into OTel ones, with a line that says how to change it. 1.0 on a busy app is the usual way to fill a small disk.
+- The rate a span was kept at is the SDK's rate when the SDK says it (`sentry.sample_rate`, from the envelope header's dynamic sampling context or the OTel `th` value of `tracestate`), times `davy.keep` when Davy's keep rate dropped some. Davy does not scale counts itself; `span_stats` gives the lowest and highest of these products over the spans it counted, and a span with no SDK rate counts as 1 times its keep.
+- Rejected: **tail sampling** (keep a trace because it failed or was slow). It needs every span of a trace held in memory until the trace ends, which nobody announces, across services that send at different times. Head sampling plus errors, which are always sent and always linked to their trace id, covers the "show me the failed one" case.
+
+### Queries
+
+One function per question, used by the tools, the CLI and the web UI. Windows (`since`, `until`) are over the span's end, as days are.
+
+- **Trace by id.** Davy first finds the day. It takes the first of: the caller's hint (`at` on `get_trace`, an event's or a log's time); the newest error event with the trace id, through the new index on `events(trace_id)`; a log with the trace id in the hot log days. It reads that day and its two neighbours, and goes on outward, one day at a time, while the farthest day read still holds a span of the trace. With no day found it reads the hot days newest first and stops at the first day that holds the trace, plus its neighbours, then the cold days the same way, footers and blooms first. Budget 2 s hot, 5 s cold; past it the answer says `unscanned_to` as log searches do.
+- Why the day first. With no hint, a lookup over cold days reads every block a bloom lets through. At 16 bits per id that is about 1.7 false blocks per cold day of 5M spans (measured below), so about 40 over the 23 cold days of the default 30 days kept and 7 hot (estimated). On local disk a block read is about a millisecond (measured below); on an object store at 30 to 100 ms a read (estimated), 1.2 to 4 s if read one after another, close to the budget. A day from an event or a log reads three days and stays well inside the budget; `issue_context` always has the event's day.
+- **Span search.** Newest first, or slowest first over the window. The query language is the log one over `name`, `service`, `op` and `attributes`, plus fields `status:error`, `kind:server`, `segment:true` and `duration:>200ms`. A search stops when the window or the limit is filled. Cold days skip blocks by kind, time, duration and the error bit.
+- **Span stats.** Groups by `name`, `service`, `op`, `project` or `attributes.<path>` and answers count, errors, error rate, p50, p95, p99, max and total duration per group. Percentiles come from a log-scale histogram of 1% relative error: one bucket for durations under 1 µs (zero included), 1,371 buckets at base 1.02 from 1 µs to 7 days, and one bucket over 7 days whose value is the group's longest span. That is 1,373 counters of 4 bytes, about 5.5 KB per group, so groups merge across segments and days in bounded memory.
+- At most 1,000 groups are kept, by the Space-Saving rule of "Aggregations over logs", so a call holds at most about 5.5 MB of histograms. A group that comes back after it was dropped starts with the floor count but an empty histogram, so its percentiles are of the spans seen since; the answer marks it `partial: true`, and with the default sort by p95 the note says so. `other`, `distinct`, `capped` and `up_to` are as there.
+- Fast fields only for `name`, `service`, `op` and `project`; an attribute group reads stored documents and is the slow path. Cold days read the columns frame only, and only segment and error blocks for segment stats. Budget 5 s with `unscanned_to`.
+- Every query takes `project`, `since` and `until`. `since` defaults to `24h`.
+
+### MCP tools
+
+Three tools, all of level `read` in the `access::need` table, so a read token sees them. The server goes from 18 tools to 21.
+
+| Tool | Input | Output |
+|---|---|---|
+| `get_trace` | `trace_id`, `at?` (a time near the trace, RFC 3339), `span_id?`, `project?` | The tree, roots first, each span as `{id, parent, depth, name, op?, service?, project?, start_ms, duration_ms, status, kind}` with `start_ms` from the trace's first span, at most 500 spans. `project` is the project's slug, given only when the trace holds spans of more than one project: Sentry spans have no service, so the project is what tells the apps of a distributed trace apart. Attributes only on segments and error spans. `errors`: the error events of the trace (id, issue, title, span). `logs`: up to 100 logs with the trace id, oldest first. `truncated` with the span count when past 500, and the 20 slowest of the rest named. With `span_id`, that one span with every attribute, event and link. |
+| `search_spans` | `query?`, `project?`, `service?`, `name?`, `status?`, `min_duration_ms?`, `segment?`, `since?`, `until?`, `order?` (`newest` or `slowest`), `limit?` (1 to 500, default 50) | Spans as `get_trace` gives them, with `trace_id`, `project` and `end` (RFC 3339), and `cold` and `unscanned_to` as `search_logs` gives them. |
+| `span_stats` | `by?` (`name` default, `service`, `op`, `project`, `attributes.<path>`), `query?`, `project?`, `service?`, `segment?` (default true), `since?`, `until?`, `sort?` (`p95` default, `count`, `error_rate`, `total`), `top?` (1 to 100, default 20) | `{total, groups: [{value, count, errors, error_rate, p50_ms, p95_ms, p99_ms, max_ms, total_ms, partial?}], other, distinct, sample_rate?: {min, max}, capped?, unscanned_to?}`. `sample_rate` is there when a counted span was kept at a rate below 1, the SDK's rate times Davy's keep, so the counts are of kept spans only. Percentiles carry the histogram's 1% error, which the answer says once in `note`. |
+
+- Outputs are compact JSON in the style of the log tools: durations in milliseconds with three decimals, ids as hex, no null fields.
+- `get_trace` finds errors through the new index on `events(trace_id)`, and logs through the log search the way `issue_context` does already (`trace_id:<id>`).
+- `schema` gains the span query fields. `usage` gains the `spans` signal. `project_status` gains `last_span` (ns).
+
+### `issue_context`
+
+`issue_context` gains `trace`, from the latest event's `contexts.trace`:
+
+```json
+"trace": {"trace_id": "4bf92f...", "root": {"name": "POST /checkout", "service": "api", "duration_ms": 1840.2, "status": "error"},
+          "spans": 37, "error_span": {"id": "00f067aa...", "name": "SELECT orders", "duration_ms": 1502.7},
+          "path": ["POST /checkout", "OrderService.place", "SELECT orders"],
+          "slowest": [{"name": "SELECT orders", "duration_ms": 1502.7}], "more": "get_trace"}
+```
+
+- `error_span` is the span named by the event's `contexts.trace.span_id`, `path` its ancestors from the root, `slowest` the 5 slowest spans. No spans stored for the trace (not sampled, or retention) gives `trace: {"trace_id": ..., "spans": 0}`, so the agent knows not to ask.
+- The lookup starts at the event's day, so it reads three days at most unless the trace goes on past them. It has its own 1 s budget inside the call; past it, `trace` says `unscanned_to` and the rest of the context is unchanged.
+
+### CLI
+
+- `davy trace ID [--at T] [--span SPAN_ID] [--json]` prints the tree as indented lines: offset, duration, status, service or project, name. `--json` prints what `get_trace` answers.
+- `davy traces [QUERY] [--project SLUG] [--service S] [--status error] [--min-duration 200ms] [--since 24h] [--until T] [--order newest|slowest] [--limit N] [--json]` prints one span per line.
+- `davy traces --stats [--by name|service|op|project|attributes.PATH] [--sort p95|count|error_rate|total] [--top N] [--all-spans] [--json]` prints a table.
+- They open the data read-only, so they run next to `davy serve`, as `davy logs` does.
+
+### Web UI
+
+- One page, `/traces/{trace_id}`: a waterfall of the spans, a bar per span on one time axis, indented by depth, error spans in the error colour, a click opens the span's attributes in a side panel. The errors and logs of the trace below it.
+- Linked from an event's trace id on the issue page and from a log line's trace id, each with its time as the `at` hint.
+- No span search page and no stats page in this milestone. Agents are the main users; the CLI and the tools cover search and stats, and a search page needs filter design that waits for real use.
+
+### Migration 33
+
+- `projects` gains `trace_retention_days INTEGER CHECK(trace_retention_days BETWEEN 1 AND 36500)`, `traces_keep REAL CHECK(traces_keep BETWEEN 0 AND 1)`, `quota_spans INTEGER CHECK(quota_spans >= 0)` and `spike_spans INTEGER CHECK(spike_spans >= 0)`, all `NULL`: server default retention, keep every span, the server's default span quota, default spike rate. `quota_spans` 0 is no quota.
+- The table `trace_days(day, project_id, spans, bytes, cut, PRIMARY KEY(day, project_id))`.
+- `removed_projects` gains `traces_cut INTEGER NOT NULL DEFAULT 0`, and every row already there gets 1 (above).
+- `CREATE INDEX events_trace ON events(trace_id) WHERE trace_id IS NOT NULL`. On a large database the build reads every event row once. It runs inside the migration, as earlier index migrations do, and the CHANGELOG entry says how long it took on the benchmark database (measured in step 6).
+- Nothing else is rewritten. An older Davy refuses a database at schema 33, as it does every newer schema.
+
+### Upgrade notes (for the CHANGELOG)
+
+- SDKs keep the old 24 h rate limit for transactions and spans until it expires or the app restarts. Traces start arriving within a day of the upgrade without any change.
+- Apps that set `tracesSampleRate: 1.0` long ago and never saw it cost anything will start sending every span. The default span quota of 5,000,000 a day per project bounds it, and the default spike rate bounds the first hour. The upgrade note says to look at `davy usage` the next day, and to set `--keep` or lower the rate.
+- A project that never wants spans: `davy project traces <slug> --keep 0`, which brings back the 24 h rate limit.
+- OTel exporters that got `404` from `/v1/traces` start succeeding.
+
+### Tested end to end
+
+- `e2e/capture-traces.mjs` captures fixtures from real SDKs against a recorder, as the log captures did: `@sentry/node` 10 static (`transaction`), `@sentry/node` 10 with `traceLifecycle: 'stream'` (v2 span container), `@sentry/node` 7 (old `transaction` shape), `@sentry/browser` 10 with standalone web vital spans (single `span` items), and OTel JS `sdk-trace-base` with `exporter-trace-otlp-proto` and `exporter-trace-otlp-http`. Fixtures: `sentry-node-10-transaction`, `sentry-node-10-spans-v2`, `sentry-node-7-transaction`, `sentry-browser-10-span`, `otlp-traces-proto`, `otlp-traces-json`. The adapters' unit tests run on them, each with its envelope header so the sample rate is read too.
+- `e2e/traces.mjs`, run by `e2e/run.sh` against the release binary: an app sends a request that calls a database and throws, with a log line inside. It checks `get_trace` (tree, the error, the log), `search_spans` with `status: error` and `order: slowest`, `span_stats` by name, `issue_context.trace`, `davy trace ID` and the trace page's HTML. Then it restarts with `--hot-days 1` on spans two days old and checks the same trace from cold files.
+- sentry-python 3.0 streams by default, so a Python fixture of its v2 container (`sentry-python-3-spans-v2`) is captured in step 14 next to the JavaScript ones. Go fixtures follow when its streaming format settles.
+
+### Out of scope
+
+- Profiles, replays and metrics (`trace_metric` items stay dropped). Profiles and replays keep their 24 h rate limit.
+- A full APM UI: service maps, flame graphs, dashboards, span search and stats pages.
+- Tail sampling (see Sampling).
+- Normalizing span names (`SELECT * FROM t WHERE id = 1` to `... = ?`). The SDKs send parameterized names; raw ones group badly until a later milestone.
+- OTLP exception events becoming issues.
+- Drop rules for spans. The keep rate and the quotas bound volume until there is a measured need.
+- Rollups, and following span links to other traces.
+
+### Implementation plan
+
+Each step is one commit and ends in a test that passes. The routes stay closed until step 14: until then `davy serve` answers spans with the old 24 h rate limit and `/v1/traces` with `404`, unless the hidden flag `--unstable-traces` is set, which only tests and `examples/` set. So no release between the steps stores spans that retention, usage, backup or the cold tier do not yet handle.
+
+1. **Span model and limits.** `src/traces/mod.rs` with `Span`, `AttrValue`, the id and timestamp helpers and the limits. Ends in unit tests of each limit.
+2. **Sentry adapters.** `transaction`, single span and v2 container parsing into typed structs, `Item.content_type`, `RawHeader.trace` and its sample rate. Ends in fixture tests for each shape, the mapping table row by row, and a counting-allocator test that sets the span budget's charge per byte.
+3. **OTLP adapter.** Protobuf and JSON through `opentelemetry-proto` with the `trace` feature, segment detection, resource attributes on segments, cost walk. Ends in fixture tests and a test that both encodings give the same spans.
+4. **Trace store and writer.** Schema, `TraceWriter`, day indexes by end, commit cadence, the writer's limits, the free-disk floor, and `examples/span_ingest.rs` measuring ingest with a log writer beside it and the resident memory of both writers at their limits. Ends in a test that writes and reads back a trace across midnight.
+5. **Ingest path, behind `--unstable-traces`.** `Disposition::StoreSpans`, `/v1/traces`, `partial_success`, `Signal::Spans`, the span budget, spans queued last in `accept`, `scrub::Item::Span`, the trust boundary row. Ends in HTTP tests for each source and each refusal code, a test that an envelope with an error and spans answers `200` and stores the error with the trace queue full, and a test that a 10 MiB container leaves the shared budget whole.
+6. **Migration 33.** Columns, `trace_days`, `removed_projects.traces_cut` with its backfill, the events index and its timing. Ends in a migration test on a store at schema 32 with a removal in progress.
+7. **Quotas and spike.** The gate's arrays of three, `--span-quota-default`, `davy project quota --spans`, `--spike-spans`, the reasons and client report counts. Ends in tests that a refused transaction counts 1 and n+1 and that the default quota holds.
+8. **Keep rate.** `davy project traces --keep`, `davy.keep`, `--keep 0` and its rate limit. Ends in a test that keep is consistent per trace across projects and that `davy.keep` is stored.
+9. **Retention and removal.** `--trace-retention-days`, per project, `set_retention traces_days` and its ledger summary, `TraceLock` and the deferred change, the cut, `traces_cut`, `OWNED` and the forget query. Ends in retention tests on two days and two projects, a test that error ingest goes on while a cut holds `TraceLock` and a trace retention change waits, and a removal test that forgets the project only after both passes.
+10. **Usage, forecast, doctor and backup.** `trace_days`, disk categories, forecast basis, doctor check, the second pause gate. Ends in a test that backs up while logs and spans are being written, restores, and opens every restored log and span day.
+11. **Cold span files.** Layout with the three kinds of block and the two frames, bloom, header bits, conversion, search, retention and removal of cold files, upload to object storage and stubs, fuzz target, `examples/span_cold.rs` measuring size, trace lookups with and without a day, and cold `span_stats` over segments and over all spans. Ends in the same crash and late-span tests the log cold tier has, and a removal test over hot, cold and uploaded days.
+12. **Queries.** Trace lookup with the day first and `at`, span search, span stats with the histogram, the 1,000-group cap and `partial`. Ends in tests against exact percentiles within 1%, of zero durations and spans over 7 days, and of a group that comes back after it was dropped. The 5 s and 2 s budgets are checked by `examples/span_query.rs` on a generated day of 5M spans and a week of cold days, not by a unit test: a fixture of a few spans would pass any budget.
+13. **MCP tools, CLI and web UI.** `get_trace`, `search_spans`, `span_stats`, the access rows, `issue_context.trace`, `schema`, `project_status`; `davy trace`, `davy traces`, `--stats`; the waterfall page and its links. Ends in MCP tests per tool, an access test that a read token sees them, CLI tests on a fixture data directory, and a UI test of the page with a fixture trace.
+14. **Open the routes, end to end and docs.** The flag goes, `RATE` drops transactions and spans, `e2e/capture-traces.mjs`, `e2e/traces.mjs`, README, the CHANGELOG entry with the upgrade notes, the roadmap. Ends in `e2e/run.sh` passing.
+
+### Settled questions
+
+- Service of a Sentry span. Sentry SDKs send no `service.name`, so the span's service stays empty. Taking the project slug would blur a project with several services, and `span_stats` groups by name by default, which needs no service.
+- Scaling by sample rate. Counts in `span_stats` are of stored spans and never scaled. The answer also gives the lowest and highest rate the counted spans were kept at, the SDK's times Davy's keep, so an agent that wants real traffic scales the counts itself and knows it estimates.
+- Percentile error. 1% is right for an agent that asks which operation got slow. Exact percentiles cost memory that grows with the spans matched, for a digit no decision depends on.
+- Default retention. 30 days, the same as logs, so one number answers how long Davy keeps a request's story, and the forecast shows what it costs.
+- OTLP exception events stay span events in this milestone and open no issue. Turning them into issues is its own change, with grouping and the duplicates of a service that sends both.
+- The 10 MiB cap for v2 containers stays. It follows the SDK's buffer, and a smaller cap would refuse what the SDK sends by design. What changed is how a container is parsed: into typed spans under a span budget of its own (see "Memory"), so its size costs spans, not errors.
