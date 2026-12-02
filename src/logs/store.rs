@@ -519,9 +519,8 @@ impl Day {
                 f.attributes
             };
             let parser = QueryParser::for_index(&self.index, vec![f.message, words]);
-            let parsed = parser
-                .parse_query(text)
-                .map_err(|e| anyhow!("invalid query {text:?}: {e}"))?;
+            let parsed =
+                parse_text(&parser, text).map_err(|e| anyhow!("invalid query {text:?}: {e}"))?;
             clauses.push((Occur::Must, parsed));
         }
         Ok(BooleanQuery::new(clauses))
@@ -536,11 +535,14 @@ pub fn check_text(text: &str) -> Result<(), String> {
         vec![f.message, f.values],
         TokenizerManager::default(),
     );
-    parser
-        .parse_query(text)
+    parse_text(&parser, text)
         .map(drop)
         .map_err(|e| e.to_string())
 }
+
+#[path = "text_query.rs"]
+mod text_query;
+use text_query::parse_text;
 
 #[path = "hit.rs"]
 mod hit;
@@ -603,3 +605,7 @@ pub use pattern_report::{
 #[cfg(test)]
 #[path = "values_tests.rs"]
 mod values_tests;
+
+#[cfg(test)]
+#[path = "text_query_tests.rs"]
+mod text_query_tests;

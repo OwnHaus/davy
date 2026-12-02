@@ -19,7 +19,7 @@ use super::{
     super::{
         Fields, LogQuery, document,
         hit::{Row, attributes},
-        variant,
+        parse_text, variant,
     },
     block::{ATTRIBUTES, Block, MESSAGE},
     format::Header,
@@ -140,9 +140,8 @@ impl Text {
             fields.attributes
         };
         let parser = QueryParser::for_index(&index, vec![fields.message, words]);
-        let query = parser
-            .parse_query(text)
-            .map_err(|e| anyhow!("invalid query {text:?}: {e}"))?;
+        let query =
+            parse_text(&parser, text).map_err(|e| anyhow!("invalid query {text:?}: {e}"))?;
         let text_fields = [fields.message, words, fields.attributes];
         let needles = required(query.as_ref(), &text_fields)
             .into_iter()

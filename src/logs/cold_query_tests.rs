@@ -1,5 +1,5 @@
 use super::{fold, required};
-use crate::logs::store::variant;
+use crate::logs::store::{parse_text, variant};
 use tantivy::{Index, query::QueryParser};
 
 /// The word lists `text` needs, as a day with values parses it.
@@ -7,7 +7,7 @@ fn needs(text: &str) -> Vec<Vec<String>> {
     let (schema, f) = variant(true, true);
     let index = Index::create_in_ram(schema);
     let parser = QueryParser::for_index(&index, vec![f.message, f.values]);
-    let q = parser.parse_query(text).unwrap();
+    let q = parse_text(&parser, text).unwrap();
     required(q.as_ref(), &[f.message, f.values, f.attributes])
 }
 
@@ -30,6 +30,7 @@ fn a_query_needs_the_words_it_cannot_match_without() {
     );
     assert_eq!(needs("attributes.user:Alice"), words(&[&["alice"]]));
     assert_eq!(needs("message:a -message:b"), words(&[&["a"]]));
+    assert_eq!(needs("message:a AND NOT message:b"), words(&[&["a"]]));
     // A phrase in both default fields needs its longest word from either.
     assert_eq!(
         needs("\"blk_-1608999687\""),
@@ -42,6 +43,7 @@ fn a_query_needs_the_words_it_cannot_match_without() {
 #[test]
 fn a_query_that_needs_no_word_has_no_list() {
     assert_eq!(needs("*"), Vec::<Vec<String>>::new());
+    assert_eq!(needs("NOT message:b"), Vec::<Vec<String>>::new());
     assert_eq!(needs("attributes.n:5"), Vec::<Vec<String>>::new());
     assert_eq!(
         needs("message:a OR attributes.n:5"),

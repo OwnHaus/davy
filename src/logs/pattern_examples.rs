@@ -5,7 +5,7 @@
 //! `AND` means the same. An example is the message alone: a search for an
 //! attribute value finds none.
 
-use super::super::{Fields, schema};
+use super::super::{Fields, parse_text, schema};
 use anyhow::Result;
 use tantivy::{
     Index, IndexWriter, Searcher, TantivyDocument, collector::DocSetCollector, doc,
@@ -47,7 +47,7 @@ impl Examples {
     pub fn found(&self, text: &str) -> Vec<usize> {
         let f = &self.fields;
         let parser = QueryParser::for_index(&self.index, vec![f.message, f.values]);
-        let Ok(query) = parser.parse_query(text) else {
+        let Ok(query) = parse_text(&parser, text) else {
             return Vec::new();
         };
         let Ok(docs) = self.searcher.search(&query, &DocSetCollector) else {
