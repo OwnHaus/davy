@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.5.0 (2026-12-02)
+
 ### Added
 
 - `davy project remove SLUG --data DATA` removes a project with its events, issues, user feedback, logs, monitors, channels, drop rules and counts. It shows what goes and asks on a terminal, and needs `--yes` without one. At once the project's DSN is refused, within 5 s on a running server, its monitors and channels stop, and new monitors, channels and drop rules for it are refused. The server deletes the data in small batches beside ingest, within minutes on a running server and at the next start of a stopped one, and its logs after the next UTC midnight. Its last step, the delete of the project's row, checks some tables without an index and pauses ingest once, for up to about a second and a half on a large store. Run again, it prints what is left, `removing` until a full log retention pass after the removal cut every log, counted or not, and the project's row is gone, then `removed`; a row it cannot delete is shown as `stuck` and reported in Davy's own project. Davy's own project is refused, source maps stay, and the ledger records the removal. `docs/design.md` says why removal is a state the server finishes rather than an archive.
