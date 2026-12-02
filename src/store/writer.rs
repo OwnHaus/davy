@@ -13,8 +13,10 @@ const QUEUE_FULL_WAIT: std::time::Duration = std::time::Duration::from_millis(50
 const BATCH: usize = 64;
 
 /// Runs `batch`: every job in one transaction, but each [`Job::Usage`],
-/// [`Job::LogDays`], [`Job::Search`] and [`Job::Quota`] in one of its own,
-/// so counting and search history can neither roll back ingest nor be rolled back with it.
+/// [`Job::LogDays`], [`Job::Search`], [`Job::Quota`] and [`Job::Forget`] in
+/// one of its own, so counting and search history can neither roll back
+/// ingest nor be rolled back with it, and the slow checks of deleting a
+/// project's row do not keep ingest uncommitted.
 /// A database failure fails every job of its transaction, a problem with
 /// one job only that job. `issues` counts the issues opened across batches,
 /// and `beat` whether writes reach the disk.
@@ -22,7 +24,11 @@ fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues, beat: &Bea
     let (alone, shared): (Vec<_>, Vec<_>) = batch.iter().enumerate().partition(|(_, w)| {
         matches!(
             w.job,
-            Job::Usage(_) | Job::LogDays(_) | Job::Search { .. } | Job::Quota(_)
+            Job::Usage(_)
+                | Job::LogDays(_)
+                | Job::Search { .. }
+                | Job::Quota(_)
+                | Job::Forget { .. }
         )
     });
     let mut outcomes = vec![Ok(()); batch.len()];
@@ -262,8 +268,9 @@ pub async fn queue_and_wait(sender: &Sender, mut job: Job) {
     }
 }
 
-/// Queues a [`Job::Sweep`] every `period`, the first one at once. A full
-/// queue skips a tick. The task ends when the writer stops.
+/// Queues a [`Job::Sweep`] and a [`Job::Forget`] every `period`, the first
+/// ones at once. A full queue skips a tick. The task ends when the writer
+/// stops.
 pub async fn sweep_every(
     sender: Sender,
     period: std::time::Duration,
@@ -273,13 +280,12 @@ pub async fn sweep_every(
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticks.tick().await;
-        let (done, _) = oneshot::channel();
-        let job = Job::Sweep {
-            at: time::now_ms(),
-            error_days,
-        };
-        if let Err(TrySendError::Disconnected(_)) = sender.try_send(Write { job, done }) {
-            return;
+        let at = time::now_ms();
+        for job in [Job::Sweep { at, error_days }, Job::Forget { at }] {
+            let (done, _) = oneshot::channel();
+            if let Err(TrySendError::Disconnected(_)) = sender.try_send(Write { job, done }) {
+                return;
+            }
         }
     }
 }

@@ -32,6 +32,7 @@ pub mod oidc;
 pub mod query;
 pub mod quota;
 pub mod ready;
+pub mod removal;
 pub mod retention;
 pub mod scrub;
 pub mod secret;

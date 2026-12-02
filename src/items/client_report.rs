@@ -102,7 +102,8 @@ pub fn add(c: &Connection, project: i64, at: Timestamp, entries: &[Discarded]) -
 /// Adds `quantity` items Davy refused itself, for `reason` and `category`,
 /// to the counts of `project` on the day that starts at `day_ms`. Davy's
 /// own reasons are few, so they skip [`MAX_PAIRS`]: made-up names an SDK
-/// sent cannot crowd them out. A project deleted since is skipped.
+/// sent cannot crowd them out. A project being removed or deleted since is
+/// skipped.
 pub fn add_own(
     c: &Connection,
     project: i64,
@@ -114,7 +115,7 @@ pub fn add_own(
     debug_assert!(reason.starts_with(OWN_PREFIX));
     c.prepare_cached(
         "INSERT INTO client_reports(day, project_id, reason, category, quantity)
-         SELECT ?1, id, ?3, ?4, ?5 FROM projects WHERE id=?2
+         SELECT ?1, id, ?3, ?4, ?5 FROM projects WHERE id=?2 AND id NOT IN (SELECT id FROM removed_projects)
          ON CONFLICT DO UPDATE SET quantity=quantity+excluded.quantity",
     )?
     .execute(params![day_ms, project, reason, category, quantity])?;

@@ -6,7 +6,7 @@
 use super::{Count, KEEP_DAYS, PRUNE_ROWS, forecast::StoreDay};
 use crate::{
     logs::store::log_days::{Flush, Mark},
-    time,
+    removal, time,
 };
 use anyhow::Result;
 use jiff::{ToSpan as _, civil::Date};
@@ -28,7 +28,10 @@ fn narrow(n: u64) -> i64 {
 }
 
 /// Applies `flush` in its order: each segment's counts, then its marks. A
-/// project deleted since it was counted is skipped.
+/// project being removed keeps its counts: they are the logs still on the
+/// disk, and its row waits until retention cut them. A project gone since
+/// it was counted is skipped: log retention keeps its id at 0 days for
+/// good, see src/removal.rs.
 pub fn write(c: &Connection, flush: &Flush) -> rusqlite::Result<()> {
     if let Some(at) = flush.start {
         c.execute(
@@ -80,6 +83,12 @@ fn mark(c: &Connection, m: &Mark) -> rusqlite::Result<usize> {
                 [serde_json::Value::from(days).to_string()],
             )
         }
+        // Every log of a project removed [`removal::LATE_MS`] before the
+        // pass's day began arrived on a day before it, which the pass cut.
+        Mark::Pass(day) => c.execute(
+            "UPDATE removed_projects SET logs_cut=1 WHERE logs_cut=0 AND removed_at<?1",
+            [(time::midnight(*day) / 1_000_000).saturating_sub(removal::LATE_MS)],
+        ),
     }
 }
 

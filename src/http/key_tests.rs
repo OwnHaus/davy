@@ -19,3 +19,20 @@ fn authentication_precedence() {
         Some("header-key")
     );
 }
+
+#[test]
+fn a_removed_projects_key_is_refused_once_its_cached_lookup_is_stale() {
+    let root = crate::test_support::scratch("http-key-removed");
+    let c = store::open(&root).unwrap();
+    let (id, key) = store::create_project(&c, "shop").unwrap();
+    let keys = Keys::new(store::open(&root).unwrap());
+    let found = Instant::now();
+    assert_eq!(keys.project_for_at(&key, found).unwrap(), Some(id));
+    crate::removal::remove(&c, id, "shop", 1).unwrap().unwrap();
+    let soon = found.checked_add(Duration::from_secs(4)).unwrap();
+    assert_eq!(keys.project_for_at(&key, soon).unwrap(), Some(id));
+    let stale = found.checked_add(KEY_FRESH).unwrap();
+    assert_eq!(keys.project_for_at(&key, stale).unwrap(), None);
+    // Gone from the cache too, so a later look asks the store again.
+    assert_eq!(keys.project_for_at(&key, found).unwrap(), None);
+}

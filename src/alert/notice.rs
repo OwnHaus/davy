@@ -340,7 +340,7 @@ fn cut(s: &str) -> String {
 }
 
 /// Escaped so a title from an event cannot mention `@channel` or hide a link.
-pub(super) fn slack(line: &str) -> String {
+pub(crate) fn slack(line: &str) -> String {
     line.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

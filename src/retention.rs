@@ -635,10 +635,15 @@ pub fn unknown(slug: &str) -> String {
     format!("unknown project {slug:?}")
 }
 
-/// The projects whose logs follow a setting of their own, by project id.
+/// The projects whose logs follow a setting of their own, by project id:
+/// 0 days for a project being removed or removed, see src/removal.rs. The
+/// id stays for good, a few bytes per removal, so a log that reached the
+/// disk after its project's row went, uncounted, is cut all the same.
 pub fn log_days(c: &Connection) -> Result<HashMap<u64, u32>> {
     let mut q = c.prepare(
-        "SELECT id, log_retention_days FROM projects WHERE log_retention_days IS NOT NULL",
+        "SELECT id, log_retention_days FROM projects
+         WHERE log_retention_days IS NOT NULL AND id NOT IN (SELECT id FROM removed_projects)
+         UNION ALL SELECT id, 0 FROM removed_projects",
     )?;
     let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)))?;
     let mut days = HashMap::new();

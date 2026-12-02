@@ -680,7 +680,7 @@ fn plan(c: &Connection, sql: &str, params: impl rusqlite::Params) -> Vec<String>
 #[test]
 fn picking_expired_events_and_untagging_read_the_index_by_project_and_time() {
     let s = Server::new("errors-pick-plan", &["api"]);
-    let pick = plan(&s.c, PICK, params![day(20), 10, DAY_MS, BATCH, 36_500]);
+    let pick = plan(&s.c, PICK, params![day(20), 10, DAY_MS, BATCH, 36_500, 1]);
     let untag = plan(&s.c, UNTAG, params!["release", "v1", 1, day(1), 1]);
     let has = |plan: &[String], step: &str| plan.iter().any(|d| d.contains(step));
     // No sort of the whole range, and no scan of events or issue_tags.

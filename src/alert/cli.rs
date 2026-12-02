@@ -122,10 +122,14 @@ pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Adds a channel, with the check that its project is live in the same
+/// transaction, so a removal that commits in between cannot leave a
+/// channel the removal sweep has to find.
 fn add(out: &mut impl Write, args: &ChannelAdd) -> anyhow::Result<()> {
-    let c = crate::store::open(&args.data)?;
+    let mut c = crate::store::open(&args.data)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let project = match &args.project {
-        Some(slug) => Some(crate::store::project_by_slug(&c, slug)?),
+        Some(slug) => Some(crate::store::live_project(&tx, slug)?.map_err(anyhow::Error::msg)?),
         None => None,
     };
     let to = match args.kind {
@@ -134,7 +138,8 @@ fn add(out: &mut impl Write, args: &ChannelAdd) -> anyhow::Result<()> {
         ChannelKind::Email => EmailAddress::parse(&args.to).map(Destination::Email),
     }
     .map_err(anyhow::Error::msg)?;
-    let added = store::add(&c, project, &to, args.feedback, time::now_ms())?;
+    let added = store::add(&tx, project, &to, args.feedback, time::now_ms())?;
+    tx.commit()?;
     match added.secret {
         Some(secret) => writeln!(out, "{}\t{}", added.id, secret.as_str())?,
         None => writeln!(out, "{}", added.id)?,

@@ -141,9 +141,13 @@ pub fn run(out: &mut impl Write, command: Monitor) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Adds a monitor, with the check that its project is live in the same
+/// transaction, so a removal that commits in between cannot leave a
+/// monitor the removal sweep has to find.
 fn add(out: &mut impl Write, args: Add) -> anyhow::Result<()> {
-    let c = crate::store::open(&args.data)?;
-    let project = crate::store::project_by_slug(&c, &args.project)?;
+    let mut c = crate::store::open(&args.data)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let project = crate::store::live_project(&tx, &args.project)?.map_err(anyhow::Error::msg)?;
     let target = match args.url {
         Some(url) => Target::Http {
             url: CheckUrl::parse(&url).map_err(anyhow::Error::msg)?,
@@ -160,7 +164,8 @@ fn add(out: &mut impl Write, args: Add) -> anyhow::Result<()> {
         },
     };
     let m = NewMonitor::new(&args.name, target, args.every).map_err(anyhow::Error::msg)?;
-    let added = store::add(&c, project, &m, time::now_ms())?;
+    let added = store::add(&tx, project, &m, time::now_ms())?;
+    tx.commit()?;
     writeln!(out, "{}\t{}", added.id, added.target)?;
     Ok(())
 }
@@ -170,8 +175,18 @@ fn edit(out: &mut impl Write, args: EditArgs) -> anyhow::Result<()> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let project = args
         .project
-        .map(|slug| crate::store::project_by_slug(&tx, &slug))
+        .map(|slug| crate::store::live_project(&tx, &slug)?.map_err(anyhow::Error::msg))
         .transpose()?;
+    // The sweep deletes a monitor of a project being removed, so an edit
+    // would be lost, and moving the monitor out would keep it alive.
+    let removing: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM monitors m JOIN removed_projects r ON r.id=m.project_id WHERE m.id=?1)",
+        [args.id],
+        |r| r.get(0),
+    )?;
+    if removing {
+        anyhow::bail!("monitor {} belongs to a project being removed", args.id);
+    }
     let expect = match (args.keyword, args.no_keyword, args.status_only) {
         (Some(k), _, _) => Some(Expect::Keyword(k)),
         (None, Some(k), _) => Some(Expect::NoKeyword(k)),

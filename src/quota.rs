@@ -167,7 +167,11 @@ pub fn write(c: &Connection, flush: &Flush) -> Result<()> {
         client_report::add_own(c, r.project, day_ms, r.reason, r.category, r.quantity)?;
     }
     let mut q = c.prepare_cached(
-        "INSERT INTO refused_requests(day, project_id, reason, quantity) VALUES (?1, ?2, ?3, ?4)
+        // `WHERE true`, so SQLite reads ON CONFLICT as the upsert's. The
+        // table has no key on `projects`, as project 0 counts requests
+        // with no project, so a removed id is left out here.
+        "INSERT INTO refused_requests(day, project_id, reason, quantity) SELECT ?1, ?2, ?3, ?4
+         WHERE ?2 NOT IN (SELECT id FROM removed_projects)
          ON CONFLICT DO UPDATE SET quantity=quantity+excluded.quantity",
     )?;
     for r in &flush.requests {
@@ -181,11 +185,12 @@ pub fn write(c: &Connection, flush: &Flush) -> Result<()> {
 }
 
 /// Marks `a` sent in `quota_alerts`, `Reached` with its warning, and
-/// queues its notice when the mark is new. A deleted project gets none.
+/// queues its notice when the mark is new. A project being removed or
+/// deleted gets none.
 fn notify(c: &Connection, a: &Alert) -> Result<()> {
     let mut mark = c.prepare_cached(
         "INSERT OR IGNORE INTO quota_alerts(day, project_id, signal, kind, quota)
-         SELECT ?1, id, ?3, ?4, ?5 FROM projects WHERE id=?2",
+         SELECT ?1, id, ?3, ?4, ?5 FROM projects WHERE id=?2 AND id NOT IN (SELECT id FROM removed_projects)",
     )?;
     let (day, signal) = (a.day.to_string(), name(a.signal));
     let at = i64::try_from(a.quota).unwrap_or(i64::MAX);

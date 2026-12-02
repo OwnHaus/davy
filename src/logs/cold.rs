@@ -64,7 +64,7 @@ pub mod bench;
 
 /// The days with a segment, oldest first. A directory a cut emptied, or
 /// one with only a segment being written, holds no log of its own.
-pub(super) fn cold_days(root: &std::path::Path) -> anyhow::Result<Vec<jiff::civil::Date>> {
+pub(crate) fn cold_days(root: &std::path::Path) -> anyhow::Result<Vec<jiff::civil::Date>> {
     let mut kept = Vec::new();
     for day in layout::days(root)? {
         if !layout::segments(root, day)?.is_empty() {

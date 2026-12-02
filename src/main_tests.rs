@@ -472,6 +472,64 @@ fn project_retention_takes_a_slug_that_starts_with_a_dash_after_the_options() {
 }
 
 #[test]
+fn project_remove_with_yes_removes_and_says_so_again() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("test-cli-remove-{}", uuid::Uuid::new_v4()));
+    store::create_project(&store::open(&data).unwrap(), "api").unwrap();
+    let d = data.to_str().unwrap().to_owned();
+    // With --yes, so it never reads standard input, a terminal or not.
+    let run = || {
+        let args = ["davy", "project", "remove", "api", "--data", &d, "--yes"];
+        let Command::Project { command } = Cli::try_parse_from(args).unwrap().command else {
+            panic!("not the project command");
+        };
+        let mut out = vec![];
+        run_project(&mut out, command).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+    };
+    let shown = run();
+    assert_eq!(
+        (&shown["id"], &shown["state"]),
+        (&serde_json::json!(1), &serde_json::json!("removing"))
+    );
+    assert_eq!(run()["state"], "removing");
+    let c = store::open(&data).unwrap();
+    assert_eq!(store::project_id(&c, "api").unwrap(), Some(1));
+    assert!(!davy::removal::accepts(&c, 1).unwrap());
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+#[test]
+fn project_remove_without_yes_and_without_a_terminal_refuses() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("test-cli-remove-{}", uuid::Uuid::new_v4()));
+    store::create_project(&store::open(&data).unwrap(), "api").unwrap();
+    let d = data.to_str().unwrap().to_owned();
+    let args = ["davy", "project", "remove", "api", "--data", &d];
+    let Command::Project {
+        command: Project::Remove(args),
+    } = Cli::try_parse_from(args).unwrap().command
+    else {
+        panic!("not the project remove command");
+    };
+    // A file with a line that says yes, as a pipe would carry it.
+    let piped = data.join("piped");
+    std::fs::write(&piped, "y\n").unwrap();
+    let mut out = vec![];
+    let err = remove_project(&mut out, &args, std::fs::File::open(&piped).unwrap()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "davy project remove asks before it deletes, and there is no terminal to ask on: add --yes to remove project \"api\""
+    );
+    assert_eq!(out, b"");
+    let c = store::open(&data).unwrap();
+    assert!(davy::removal::accepts(&c, 1).unwrap());
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+#[test]
 fn logs_patterns_prints_a_summary_and_a_line_per_pattern() {
     use davy::logs::{LogRecord, LogSource, store::LogWriter};
     let data = Path::new(env!("CARGO_MANIFEST_DIR"))

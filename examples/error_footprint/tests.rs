@@ -119,14 +119,15 @@ fn behind(data: &Path) {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    // latest_payloads came thirteen migrations before the newest: then come
+    // latest_payloads came fourteen migrations before the newest: then come
     // log_days and store_days, the Vercel drain secret, the mark of
     // Davy's own project, the savings tables, the drop rules, the quotas,
     // the agent tokens, the ledger and its caps, which go with the ledger,
-    // sign-in through a provider, the e-mail confirmations and the issue
-    // caps, so the store goes back thirteen versions.
+    // sign-in through a provider, the e-mail confirmations, the issue caps
+    // and the removed projects, so the store goes back fourteen versions.
     c.execute_batch(&format!(
-        "DROP TABLE latest_payloads; DROP TABLE log_days; DROP TABLE store_days; {} {} {} {} {} {} {} {} {} {} PRAGMA user_version={};",
+        "DROP TABLE latest_payloads; DROP TABLE log_days; DROP TABLE store_days; {} {} {} {} {} {} {} {} {} {} {} PRAGMA user_version={};",
+        davy::removal::UNDO,
         store::new_issues::UNDO,
         davy::alert::confirm::UNDO,
         davy::accounts::sso::UNDO,
@@ -137,7 +138,7 @@ fn behind(data: &Path) {
         davy::usage::savings::UNDO,
         davy::self_report::own::UNDO,
         davy::vercel::UNDO,
-        version - 13
+        version - 14
     ))
     .unwrap();
 }

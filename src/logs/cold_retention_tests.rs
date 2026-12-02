@@ -256,3 +256,95 @@ fn a_cut_takes_both_of_a_file_a_crash_left_local_and_remote() {
     state.close_all().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_removed_projects_hot_and_cold_logs_go_at_the_next_pass_but_today() {
+    let dir = scratch("cold-retention-removed");
+    let data = scratch("cold-retention-removed-store");
+    let c = crate::store::open(&data).unwrap();
+    for slug in ["api", "shop", "web"] {
+        crate::store::create_project(&c, slug).unwrap();
+    }
+    crate::removal::remove(&c, 2, "shop", 1).unwrap().unwrap();
+    let overrides = Overrides::new(move || crate::retention::log_days(&c), Lock::default());
+    let mut state = State::new(dir.clone(), 30, overrides);
+    cold_day(&mut state, 10);
+    let yesterday = midnight(day_of(now_ns() - DAY_NS));
+    let today = midnight(day_of(now_ns()));
+    // A log's day is the one it arrived on.
+    let logs = [(1, yesterday + 5), (2, yesterday + 6), (2, today + 5)].map(|(p, at)| LogRecord {
+        observed_at: at,
+        ..record(p, at)
+    });
+    state.add(logs.to_vec()).unwrap();
+    state.commit().unwrap();
+    assert_eq!(projects(&dir), [1, 2, 3, 1, 2, 3, 1, 2, 2]);
+    state.retention(now_ns(), PASS).unwrap();
+    // Today's log goes after the next UTC midnight.
+    assert_eq!(projects(&dir), [1, 3, 1, 3, 1, 2]);
+    state.close_all().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+#[test]
+fn a_gone_projects_logs_that_were_never_counted_go_and_the_pass_says_so() {
+    let dir = scratch("cold-retention-gone");
+    let data = scratch("cold-retention-gone-store");
+    let c = crate::store::open(&data).unwrap();
+    for slug in ["api", "shop"] {
+        crate::store::create_project(&c, slug).unwrap();
+    }
+    crate::removal::remove(&c, 2, "shop", 1).unwrap().unwrap();
+    // The sweep deleted its row, so no count of the logs below is stored.
+    c.execute("DELETE FROM projects WHERE id=2", []).unwrap();
+    let read = crate::store::open(&data).unwrap();
+    let overrides = Overrides::new(move || crate::retention::log_days(&read), Lock::default());
+    let mut state = State::new(dir.clone(), 30, overrides);
+    let day = cold_day(&mut state, 10);
+    let yesterday = midnight(day_of(now_ns() - DAY_NS));
+    let late = [(1, yesterday + 5), (2, yesterday + 6)].map(|(p, at)| LogRecord {
+        observed_at: at,
+        ..record(p, at)
+    });
+    state.add(late.to_vec()).unwrap();
+    state.commit().unwrap();
+    drop(marks(&state));
+    state.retention(now_ns(), PASS).unwrap();
+    assert_eq!(projects(&dir), [1, 3, 1, 3, 1]);
+    let marks = marks(&state);
+    let pass = Mark::Pass(day_of(now_ns()));
+    assert_eq!(marks.last(), Some(&pass), "{marks:?} of {day}");
+    let flush = crate::logs::store::log_days::Flush {
+        segments: vec![crate::logs::store::log_days::Segment {
+            rows: Vec::new(),
+            marks,
+        }],
+        ..Default::default()
+    };
+    crate::usage::stored::write(&c, &flush).unwrap();
+    let cut: bool = c
+        .query_row(
+            "SELECT logs_cut FROM removed_projects WHERE id=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(cut);
+    state.close_all().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+#[test]
+fn a_pass_with_no_project_at_0_days_marks_nothing_more() {
+    let dir = scratch("cold-retention-no-pass");
+    let settings = Settings::default();
+    let mut state = state(&dir, 30, &settings);
+    cold_day(&mut state, 10);
+    drop(marks(&state));
+    state.retention(now_ns(), PASS).unwrap();
+    assert!(!marks(&state).iter().any(|m| matches!(m, Mark::Pass(_))));
+    state.close_all().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

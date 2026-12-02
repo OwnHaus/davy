@@ -11,6 +11,7 @@ mod latest;
 mod migrate;
 mod migrations;
 pub mod new_issues;
+mod projects;
 mod writer;
 use crate::{
     alert,
@@ -22,6 +23,7 @@ use anyhow::Result;
 use latest::Latest;
 use migrations::MIGRATIONS;
 use new_issues::NewIssues;
+pub use projects::{create_project, live_project, project_by_slug, project_for_key, project_id};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::path::Path;
@@ -205,40 +207,6 @@ pub(crate) fn refuse_newer(done: u32) -> Result<()> {
     );
     Ok(())
 }
-/// Creates the project, or returns the one that has this slug, so running
-/// `davy project create` again prints the same DSN.
-pub fn create_project(c: &Connection, slug: &str) -> Result<(i64, String)> {
-    let key = uuid::Uuid::new_v4().simple().to_string();
-    c.execute(
-        "INSERT INTO projects(slug,public_key,created_at) VALUES (?1,?2,?3) ON CONFLICT(slug) DO NOTHING",
-        params![slug, key, time::now_ms()],
-    )?;
-    Ok(c.query_row(
-        "SELECT id, public_key FROM projects WHERE slug=?1",
-        params![slug],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?)
-}
-pub fn project_for_key(c: &Connection, key: &str) -> Result<Option<i64>> {
-    Ok(c.query_row(
-        "SELECT id FROM projects WHERE public_key=?1",
-        params![key],
-        |r| r.get(0),
-    )
-    .optional()?)
-}
-/// The id of the project `slug`, or an error that names it.
-pub fn project_by_slug(c: &Connection, slug: &str) -> Result<i64> {
-    project_id(c, slug)?.ok_or_else(|| anyhow::anyhow!("unknown project {slug:?}"))
-}
-pub fn project_id(c: &Connection, slug: &str) -> Result<Option<i64>> {
-    Ok(c.query_row(
-        "SELECT id FROM projects WHERE slug=?1",
-        params![slug],
-        |r| r.get(0),
-    )
-    .optional()?)
-}
 /// Writes one event in a transaction of its own.
 pub fn insert(c: &Connection, project: i64, e: &ErrorEvent) -> Result<()> {
     let mut latest = Latest::default();
@@ -349,6 +317,9 @@ pub enum Job {
         at: Timestamp,
         error_days: crate::retention::ErrorDays,
     },
+    /// Deletes the row of a removed project that holds nothing, in a
+    /// transaction of its own, see [`crate::removal::forget`].
+    Forget { at: Timestamp },
     /// New retention settings for one project, asked by a person or an
     /// agent.
     SetRetention(crate::retention::Change, crate::retention::By),
@@ -420,6 +391,18 @@ pub enum Job {
     Quota(crate::quota::Flush),
 }
 impl Job {
+    /// The project a job from a client writes to, which the writer skips
+    /// once the project is being removed or gone.
+    fn project(&self) -> Option<i64> {
+        match self {
+            Self::Ingest { project, .. }
+            | Self::Items { project, .. }
+            | Self::CheckIn { project, .. } => Some(*project),
+            Self::Search { search, .. } => search.project,
+            Self::Recorded { job, .. } => job.project(),
+            _ => None,
+        }
+    }
     /// Whether the job changes a retention setting, so its batch holds the
     /// retention lock.
     pub fn sets_retention(&self) -> bool {
@@ -439,6 +422,7 @@ pub struct Write {
 fn sweep(c: &Connection, at: Timestamp, error_days: crate::retention::ErrorDays) -> Result<()> {
     crate::monitor::store::sweep(c, at)?;
     crate::retention::errors::sweep(c, at, error_days, crate::retention::errors::BUDGET)?;
+    crate::removal::sweep(c, at)?;
     crate::accounts::store::sweep(c, at)?;
     crate::items::client_report::prune(c, at)?;
     crate::quota::prune(c, at)?;
@@ -483,8 +467,22 @@ fn ingest<'a>(
     Ok(())
 }
 /// Runs one job. The outer error is a database failure that aborts the batch,
-/// the inner one a problem with this job alone.
+/// the inner one a problem with this job alone. A client's job for a project
+/// being removed or gone, queued before its key was revoked, is skipped, see
+/// src/removal.rs.
 fn apply<'a>(
+    c: &Connection,
+    job: &'a Job,
+    latest: &mut Latest<'a>,
+    issues: &mut NewIssues,
+) -> Result<Outcome> {
+    match job.project() {
+        Some(project) if !crate::removal::accepts(c, project)? => Ok(Ok(())),
+        _ => run(c, job, latest, issues),
+    }
+}
+/// Runs one job that [`apply`] let through.
+fn run<'a>(
     c: &Connection,
     job: &'a Job,
     latest: &mut Latest<'a>,
@@ -507,6 +505,10 @@ fn apply<'a>(
         }
         Job::Sweep { at, error_days } => {
             sweep(c, *at, *error_days)?;
+            Ok(Ok(()))
+        }
+        Job::Forget { at } => {
+            crate::removal::forget(c, *at)?;
             Ok(Ok(()))
         }
         Job::Usage(rows) => Ok(Ok(crate::usage::write(c, rows)?)),

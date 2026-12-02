@@ -23,13 +23,17 @@ use jiff::civil::Date;
 impl State {
     /// Deletes what expired at `now` from the cold days. A day that fails
     /// is reported and skipped. Settings that cannot be read stop the
-    /// pass.
-    pub(in crate::logs::store) fn cold_retention(&mut self, now: i64) -> Result<()> {
+    /// pass. Whether no day that needed a cut was skipped.
+    pub(in crate::logs::store) fn cold_retention(&mut self, now: i64) -> Result<bool> {
         let days = layout::days(&self.root)?;
         self.cold.swept.retain(|day, _| days.contains(day));
-        let mut cut_any = false;
+        let (mut cut_any, mut clean) = (false, true);
         for day in days {
-            if self.cold.busy(day) || !self.cold_needs(day, &self.policy.cut(day, now)) {
+            if !self.cold_needs(day, &self.policy.cut(day, now)) {
+                continue;
+            }
+            if self.cold.busy(day) {
+                clean = false;
                 continue;
             }
             let lock = self.overrides.lock.clone();
@@ -48,7 +52,10 @@ impl State {
                 }
                 Ok(Left::Hot) => self.mark_cut(day, &cut),
                 Ok(Left::Nothing) => {}
-                Err(e) => report(day, &e),
+                Err(e) => {
+                    clean = false;
+                    report(day, &e);
+                }
             }
             drop(held);
         }
@@ -57,7 +64,7 @@ impl State {
         if cut_any && let Some(link) = &self.cold.upload {
             link.nudge();
         }
-        Ok(())
+        Ok(clean)
     }
 
     /// Whether `cut` would delete from the segments of `day` what was not

@@ -163,6 +163,10 @@ fn fan_out(
     notice: &Notice,
     at: Timestamp,
 ) -> Result<()> {
+    // A project being removed stops alerting at once, see src/removal.rs.
+    if !crate::removal::accepts(c, project)? {
+        return Ok(());
+    }
     let channels: Vec<(i64, Kind)> = c
         .prepare(
             "SELECT id,kind FROM channels WHERE (project_id=?1 OR (?2 AND project_id IS NULL))
@@ -179,7 +183,7 @@ fn fan_out(
         r.get(0)
     })?;
     for (id, kind) in channels {
-        queue(c, id, kind, Some(&slug), notice, at)?;
+        queue(c, id, kind, Some((project, &slug)), notice, at)?;
     }
     Ok(())
 }
@@ -191,7 +195,8 @@ pub fn notify_feedback(c: &Connection, notice: &Notice, at: Timestamp) -> Result
         .prepare(
             "SELECT ch.id,ch.kind,(SELECT count(*) FROM notifications n WHERE n.channel_id=ch.id
                AND n.type='feedback' AND n.sent_at IS NULL AND n.failed_at IS NULL)
-             FROM channels ch WHERE ch.feedback=1 AND ch.confirmed_at IS NOT NULL ORDER BY ch.id",
+             FROM channels ch WHERE ch.feedback=1 AND ch.confirmed_at IS NOT NULL
+             AND NOT EXISTS(SELECT 1 FROM removed_projects r WHERE r.id=ch.project_id) ORDER BY ch.id",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -209,16 +214,19 @@ pub fn notify_feedback(c: &Connection, notice: &Notice, at: Timestamp) -> Result
 /// such channel, or one whose recipient has not confirmed yet on a server
 /// that asks recipients.
 pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
-    let Some((kind, project, confirmed)) = c
+    let Some((kind, project, confirmed, removing)) = c
         .query_row(
-            "SELECT ch.kind,p.slug,ch.confirmed_at IS NOT NULL FROM channels ch
-             LEFT JOIN projects p ON p.id=ch.project_id WHERE ch.id=?1",
+            "SELECT ch.kind,p.id,p.slug,ch.confirmed_at IS NOT NULL,
+               EXISTS(SELECT 1 FROM removed_projects r WHERE r.id=ch.project_id)
+             FROM channels ch LEFT JOIN projects p ON p.id=ch.project_id WHERE ch.id=?1",
             [id],
             |r| {
                 Ok((
                     r.get::<_, Kind>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, bool>(2)?,
+                    r.get::<_, Option<i64>>(1)?
+                        .zip(r.get::<_, Option<String>>(2)?),
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             },
         )
@@ -226,6 +234,11 @@ pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
     else {
         return Ok(Err(format!("no channel {id}")));
     };
+    if removing {
+        return Ok(Err(format!(
+            "channel {id} belongs to a project being removed"
+        )));
+    }
     if !confirmed {
         if super::confirm::asks(c)? {
             return Ok(Err(format!(
@@ -238,7 +251,14 @@ pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
         // the test need not wait for its next poll.
         super::confirm::vouch(c, Some(id), at)?.map_err(anyhow::Error::msg)?;
     }
-    queue(c, id, kind, project.as_deref(), &Notice::Test, at)?;
+    queue(
+        c,
+        id,
+        kind,
+        project.as_ref().map(|(p, slug)| (*p, slug.as_str())),
+        &Notice::Test,
+        at,
+    )?;
     Ok(Ok(()))
 }
 
@@ -261,15 +281,17 @@ fn lane_class(kind: &str) -> &'static str {
 /// one out. The body holds the row's ID, so the row is stored first. An
 /// issue notice of a project is due when the channel's waiting issue rows
 /// are, or [`WINDOW_MS`] after `at` when none waits, and keeps its issue for
-/// a digest. Any other notice is due at once.
+/// a digest. Any other notice is due at once. `about` is the project the
+/// notice is about, by id and slug, whose removal deletes the row.
 fn queue(
     c: &Connection,
     channel: i64,
     kind: Kind,
-    project: Option<&str>,
+    about: Option<(i64, &str)>,
     notice: &Notice,
     at: Timestamp,
 ) -> Result<()> {
+    let project = about.map(|(_, slug)| slug);
     let sdk = super::monitor_digest::sdk(c, notice)?;
     let lane = if sdk { "monitor.digest" } else { notice.kind() };
     // Each class has its own 100 rows, so a DSN holder who makes new issues
@@ -305,11 +327,11 @@ fn queue(
         })
         .transpose()?;
     c.execute(
-        "INSERT INTO notifications(channel_id,type,payload,created_at,next_at,issue)
+        "INSERT INTO notifications(channel_id,type,payload,created_at,next_at,issue,project_id)
          VALUES (?1,?2,'',?3,CASE WHEN ?2='monitor.digest' THEN coalesce((SELECT min(next_at) FROM notifications WHERE channel_id=?1 AND type='monitor.digest' AND sent_at IS NULL AND failed_at IS NULL AND attempts=0),?3+?5) WHEN ?4 IS NULL THEN ?3 ELSE coalesce((SELECT max(next_at)
            FROM notifications WHERE channel_id=?1 AND issue IS NOT NULL AND attempts=0
-           AND sent_at IS NULL AND failed_at IS NULL AND next_at>?3),?3+?5) END,?4)",
-        params![channel, lane, at, held, WINDOW_MS],
+           AND sent_at IS NULL AND failed_at IS NULL AND next_at>?3),?3+?5) END,?4,?6)",
+        params![channel, lane, at, held, WINDOW_MS, about.map(|(id, _)| id)],
     )?;
     let id = c.last_insert_rowid();
     c.execute(

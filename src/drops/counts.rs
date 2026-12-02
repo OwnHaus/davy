@@ -33,11 +33,12 @@ fn count(records: i64, bytes: i64) -> Count {
     }
 }
 
-/// Adds `rows` to `drop_daily`. A row of a project that is gone is left out.
+/// Adds `rows` to `drop_daily`. A row of a project being removed or gone is
+/// left out.
 pub fn write(c: &Connection, rows: &[(Key, Count)]) -> rusqlite::Result<()> {
     let mut add = c.prepare_cached(
         "INSERT INTO drop_daily(day, rule_id, live, project_id, records, bytes)
-         SELECT ?1, ?2, ?3, id, ?5, ?6 FROM projects WHERE id=?4
+         SELECT ?1, ?2, ?3, id, ?5, ?6 FROM projects WHERE id=?4 AND id NOT IN (SELECT id FROM removed_projects)
          ON CONFLICT(day, rule_id, live) DO UPDATE
          SET records=records+excluded.records, bytes=bytes+excluded.bytes",
     )?;

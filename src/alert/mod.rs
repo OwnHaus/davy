@@ -18,6 +18,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use notice::slack;
 pub use notice::{Incident, Issue, IssueCap, Mail, Notice, Quota};
 
 use crate::{monitor::CheckUrl, secret, text::hex};

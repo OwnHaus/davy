@@ -88,10 +88,14 @@ const PAGE: i64 = 4_096;
 /// The events past a project's own or the server's default retention, or
 /// past the server's maximum, deleted first, then user feedback, then the
 /// feedback links of issues with no event left, as classes that take turns.
+/// The projects being removed are classes of their own, so a big removal
+/// takes half of the budget at most while live projects have expired rows.
 pub fn sweep(c: &Connection, at: i64, days: ErrorDays, budget: Duration) -> Result<()> {
-    turns(3, budget, |class| match class {
-        0 => events(c, at, days),
-        1 => feedback(c, at, days),
+    turns(5, budget, |class| match class {
+        0 => events(c, at, days, false),
+        1 => events(c, at, days, true),
+        2 => feedback(c, at, days, false),
+        3 => feedback(c, at, days, true),
         _ => unlink(c),
     })
 }
@@ -112,13 +116,17 @@ struct Gone {
 /// without a sort. The order is what lets [`untag`] look for tied events
 /// only. An event outside the sample has its payload in `latest_payloads`
 /// when it is its issue's newest, and [`recount`] frees that too, so it
-/// counts here, found by the row's key.
+/// counts here, found by the row's key. ?6 picks the projects being
+/// removed, every event of which has expired, see src/removal.rs, or the
+/// others.
 const PICK: &str = "SELECT e.id, e.issue_id, coalesce(length(e.payload), (SELECT length(l.payload)
          FROM latest_payloads l WHERE l.issue_id=e.issue_id AND l.event=e.id), 0)
          + coalesce(octet_length(e.user_id), 0)
          + coalesce(octet_length(e.release), 0) + coalesce(octet_length(e.environment), 0)
          FROM projects p CROSS JOIN events e
-         ON e.project_id=p.id AND e.received_at<?1-min(coalesce(p.error_retention_days,?2),?5)*?3
+         ON e.project_id=p.id AND e.received_at<CASE WHEN ?6
+         THEN 9223372036854775807 ELSE ?1-min(coalesce(p.error_retention_days,?2),?5)*?3 END
+         WHERE (p.id IN (SELECT id FROM removed_projects))=?6
          ORDER BY p.id, e.received_at, e.id LIMIT ?4";
 /// Drops a tag of an issue that no event left carries, see [`untag`].
 const UNTAG: &str =
@@ -145,10 +153,11 @@ struct Taken {
     hours: BTreeMap<i64, i64>,
 }
 
-/// Deletes one batch of expired events, see [`pick`], and fixes what
-/// counted them. Returns whether more may wait.
-fn events(c: &Connection, at: i64, days: ErrorDays) -> Result<bool> {
-    let (ids, more) = pick(c, at, days)?;
+/// Deletes one batch of expired events of the projects being removed, or
+/// of the others, see [`pick`], and fixes what counted them. Returns
+/// whether more may wait.
+fn events(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<bool> {
+    let (ids, more) = pick(c, at, days, removed)?;
     let mut delete = c.prepare_cached(
         "DELETE FROM events WHERE id=?1
          RETURNING project_id, issue_id, timestamp, received_at, environment, release",
@@ -197,10 +206,17 @@ fn events(c: &Connection, at: i64, days: ErrorDays) -> Result<bool> {
 /// The expired events one batch deletes: the oldest of each project
 /// first, up to [`BATCH`] events and about [`WORK`] of work, and at least
 /// one. Returns their ids, and whether more may wait.
-fn pick(c: &Connection, at: i64, days: ErrorDays) -> Result<(Vec<i64>, bool)> {
+fn pick(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<(Vec<i64>, bool)> {
     let mut q = c.prepare_cached(PICK)?;
     let rows = q.query_map(
-        params![at, days.default.get(), super::DAY_MS, BATCH, days.max.get()],
+        params![
+            at,
+            days.default.get(),
+            super::DAY_MS,
+            BATCH,
+            days.max.get(),
+            removed
+        ],
         |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -345,19 +361,23 @@ fn unlink(c: &Connection) -> Result<bool> {
     Ok(i64::try_from(linked.len()).is_ok_and(|n| n >= UNLINK))
 }
 
-/// Deletes up to [`BATCH`] expired user feedback, and each issue with no
-/// event left that the feedback was the last to point at. Returns whether
-/// the batch was full.
-fn feedback(c: &Connection, at: i64, days: ErrorDays) -> Result<bool> {
+/// Deletes up to [`BATCH`] expired user feedback of the projects being
+/// removed, all of which has expired, or of the others, and each issue
+/// with no event left that the feedback was the last to point at. Returns
+/// whether the batch was full.
+fn feedback(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<bool> {
     let linked: Vec<Option<i64>> = c
         .prepare_cached(
             "DELETE FROM user_feedback WHERE id IN (SELECT f.id FROM projects p CROSS JOIN user_feedback f
-             ON f.project_id=p.id AND f.received_at<?1-min(coalesce(p.error_retention_days,?2),?5)*?3 LIMIT ?4)
+             ON f.project_id=p.id AND f.received_at<CASE WHEN ?6
+             THEN 9223372036854775807 ELSE ?1-min(coalesce(p.error_retention_days,?2),?5)*?3 END
+             WHERE (p.id IN (SELECT id FROM removed_projects))=?6 LIMIT ?4)
              RETURNING issue_id",
         )?
-        .query_map(params![at, days.default.get(), super::DAY_MS, BATCH, days.max.get()], |r| {
-            r.get(0)
-        })?
+        .query_map(
+            params![at, days.default.get(), super::DAY_MS, BATCH, days.max.get(), removed],
+            |r| r.get(0),
+        )?
         .collect::<rusqlite::Result<_>>()?;
     let full = i64::try_from(linked.len()).is_ok_and(|n| n >= BATCH);
     // An issue whose last event expired in this sweep waits for its

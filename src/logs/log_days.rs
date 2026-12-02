@@ -32,6 +32,10 @@ pub enum Mark {
     /// Every row of a day not in the set: the days and strays the log
     /// directory held when it was listed.
     Absent(BTreeSet<Date>),
+    /// A pass that started on this day went over every day and failed on
+    /// none, so each project kept 0 days, which only a removed project is,
+    /// has no log left on a day before it.
+    Pass(Date),
 }
 
 impl Mark {
@@ -225,6 +229,14 @@ impl State {
     /// lock, with the cut the deletion used.
     pub(super) fn mark_cut(&self, day: Date, cut: &Cut) {
         self.log_days.mark(Mark::of(day, cut));
+    }
+
+    /// Marks a pass that started at `now` and cut every day it had to, when
+    /// a project is kept 0 days, see src/removal.rs.
+    pub(super) fn mark_pass(&self, now: i64) {
+        if self.policy.removes() {
+            self.log_days.mark(Mark::Pass(crate::time::day_of(now)));
+        }
     }
 
     /// Marks every row of `day`, which is gone.

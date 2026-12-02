@@ -273,6 +273,13 @@ enum Project {
         #[arg(long)]
         max_error_retention_days: Option<retention::Days>,
     },
+    /// Removes a project with its events, issues, user feedback, logs,
+    /// monitors, channels and counts. It shows what goes and asks first,
+    /// or takes --yes. The project's DSN stops working at once, within 5 s
+    /// on a running server, which deletes the data within minutes, its
+    /// logs after the next UTC midnight; a stopped one does at its next
+    /// start. Run again, it prints what is left. Source maps stay.
+    Remove(davy::removal::Args),
 }
 /// The command line, with help for the flags most commands share.
 fn cli() -> clap::Command {
@@ -382,12 +389,24 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
     }
     Ok(())
 }
+/// `davy project remove`, which asks on `input` only when it is a
+/// terminal, so nothing piped in answers it.
+fn remove_project(
+    out: &mut impl Write,
+    args: &davy::removal::Args,
+    input: impl std::io::Read + std::io::IsTerminal,
+) -> anyhow::Result<()> {
+    let mut terminal = input.is_terminal().then(|| std::io::BufReader::new(input));
+    let answer = terminal.as_mut().map(|t| t as &mut dyn std::io::BufRead);
+    davy::removal::run(out, &mut std::io::stderr(), answer, args)
+}
 fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
     match command {
         Project::Scrub(args) => davy::scrub::settings::run(out, &args)?,
         Project::Vercel(args) => davy::vercel::run(out, &args, std::io::stdin().lock())?,
         Project::Quota(args) => davy::quota::cli::run(out, &args)?,
         Project::List { data } => davy::connect::list(out, &data)?,
+        Project::Remove(args) => remove_project(out, &args, std::io::stdin().lock())?,
         Project::Create {
             slug,
             data,

@@ -46,8 +46,9 @@ pub fn apply(c: &Connection, change: &AgentChange) -> Result<Result<(), String>>
         | AgentChange::Remove { project, .. }
         | AgentChange::Live { project, .. } => project,
     };
-    let Some(project) = store::project_id(c, slug)? else {
-        return Ok(Err(format!("unknown project {slug:?}")));
+    let project = match store::live_project(c, slug)? {
+        Ok(project) => project,
+        Err(refused) => return Ok(Err(refused)),
     };
     Ok(match change {
         AgentChange::Shadow { spec, at_ms, .. } => {

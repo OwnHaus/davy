@@ -27,6 +27,7 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
 };
 
 pub mod body;
@@ -55,9 +56,14 @@ const MAX_RECORDS: usize = 10_000;
 const MAX_SDK_ITEMS: usize = 10;
 pub const RATE: &str = "86400:transaction;span;replay;profile;profile_chunk:organization";
 
+/// How long a project key found stays trusted, so `davy project remove`
+/// revokes it within this while the server runs.
+const KEY_FRESH: Duration = Duration::from_secs(5);
+
 pub struct Keys {
     db: Mutex<rusqlite::Connection>,
-    known: RwLock<HashMap<String, i64>>,
+    /// Each key found, with its project and when it was found.
+    known: RwLock<HashMap<String, (i64, Instant)>>,
     policies: Arc<crate::scrub::settings::Cache>,
 }
 impl Keys {
@@ -69,15 +75,27 @@ impl Keys {
         }
     }
     fn project_for(&self, key: &str) -> Result<Option<i64>, Failure> {
-        if let Some(id) = self.known.read().ok().and_then(|k| k.get(key).copied()) {
+        self.project_for_at(key, Instant::now())
+    }
+    /// The project of `key` at `now`: from the cache while found less than
+    /// [`KEY_FRESH`] ago, else from the store. A key not found is not
+    /// cached, nor is a key forgotten, which the next look finds gone.
+    fn project_for_at(&self, key: &str, now: Instant) -> Result<Option<i64>, Failure> {
+        let cached = self.known.read().ok().and_then(|k| k.get(key).copied());
+        if let Some((id, at)) = cached
+            && now.saturating_duration_since(at) < KEY_FRESH
+        {
             return Ok(Some(id));
         }
         let found = {
             let db = self.db.lock().map_err(internal)?;
             store::project_for_key(&db, key).map_err(internal)?
         };
-        if let (Some(id), Ok(mut known)) = (found, self.known.write()) {
-            known.insert(key.to_owned(), id);
+        if let Ok(mut known) = self.known.write() {
+            match found {
+                Some(id) => known.insert(key.to_owned(), (id, now)),
+                None => known.remove(key),
+            };
         }
         Ok(found)
     }

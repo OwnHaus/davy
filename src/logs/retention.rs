@@ -88,6 +88,12 @@ impl Policy {
         Self::new(self.default, projects)
     }
 
+    /// Whether a project keeps its logs 0 days, which a setting cannot
+    /// ask for, so only a removed project does.
+    pub(super) fn removes(&self) -> bool {
+        self.projects.values().any(|d| *d == 0)
+    }
+
     /// The days `project` keeps.
     pub(super) fn days(&self, project: u64) -> u32 {
         self.projects.get(&project).copied().unwrap_or(self.default)
@@ -164,19 +170,23 @@ impl State {
     /// first day it deletes from or removes; the rest waits for the next
     /// call. A day that fails is reported and skipped, so one broken day
     /// cannot stop the retention of every day after it. Settings that cannot
-    /// be read stop the pass before it deletes anything.
+    /// be read stop the pass before it deletes anything. A pass that went
+    /// over every day and skipped none is marked, see [`State::mark_pass`].
     pub(super) fn retention(&mut self, now: i64, budget: Duration) -> Result<()> {
         let deadline = Instant::now().checked_add(budget);
         self.refresh()?;
         self.empty_trash();
         // A symlink is not a day, so a deletion never leaves the root.
-        let entries = std::fs::read_dir(&self.root)?.map(|e| e.map(|e| day_dirs::entry(&e)));
+        let entries: Vec<_> = std::fs::read_dir(&self.root)?
+            .map(|e| e.map(|e| day_dirs::entry(&e)))
+            .collect();
+        let mut clean = entries.iter().all(Result::is_ok);
         let mut found = self.list(entries);
         found.sort_unstable();
         self.swept.retain(|day, _| found.contains(day));
         self.marked.retain(|day, _| found.contains(day));
         self.uncut.retain(|day, _| found.contains(day));
-        self.cold_retention(now)?;
+        clean &= self.cold_retention(now)?;
         for day in found {
             if let Err(e) = self.recut(day) {
                 report(day, &e);
@@ -187,8 +197,14 @@ impl State {
                         return Ok(());
                     }
                 }
-                Err(e) => report(day, &e),
+                Err(e) => {
+                    clean = false;
+                    report(day, &e);
+                }
             }
+        }
+        if clean {
+            self.mark_pass(now);
         }
         Ok(())
     }

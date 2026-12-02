@@ -186,12 +186,12 @@ impl Counter {
     }
 }
 
-/// Adds `rows` to `usage_daily`. A project deleted since it was counted is
-/// skipped.
+/// Adds `rows` to `usage_daily`. A project being removed or deleted since
+/// it was counted is skipped, so it adds no row the removal must delete.
 pub fn write(c: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
     let mut q = c.prepare_cached(
         "INSERT INTO usage_daily(day, project_id, signal, records, bytes)
-         SELECT ?1, id, ?3, ?4, ?5 FROM projects WHERE id=?2
+         SELECT ?1, id, ?3, ?4, ?5 FROM projects WHERE id=?2 AND id NOT IN (SELECT id FROM removed_projects)
          ON CONFLICT(day, project_id, signal) DO UPDATE
          SET records=records+excluded.records, bytes=bytes+excluded.bytes",
     )?;

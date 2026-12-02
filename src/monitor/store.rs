@@ -140,10 +140,11 @@ pub(super) fn stored_expect(
     })
 }
 
-/// The monitor a heartbeat token belongs to.
+/// The monitor a heartbeat token belongs to. None for a monitor of a
+/// project being removed, which stops taking pings.
 pub fn by_token(c: &Connection, token: &HeartbeatToken) -> Result<Option<i64>> {
     Ok(c.query_row(
-        "SELECT id FROM monitors WHERE heartbeat_token=?1",
+        "SELECT id FROM monitors WHERE heartbeat_token=?1 AND project_id NOT IN (SELECT id FROM removed_projects)",
         [token.as_str()],
         |r| r.get(0),
     )
@@ -177,7 +178,8 @@ pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
     let late: Vec<(i64, Option<i64>, bool)> = c
         .prepare(
             "SELECT id,CASE WHEN run_started_at+coalesce(max_runtime_s,?2)*1000<?1 THEN coalesce(max_runtime_s,?2) END,
-             slug IS NOT NULL FROM monitors WHERE kind='heartbeat' AND state<>'down' AND due_at<?1",
+             slug IS NOT NULL FROM monitors WHERE kind='heartbeat' AND state<>'down' AND due_at<?1
+             AND project_id NOT IN (SELECT id FROM removed_projects)",
         )?
         .query_map(params![at, super::checkin_store::default_max_runtime_s()], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -213,6 +215,7 @@ pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Http>> {
     let mut q = c.prepare(
         "SELECT id,url,expect,keyword,timeout_s FROM monitors WHERE kind='http' AND (last_check_at IS NULL
          OR last_check_at+CASE state WHEN 'failing' THEN ?2 ELSE every_s*1000 END<=?1)
+        AND project_id NOT IN (SELECT id FROM removed_projects)
          ORDER BY coalesce(last_check_at,0),id",
     )?;
     let rows = q.query_map(params![now, CONFIRM_AFTER_MS], |r| {
@@ -259,7 +262,8 @@ pub fn checked(c: &Connection, monitor: i64, at: Timestamp, checked: &Checked) -
 }
 
 /// Stores one check row, moves the monitor to its next state and opens or
-/// closes its incident with a notice. False when the monitor is gone.
+/// closes its incident with a notice. False when the monitor is gone, or
+/// its project is being removed, so it stops acting at once.
 pub(super) fn record(
     c: &Connection,
     monitor: i64,
@@ -270,7 +274,7 @@ pub(super) fn record(
 ) -> Result<bool> {
     let Some((state, project, name)) = c
         .query_row(
-            "SELECT state,project_id,name FROM monitors WHERE id=?1",
+            "SELECT state,project_id,name FROM monitors WHERE id=?1 AND project_id NOT IN (SELECT id FROM removed_projects)",
             [monitor],
             |r| {
                 Ok((

@@ -312,6 +312,7 @@ pub fn wanted(c: &Connection, now: Timestamp) -> Result<Vec<(i64, String)>> {
     let mut q = c.prepare(
         "SELECT ch.id,substr(ch.url,8) FROM channels ch
          WHERE ch.kind='email' AND ch.confirmed_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM removed_projects r WHERE r.id=ch.project_id)
          AND NOT EXISTS (SELECT 1 FROM confirmations k WHERE k.channel_id=ch.id AND k.expires_at>?1)
          AND (SELECT count(*) FROM confirmations k WHERE k.channel_id=ch.id)<?2
          ORDER BY ch.id",

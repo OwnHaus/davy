@@ -369,7 +369,7 @@ fn remove(
 fn add(out: &mut impl Write, spec: &Spec, live: bool, data: &Path, project: &str) -> Result<()> {
     let mut c = store::open(data)?;
     let change = |tx: &Connection| {
-        let id = store::project_by_slug(tx, project)?;
+        let id = store::live_project(tx, project)?.map_err(anyhow::Error::msg)?;
         super::add(tx, id, spec, live, By::Person, time::now_ms())
     };
     let added = if live {
