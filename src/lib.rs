@@ -49,6 +49,7 @@ pub mod text;
 pub mod time;
 pub mod token;
 pub mod tokens;
+pub mod traces;
 pub mod ui;
 pub mod upload;
 pub mod usage;

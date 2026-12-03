@@ -1,0 +1,310 @@
+//! Spans from Sentry SDKs and OpenTelemetry exporters, in one shape. Each
+//! source has an adapter from bytes to [`Span`]s, and every adapter builds
+//! them through [`Draft`] and [`Attrs`], which hold the limits of "Traces"
+//! in `docs/design.md`.
+
+mod attrs;
+
+pub use attrs::{AttrValue, Attrs, List};
+
+use crate::{heap::text, time};
+
+/// Spans one request may carry across all its items. More is refused
+/// whole, as log records are past the same number.
+pub const MAX_SPANS: usize = 10_000;
+/// Child spans of one transaction, the Sentry SDK default. Children past
+/// it are dropped and counted as `davy_too_large`.
+pub const MAX_CHILDREN: usize = 1_000;
+/// Spans of one v2 container, as the protocol says. A container with more
+/// is dropped whole as `davy_invalid`.
+pub const MAX_CONTAINER_SPANS: usize = 1_000;
+/// Bytes of one v2 container. The SDK's span buffer flushes at 5 MB and
+/// may reach 10 MB.
+pub const MAX_CONTAINER: usize = 10 * 1024 * 1024;
+/// Bytes of a span's name, op and service each.
+pub const MAX_NAME: usize = 1024;
+/// Attributes a span keeps, the OTel SDK default.
+pub const MAX_ATTRIBUTES: usize = 128;
+/// Events a span keeps, the OTel SDK default.
+pub const MAX_EVENTS: usize = 128;
+/// Links a span keeps, the OTel SDK default.
+pub const MAX_LINKS: usize = 128;
+/// Bytes of one attribute string.
+pub const MAX_TEXT: usize = 8 * 1024;
+/// Bytes of a span's attributes together, as [`Attrs`] weighs them. The
+/// same as a log message.
+pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+/// A span that lasts longer is kept and marked [`LONG_SPAN`].
+pub const MAX_DURATION: u64 = 7 * time::DAY_NS.unsigned_abs();
+/// How far past the server's clock a span may end.
+pub const MAX_AHEAD: i64 = time::DAY_NS;
+
+/// Set when a name, an op, a service or an attribute string was cut.
+pub const TRUNCATED: &str = "davy.truncated";
+/// How many attributes the limits dropped, when any.
+pub const DROPPED_ATTRIBUTES: &str = "davy.dropped_attributes";
+/// How many events the limits dropped, when any.
+pub const DROPPED_EVENTS: &str = "davy.dropped_events";
+/// How many links the limits dropped, when any.
+pub const DROPPED_LINKS: &str = "davy.dropped_links";
+/// Set on a span of over [`MAX_DURATION`].
+pub const LONG_SPAN: &str = "davy.long_span";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub project_id: i64,
+    /// Never all zeros.
+    pub trace_id: [u8; 16],
+    /// Never all zeros.
+    pub span_id: [u8; 8],
+    pub parent_span_id: Option<[u8; 8]>,
+    /// Unix nanoseconds.
+    pub end: i64,
+    /// Nanoseconds, so the start is `end - duration`.
+    pub duration: u64,
+    pub name: String,
+    /// The Sentry op, such as `db.query`. None from OTLP.
+    pub op: Option<String>,
+    /// None from Sentry SDKs.
+    pub service: Option<String>,
+    pub kind: SpanKind,
+    pub status: SpanStatus,
+    /// The root of a service's part of the trace: what Sentry calls a
+    /// segment and OTel a local root.
+    pub segment: bool,
+    pub source: SpanSource,
+    pub attributes: Vec<(String, AttrValue)>,
+}
+
+/// The kinds of OTLP, numbered as there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpanKind {
+    #[default]
+    Unspecified = 0,
+    Internal = 1,
+    Server = 2,
+    Client = 3,
+    Producer = 4,
+    Consumer = 5,
+}
+
+impl SpanKind {
+    /// An OTLP `kind`. Unknown numbers are Unspecified.
+    pub fn from_otlp(n: i32) -> Self {
+        match n {
+            1 => Self::Internal,
+            2 => Self::Server,
+            3 => Self::Client,
+            4 => Self::Producer,
+            5 => Self::Consumer,
+            _ => Self::Unspecified,
+        }
+    }
+
+    /// The `otel.kind` a Sentry SDK puts in a span's data, such as
+    /// `SERVER`, in any case. Unknown names are Unspecified.
+    pub fn from_name(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "internal" => Self::Internal,
+            "server" => Self::Server,
+            "client" => Self::Client,
+            "producer" => Self::Producer,
+            "consumer" => Self::Consumer,
+            _ => Self::Unspecified,
+        }
+    }
+}
+
+/// Stored as 0, 1 and 2, the OTLP status codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpanStatus {
+    #[default]
+    Unset = 0,
+    Ok = 1,
+    Error = 2,
+}
+
+impl SpanStatus {
+    /// An OTLP `status.code`. Unknown codes are Unset.
+    pub fn from_otlp(n: i32) -> Self {
+        match n {
+            1 => Self::Ok,
+            2 => Self::Error,
+            _ => Self::Unset,
+        }
+    }
+
+    /// A Sentry trace status. `unknown` says nothing went wrong and
+    /// `cancelled` is mostly a client that went away, so both are Unset, as
+    /// OTel maps them. Every other name, such as `internal_error`, is Error.
+    pub fn from_sentry(s: Option<&str>) -> Self {
+        match s {
+            Some("ok") => Self::Ok,
+            None | Some("unknown" | "cancelled") => Self::Unset,
+            Some(_) => Self::Error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanSource {
+    Transaction,
+    SpanV1,
+    SpanV2,
+    Otlp,
+}
+
+/// A trace id from its 32 hex digits, in either case. None when it is
+/// another length, not hex, or all zeros.
+pub fn trace_id(hex: &str) -> Option<[u8; 16]> {
+    from_hex(hex)
+}
+
+/// A span id from its 16 hex digits, as [`trace_id`].
+pub fn span_id(hex: &str) -> Option<[u8; 8]> {
+    from_hex(hex)
+}
+
+fn from_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let digits = hex.as_bytes();
+    if digits.len() != 2 * N {
+        return None;
+    }
+    let mut id = [0; N];
+    for (byte, [high, low]) in id.iter_mut().zip(digits.as_chunks::<2>().0) {
+        let high = char::from(*high).to_digit(16)?;
+        let low = char::from(*low).to_digit(16)?;
+        *byte = u8::try_from(high << 4 | low).ok()?;
+    }
+    from_bytes(&id)
+}
+
+/// An id from its raw bytes, as OTLP protobuf sends it. None when it is
+/// another length or all zeros.
+pub fn from_bytes<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
+    let id: [u8; N] = bytes.try_into().ok()?;
+    id.iter().any(|b| *b != 0).then_some(id)
+}
+
+/// An id as the lowercase hex every SDK, log line and error event uses.
+pub fn hex(id: &[u8]) -> String {
+    crate::text::hex(id)
+}
+
+/// A Sentry timestamp as it comes on the wire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WireTime<'a> {
+    /// Unix seconds with a fraction.
+    Seconds(f64),
+    /// RFC 3339.
+    Text(&'a str),
+}
+
+/// Unix nanoseconds of a Sentry timestamp, rounded to the microsecond: an
+/// f64 of seconds holds no reliable nanoseconds, and a text timestamp is
+/// rounded the same way so a span's two ends agree. None before 1970 or
+/// past what `i64` nanoseconds hold.
+pub fn timestamp(t: WireTime<'_>) -> Option<i64> {
+    let micros = match t {
+        WireTime::Seconds(s) if s >= 0.0 => time::whole((s * 1e6).round())?,
+        WireTime::Seconds(_) => return None,
+        WireTime::Text(s) => {
+            let ns = time::nanos(time::parse(s)?)?;
+            if ns < 0 {
+                return None;
+            }
+            ns.checked_add(500)? / 1000
+        }
+    };
+    micros.checked_mul(1000)
+}
+
+/// A span on its way from an adapter, before the limits that need the
+/// whole span are applied.
+#[derive(Debug)]
+pub struct Draft {
+    pub trace_id: [u8; 16],
+    pub span_id: [u8; 8],
+    pub parent_span_id: Option<[u8; 8]>,
+    /// Unix nanoseconds.
+    pub start: i64,
+    /// Unix nanoseconds.
+    pub end: i64,
+    pub name: String,
+    pub op: Option<String>,
+    pub service: Option<String>,
+    pub kind: SpanKind,
+    pub status: SpanStatus,
+    pub segment: bool,
+    pub source: SpanSource,
+    pub attributes: Attrs,
+}
+
+impl Draft {
+    /// The span, with its name, op and service cut to [`MAX_NAME`] and a
+    /// span of over [`MAX_DURATION`] marked. None, to be counted as
+    /// `davy_invalid`, when it ends before it starts.
+    pub fn finish(mut self, project_id: i64) -> Option<Span> {
+        let duration = u64::try_from(self.end.checked_sub(self.start)?).ok()?;
+        let mut cut = cut_text(&mut self.name, MAX_NAME);
+        for s in [&mut self.op, &mut self.service].into_iter().flatten() {
+            cut |= cut_text(s, MAX_NAME);
+        }
+        if cut {
+            self.attributes.mark_truncated();
+        }
+        Some(Span {
+            project_id,
+            trace_id: self.trace_id,
+            span_id: self.span_id,
+            parent_span_id: self.parent_span_id,
+            end: self.end,
+            duration,
+            name: self.name,
+            op: self.op,
+            service: self.service,
+            kind: self.kind,
+            status: self.status,
+            segment: self.segment,
+            source: self.source,
+            attributes: self.attributes.finish(duration > MAX_DURATION),
+        })
+    }
+}
+
+/// Cuts `s` to at most `max` bytes on a char boundary and gives back the
+/// room it held. True when it cut.
+pub(crate) fn cut_text(s: &mut String, max: usize) -> bool {
+    if s.len() <= max {
+        return false;
+    }
+    s.truncate(s.floor_char_boundary(max));
+    s.shrink_to_fit();
+    true
+}
+
+/// Whether a span that ends at `end` may be stored: not before `oldest`,
+/// the start of its project's retention, and at most [`MAX_AHEAD`] past
+/// `now`. Davy does not re-stamp a span as it re-stamps a log from the
+/// future, because moving one span breaks the tree it belongs to. A span
+/// outside is counted as `davy_out_of_window`.
+pub fn in_window(end: i64, oldest: i64, now: i64) -> bool {
+    end >= oldest && end <= now.saturating_add(MAX_AHEAD)
+}
+
+/// A span's slot in a growing batch, priced as [`crate::heap::RECORD`] is.
+pub const SLOT: usize = 3 * size_of::<Span>();
+
+/// The heap a span takes in a batch, by the room its strings and vectors
+/// hold, which can be more than their text.
+pub fn heap(span: &Span) -> usize {
+    let names = [&span.op, &span.service]
+        .into_iter()
+        .flatten()
+        .map(|s| text(s.capacity()))
+        .sum::<usize>();
+    SLOT + text(span.name.capacity()) + names + attrs::heap(&span.attributes)
+}
+
+#[cfg(test)]
+mod tests;

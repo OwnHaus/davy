@@ -1,0 +1,332 @@
+use super::*;
+
+const TRACE: [u8; 16] = [
+    0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x36,
+];
+const SPAN: [u8; 8] = [0x00, 0xf0, 0x67, 0xaa, 0x0b, 0xa9, 0x02, 0xb7];
+
+fn draft(start: i64, end: i64) -> Draft {
+    Draft {
+        trace_id: TRACE,
+        span_id: SPAN,
+        parent_span_id: None,
+        start,
+        end,
+        name: "GET /cart".into(),
+        op: Some("http.server".into()),
+        service: None,
+        kind: SpanKind::Server,
+        status: SpanStatus::Ok,
+        segment: true,
+        source: SpanSource::SpanV2,
+        attributes: Attrs::new(),
+    }
+}
+
+#[test]
+fn ids_read_from_hex_in_either_case() {
+    assert_eq!(trace_id("4bf92f3577b34da6a3ce929d0e0e4736"), Some(TRACE));
+    assert_eq!(trace_id("4BF92F3577B34DA6A3CE929D0E0E4736"), Some(TRACE));
+    assert_eq!(span_id("00f067aa0ba902b7"), Some(SPAN));
+    assert_eq!(hex(&TRACE), "4bf92f3577b34da6a3ce929d0e0e4736");
+    assert_eq!(hex(&SPAN), "00f067aa0ba902b7");
+}
+
+#[test]
+fn ids_of_another_length_not_hex_or_all_zeros_are_refused() {
+    for bad in [
+        "",
+        "4bf92f3577b34da6a3ce929d0e0e473",
+        "4bf92f3577b34da6a3ce929d0e0e47360",
+        "4bf92f3577b34da6a3ce929d0e0e473g",
+        "4bf92f35-7b34da6a3ce929d0e0e4736",
+        "00000000000000000000000000000000",
+        "+bf92f3577b34da6a3ce929d0e0e4736",
+    ] {
+        assert_eq!(trace_id(bad), None, "{bad:?}");
+    }
+    for bad in [
+        "00f067aa0ba902b",
+        "0000000000000000",
+        "00f067aa0ba902bz",
+        "é0f067aa0ba902b",
+    ] {
+        assert_eq!(span_id(bad), None, "{bad:?}");
+    }
+    assert_eq!(from_bytes::<8>(&[0; 8]), None);
+    assert_eq!(from_bytes::<8>(&SPAN[..7]), None);
+    assert_eq!(from_bytes::<8>(&SPAN), Some(SPAN));
+}
+
+#[test]
+fn timestamps_round_to_the_microsecond() {
+    let cases = [
+        (
+            WireTime::Seconds(1_795_162_412.123_456_7),
+            Some(1_795_162_412_123_457_000),
+        ),
+        (WireTime::Seconds(0.0), Some(0)),
+        (WireTime::Seconds(-1.0), None),
+        (WireTime::Seconds(f64::NAN), None),
+        (WireTime::Seconds(1e300), None),
+        (
+            WireTime::Text("2026-11-20T08:42:01.054Z"),
+            Some(1_795_164_121_054_000_000),
+        ),
+        (
+            WireTime::Text("2026-11-20T08:42:01.0540005Z"),
+            Some(1_795_164_121_054_001_000),
+        ),
+        (
+            WireTime::Text("2026-11-20T09:42:01.054+01:00"),
+            Some(1_795_164_121_054_000_000),
+        ),
+        (WireTime::Text("1969-12-31T23:59:59Z"), None),
+        (WireTime::Text("yesterday"), None),
+    ];
+    for (t, want) in cases {
+        assert_eq!(timestamp(t), want, "{t:?}");
+    }
+}
+
+#[test]
+fn a_span_that_ends_before_it_starts_is_refused() {
+    assert_eq!(draft(10, 9).finish(1), None);
+    let span = draft(10, 10).finish(1).unwrap();
+    assert_eq!((span.end, span.duration), (10, 0));
+}
+
+#[test]
+fn a_finished_span_keeps_what_the_draft_held() {
+    let mut d = draft(1_000, 3_500);
+    d.parent_span_id = Some([1; 8]);
+    d.attributes.put("http.route", "/cart".into());
+    assert_eq!(
+        d.finish(7),
+        Some(Span {
+            project_id: 7,
+            trace_id: TRACE,
+            span_id: SPAN,
+            parent_span_id: Some([1; 8]),
+            end: 3_500,
+            duration: 2_500,
+            name: "GET /cart".into(),
+            op: Some("http.server".into()),
+            service: None,
+            kind: SpanKind::Server,
+            status: SpanStatus::Ok,
+            segment: true,
+            source: SpanSource::SpanV2,
+            attributes: vec![("http.route".into(), "/cart".into())],
+        })
+    );
+}
+
+#[test]
+fn names_ops_and_services_are_cut_on_a_char_boundary() {
+    let mut d = draft(0, 1);
+    d.name = format!("{}é", "a".repeat(MAX_NAME - 1));
+    d.op = Some("b".repeat(MAX_NAME + 5));
+    d.service = Some("c".repeat(MAX_NAME));
+    let span = d.finish(1).unwrap();
+    assert_eq!(span.name, "a".repeat(MAX_NAME - 1));
+    assert_eq!(span.op.as_deref(), Some("b".repeat(MAX_NAME).as_str()));
+    assert_eq!(span.service.as_deref(), Some("c".repeat(MAX_NAME).as_str()));
+    assert_eq!(span.attributes, [(TRUNCATED.into(), AttrValue::Bool(true))]);
+}
+
+#[test]
+fn a_name_at_the_limit_is_not_marked() {
+    let mut d = draft(0, 1);
+    d.name = "a".repeat(MAX_NAME);
+    assert_eq!(d.finish(1).unwrap().attributes, []);
+}
+
+#[test]
+fn a_span_of_over_seven_days_is_kept_and_marked() {
+    let week = i64::try_from(MAX_DURATION).unwrap();
+    assert_eq!(draft(0, week).finish(1).unwrap().attributes, []);
+    assert_eq!(
+        draft(0, week + 1).finish(1).unwrap().attributes,
+        [(LONG_SPAN.into(), AttrValue::Bool(true))]
+    );
+}
+
+#[test]
+fn attributes_past_the_count_are_dropped_and_counted() {
+    let mut a = Attrs::new();
+    for i in 0..MAX_ATTRIBUTES + 3 {
+        a.put(format!("k{i}"), AttrValue::Int(1));
+    }
+    let entries = a.finish(false);
+    assert_eq!(entries.len(), MAX_ATTRIBUTES + 1);
+    assert_eq!(entries[MAX_ATTRIBUTES - 1].0, "k127");
+    assert_eq!(
+        entries[MAX_ATTRIBUTES],
+        (DROPPED_ATTRIBUTES.into(), AttrValue::Int(3))
+    );
+}
+
+#[test]
+fn the_first_value_of_a_key_wins() {
+    let mut a = Attrs::new();
+    a.put("sentry.release", "a@1".into());
+    a.put("sentry.release", "a@2".into());
+    assert_eq!(a.finish(false), [("sentry.release".into(), "a@1".into())]);
+}
+
+#[test]
+fn strings_are_cut_at_eight_kib_and_marked() {
+    let mut a = Attrs::new();
+    a.put("db.statement", AttrValue::Str("x".repeat(MAX_TEXT + 1)));
+    a.put(
+        "tags",
+        AttrValue::Array(vec!["ok".into(), AttrValue::Str("€".repeat(MAX_TEXT))]),
+    );
+    let entries = a.finish(false);
+    assert_eq!(entries[0].1, AttrValue::Str("x".repeat(MAX_TEXT)));
+    // The euro sign is three bytes, so the cut falls short of the limit.
+    assert_eq!(
+        entries[1].1,
+        AttrValue::Array(vec!["ok".into(), AttrValue::Str("€".repeat(MAX_TEXT / 3))])
+    );
+    assert_eq!(entries[2], (TRUNCATED.into(), AttrValue::Bool(true)));
+}
+
+#[test]
+fn attributes_past_sixty_four_kib_are_dropped_and_counted() {
+    let mut a = Attrs::new();
+    // Each weighs its key of 3 bytes and its 8 KiB of text.
+    for i in 0..8 {
+        a.put(format!("k{i:02}"), AttrValue::Str("x".repeat(MAX_TEXT)));
+    }
+    a.put("small", AttrValue::Bool(true));
+    let entries = a.finish(false);
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "k00",
+            "k01",
+            "k02",
+            "k03",
+            "k04",
+            "k05",
+            "k06",
+            "small",
+            DROPPED_ATTRIBUTES
+        ]
+    );
+    assert_eq!(entries[8].1, AttrValue::Int(1));
+}
+
+#[test]
+fn events_and_links_past_their_count_are_dropped_and_counted() {
+    let mut a = Attrs::new();
+    a.put_list(
+        List::Events,
+        (0..MAX_EVENTS + 2).map(|i| AttrValue::Int(i64::try_from(i).unwrap())),
+    );
+    a.put_list(List::Links, (0..=MAX_LINKS).map(|_| AttrValue::Bool(true)));
+    let entries = a.finish(false);
+    let AttrValue::Array(events) = &entries[0].1 else {
+        panic!("events are not an array: {:?}", entries[0]);
+    };
+    assert_eq!(
+        (entries[0].0.as_str(), events.len()),
+        ("events", MAX_EVENTS)
+    );
+    assert_eq!(events[MAX_EVENTS - 1], AttrValue::Int(127));
+    let AttrValue::Array(links) = &entries[1].1 else {
+        panic!("links are not an array: {:?}", entries[1]);
+    };
+    assert_eq!((entries[1].0.as_str(), links.len()), ("links", MAX_LINKS));
+    assert_eq!(entries[2], (DROPPED_EVENTS.into(), AttrValue::Int(2)));
+    assert_eq!(entries[3], (DROPPED_LINKS.into(), AttrValue::Int(1)));
+}
+
+#[test]
+fn events_count_against_the_bytes_of_the_attributes() {
+    let mut a = Attrs::new();
+    for i in 0..7 {
+        a.put(format!("k{i:02}"), AttrValue::Str("x".repeat(MAX_TEXT)));
+    }
+    let event = || AttrValue::Str("e".repeat(MAX_TEXT / 2));
+    a.put_list(List::Events, [event(), event(), event()]);
+    let entries = a.finish(false);
+    let AttrValue::Array(events) = &entries[7].1 else {
+        panic!("events are not an array: {:?}", entries[7]);
+    };
+    assert_eq!(events.len(), 1);
+    assert_eq!(entries[8], (DROPPED_EVENTS.into(), AttrValue::Int(2)));
+}
+
+#[test]
+fn spans_outside_retention_or_a_day_ahead_are_out_of_window() {
+    let now = 100 * time::DAY_NS;
+    let oldest = 70 * time::DAY_NS;
+    assert!(in_window(oldest, oldest, now));
+    assert!(in_window(now + MAX_AHEAD, oldest, now));
+    assert!(!in_window(oldest - 1, oldest, now));
+    assert!(!in_window(now + MAX_AHEAD + 1, oldest, now));
+    assert!(in_window(i64::MAX, 0, i64::MAX));
+}
+
+#[test]
+fn statuses_map_from_each_source() {
+    use SpanStatus::{Error, Ok, Unset};
+    let sentry = [
+        None,
+        Some("ok"),
+        Some("unknown"),
+        Some("cancelled"),
+        Some("internal_error"),
+        Some("deadline_exceeded"),
+        Some("not_found"),
+        Some("error"),
+    ]
+    .map(SpanStatus::from_sentry);
+    assert_eq!(
+        sentry,
+        [Unset, Ok, Unset, Unset, Error, Error, Error, Error]
+    );
+    let otlp: Vec<_> = (-1..4).map(SpanStatus::from_otlp).collect();
+    assert_eq!(otlp, [Unset, Unset, Ok, Error, Unset]);
+}
+
+#[test]
+fn kinds_map_from_each_source() {
+    use SpanKind::*;
+    let kinds: Vec<_> = (0..7).map(SpanKind::from_otlp).collect();
+    assert_eq!(
+        kinds,
+        [
+            Unspecified,
+            Internal,
+            Server,
+            Client,
+            Producer,
+            Consumer,
+            Unspecified
+        ]
+    );
+    let named: Vec<_> = ["SERVER", "client", "Producer", "consumer", "internal", "x"]
+        .map(SpanKind::from_name)
+        .to_vec();
+    assert_eq!(
+        named,
+        [Server, Client, Producer, Consumer, Internal, Unspecified]
+    );
+}
+
+#[test]
+fn the_heap_of_a_span_counts_its_strings_and_slot() {
+    let bare = draft(0, 1).finish(1).unwrap();
+    // "GET /cart" and "http.server" take 16 bytes each.
+    assert_eq!(heap(&bare), SLOT + 16 + 16);
+    let mut d = draft(0, 1);
+    d.attributes.put("http.route", "/cart".into());
+    let with = d.finish(1).unwrap();
+    let entry = size_of::<(String, AttrValue)>().next_multiple_of(16);
+    assert_eq!(heap(&with), SLOT + 32 + entry + 16 + 16);
+}
