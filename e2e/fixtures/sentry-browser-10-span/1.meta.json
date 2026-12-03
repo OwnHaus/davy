@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "url": "/api/1/envelope/?sentry_version=7&sentry_key=tok123&sentry_client=sentry.javascript.browser%2F10.78.0",
+  "headers": {
+    "host": "127.0.0.1:51721",
+    "connection": "keep-alive",
+    "content-length": "684",
+    "sec-ch-ua-platform": "\"macOS\"",
+    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+    "sec-ch-ua": "\"HeadlessChrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+    "content-type": "text/plain;charset=UTF-8",
+    "sec-ch-ua-mobile": "?0",
+    "accept": "*/*",
+    "origin": "http://127.0.0.1:51721",
+    "sec-fetch-site": "same-origin",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-dest": "empty",
+    "referer": "http://127.0.0.1:51721/",
+    "accept-encoding": "gzip, deflate, br, zstd"
+  }
+}

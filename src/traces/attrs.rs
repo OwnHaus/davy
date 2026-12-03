@@ -132,6 +132,20 @@ impl Attrs {
             .push((list.key().into(), AttrValue::Array(kept)));
     }
 
+    /// Counts an attribute too heavy to be built as dropped, unless its key
+    /// is there already.
+    pub fn put_heavy(&mut self, key: &str) {
+        if self.get(key).is_none() {
+            self.dropped += 1;
+        }
+    }
+
+    /// Counts `n` attributes dropped before they were read, such as the
+    /// fields of an object past the most a span keeps.
+    pub fn drop_unread(&mut self, n: u64) {
+        self.dropped += n;
+    }
+
     /// Notes that a name, an op or a service was cut.
     pub fn mark_truncated(&mut self) {
         self.truncated = true;
@@ -172,13 +186,22 @@ fn cut(v: &mut AttrValue) -> bool {
 }
 
 /// The bytes a value counts for against [`MAX_ATTRIBUTE_BYTES`]: its text,
-/// and eight for a number or a bool.
+/// and eight for a number or a bool. An item of an array weighs at least
+/// eight, so an array of empty strings is not free.
 fn weigh(v: &AttrValue) -> usize {
     match v {
         AttrValue::Str(s) => s.len(),
-        AttrValue::Array(a) => a.iter().map(weigh).sum(),
-        AttrValue::Int(_) | AttrValue::Float(_) | AttrValue::Bool(_) => 8,
+        AttrValue::Array(a) => a.iter().map(item_weight).sum(),
+        AttrValue::Int(_) | AttrValue::Float(_) | AttrValue::Bool(_) => ITEM,
     }
+}
+
+/// What a number or a bool weighs, and the least an item of an array does.
+const ITEM: usize = 8;
+
+/// What an item of an array weighs.
+pub(super) fn item_weight(v: &AttrValue) -> usize {
+    weigh(v).max(ITEM)
 }
 
 /// The heap of a span's attributes, by the room they hold.

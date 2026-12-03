@@ -4,6 +4,8 @@
 //! in `docs/design.md`.
 
 mod attrs;
+pub(crate) mod raw;
+pub mod sentry;
 
 pub use attrs::{AttrValue, Attrs, List};
 
@@ -39,6 +41,8 @@ pub const MAX_DURATION: u64 = 7 * time::DAY_NS.unsigned_abs();
 /// How far past the server's clock a span may end.
 pub const MAX_AHEAD: i64 = time::DAY_NS;
 
+/// The rate the SDK sampled the trace at, on every span that carries one.
+pub const SAMPLE_RATE: &str = "sentry.sample_rate";
 /// Set when a name, an op, a service or an attribute string was cut.
 pub const TRUNCATED: &str = "davy.truncated";
 /// How many attributes the limits dropped, when any.
@@ -306,5 +310,94 @@ pub fn heap(span: &Span) -> usize {
     SLOT + text(span.name.capacity()) + names + attrs::heap(&span.attributes)
 }
 
+/// Heap span parsing may take per byte of the span items of a request,
+/// beyond the items themselves. Measured by `tests/span_heap.rs`, what SDKs
+/// send peaks at 1.8 times its bytes for 1,000 streamed Node spans, many
+/// short attributes, and at 1.06 times for a 9.5 MB container of long
+/// ones. A single small item peaks higher, up to 2.8 times its 409 bytes,
+/// which [`FIXED`] holds.
+pub const CHARGE: usize = 3;
+/// Heap span parsing may take for a request of any size: a few spans of
+/// the largest kind the limits let through, and [`SCRATCH`].
+pub const FIXED: usize = 1024 * 1024;
+/// What parsing one span takes beyond the spans kept: the span being built
+/// and an array attribute being read, at most the heaviest a span keeps.
+/// Measured by `tests/span_heap.rs` on input built to cost more than its
+/// bytes.
+pub const SCRATCH: usize = 512 * 1024;
+
+/// The heap span parsing may take for a request whose span items hold
+/// `len` bytes. The span budget is charged this before they are parsed,
+/// and a [`Batch`] given those items never takes more.
+pub fn charge(len: usize) -> usize {
+    len.saturating_mul(CHARGE).saturating_add(FIXED)
+}
+
+/// The spans adapters made from one request, and what they dropped. It
+/// keeps spans in the [`charge`] of the items it was given, less
+/// [`SCRATCH`], and drops a span that would take it past that as
+/// `davy_too_large`. So input built to cost far more than its bytes, such
+/// as long arrays of small numbers, costs spans and not memory.
+#[derive(Debug)]
+pub struct Batch {
+    pub spans: Vec<Span>,
+    /// Spans dropped as `davy_invalid`.
+    pub invalid: u64,
+    /// Spans dropped as `davy_too_large`.
+    pub too_large: u64,
+    heap: usize,
+    room: usize,
+}
+
+impl Default for Batch {
+    fn default() -> Self {
+        Self {
+            spans: Vec::new(),
+            invalid: 0,
+            too_large: 0,
+            heap: 0,
+            room: FIXED - SCRATCH,
+        }
+    }
+}
+
+impl Batch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The heap the spans hold, by [`heap`].
+    pub fn heap(&self) -> usize {
+        self.heap
+    }
+
+    /// The heap the items given so far may take.
+    pub fn room(&self) -> usize {
+        self.room
+    }
+
+    /// Grants the room of an item of `len` bytes.
+    fn grant(&mut self, len: usize) {
+        self.room = self.room.saturating_add(len.saturating_mul(CHARGE));
+    }
+
+    /// Finishes `draft` and keeps it if it is valid and fits the room.
+    fn push(&mut self, draft: Draft, project_id: i64) {
+        let Some(span) = draft.finish(project_id) else {
+            self.invalid += 1;
+            return;
+        };
+        let cost = heap(&span);
+        if self.heap + cost > self.room {
+            self.too_large += 1;
+            return;
+        }
+        self.heap += cost;
+        self.spans.push(span);
+    }
+}
+
+#[cfg(test)]
+mod sentry_tests;
 #[cfg(test)]
 mod tests;

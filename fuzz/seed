@@ -48,6 +48,8 @@ for p in envelopes:
             put("sentry_log", f"{name}-{i}", payload)
         elif kind == "check_in":
             put("check_in", f"{name}-{i}", payload)
+        elif kind in ("transaction", "span"):
+            put("sentry_spans", f"{name}-{i}", payload)
 
 for p in sorted(fixtures.glob("otlp-proto/*.body")):
     put("otlp_protobuf", p.stem, p.read_bytes())

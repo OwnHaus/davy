@@ -330,3 +330,99 @@ fn the_heap_of_a_span_counts_its_strings_and_slot() {
     let entry = size_of::<(String, AttrValue)>().next_multiple_of(16);
     assert_eq!(heap(&with), SLOT + 32 + entry + 16 + 16);
 }
+
+#[test]
+fn an_item_of_an_array_weighs_at_least_eight() {
+    let mut attrs = Attrs::new();
+    let empty = vec![AttrValue::Str(String::new()); MAX_ATTRIBUTE_BYTES / 8];
+    attrs.put("a", AttrValue::Array(empty));
+    assert!(
+        attrs.is_empty(),
+        "8 bytes an item and the key pass the limit"
+    );
+    attrs.put(
+        "a",
+        AttrValue::Array(vec![AttrValue::Str(String::new()); 10]),
+    );
+    assert_eq!(attrs.len(), 1);
+}
+
+#[test]
+fn the_scanner_takes_json_and_nothing_else() {
+    for good in [
+        r#" {"a": [1, -0.5e+3, "xé\n", true, false, null, {}, []]} "#,
+        "0",
+        "-0",
+        "1E9",
+        r#""\"\\\/\b\f\n\r\t""#,
+    ] {
+        assert_eq!(
+            raw::parse(good.as_bytes()).map(raw::Raw::get),
+            Some(good.trim()),
+            "{good}"
+        );
+    }
+    for bad in [
+        "",
+        "{",
+        "[1,]",
+        "{\"a\":1,}",
+        "{\"a\" 1}",
+        "{a:1}",
+        "01",
+        "1.",
+        ".5",
+        "1e",
+        "+1",
+        "tru",
+        "nul",
+        "\"\x01\"",
+        r#""\x""#,
+        r#""\u12""#,
+        "1 2",
+        "[1] x",
+        "'a'",
+        "NaN",
+        "\"a",
+    ] {
+        assert_eq!(raw::parse(bad.as_bytes()), None, "{bad:?}");
+    }
+    assert_eq!(raw::parse(b"\"\xff\""), None, "not UTF-8");
+}
+
+#[test]
+fn the_scanner_nests_as_deep_as_serde_json() {
+    let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+    assert!(raw::parse(nested(127).as_bytes()).is_some());
+    assert!(serde_json::from_str::<serde_json::Value>(&nested(127)).is_ok());
+    assert_eq!(raw::parse(nested(128).as_bytes()), None);
+    assert!(serde_json::from_str::<serde_json::Value>(&nested(128)).is_err());
+    // Deep enough to overflow a stack that has no limit.
+    assert_eq!(raw::parse(nested(100_000).as_bytes()), None);
+}
+
+#[test]
+fn the_scanner_reads_the_first_of_a_key_and_unescapes_keys() {
+    let json = raw::parse(br#"{"a":1,"b!":"x\ty","a":2}"#).unwrap();
+    let [a, b, c] = raw::pick(json, ["a", "b!", "c"]).unwrap();
+    assert_eq!(a.map(raw::Raw::get), Some("1"));
+    assert_eq!(b.and_then(raw::text).as_deref(), Some("x\ty"));
+    assert_eq!(c, None);
+    assert_eq!(raw::pick(raw::parse(b"[1]").unwrap(), ["a"]), None);
+    let items: Vec<_> = raw::elements(raw::parse(b"[ 1 , {\"a\":[]} ]").unwrap())
+        .map(raw::Raw::get)
+        .collect();
+    assert_eq!(items, ["1", r#"{"a":[]}"#]);
+}
+
+#[test]
+fn a_number_past_f64_is_no_value() {
+    let value = |json: &str| raw::value(raw::parse(json.as_bytes()).unwrap()).unwrap();
+    assert_eq!(value("1e400"), None);
+    assert_eq!(value("1e300"), Some(AttrValue::Float(1e300)));
+    assert_eq!(
+        value("9223372036854775808"),
+        Some(AttrValue::Float(9.223_372_036_854_776e18))
+    );
+    assert_eq!(value("-7"), Some(AttrValue::Int(-7)));
+}

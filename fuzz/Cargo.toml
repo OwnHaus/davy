@@ -102,3 +102,10 @@ path = "fuzz_targets/cold_stub.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sentry_spans"
+path = "fuzz_targets/sentry_spans.rs"
+test = false
+doc = false
+bench = false

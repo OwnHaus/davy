@@ -68,9 +68,15 @@ pub fn disposition(kind: &ItemKind) -> Disposition {
 pub struct EnvelopeHeader {
     pub event_id: Option<EventId>,
     pub dsn: Option<String>,
+    /// The rate the trace was sampled at, from `trace.sample_rate`, the
+    /// dynamic sampling context. None when it is missing or not a rate.
+    pub sample_rate: Option<f64>,
 }
 pub struct Item<'a> {
     pub kind: ItemKind,
+    /// The item header's `content_type`, which tells a v2 span container
+    /// from one span.
+    pub content_type: Option<Cow<'a, str>>,
     pub payload: &'a [u8],
 }
 pub struct Envelope<'a> {
@@ -93,6 +99,23 @@ struct RawItem<'a> {
     #[serde(rename = "type", borrow)]
     kind: Option<Cow<'a, str>>,
     length: Option<u64>,
+    #[serde(borrow)]
+    content_type: Option<Cow<'a, str>>,
+}
+/// The header's `trace.sample_rate`, from the dynamic sampling context.
+/// SDKs send the rate as a string, so a number in a string is read too.
+/// Anything else is no rate, so a header an SDK filled oddly never costs
+/// the envelope.
+fn sample_rate(header: &[u8]) -> Option<f64> {
+    use crate::traces::raw::{parse, pick, text};
+    let [trace] = pick(parse(header)?, ["trace"])?;
+    let [rate] = pick(trace?, ["sample_rate"])?;
+    let rate = rate?;
+    let rate: f64 = match text(rate) {
+        Some(text) => text.trim().parse().ok()?,
+        None => rate.get().parse().ok()?,
+    };
+    (0.0..=1.0).contains(&rate).then_some(rate)
 }
 fn line_end(input: &[u8]) -> usize {
     input
@@ -117,10 +140,12 @@ impl EnvelopeHeader {
     }
 
     fn take(input: &mut &[u8]) -> Result<Self> {
+        let text = &input[..line_end(input)];
         let h: RawHeader = line(input, "envelope header")?;
         Ok(Self {
             event_id: h.event_id.as_deref().map(EventId::parse).transpose()?,
             dsn: h.dsn,
+            sample_rate: sample_rate(text),
         })
     }
 }
@@ -148,7 +173,11 @@ impl<'a> Envelope<'a> {
             let Some((payload, rest)) = input.split_at_checked(n) else {
                 bail!("truncated item");
             };
-            items.push(Item { kind, payload });
+            items.push(Item {
+                kind,
+                content_type: h.content_type,
+                payload,
+            });
             input = rest.strip_prefix(b"\n").unwrap_or(rest);
         }
         Ok(Self { header, items })

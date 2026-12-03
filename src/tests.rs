@@ -114,6 +114,40 @@ fn envelope_and_item_headers_are_objects() {
     );
 }
 #[test]
+fn envelope_trace_sample_rate_is_read_leniently() {
+    for (trace, want) in [
+        (r#"{"sample_rate":"1"}"#, Some(1.0)),
+        (r#"{"sample_rate":" 0.25 "}"#, Some(0.25)),
+        (r#"{"sample_rate":0.5}"#, Some(0.5)),
+        (r#"{"sample_rate":0}"#, Some(0.0)),
+        (r#"{"sample_rate":"1.5"}"#, None),
+        (r#"{"sample_rate":-0.1}"#, None),
+        (r#"{"sample_rate":"high"}"#, None),
+        (r#"{"sample_rate":null}"#, None),
+        (r#"{"sample_rate":[1]}"#, None),
+        (r#"{"public_key":"k"}"#, None),
+        (r#""1""#, None),
+    ] {
+        let body = format!("{{\"trace\":{trace}}}\n");
+        let header = EnvelopeHeader::parse(body.as_bytes()).unwrap();
+        assert_eq!(header.sample_rate, want, "{trace}");
+    }
+    assert_eq!(EnvelopeHeader::parse(b"{}").unwrap().sample_rate, None);
+}
+#[test]
+fn item_content_type_is_kept() {
+    let e = Envelope::parse(
+        b"{}\n{\"type\":\"span\",\"content_type\":\"application/vnd.sentry.items.span.v2+json\"}\n{}\n{\"type\":\"span\"}\n{}",
+    )
+    .unwrap();
+    assert_eq!(
+        e.items[0].content_type.as_deref(),
+        Some("application/vnd.sentry.items.span.v2+json")
+    );
+    assert_eq!(e.items[1].content_type, None);
+    assert!(Envelope::parse(b"{}\n{\"type\":\"span\",\"content_type\":3}\n{}").is_err());
+}
+#[test]
 fn envelope_binary_and_policy() {
     let e = Envelope::parse(
         b"{}\n{\"type\":\"attachment\",\"length\":3}\na\nb\n{\"type\":\"future\"}\nx",
