@@ -202,7 +202,7 @@ fn full_transaction() -> Value {
             "start_timestamp": 1_700_000_000.1, "timestamp": 1_700_000_000.2,
             "description": "SELECT 1", "op": "db", "status": "ok", "origin": "auto.db",
             "data": {"otel.kind": "CLIENT", "db.rows": 2}, "measurements": {"m": {"value": 4}},
-            "exclusive_time": 12.5
+            "exclusive_time": 12.5, "tags": {"shard": "b"}
         }]
     })
 }
@@ -275,11 +275,31 @@ fn a_transaction_maps_each_field() {
         ("sentry.exclusive_time", Some(AttrValue::Float(12.5))),
         ("db.rows", Some(AttrValue::Int(2))),
         ("measurements.m", Some(AttrValue::Int(4))),
+        ("tags.shard", s("b")),
+        ("tags.region", None),
         ("user.id", None),
         ("os.name", None),
     ] {
         assert_eq!(attr(child, key), value.as_ref(), "{key}");
     }
+}
+
+#[test]
+fn tags_may_be_an_array_of_pairs() {
+    let mut tx = full_transaction();
+    tx["tags"] = json!([["region", "eu"], ["n", 3], [1, "no key"], ["alone"], "x"]);
+    let out = run(transaction, &tx);
+    let root = &out.spans[0];
+    assert_eq!(attr(root, "tags.region"), s("eu").as_ref());
+    assert_eq!(attr(root, "tags.n"), Some(&AttrValue::Int(3)));
+    assert_eq!(attr(root, DROPPED_ATTRIBUTES), Some(&AttrValue::Int(3)));
+    let many: Vec<_> = (0..MAX_ATTRIBUTES + 2)
+        .map(|i| json!([format!("k{i}"), i]))
+        .collect();
+    let one = json!({"trace_id": TRACE_HEX, "span_id": ROOT_HEX, "start_timestamp": 1, "timestamp": 2, "tags": many});
+    let sp = &run(span, &one).spans[0];
+    assert_eq!(attr(sp, "tags.k0"), Some(&AttrValue::Int(0)));
+    assert_eq!(attr(sp, DROPPED_ATTRIBUTES), Some(&AttrValue::Int(2)));
 }
 
 #[test]
@@ -535,6 +555,8 @@ fn a_container_that_breaks_a_rule_is_dropped_whole() {
         (json!({"version": 1, "items": [item, item]}), 2),
         (json!({"version": "2", "items": [item]}), 1),
         (json!({"items": 3}), 1),
+        (json!({"version": 2}), 1),
+        (json!({}), 1),
         (json!([item]), 1),
     ] {
         let out = run(container, &bad);
@@ -560,9 +582,48 @@ fn spans_past_the_room_of_their_items_are_too_large() {
     let one = json!({"trace_id": TRACE_HEX, "span_id": ROOT_HEX, "start_timestamp": 1, "end_timestamp": 2, "attributes": {"k": numbers}});
     let v2 = json!({"items": vec![one; 200]});
     let out = run(container, &v2);
-    assert!(out.too_large > 0);
+    assert!(!out.spans.is_empty() && out.too_large > 0);
     assert_eq!(out.spans.len() as u64 + out.too_large, 200);
-    assert!(out.heap() <= out.room());
+    // Each span is alike, so the batch kept as many as the room of the
+    // item holds and not one more.
+    assert_eq!(out.room(), charge(v2.to_string().len()) - SCRATCH);
+    let each = heap(&out.spans[0]);
+    assert_eq!(out.heap(), each * out.spans.len());
+    assert!(out.heap() + each > out.room());
+}
+
+#[test]
+fn a_lone_surrogate_is_kept_as_a_replacement_char() {
+    let one = format!(
+        r#"{{"trace_id":"{TRACE_HEX}","span_id":"{ROOT_HEX}","start_timestamp":1,"timestamp":2,"description":"caf\ud83d","data":{{"a":1,"k\ud83d":"emoji \ud83d","c":3}}}}"#
+    );
+    let mut out = Batch::new();
+    span(one.as_bytes(), &CX, &mut out);
+    let sp = &out.spans[0];
+    assert_eq!(sp.name, "caf\u{fffd}");
+    assert_eq!(attr(sp, "k\u{fffd}"), s("emoji \u{fffd}").as_ref());
+    assert_eq!(attr(sp, "c"), Some(&AttrValue::Int(3)));
+    let v2 = format!(
+        r#"{{"items":[{{"trace_id":"{TRACE_HEX}","span_id":"{ROOT_HEX}","name":"n","start_timestamp":1,"end_timestamp":2,"attributes":{{"k\ud83d":{{"type":"integer","value":2}},"c":{{"type":"integer","value":3}}}}}}]}}"#
+    );
+    let mut out = Batch::new();
+    container(v2.as_bytes(), &CX, &mut out);
+    let sp = &out.spans[0];
+    assert_eq!(attr(sp, "k\u{fffd}"), Some(&AttrValue::Int(2)));
+    assert_eq!(attr(sp, "c"), Some(&AttrValue::Int(3)));
+}
+
+#[test]
+fn keys_davy_writes_itself_are_not_taken_from_a_client() {
+    let one = json!({"trace_id": TRACE_HEX, "span_id": ROOT_HEX, "start_timestamp": 1, "timestamp": 2,
+        "data": {"davy.truncated": "no", "davy.dropped_attributes": "none", "events": "mine", "sentry.sample_rate": -5, "ok": 1}});
+    let sp = &run(span, &one).spans[0];
+    let keys: Vec<_> = sp.attributes.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["ok", DROPPED_ATTRIBUTES]);
+    assert_eq!(attr(sp, DROPPED_ATTRIBUTES), Some(&AttrValue::Int(4)));
+    let rated = json!({"trace_id": TRACE_HEX, "span_id": ROOT_HEX, "start_timestamp": 1, "timestamp": 2, "data": {"sentry.sample_rate": 0.25}});
+    let sp = &run(span, &rated).spans[0];
+    assert_eq!(attr(sp, SAMPLE_RATE), Some(&AttrValue::Float(0.25)));
 }
 
 #[test]

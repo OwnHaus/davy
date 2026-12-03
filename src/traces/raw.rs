@@ -222,12 +222,71 @@ pub fn fields(raw: Option<Raw<'_>>) -> Fields<'_> {
 
 /// A string value as its text, borrowed unless it holds an escape. None
 /// for another type.
+///
+/// An escaped string is unescaped only until it is longer than
+/// [`MAX_TEXT`], the most any reader keeps, so a huge one costs a kept
+/// string and not its whole length; the text it gives is still long
+/// enough for [`bounded`] and the limits to see that it is over. A lone
+/// surrogate escape, which JSON allows and UTF-8 cannot hold, becomes
+/// U+FFFD, so a key or value that holds one is kept and not lost.
 pub fn text(raw: Raw<'_>) -> Option<Cow<'_, str>> {
     let inner = raw.0.strip_prefix('"')?.strip_suffix('"')?;
     if inner.contains('\\') {
-        serde_json::from_str(raw.0).ok().map(Cow::Owned)
+        Some(Cow::Owned(unescape(inner, MAX_TEXT)))
     } else {
         Some(Cow::Borrowed(inner))
+    }
+}
+
+/// The text of the escaped string `s` that the scanner found, unescaped
+/// until it is over `max` bytes.
+fn unescape(s: &str, max: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max + 4));
+    let mut rest = s;
+    while out.len() <= max {
+        let (plain, escaped) = rest.split_once('\\').unwrap_or((rest, ""));
+        let room = max + 1 - out.len();
+        out.push_str(&plain[..plain.ceil_char_boundary(room)]);
+        if escaped.is_empty() || out.len() > max {
+            break;
+        }
+        let (c, len) = escape(escaped);
+        out.push(c);
+        rest = escaped.get(len..).unwrap_or_default();
+    }
+    out
+}
+
+/// The character the escape at the start of `s`, just after its
+/// backslash, stands for, and how many bytes it takes.
+fn escape(s: &str) -> (char, usize) {
+    let code = |at: usize| {
+        s.get(at..at + 4)
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .unwrap_or(0xfffd)
+    };
+    match s.as_bytes().first() {
+        Some(b'b') => ('\u{8}', 1),
+        Some(b'f') => ('\u{c}', 1),
+        Some(b'n') => ('\n', 1),
+        Some(b'r') => ('\r', 1),
+        Some(b't') => ('\t', 1),
+        Some(b'u') => {
+            let high = code(1);
+            if (0xd800..0xdc00).contains(&high) && s.get(5..7) == Some("\\u") {
+                let low = code(7);
+                if (0xdc00..0xe000).contains(&low) {
+                    let c = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+                    return (char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER), 11);
+                }
+            }
+            (
+                char::from_u32(high).unwrap_or(char::REPLACEMENT_CHARACTER),
+                5,
+            )
+        }
+        Some(&c) => (char::from(c), 1),
+        None => (char::REPLACEMENT_CHARACTER, 0),
     }
 }
 

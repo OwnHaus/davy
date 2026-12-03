@@ -10,8 +10,8 @@
 //! read, so an item costs its spans and not a tree of its JSON.
 
 use super::{
-    AttrValue, Attrs, Batch, Draft, MAX_CHILDREN, MAX_CONTAINER, MAX_CONTAINER_SPANS, MAX_NAME,
-    MAX_TEXT, SAMPLE_RATE, SpanKind, SpanSource, SpanStatus,
+    AttrValue, Attrs, Batch, Draft, MAX_ATTRIBUTES, MAX_CHILDREN, MAX_CONTAINER,
+    MAX_CONTAINER_SPANS, MAX_NAME, MAX_TEXT, SAMPLE_RATE, SpanKind, SpanSource, SpanStatus,
     raw::{Fields, Heavy, Raw, bounded, elements, fields, parse as json, pick, text, time, value},
     span_id, trace_id,
 };
@@ -69,6 +69,7 @@ struct SpanV1<'a> {
     is_segment: Field<'a>,
     segment_id: Field<'a>,
     exclusive_time: Field<'a>,
+    tags: Field<'a>,
 }
 
 impl<'a> SpanV1<'a> {
@@ -89,6 +90,7 @@ impl<'a> SpanV1<'a> {
             is_segment,
             segment_id,
             exclusive_time,
+            tags,
         ] = pick(
             raw,
             [
@@ -106,6 +108,7 @@ impl<'a> SpanV1<'a> {
                 "is_segment",
                 "segment_id",
                 "exclusive_time",
+                "tags",
             ],
         )?;
         Some(Self {
@@ -123,6 +126,7 @@ impl<'a> SpanV1<'a> {
             is_segment,
             segment_id,
             exclusive_time,
+            tags,
         })
     }
 }
@@ -166,6 +170,7 @@ fn span_v1(raw: &SpanV1<'_>, cx: &Context, parent: Option<&Parent>) -> Option<Dr
     put_raw(&mut attrs, "sentry.segment.id", raw.segment_id);
     put_raw(&mut attrs, "sentry.exclusive_time", raw.exclusive_time);
     put_object(&mut attrs, "", raw.data);
+    put_tags(&mut attrs, raw.tags);
     put_measurements(&mut attrs, raw.measurements);
     let op = raw.op.and_then(text);
     let name = raw.description.and_then(text).or_else(|| op.clone());
@@ -342,7 +347,7 @@ fn root(tx: &Transaction<'_>, cx: &Context) -> Option<(Draft, Parent)> {
         &[("sentry.source", "source")],
     );
     put_object(&mut attrs, "", data);
-    put_object(&mut attrs, "tags.", tx.tags);
+    put_tags(&mut attrs, tx.tags);
     put_measurements(&mut attrs, tx.measurements);
     event_fields(&mut attrs, tx, &contexts);
     let op = op.and_then(text);
@@ -450,9 +455,9 @@ impl<'a> SpanV2<'a> {
 /// A v2 span container: `{"version":2,"items":[...]}`, read as v2 when it
 /// has no version. A container over [`MAX_CONTAINER`] bytes is dropped as
 /// `davy_too_large`. One of more than [`MAX_CONTAINER_SPANS`] spans, of
-/// another version, whose `items` is not an array, or that is not JSON is
-/// dropped whole as `davy_invalid`, one for each span it holds and at
-/// least one. Its spans are counted before any is read, so a container
+/// another version, whose `items` is missing or not an array, or that is
+/// not JSON is dropped whole as `davy_invalid`, one for each span it holds
+/// and at least one. Its spans are counted before any is read, so a container
 /// that is dropped never costs its spans.
 pub fn container(payload: &[u8], cx: &Context, out: &mut Batch) {
     if payload.len() > MAX_CONTAINER {
@@ -465,7 +470,7 @@ pub fn container(payload: &[u8], cx: &Context, out: &mut Batch) {
         return;
     };
     let count = items.map_or(0, |i| elements(i).count());
-    let array = items.is_none_or(|i| i.get().starts_with('['));
+    let array = items.is_some_and(|i| i.get().starts_with('['));
     let v2 = version.is_none_or(|v| v.get() == "2");
     if !array || !v2 || count > MAX_CONTAINER_SPANS {
         out.invalid += n64(count.max(1));
@@ -553,6 +558,25 @@ fn put_object(attrs: &mut Attrs, prefix: &str, raw: Field<'_>) {
         put_raw(attrs, &format!("{prefix}{key}"), Some(*field));
     }
     attrs.drop_unread(fields.extra);
+}
+
+/// `tags` as `tags.<k>`, from an object or from an array of `[key, value]`
+/// pairs, as the Sentry protocol allows both. A pair without a string key,
+/// and pairs past [`MAX_ATTRIBUTES`], are dropped and counted.
+fn put_tags(attrs: &mut Attrs, raw: Field<'_>) {
+    let Some(pairs) = raw.filter(|r| r.get().starts_with('[')) else {
+        put_object(attrs, "tags.", raw);
+        return;
+    };
+    for (n, pair) in elements(pairs).enumerate() {
+        let mut parts = elements(pair);
+        match (parts.next().and_then(text), parts.next()) {
+            (Some(key), Some(value)) if n < MAX_ATTRIBUTES => {
+                put_raw(attrs, &format!("tags.{key}"), Some(value));
+            }
+            _ => attrs.drop_unread(1),
+        }
+    }
 }
 
 /// The fields `members` names of an object, each as its attribute key.

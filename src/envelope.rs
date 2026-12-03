@@ -99,13 +99,56 @@ struct RawItem<'a> {
     #[serde(rename = "type", borrow)]
     kind: Option<Cow<'a, str>>,
     length: Option<u64>,
-    #[serde(borrow)]
+    #[serde(borrow, default, deserialize_with = "text_or_none")]
     content_type: Option<Cow<'a, str>>,
+}
+/// A string, or None for any other value, which is skipped without being
+/// built. A header field Davy only uses to pick a reader never costs the
+/// item.
+fn text_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Cow<'de, str>>, D::Error> {
+    use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+    struct Text;
+    impl<'de> Visitor<'de> for Text {
+        type Value = Option<Cow<'de, str>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+            Ok(Some(Cow::Borrowed(v)))
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(Some(Cow::Owned(v.to_owned())))
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            while a.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(Text)
 }
 /// The header's `trace.sample_rate`, from the dynamic sampling context.
 /// SDKs send the rate as a string, so a number in a string is read too.
-/// Anything else is no rate, so a header an SDK filled oddly never costs
-/// the envelope.
+/// Anything else is no rate, nor is 0, which leaves no event to send, so
+/// a header an SDK filled oddly never costs the envelope.
 fn sample_rate(header: &[u8]) -> Option<f64> {
     use crate::traces::raw::{parse, pick, text};
     let [trace] = pick(parse(header)?, ["trace"])?;
@@ -115,7 +158,7 @@ fn sample_rate(header: &[u8]) -> Option<f64> {
         Some(text) => text.trim().parse().ok()?,
         None => rate.get().parse().ok()?,
     };
-    (0.0..=1.0).contains(&rate).then_some(rate)
+    (rate > 0.0 && rate <= 1.0).then_some(rate)
 }
 fn line_end(input: &[u8]) -> usize {
     input

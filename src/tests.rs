@@ -119,7 +119,8 @@ fn envelope_trace_sample_rate_is_read_leniently() {
         (r#"{"sample_rate":"1"}"#, Some(1.0)),
         (r#"{"sample_rate":" 0.25 "}"#, Some(0.25)),
         (r#"{"sample_rate":0.5}"#, Some(0.5)),
-        (r#"{"sample_rate":0}"#, Some(0.0)),
+        (r#"{"sample_rate":0}"#, None),
+        (r#"{"sample_rate":"0.0"}"#, None),
         (r#"{"sample_rate":"1.5"}"#, None),
         (r#"{"sample_rate":-0.1}"#, None),
         (r#"{"sample_rate":"high"}"#, None),
@@ -145,7 +146,21 @@ fn item_content_type_is_kept() {
         Some("application/vnd.sentry.items.span.v2+json")
     );
     assert_eq!(e.items[1].content_type, None);
-    assert!(Envelope::parse(b"{}\n{\"type\":\"span\",\"content_type\":3}\n{}").is_err());
+    // Any other value is no content type: the item is read as one span.
+    for other in ["3", "null", "true", "[\"a\",{}]", "{\"a\":[1]}"] {
+        let body =
+            format!("{{}}\n{{\"type\":\"span\",\"content_type\":{other},\"length\":2}}\n{{}}");
+        let e = Envelope::parse(body.as_bytes()).unwrap();
+        assert_eq!(
+            (e.items[0].kind == ItemKind::Span, &e.items[0].content_type),
+            (true, &None),
+            "{other}"
+        );
+        assert_eq!(e.items[0].payload, b"{}");
+    }
+    let escaped =
+        Envelope::parse(b"{}\n{\"type\":\"span\",\"content_type\":\"a\\/b\"}\n{}").unwrap();
+    assert_eq!(escaped.items[0].content_type.as_deref(), Some("a/b"));
 }
 #[test]
 fn envelope_binary_and_policy() {

@@ -207,6 +207,18 @@ fn adversarial() -> Vec<(String, ItemKind, Vec<u8>)> {
         ItemKind::Span,
         container(vec![bare; 1000]),
     ));
+    // A batch nearly full when a long escaped name comes, which is
+    // unescaped only as far as it is kept.
+    let late = v2(999, &json!({})).as_object().map(|span| {
+        let mut span = span.clone();
+        span.insert("name".into(), json!("\n".repeat(2 << 20)));
+        Value::Object(span)
+    });
+    out.push((
+        "a long escaped name after 999 spans".into(),
+        ItemKind::Span,
+        container((0..999).map(|i| v2(i, &small)).chain(late)),
+    ));
     out.push((
         "too many spans".into(),
         ItemKind::Span,

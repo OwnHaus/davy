@@ -1,6 +1,6 @@
 use super::{
     DROPPED_ATTRIBUTES, DROPPED_EVENTS, DROPPED_LINKS, LONG_SPAN, MAX_ATTRIBUTE_BYTES,
-    MAX_ATTRIBUTES, MAX_EVENTS, MAX_LINKS, MAX_TEXT, TRUNCATED, cut_text,
+    MAX_ATTRIBUTES, MAX_EVENTS, MAX_LINKS, MAX_NAME, MAX_TEXT, SAMPLE_RATE, TRUNCATED, cut_text,
 };
 use crate::heap::text;
 
@@ -56,6 +56,11 @@ impl List {
 /// [`MAX_ATTRIBUTE_BYTES`] together, cuts strings at [`MAX_TEXT`], and
 /// counts what it dropped, so a span never holds more than the limits
 /// whatever its source sent.
+///
+/// The keys Davy writes itself are reserved: a client's `events`,
+/// `links` or `davy.*` attribute, and a `sentry.sample_rate` that is not
+/// a number in (0, 1], is dropped and counted, so no client value reads
+/// as a list or a mark of Davy's.
 #[derive(Debug, Default)]
 pub struct Attrs {
     entries: Vec<(String, AttrValue)>,
@@ -83,19 +88,25 @@ impl Attrs {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
-    /// Adds `key` unless it is there already. Past the count or the bytes
-    /// the value is dropped and counted.
+    /// Adds `key` unless it is there already. An empty key, one over
+    /// [`MAX_NAME`] or a reserved one is dropped and counted, as is a
+    /// value past the count or the bytes.
     pub fn put(&mut self, key: impl Into<String>, mut value: AttrValue) {
         let key = key.into();
         if self.get(&key).is_some() {
             return;
         }
-        self.truncated |= cut(&mut value);
+        if !allowed(&key, &mut value) {
+            self.dropped += 1;
+            return;
+        }
+        let cut = cut(&mut value);
         let weight = key.len() + weigh(&value);
         if self.entries.len() >= MAX_ATTRIBUTES || self.weight + weight > MAX_ATTRIBUTE_BYTES {
             self.dropped += 1;
             return;
         }
+        self.truncated |= cut;
         self.weight += weight;
         self.entries.push((key, value));
     }
@@ -106,13 +117,15 @@ impl Attrs {
         let mut kept = Vec::new();
         let mut dropped = 0;
         let mut weight = list.key().len();
+        let mut truncated = false;
         for mut v in values {
-            self.truncated |= cut(&mut v);
+            let cut = cut(&mut v);
             let w = weigh(&v);
             if kept.len() >= list.max() || self.weight + weight + w > MAX_ATTRIBUTE_BYTES {
                 dropped += 1;
                 continue;
             }
+            truncated |= cut;
             weight += w;
             kept.push(v);
         }
@@ -127,13 +140,15 @@ impl Attrs {
             self.dropped += 1;
             return;
         }
+        self.truncated |= truncated;
         self.weight += weight;
         self.entries
             .push((list.key().into(), AttrValue::Array(kept)));
     }
 
     /// Counts an attribute too heavy to be built as dropped, unless its key
-    /// is there already.
+    /// is there already. An array is never a sample rate, so a reserved key
+    /// is dropped and counted the same.
     pub fn put_heavy(&mut self, key: &str) {
         if self.get(key).is_none() {
             self.dropped += 1;
@@ -153,7 +168,8 @@ impl Attrs {
 
     /// The attributes with Davy's marks of what the limits did, which are
     /// added past the limits. `long` marks a span of over
-    /// [`super::MAX_DURATION`].
+    /// [`super::MAX_DURATION`]. A mark replaces any value of its key, so
+    /// each is there once and is Davy's.
     pub fn finish(mut self, long: bool) -> Vec<(String, AttrValue)> {
         let counts = [
             (DROPPED_ATTRIBUTES, self.dropped),
@@ -163,17 +179,46 @@ impl Attrs {
         for (key, n) in counts {
             if n > 0 {
                 let n = i64::try_from(n).unwrap_or(i64::MAX);
-                self.entries.push((key.into(), AttrValue::Int(n)));
+                self.mark(key, AttrValue::Int(n));
             }
         }
         for (key, set) in [(TRUNCATED, self.truncated), (LONG_SPAN, long)] {
             if set {
-                self.entries.push((key.into(), AttrValue::Bool(true)));
+                self.mark(key, AttrValue::Bool(true));
             }
         }
         self.entries.shrink_to_fit();
         self.entries
     }
+
+    fn mark(&mut self, key: &str, value: AttrValue) {
+        self.entries.retain(|(k, _)| k != key);
+        self.entries.push((key.into(), value));
+    }
+}
+
+/// Whether a client may set `key` to `value`. A sample rate is kept as a
+/// float, the type Davy writes it as.
+fn allowed(key: &str, value: &mut AttrValue) -> bool {
+    if key.is_empty() || key.len() > MAX_NAME || reserved(key) {
+        return false;
+    }
+    if key != SAMPLE_RATE {
+        return true;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "a rate of 0 or 1 is exact")]
+    let rate = match *value {
+        AttrValue::Float(r) => r,
+        AttrValue::Int(r) => r as f64,
+        _ => return false,
+    };
+    *value = AttrValue::Float(rate);
+    rate > 0.0 && rate <= 1.0
+}
+
+/// The keys only Davy writes: the lists and its own marks.
+fn reserved(key: &str) -> bool {
+    key == List::Events.key() || key == List::Links.key() || key.starts_with("davy.")
 }
 
 /// Cuts every string of `v` to [`MAX_TEXT`]. True when it cut one.
@@ -188,7 +233,7 @@ fn cut(v: &mut AttrValue) -> bool {
 /// The bytes a value counts for against [`MAX_ATTRIBUTE_BYTES`]: its text,
 /// and eight for a number or a bool. An item of an array weighs at least
 /// eight, so an array of empty strings is not free.
-fn weigh(v: &AttrValue) -> usize {
+pub(super) fn weigh(v: &AttrValue) -> usize {
     match v {
         AttrValue::Str(s) => s.len(),
         AttrValue::Array(a) => a.iter().map(item_weight).sum(),

@@ -176,6 +176,65 @@ fn the_first_value_of_a_key_wins() {
 }
 
 #[test]
+fn keys_davy_writes_itself_are_dropped_and_counted() {
+    let mut a = Attrs::new();
+    for key in ["events", "links", TRUNCATED, "davy.mine", ""] {
+        a.put(key, "mine".into());
+    }
+    a.put("k".repeat(MAX_NAME + 1), AttrValue::Int(1));
+    a.put("k".repeat(MAX_NAME), AttrValue::Int(1));
+    a.put_list(List::Events, ["{}".into()]);
+    a.put("x", AttrValue::Str("x".repeat(MAX_TEXT + 1)));
+    let entries = a.finish(false);
+    let keys: Vec<_> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    let name = "k".repeat(MAX_NAME);
+    assert_eq!(
+        keys,
+        [name.as_str(), "events", "x", DROPPED_ATTRIBUTES, TRUNCATED]
+    );
+    assert_eq!(entries[1].1, AttrValue::Array(vec!["{}".into()]));
+    assert_eq!(entries[3].1, AttrValue::Int(6));
+    assert_eq!(entries[4].1, AttrValue::Bool(true));
+}
+
+#[test]
+fn a_sample_rate_is_a_number_above_zero_and_at_most_one() {
+    let kept = |value: AttrValue| {
+        let mut a = Attrs::new();
+        a.put(SAMPLE_RATE, value);
+        a.get(SAMPLE_RATE).cloned()
+    };
+    assert_eq!(kept(AttrValue::Float(0.25)), Some(AttrValue::Float(0.25)));
+    assert_eq!(kept(AttrValue::Int(1)), Some(AttrValue::Float(1.0)));
+    for refused in [
+        AttrValue::Float(0.0),
+        AttrValue::Int(0),
+        AttrValue::Float(-5.0),
+        AttrValue::Float(1.5),
+        AttrValue::Float(f64::NAN),
+        "lots".into(),
+        AttrValue::Bool(true),
+    ] {
+        assert_eq!(kept(refused.clone()), None, "{refused:?}");
+    }
+}
+
+#[test]
+fn a_cut_value_that_is_dropped_does_not_mark_the_span() {
+    let mut a = Attrs::new();
+    for i in 0..MAX_ATTRIBUTES {
+        a.put(format!("k{i}"), AttrValue::Int(1));
+    }
+    a.put("long", AttrValue::Str("x".repeat(MAX_TEXT + 1)));
+    let entries = a.finish(false);
+    assert_eq!(
+        entries.last(),
+        Some(&(DROPPED_ATTRIBUTES.into(), AttrValue::Int(1)))
+    );
+    assert!(!entries.iter().any(|(k, _)| k == TRUNCATED));
+}
+
+#[test]
 fn strings_are_cut_at_eight_kib_and_marked() {
     let mut a = Attrs::new();
     a.put("db.statement", AttrValue::Str("x".repeat(MAX_TEXT + 1)));
@@ -413,6 +472,39 @@ fn the_scanner_reads_the_first_of_a_key_and_unescapes_keys() {
         .map(raw::Raw::get)
         .collect();
     assert_eq!(items, ["1", r#"{"a":[]}"#]);
+}
+
+#[test]
+fn a_long_escaped_text_is_unescaped_only_as_far_as_it_is_kept() {
+    let long = format!("\"{}\"", "\\n".repeat(1 << 20));
+    let text = raw::text(raw::parse(long.as_bytes()).unwrap())
+        .unwrap()
+        .into_owned();
+    assert_eq!(
+        text,
+        "\n".repeat(MAX_TEXT + 1),
+        "one past the limit, so it is seen to be cut"
+    );
+    assert!(text.capacity() <= MAX_TEXT + 4, "{}", text.capacity());
+    let plain = format!("\"{}\\t\"", "é".repeat(MAX_TEXT));
+    let text = raw::text(raw::parse(plain.as_bytes()).unwrap()).unwrap();
+    assert!(text.len() > MAX_TEXT && text.len() <= MAX_TEXT + 2);
+    assert!(text.chars().all(|c| c == 'é'));
+}
+
+#[test]
+fn a_lone_surrogate_is_unescaped_as_a_replacement_char() {
+    for (json, want) in [
+        (r#""caf\ud83d""#, "caf\u{fffd}"),
+        (r#""\udc00x""#, "\u{fffd}x"),
+        (r#""\ud83d\u0041""#, "\u{fffd}A"),
+        (r#""\ud83d\ude00""#, "\u{1f600}"),
+        (r#""\u00e9\/""#, "é/"),
+    ] {
+        let raw = raw::parse(json.as_bytes()).unwrap();
+        assert_eq!(raw::text(raw).as_deref(), Some(want), "{json}");
+    }
+    assert!(serde_json::from_str::<String>(r#""caf\ud83d""#).is_err());
 }
 
 #[test]
