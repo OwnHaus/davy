@@ -4,6 +4,7 @@
 //! in `docs/design.md`.
 
 mod attrs;
+pub mod otlp;
 pub(crate) mod raw;
 pub mod sentry;
 
@@ -397,6 +398,8 @@ impl Batch {
     }
 }
 
+#[cfg(test)]
+mod otlp_tests;
 #[cfg(test)]
 mod sentry_tests;
 #[cfg(test)]

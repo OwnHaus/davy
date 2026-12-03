@@ -168,9 +168,9 @@ pub fn cost(body: &[u8], encoding: Encoding) -> Result<usize, String> {
     }
 }
 
-/// What a field of an OTLP log message holds on the heap once decoded.
-/// Fields that are not listed hold nothing there.
-enum Field {
+/// What a field of an OTLP message holds on the heap once decoded. Fields
+/// that are not listed hold nothing there.
+pub(crate) enum Field {
     Text,
     Texts,
     /// A message in its parent, which takes heap only for its own fields.
@@ -205,7 +205,7 @@ static RESOURCE_LOGS: [(u32, Field); 3] = [
     (2, Field::Many(size_of::<ScopeLogs>(), &SCOPE_LOGS)),
     (3, Field::Text),
 ];
-static RESOURCE: [(u32, Field); 2] = [
+pub(crate) static RESOURCE: [(u32, Field); 2] = [
     (1, Field::Many(size_of::<KeyValue>(), &KEY_VALUE)),
     (3, Field::Many(size_of::<EntityRef>(), &ENTITY_REF)),
 ];
@@ -220,7 +220,7 @@ static SCOPE_LOGS: [(u32, Field); 3] = [
     (2, Field::Many(size_of::<v1::LogRecord>(), &LOG_RECORD)),
     (3, Field::Text),
 ];
-static SCOPE: [(u32, Field); 3] = [
+pub(crate) static SCOPE: [(u32, Field); 3] = [
     (1, Field::Text),
     (2, Field::Text),
     (3, Field::Many(size_of::<KeyValue>(), &KEY_VALUE)),
@@ -233,7 +233,7 @@ static LOG_RECORD: [(u32, Field); 6] = [
     (10, Field::Text),
     (12, Field::Text),
 ];
-static KEY_VALUE: [(u32, Field); 2] = [(1, Field::Text), (2, Field::One(&ANY_VALUE))];
+pub(crate) static KEY_VALUE: [(u32, Field); 2] = [(1, Field::Text), (2, Field::One(&ANY_VALUE))];
 static ANY_VALUE: [(u32, Field); 4] = [
     (1, Field::Text),
     (5, Field::One(&ARRAY_VALUE)),
@@ -249,7 +249,11 @@ const MAX_DEPTH: usize = 100;
 /// The heap the fields in `bytes` take once decoded as a message with
 /// `fields`. A list takes its first room of four entries once, and three
 /// times its entry size for each entry, as [`heap::VALUE`] explains.
-fn walk(mut bytes: &[u8], fields: &[(u32, Field)], depth: usize) -> Result<usize, String> {
+pub(crate) fn walk(
+    mut bytes: &[u8],
+    fields: &[(u32, Field)],
+    depth: usize,
+) -> Result<usize, String> {
     if depth > MAX_DEPTH {
         return Err("message nested too deep".into());
     }

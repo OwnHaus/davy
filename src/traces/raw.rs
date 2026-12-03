@@ -264,7 +264,7 @@ pub fn value(raw: Raw<'_>) -> Result<Option<AttrValue>, Heavy> {
 }
 
 /// An array attribute heavier than [`MAX_ATTRIBUTE_BYTES`].
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Heavy;
 
 /// A string, number or bool. None for anything else.

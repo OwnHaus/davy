@@ -1,13 +1,22 @@
 //! The span budget's [`charge`] bounds what an adapter holds at its peak,
 //! for what SDKs send and for input built to cost more than its bytes. A
 //! batch keeps what it may within the charge and drops the rest as
-//! `davy_too_large`; what clients send must never be dropped.
+//! `davy_too_large`; what clients send must never be dropped. An OTLP
+//! request is charged [`otlp::charge`], which adds what decoding it holds.
 
 use davy::{
     envelope::{Envelope, Item, ItemKind},
-    traces::{Batch, CHARGE, FIXED, MAX_CONTAINER, charge, sentry},
+    logs::otlp::Encoding,
+    traces::{Batch, CHARGE, FIXED, MAX_CONTAINER, charge, otlp, sentry},
+};
+use opentelemetry_proto::tonic::{
+    collector::trace::v1::ExportTraceServiceRequest,
+    common::v1::{AnyValue, ArrayValue, KeyValue, KeyValueList, any_value::Value as V},
+    resource::v1::Resource,
+    trace::v1::{ResourceSpans, ScopeSpans, Span as Wire, span::Event},
 };
 use peak_alloc::PeakAlloc;
+use prost::Message;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
@@ -28,6 +37,8 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
 struct Cost {
     name: String,
     len: usize,
+    /// What the span budget was charged for it.
+    charge: usize,
     peak: usize,
     kept: usize,
     too_large: u64,
@@ -50,6 +61,7 @@ fn measure(name: &str, item: &Item<'_>) -> Cost {
     Cost {
         name: name.into(),
         len: item.payload.len(),
+        charge: charge(item.payload.len()),
         peak,
         kept: out.spans.len(),
         too_large: out.too_large,
@@ -203,13 +215,263 @@ fn adversarial() -> Vec<(String, ItemKind, Vec<u8>)> {
     out
 }
 
+/// What one OTLP request cost, as [`measure`] does for an item.
+fn measure_otlp(name: &str, body: &[u8], encoding: Encoding) -> Cost {
+    let charge = otlp::charge(body, encoding).expect("a request");
+    ALLOC.reset_peak_usage();
+    let before = ALLOC.current_usage();
+    let mut out = Batch::new();
+    otlp::parse(body, encoding, 1, &mut out).expect("a request");
+    let peak = ALLOC.peak_usage() - before;
+    assert!(
+        out.heap() <= out.room(),
+        "{name}: the batch passed its room"
+    );
+    Cost {
+        name: format!("{name}, {encoding:?}"),
+        len: body.len(),
+        charge,
+        peak,
+        kept: out.spans.len(),
+        too_large: out.too_large,
+    }
+}
+
+/// The costs of `request` in both encodings.
+fn measure_both(name: &str, request: &ExportTraceServiceRequest) -> [Cost; 2] {
+    let proto = request.encode_to_vec();
+    let json = serde_json::to_vec(request).expect("JSON");
+    [
+        measure_otlp(name, &proto, Encoding::Protobuf),
+        measure_otlp(name, &json, Encoding::Json),
+    ]
+}
+
+fn kv(key: &str, value: V) -> KeyValue {
+    KeyValue {
+        key: key.into(),
+        value: Some(AnyValue { value: Some(value) }),
+        ..KeyValue::default()
+    }
+}
+
+fn s(v: &str) -> V {
+    V::StringValue(v.into())
+}
+
+fn array(values: impl IntoIterator<Item = V>) -> V {
+    V::ArrayValue(ArrayValue {
+        values: values
+            .into_iter()
+            .map(|v| AnyValue { value: Some(v) })
+            .collect(),
+    })
+}
+
+/// Span `i` of a trace, a segment every tenth, as a busy service's
+/// requests each start one.
+fn wire(i: usize, attributes: Vec<KeyValue>) -> Wire {
+    let id = u64::try_from(i + 1).expect("an id").to_be_bytes().to_vec();
+    Wire {
+        trace_id: vec![0x4b; 16],
+        span_id: id,
+        parent_span_id: if i.is_multiple_of(10) {
+            Vec::new()
+        } else {
+            vec![0xb7; 8]
+        },
+        name: format!("SELECT * FROM table_{i} WHERE id = ?"),
+        kind: if i.is_multiple_of(10) { 2 } else { 3 },
+        start_time_unix_nano: 1_700_000_000_000_000_000,
+        end_time_unix_nano: 1_700_000_000_500_000_000,
+        attributes,
+        ..Wire::default()
+    }
+}
+
+fn request(resource: Vec<KeyValue>, spans: Vec<Wire>) -> ExportTraceServiceRequest {
+    ExportTraceServiceRequest {
+        resource_spans: vec![ResourceSpans {
+            resource: Some(Resource {
+                attributes: resource,
+                ..Resource::default()
+            }),
+            scope_spans: vec![ScopeSpans {
+                spans,
+                ..ScopeSpans::default()
+            }],
+            ..ResourceSpans::default()
+        }],
+    }
+}
+
+/// The resource the OTel JS SDK sends from a Node service.
+fn node_resource() -> Vec<KeyValue> {
+    let mut resource = vec![
+        kv("service.name", s("checkout")),
+        kv("service.version", s("2.4.0")),
+        kv("deployment.environment.name", s("production")),
+        kv("host.name", s("web-1.eu-central.internal")),
+        kv("host.arch", s("arm64")),
+        kv("process.pid", V::IntValue(4242)),
+        kv("process.executable.name", s("node")),
+        kv("process.executable.path", s("/usr/local/bin/node")),
+        kv(
+            "process.command_args",
+            array([
+                s("/usr/local/bin/node"),
+                s("--enable-source-maps"),
+                s("dist/server.js"),
+            ]),
+        ),
+        kv("process.runtime.version", s("24.11.0")),
+        kv("process.runtime.name", s("nodejs")),
+        kv("process.owner", s("app")),
+    ];
+    for (k, v) in [
+        ("telemetry.sdk.name", "opentelemetry"),
+        ("telemetry.sdk.language", "nodejs"),
+        ("telemetry.sdk.version", "3.1.1"),
+    ] {
+        resource.push(kv(k, s(v)));
+    }
+    resource
+}
+
+/// What a busy service exports: 1,000 spans with long attributes, as the
+/// busy container holds them.
+fn busy_otlp() -> ExportTraceServiceRequest {
+    let attributes = |i: usize| {
+        vec![
+            kv("db.system.name", s("postgresql")),
+            kv("db.rows", V::IntValue(i64::try_from(i).expect("a count"))),
+            kv(
+                "db.query.text",
+                s(&format!(
+                    "SELECT {} FROM carts WHERE id = $1",
+                    "a, b, c".repeat(1000)
+                )),
+            ),
+            kv("user_agent.original", s(&"Mozilla/5.0 ".repeat(125))),
+            kv("server.address", s("db-1.internal")),
+            kv("server.port", V::IntValue(5432)),
+            kv("retry", V::BoolValue(false)),
+            kv("tags", array([s("pay"), s("eu"), s("checkout")])),
+        ]
+    };
+    request(
+        node_resource(),
+        (0..1000).map(|i| wire(i, attributes(i))).collect(),
+    )
+}
+
+/// Many short attributes, the costliest shape per byte that SDKs send.
+fn short_otlp() -> ExportTraceServiceRequest {
+    let attributes = |i: usize| {
+        let mut out = vec![
+            kv("http.request.method", s("GET")),
+            kv("http.response.status_code", V::IntValue(200)),
+            kv("url.path", s("/cart")),
+            kv("url.scheme", s("https")),
+            kv("network.peer.port", V::IntValue(52_000)),
+            kv("network.protocol.version", s("1.1")),
+            kv("db.rows", V::IntValue(i64::try_from(i).expect("a count"))),
+        ];
+        out.extend((0..13).map(|k| kv(&format!("app.flag.{k}"), V::BoolValue(true))));
+        out
+    };
+    request(
+        node_resource(),
+        (0..1000).map(|i| wire(i, attributes(i))).collect(),
+    )
+}
+
+/// OTLP requests built to cost more than their bytes, each under the
+/// 64 MiB a body may hold.
+fn adversarial_otlp() -> Vec<(&'static str, ExportTraceServiceRequest)> {
+    let spans = |attributes: &dyn Fn() -> Vec<KeyValue>| {
+        (0..150).map(|i| wire(i, attributes())).collect::<Vec<_>>()
+    };
+    let tiny = || {
+        (0..128)
+            .map(|i| kv(&i.to_string(), V::IntValue(1)))
+            .collect()
+    };
+    let zeros = || {
+        let zeros = || array((0..2000).map(|_| V::IntValue(0)));
+        vec![kv("a", zeros()), kv("b", zeros())]
+    };
+    let empty = || vec![kv("a", array((0..3000).map(|_| s(""))))];
+    let nested = || {
+        let inner = || {
+            V::KvlistValue(KeyValueList {
+                values: vec![kv("b", array([array([array([])])]))],
+            })
+        };
+        vec![kv("a", array((0..700).map(|_| inner())))]
+    };
+    let big: Vec<_> = (0..128)
+        .map(|i| kv(&format!("r{i}"), s(&"x".repeat(400))))
+        .collect();
+    let roots = (0..10_000)
+        .map(|i| Wire {
+            parent_span_id: Vec::new(),
+            attributes: Vec::new(),
+            ..wire(i, Vec::new())
+        })
+        .collect();
+    let events = (0..150)
+        .map(|i| Wire {
+            events: (0..200)
+                .map(|_| Event {
+                    attributes: (0..10)
+                        .map(|k| kv(&k.to_string(), V::IntValue(0)))
+                        .collect(),
+                    ..Event::default()
+                })
+                .collect(),
+            ..wire(i, Vec::new())
+        })
+        .collect();
+    let bare = (0..10_000)
+        .map(|i| Wire {
+            name: String::new(),
+            ..wire(i, Vec::new())
+        })
+        .collect();
+    // serde copies an AnyValue into a buffer for each one around it.
+    let deep = || {
+        let mut value = array((0..500).map(|_| s("a\nb")));
+        for _ in 0..35 {
+            value = array([value]);
+        }
+        vec![kv("a", value)]
+    };
+    vec![
+        (
+            "deep arrays of escaped strings",
+            request(Vec::new(), spans(&deep)),
+        ),
+        ("tiny attributes", request(Vec::new(), spans(&tiny))),
+        ("arrays of zeros", request(Vec::new(), spans(&zeros))),
+        (
+            "arrays of empty strings",
+            request(Vec::new(), spans(&empty)),
+        ),
+        ("nested kvlists", request(Vec::new(), spans(&nested))),
+        ("a big resource on 10,000 segments", request(big, roots)),
+        ("many events", request(Vec::new(), events)),
+        ("bare spans", request(Vec::new(), bare)),
+    ]
+}
+
 fn table(costs: &[Cost]) -> String {
     let rows: Vec<_> = costs
         .iter()
         .map(|c| {
             format!(
-                "{}: {} B in, peak {} B, kept {}, too large {}",
-                c.name, c.len, c.peak, c.kept, c.too_large
+                "{}: {} B in, charged {} B, peak {} B, kept {}, too large {}",
+                c.name, c.len, c.charge, c.peak, c.kept, c.too_large
             )
         })
         .collect();
@@ -247,10 +509,26 @@ fn what_sdks_send_fits_the_charge_and_keeps_every_span() {
         &item(ItemKind::Span, &streamed),
     ));
     assert_eq!(costs.last().map(|c| c.kept), Some(1000));
+    for i in 1..=3 {
+        let proto = fixture(&format!("otlp-traces-proto/{i}.body"));
+        costs.push(measure_otlp(
+            &format!("otlp {i}"),
+            &proto,
+            Encoding::Protobuf,
+        ));
+        let json = fixture(&format!("otlp-traces-json/{i}.body"));
+        costs.push(measure_otlp(&format!("otlp {i}"), &json, Encoding::Json));
+    }
+    for (name, request) in [("busy OTLP", busy_otlp()), ("short OTLP", short_otlp())] {
+        for c in measure_both(name, &request) {
+            assert_eq!(c.kept, 1000, "{}", c.name);
+            costs.push(c);
+        }
+    }
     let table = table(&costs);
     for c in &costs {
         assert!(
-            c.peak <= charge(c.len),
+            c.peak <= c.charge,
             "{} past CHARGE {CHARGE}, FIXED {FIXED}:\n{table}",
             c.name
         );
@@ -265,10 +543,13 @@ fn input_built_to_cost_more_is_held_to_the_charge() {
     for (name, kind, payload) in adversarial() {
         costs.push(measure(&name, &item(kind, &payload)));
     }
+    for (name, request) in adversarial_otlp() {
+        costs.extend(measure_both(name, &request));
+    }
     let table = table(&costs);
     for c in &costs {
         assert!(
-            c.peak <= charge(c.len),
+            c.peak <= c.charge,
             "{} past CHARGE {CHARGE}, FIXED {FIXED}:\n{table}",
             c.name
         );

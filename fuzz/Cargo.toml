@@ -109,3 +109,10 @@ path = "fuzz_targets/sentry_spans.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "otlp_spans"
+path = "fuzz_targets/otlp_spans.rs"
+test = false
+doc = false
+bench = false

@@ -12,6 +12,7 @@ One `cargo fuzz` target per parser that reads untrusted bytes, as `SECURITY.md` 
 | `logtail_json` | Logtail JSON and NDJSON bodies |
 | `logtail_msgpack` | Logtail msgpack bodies |
 | `otlp_protobuf`, `otlp_json` | OTLP log export requests |
+| `otlp_spans` | OTLP trace export requests in protobuf and JSON, held to the span budget |
 | `artifact_bundle` | the zip `sentry-cli` uploads, with a 1 MiB unpack limit |
 | `sourcemap` | a source map, a minified file and a frame position, through symbolication |
 | `cold_file` | a cold log file ("Cold tier" in `docs/design.md`): footer, blocks and a query over them |

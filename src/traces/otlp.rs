@@ -1,0 +1,417 @@
+//! The OTLP adapter: an `ExportTraceServiceRequest` in protobuf or JSON,
+//! read as the field mapping of "Traces" in `docs/design.md` says.
+//!
+//! The request is decoded whole by `opentelemetry-proto`, after [`cost`]
+//! priced that without decoding. Each span is then moved out of it into a
+//! [`Draft`], so its strings are not copied again, and kept while the
+//! [`Batch`] has room. The span budget is charged [`charge`] for all of it.
+
+use super::{
+    AttrValue, Attrs, Batch, Draft, List, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES, MAX_TEXT,
+    SAMPLE_RATE, SpanKind, SpanSource, SpanStatus, attrs::item_weight, from_bytes, hex, raw::Heavy,
+};
+use crate::logs::otlp::Encoding;
+use opentelemetry_proto::tonic::{
+    collector::trace::v1::ExportTraceServiceRequest,
+    common::v1::{AnyValue, KeyValue, any_value::Value as V},
+    trace::v1::{
+        Span,
+        span::{Event, Link},
+    },
+};
+use prost::Message;
+use std::io::{self, Write};
+
+mod cost;
+pub use cost::{charge, cost};
+
+/// Adds the spans of an OTLP request to `out`. Errs, refusing the request
+/// whole, when the body does not decode or [`cost`] cannot price it.
+pub fn parse(
+    body: &[u8],
+    encoding: Encoding,
+    project_id: i64,
+    out: &mut Batch,
+) -> Result<(), String> {
+    let decoded = cost(body, encoding)?;
+    let request = decode(body, encoding)?;
+    out.grant(cost::granted(body.len(), decoded));
+    for resource_spans in request.resource_spans {
+        let attributes = resource_spans.resource.map(|r| r.attributes);
+        let resource = Resource::read(attributes.unwrap_or_default());
+        for scope_spans in resource_spans.scope_spans {
+            let scope = scope_spans.scope.map(|s| s.name).filter(|n| !n.is_empty());
+            for span in scope_spans.spans {
+                match draft(span, &resource, scope.as_deref()) {
+                    Some(draft) => out.push(draft, project_id),
+                    None => out.invalid += 1,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode(body: &[u8], encoding: Encoding) -> Result<ExportTraceServiceRequest, String> {
+    match encoding {
+        Encoding::Protobuf => ExportTraceServiceRequest::decode(body).map_err(|e| e.to_string()),
+        // serde_json skips the text of a field it does not read without
+        // checking it, and JSON must be UTF-8 throughout.
+        Encoding::Json => std::str::from_utf8(body)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str(text).map_err(|e| e.to_string())),
+    }
+}
+
+/// What a resource gives its spans: the service, release and environment
+/// every span gets, and the other attributes, which only segments get.
+#[derive(Debug, Default)]
+struct Resource {
+    service: Option<String>,
+    release: Option<AttrValue>,
+    environment: Option<AttrValue>,
+    /// At most [`MAX_ATTRIBUTES`], as `resource.<k>`: no span keeps more.
+    rest: Vec<(String, Result<Option<AttrValue>, Heavy>)>,
+    /// The attributes past those, which segments count as dropped.
+    extra: u64,
+}
+
+impl Resource {
+    fn read(attributes: Vec<KeyValue>) -> Self {
+        let mut r = Self::default();
+        let mut older_environment = None;
+        for KeyValue { key, value, .. } in attributes {
+            let slot = match key.as_str() {
+                "service.name" => {
+                    if let Some(AnyValue {
+                        value: Some(V::StringValue(s)),
+                    }) = value
+                    {
+                        r.service.get_or_insert(s);
+                    }
+                    continue;
+                }
+                "service.version" => &mut r.release,
+                "deployment.environment.name" => &mut r.environment,
+                "deployment.environment" => &mut older_environment,
+                _ => {
+                    if r.rest.len() < MAX_ATTRIBUTES {
+                        r.rest.push((format!("resource.{key}"), convert(value)));
+                    } else {
+                        r.extra += 1;
+                    }
+                    continue;
+                }
+            };
+            if slot.is_none() {
+                *slot = convert(value).ok().flatten();
+            }
+        }
+        r.environment = r.environment.or(older_environment);
+        r
+    }
+
+    /// Adds the attributes only segments get, after the span's own.
+    fn put_rest(&self, attrs: &mut Attrs) {
+        for (key, value) in &self.rest {
+            put(attrs, key.clone(), value.clone());
+        }
+        attrs.drop_unread(self.extra);
+    }
+}
+
+/// A span, or None, to be counted as `davy_invalid`, when its trace or
+/// span id is not 16 or 8 bytes or is all zeros, or a time is past what
+/// `i64` nanoseconds hold.
+fn draft(span: Span, resource: &Resource, scope: Option<&str>) -> Option<Draft> {
+    let trace_id = from_bytes(&span.trace_id)?;
+    let span_id = from_bytes(&span.span_id)?;
+    let parent_span_id = from_bytes(&span.parent_span_id);
+    let start = i64::try_from(span.start_time_unix_nano).ok()?;
+    let end = i64::try_from(span.end_time_unix_nano).ok()?;
+    let kind = SpanKind::from_otlp(span.kind);
+    let segment = is_segment(parent_span_id.is_some(), span.flags, kind);
+    let status = span.status.unwrap_or_default();
+    let mut attrs = Attrs::new();
+    if let Some(rate) = sample_rate(&span.trace_state) {
+        attrs.put(SAMPLE_RATE, AttrValue::Float(rate));
+    }
+    let shared = [
+        ("sentry.release", &resource.release),
+        ("sentry.environment", &resource.environment),
+    ];
+    for (key, value) in shared {
+        if let Some(value) = value {
+            attrs.put(key, value.clone());
+        }
+    }
+    for KeyValue { key, value, .. } in span.attributes {
+        put(&mut attrs, key, convert(value));
+    }
+    if let Some(scope) = scope {
+        attrs.put("otel.scope.name", scope.into());
+    }
+    if !status.message.is_empty() {
+        attrs.put("otel.status_message", AttrValue::Str(status.message));
+    }
+    let counts = [
+        (
+            "otel.dropped_attributes_count",
+            span.dropped_attributes_count,
+        ),
+        ("otel.dropped_events_count", span.dropped_events_count),
+        ("otel.dropped_links_count", span.dropped_links_count),
+    ];
+    for (key, n) in counts {
+        if n > 0 {
+            attrs.put(key, AttrValue::Int(n.into()));
+        }
+    }
+    attrs.put_list(List::Events, span.events.iter().map(event));
+    attrs.put_list(List::Links, span.links.iter().map(link));
+    if segment {
+        resource.put_rest(&mut attrs);
+    }
+    Some(Draft {
+        trace_id,
+        span_id,
+        parent_span_id,
+        start,
+        end,
+        name: span.name,
+        op: None,
+        service: resource.service.clone(),
+        kind,
+        status: SpanStatus::from_otlp(status.code),
+        segment,
+        source: SpanSource::Otlp,
+        attributes: attrs,
+    })
+}
+
+/// Bit 8 of a span's `flags` says whether the exporter knows if the
+/// parent is remote, and bit 9 that it is.
+const HAS_IS_REMOTE: u32 = 1 << 8;
+const IS_REMOTE: u32 = 1 << 9;
+
+/// Whether a span is where its service's part of the trace starts: it has
+/// no parent, or a remote one. An exporter that does not say whether the
+/// parent is remote gets the guess that a Server or Consumer span starts
+/// one.
+fn is_segment(has_parent: bool, flags: u32, kind: SpanKind) -> bool {
+    if !has_parent {
+        true
+    } else if flags & HAS_IS_REMOTE != 0 {
+        flags & IS_REMOTE != 0
+    } else {
+        matches!(kind, SpanKind::Server | SpanKind::Consumer)
+    }
+}
+
+/// The probability a span was sampled with, from the `th` of the `ot`
+/// entry of its W3C `tracestate`: a rejection threshold of 1 to 14 hex
+/// digits with trailing zeros left out, so the probability is
+/// `1 - th / 2^56`.
+pub fn sample_rate(trace_state: &str) -> Option<f64> {
+    let ot = trace_state
+        .split(',')
+        .find_map(|member| member.trim().strip_prefix("ot="))?;
+    let th = ot.split(';').find_map(|field| field.strip_prefix("th:"))?;
+    if th.is_empty() || th.len() > 14 || !th.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let threshold = u64::from_str_radix(th, 16).ok()? << (4 * (14 - th.len()));
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a rate needs no more than the 53 bits an f64 holds"
+    )]
+    let threshold = threshold as f64;
+    Some(1.0 - threshold / 2f64.powi(56))
+}
+
+fn put(attrs: &mut Attrs, key: String, value: Result<Option<AttrValue>, Heavy>) {
+    match value {
+        Ok(Some(value)) => attrs.put(key, value),
+        Ok(None) => {}
+        Err(Heavy) => attrs.put_heavy(&key),
+    }
+}
+
+/// An attribute value. A string, number, bool or bytes is itself, bytes
+/// as base64, an empty value is no value, an array of those is an array,
+/// and anything else is kept as its JSON text. [`Heavy`] for an array that
+/// weighs more than a span's attributes may.
+fn convert(value: Option<AnyValue>) -> Result<Option<AttrValue>, Heavy> {
+    match value.and_then(|v| v.value) {
+        Some(V::ArrayValue(a)) => array(a.values),
+        Some(V::KvlistValue(l)) => Ok(Some(AttrValue::Str(json(|w| pairs(w, &l.values))))),
+        value => Ok(value.and_then(scalar)),
+    }
+}
+
+/// A string, number, bool or bytes. None for anything else, for a double
+/// JSON cannot hold, and for an index into a string table, which only
+/// profiles have.
+fn scalar(value: V) -> Option<AttrValue> {
+    match value {
+        V::StringValue(s) => Some(AttrValue::Str(s)),
+        V::BoolValue(b) => Some(AttrValue::Bool(b)),
+        V::IntValue(n) => Some(AttrValue::Int(n)),
+        V::DoubleValue(f) => f.is_finite().then_some(AttrValue::Float(f)),
+        V::BytesValue(b) => Some(AttrValue::Str(base64(&b))),
+        V::ArrayValue(_) | V::KvlistValue(_) | V::StringValueStrindex(_) => None,
+    }
+}
+
+fn is_scalar(value: &AnyValue) -> bool {
+    match &value.value {
+        Some(V::StringValue(_) | V::BoolValue(_) | V::IntValue(_) | V::BytesValue(_)) => true,
+        Some(V::DoubleValue(f)) => f.is_finite(),
+        Some(V::ArrayValue(_) | V::KvlistValue(_) | V::StringValueStrindex(_)) | None => false,
+    }
+}
+
+/// An array of scalars, which stops being read as soon as it weighs more
+/// than a span's attributes may. Any other array is its JSON text.
+fn array(values: Vec<AnyValue>) -> Result<Option<AttrValue>, Heavy> {
+    if !values.iter().all(is_scalar) {
+        return Ok(Some(AttrValue::Str(json(|w| items(w, &values)))));
+    }
+    let mut kept = Vec::new();
+    let mut weight = 0;
+    for item in values.into_iter().filter_map(|v| v.value.and_then(scalar)) {
+        // A string is cut to MAX_TEXT when it is put.
+        weight += item_weight(&item).min(MAX_TEXT);
+        if weight > MAX_ATTRIBUTE_BYTES {
+            return Err(Heavy);
+        }
+        kept.push(item);
+    }
+    Ok(Some(AttrValue::Array(kept)))
+}
+
+/// Bytes as base64, of no more of them than it takes to be over
+/// [`MAX_TEXT`], so a huge value is never encoded whole.
+fn base64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    let read = bytes.len().min((MAX_TEXT / 4 + 1) * 3);
+    base64::engine::general_purpose::STANDARD.encode(&bytes[..read])
+}
+
+/// An event as the JSON text a span's `events` keep.
+fn event(e: &Event) -> AttrValue {
+    AttrValue::Str(json(|w| {
+        w.write_all(b"{\"name\":")?;
+        serde_json::to_writer(&mut *w, &e.name)?;
+        write!(
+            w,
+            ",\"time_unix_nano\":{},\"attributes\":",
+            e.time_unix_nano
+        )?;
+        pairs(w, &e.attributes)?;
+        dropped(w, e.dropped_attributes_count)?;
+        w.write_all(b"}")
+    }))
+}
+
+/// A link as the JSON text a span's `links` keep. An id is its hex, of no
+/// more bytes than a valid one has.
+fn link(l: &Link) -> AttrValue {
+    let id = |bytes: &[u8], len: usize| hex(&bytes[..bytes.len().min(len)]);
+    AttrValue::Str(json(|w| {
+        let (trace, span) = (id(&l.trace_id, 16), id(&l.span_id, 8));
+        write!(w, "{{\"trace_id\":\"{trace}\",\"span_id\":\"{span}\"")?;
+        if !l.trace_state.is_empty() {
+            w.write_all(b",\"trace_state\":")?;
+            serde_json::to_writer(&mut *w, &l.trace_state)?;
+        }
+        w.write_all(b",\"attributes\":")?;
+        pairs(w, &l.attributes)?;
+        dropped(w, l.dropped_attributes_count)?;
+        w.write_all(b"}")
+    }))
+}
+
+fn dropped(w: &mut Capped, n: u32) -> io::Result<()> {
+    if n > 0 {
+        write!(w, ",\"dropped_attributes_count\":{n}")?;
+    }
+    Ok(())
+}
+
+/// The JSON text `write` gives, stopped a little past [`MAX_TEXT`], so a
+/// value of any size costs no more than the text a span keeps of it, and
+/// is still seen to be cut.
+fn json(write: impl FnOnce(&mut Capped) -> io::Result<()>) -> String {
+    let mut w = Capped(Vec::new());
+    // A full writer fails `write` to stop it; what it holds is the text.
+    if write(&mut w).is_err() {
+        let whole = std::str::from_utf8(&w.0).map_or_else(|e| e.valid_up_to(), str::len);
+        w.0.truncate(whole);
+    }
+    String::from_utf8(w.0).unwrap_or_default()
+}
+
+/// A writer that holds at most [`CAPPED`] bytes and fails past them.
+struct Capped(Vec<u8>);
+
+/// Room for a text cut in the middle of a char to still be over
+/// [`MAX_TEXT`].
+const CAPPED: usize = MAX_TEXT + 4;
+
+impl Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let room = CAPPED - self.0.len();
+        if room == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        let n = buf.len().min(room);
+        self.0.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn any(w: &mut Capped, value: &AnyValue) -> io::Result<()> {
+    match &value.value {
+        Some(V::StringValue(s)) => serde_json::to_writer(&mut *w, s)?,
+        Some(V::BoolValue(b)) => write!(w, "{b}")?,
+        Some(V::IntValue(n)) => write!(w, "{n}")?,
+        Some(V::DoubleValue(f)) if f.is_finite() => serde_json::to_writer(&mut *w, f)?,
+        Some(V::BytesValue(b)) => write!(w, "\"{}\"", base64(b))?,
+        Some(V::ArrayValue(a)) => items(w, &a.values)?,
+        Some(V::KvlistValue(l)) => pairs(w, &l.values)?,
+        Some(V::DoubleValue(_) | V::StringValueStrindex(_)) | None => w.write_all(b"null")?,
+    }
+    Ok(())
+}
+
+fn items(w: &mut Capped, values: &[AnyValue]) -> io::Result<()> {
+    w.write_all(b"[")?;
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            w.write_all(b",")?;
+        }
+        any(w, value)?;
+    }
+    w.write_all(b"]")
+}
+
+fn pairs(w: &mut Capped, pairs: &[KeyValue]) -> io::Result<()> {
+    w.write_all(b"{")?;
+    for (i, kv) in pairs.iter().enumerate() {
+        if i > 0 {
+            w.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *w, &kv.key)?;
+        w.write_all(b":")?;
+        match &kv.value {
+            Some(value) => any(w, value)?,
+            None => w.write_all(b"null")?,
+        }
+    }
+    w.write_all(b"}")
+}
