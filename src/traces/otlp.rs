@@ -1,14 +1,18 @@
 //! The OTLP adapter: an `ExportTraceServiceRequest` in protobuf or JSON,
 //! read as the field mapping of "Traces" in `docs/design.md` says.
 //!
-//! The request is decoded whole by `opentelemetry-proto`, after [`cost`]
+//! The request is decoded whole by `opentelemetry-proto`, after [`price`]
 //! priced that without decoding. Each span is then moved out of it into a
 //! [`Draft`], so its strings are not copied again, and kept while the
-//! [`Batch`] has room. The span budget is charged [`charge`] for all of it.
+//! [`Batch`] has room. The span budget is charged [`Price::charge`] for all
+//! of it.
 
 use super::{
-    AttrValue, Attrs, Batch, Draft, List, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES, MAX_TEXT,
-    SAMPLE_RATE, SpanKind, SpanSource, SpanStatus, attrs::item_weight, from_bytes, hex, raw::Heavy,
+    AttrValue, Attrs, Batch, Draft, List, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES, MAX_NAME, MAX_TEXT,
+    SAMPLE_RATE, SpanKind, SpanSource, SpanStatus,
+    attrs::{item_weight, weigh},
+    from_bytes, hex,
+    raw::Heavy,
 };
 use crate::logs::otlp::Encoding;
 use opentelemetry_proto::tonic::{
@@ -22,26 +26,40 @@ use opentelemetry_proto::tonic::{
 use prost::Message;
 use std::io::{self, Write};
 
-mod cost;
-pub use cost::{charge, cost};
+pub(super) mod cost;
+pub use cost::{Price, charge, price};
 
-/// Adds the spans of an OTLP request to `out`. Errs, refusing the request
-/// whole, when the body does not decode or [`cost`] cannot price it.
+/// Adds the spans of an OTLP request to `out`, given its [`price`], which
+/// the span budget was charged. Errs, refusing the request whole, when the
+/// body does not decode.
+///
+/// Each span gives the batch the room its decoded strings and lists held,
+/// as it is moved out of the request, so a span is weighed against the
+/// room only for what it adds. Once not even a bare span fits, the rest
+/// are counted as `davy_too_large` without being built.
 pub fn parse(
     body: &[u8],
     encoding: Encoding,
+    price: Price,
     project_id: i64,
     out: &mut Batch,
 ) -> Result<(), String> {
-    let decoded = cost(body, encoding)?;
     let request = decode(body, encoding)?;
-    out.grant(cost::granted(body.len(), decoded));
+    out.give(price.room);
     for resource_spans in request.resource_spans {
         let attributes = resource_spans.resource.map(|r| r.attributes);
         let resource = Resource::read(attributes.unwrap_or_default());
         for scope_spans in resource_spans.scope_spans {
-            let scope = scope_spans.scope.map(|s| s.name).filter(|n| !n.is_empty());
+            let scope = scope_spans
+                .scope
+                .map(|s| bounded(s.name, MAX_TEXT))
+                .filter(|n| !n.is_empty());
             for span in scope_spans.spans {
+                out.give(cost::held(&span));
+                if out.full() {
+                    out.too_large += 1;
+                    continue;
+                }
                 match draft(span, &resource, scope.as_deref()) {
                     Some(draft) => out.push(draft, project_id),
                     None => out.invalid += 1,
@@ -50,6 +68,25 @@ pub fn parse(
         }
     }
     Ok(())
+}
+
+/// `s` cut to just over `max` bytes, so the limits still see it is over
+/// and mark the span, but a value every span copies is copied short.
+fn bounded(mut s: String, max: usize) -> String {
+    if s.len() > max + 1 {
+        s.truncate(s.ceil_char_boundary(max + 1));
+        s.shrink_to_fit();
+    }
+    s
+}
+
+/// Every string of `v` [`bounded`] to [`MAX_TEXT`].
+fn bound(v: AttrValue) -> AttrValue {
+    match v {
+        AttrValue::Str(s) => AttrValue::Str(bounded(s, MAX_TEXT)),
+        AttrValue::Array(a) => AttrValue::Array(a.into_iter().map(bound).collect()),
+        v @ (AttrValue::Int(_) | AttrValue::Float(_) | AttrValue::Bool(_)) => v,
+    }
 }
 
 fn decode(body: &[u8], encoding: Encoding) -> Result<ExportTraceServiceRequest, String> {
@@ -65,16 +102,24 @@ fn decode(body: &[u8], encoding: Encoding) -> Result<ExportTraceServiceRequest, 
 
 /// What a resource gives its spans: the service, release and environment
 /// every span gets, and the other attributes, which only segments get.
+/// Its strings are cut once, as it is read, to just over what a span
+/// keeps, so each span copies no more than that.
 #[derive(Debug, Default)]
 struct Resource {
     service: Option<String>,
     release: Option<AttrValue>,
     environment: Option<AttrValue>,
-    /// At most [`MAX_ATTRIBUTES`], as `resource.<k>`: no span keeps more.
+    /// As `resource.<k>`, at most what one segment keeps: [`MAX_ATTRIBUTES`]
+    /// of them, [`MAX_ATTRIBUTE_BYTES`] together.
     rest: Vec<(String, Result<Option<AttrValue>, Heavy>)>,
+    /// What `rest` weighs.
+    weight: usize,
     /// The attributes past those, which segments count as dropped.
     extra: u64,
 }
+
+/// What `resource.` adds to a key.
+const PREFIX: usize = "resource.".len();
 
 impl Resource {
     fn read(attributes: Vec<KeyValue>) -> Self {
@@ -86,8 +131,9 @@ impl Resource {
                     if let Some(AnyValue {
                         value: Some(V::StringValue(s)),
                     }) = value
+                        && r.service.is_none()
                     {
-                        r.service.get_or_insert(s);
+                        r.service = Some(bounded(s, MAX_NAME));
                     }
                     continue;
                 }
@@ -95,20 +141,33 @@ impl Resource {
                 "deployment.environment.name" => &mut r.environment,
                 "deployment.environment" => &mut older_environment,
                 _ => {
-                    if r.rest.len() < MAX_ATTRIBUTES {
-                        r.rest.push((format!("resource.{key}"), convert(value)));
-                    } else {
-                        r.extra += 1;
-                    }
+                    r.push_rest(&key, value);
                     continue;
                 }
             };
             if slot.is_none() {
-                *slot = convert(value).ok().flatten();
+                *slot = convert(value).ok().flatten().map(bound);
             }
         }
         r.environment = r.environment.or(older_environment);
         r
+    }
+
+    /// Keeps an attribute for segments while one could keep it. A key a
+    /// span would drop is counted without being copied.
+    fn push_rest(&mut self, key: &str, value: Option<AnyValue>) {
+        if self.rest.len() >= MAX_ATTRIBUTES || key.is_empty() || PREFIX + key.len() > MAX_NAME {
+            self.extra += 1;
+            return;
+        }
+        let value = convert(value).map(|v| v.map(bound));
+        let weight = PREFIX + key.len() + value.as_ref().map_or(0, |v| v.as_ref().map_or(0, weigh));
+        if self.weight + weight > MAX_ATTRIBUTE_BYTES {
+            self.extra += 1;
+            return;
+        }
+        self.weight += weight;
+        self.rest.push((format!("resource.{key}"), value));
     }
 
     /// Adds the attributes only segments get, after the span's own.
@@ -209,24 +268,28 @@ fn is_segment(has_parent: bool, flags: u32, kind: SpanKind) -> bool {
 }
 
 /// The probability a span was sampled with, from the `th` of the `ot`
-/// entry of its W3C `tracestate`: a rejection threshold of 1 to 14 hex
-/// digits with trailing zeros left out, so the probability is
-/// `1 - th / 2^56`.
+/// entry of its W3C `tracestate`: a rejection threshold of 1 to 14
+/// lowercase hex digits with trailing zeros left out, so the probability
+/// is `(2^56 - th) / 2^56`. It is found from the integer difference, so
+/// the largest threshold gives 2^-56 and never rounds to 0. Uppercase
+/// digits are no rate: the OpenTelemetry sampling spec allows only
+/// lowercase, and a span that breaks it is kept without a rate.
 pub fn sample_rate(trace_state: &str) -> Option<f64> {
     let ot = trace_state
         .split(',')
         .find_map(|member| member.trim().strip_prefix("ot="))?;
     let th = ot.split(';').find_map(|field| field.strip_prefix("th:"))?;
-    if th.is_empty() || th.len() > 14 || !th.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let lower_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if th.is_empty() || th.len() > 14 || !th.bytes().all(lower_hex) {
         return None;
     }
     let threshold = u64::from_str_radix(th, 16).ok()? << (4 * (14 - th.len()));
     #[expect(
         clippy::cast_precision_loss,
-        reason = "a rate needs no more than the 53 bits an f64 holds"
+        reason = "rounded to 53 bits, the rate is off by under one part in 2^53"
     )]
-    let threshold = threshold as f64;
-    Some(1.0 - threshold / 2f64.powi(56))
+    let kept = ((1u64 << 56) - threshold) as f64;
+    Some(kept / 2f64.powi(56))
 }
 
 fn put(attrs: &mut Attrs, key: String, value: Result<Option<AttrValue>, Heavy>) {
@@ -324,6 +387,9 @@ fn link(l: &Link) -> AttrValue {
         if !l.trace_state.is_empty() {
             w.write_all(b",\"trace_state\":")?;
             serde_json::to_writer(&mut *w, &l.trace_state)?;
+        }
+        if l.flags != 0 {
+            write!(w, ",\"flags\":{}", l.flags)?;
         }
         w.write_all(b",\"attributes\":")?;
         pairs(w, &l.attributes)?;

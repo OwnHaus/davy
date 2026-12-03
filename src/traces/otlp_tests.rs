@@ -4,7 +4,7 @@
 //! "Traces" of `docs/design.md`.
 
 use super::{
-    otlp::{cost, parse, sample_rate},
+    otlp::{Price, parse, price, sample_rate},
     *,
 };
 use crate::{logs::otlp::Encoding, test_support::fixture};
@@ -29,8 +29,15 @@ const END: u64 = START + 50_000_000;
 
 fn run(body: &[u8], encoding: Encoding) -> Batch {
     let mut out = Batch::new();
-    parse(body, encoding, 7, &mut out).unwrap();
+    priced(body, encoding, &mut out).unwrap();
     out
+}
+
+/// Prices `body` and parses it, as a request is.
+fn priced(body: &[u8], encoding: Encoding, out: &mut Batch) -> Result<Price, String> {
+    let price = price(body, encoding)?;
+    parse(body, encoding, price, 7, out)?;
+    Ok(price)
 }
 
 /// Both encodings of `request`, parsed, checked to give the same spans.
@@ -204,7 +211,7 @@ fn a_captured_child_keeps_its_events_links_and_status() {
         attr(child, "events"),
         Some(&AttrValue::Array(vec![event.into()]))
     );
-    let link = r#"{"trace_id":"0af7651916cd43dd8448eb211c80319c","span_id":"b7ad6b7169203331","attributes":{"link.reason":"retry of"}}"#;
+    let link = r#"{"trace_id":"0af7651916cd43dd8448eb211c80319c","span_id":"b7ad6b7169203331","flags":257,"attributes":{"link.reason":"retry of"}}"#;
     assert_eq!(
         attr(child, "links"),
         Some(&AttrValue::Array(vec![link.into()]))
@@ -333,11 +340,13 @@ fn the_th_of_tracestate_is_the_sample_rate() {
         ("ot=th:0", Some(1.0)),
         ("ot=th:8", Some(0.5)),
         ("ot=th:c", Some(0.25)),
-        (
-            "ot=th:fd70a4",
-            Some(1.0 - f64::from(0x00fd_70a4) / f64::from(1 << 24)),
-        ),
+        ("ot=th:fd70a4", Some(0.009_999_990_463_256_836)),
         ("vendor=x, ot=rv:abcdef01234567;th:4", Some(0.75)),
+        // The largest threshold keeps one span in 2^56, and is not 0.
+        ("ot=th:ffffffffffffff", Some(1.387_778_780_781_445_7e-17)),
+        ("ot=th:fffffffffffffe", Some(2.775_557_561_562_891_4e-17)),
+        ("ot=th:C", None),
+        ("ot=th:FD70A4", None),
         ("ot=th:", None),
         ("ot=th:123456789012345", None),
         ("ot=th:xyz", None),
@@ -408,7 +417,7 @@ fn each_kind_of_value_becomes_an_attribute() {
 }
 
 #[test]
-fn a_huge_value_is_cut_without_being_written_whole() {
+fn a_huge_value_is_cut_to_the_text_limit_and_marked() {
     let big = V::KvlistValue(KeyValueList {
         values: (0..100_000)
             .map(|i| kv(&format!("k{i}"), V::IntValue(i)))
@@ -534,7 +543,7 @@ fn a_body_that_does_not_decode_is_refused_whole() {
     ];
     for (body, encoding) in refused {
         let mut out = Batch::new();
-        assert!(parse(body, encoding, 7, &mut out).is_err(), "{body:?}");
+        assert!(priced(body, encoding, &mut out).is_err(), "{body:?}");
         assert_eq!(out.spans.len(), 0);
     }
     for (body, encoding) in [(&b""[..], Encoding::Protobuf), (&b"{}"[..], Encoding::Json)] {
@@ -543,15 +552,49 @@ fn a_body_that_does_not_decode_is_refused_whole() {
     }
 }
 
+/// The heap a decoded request holds, by the room of its strings and
+/// lists, without the parts a trace adapter never reads.
+fn held(r: &ExportTraceServiceRequest) -> usize {
+    use super::otlp::cost::{held, pairs};
+    let scope = |s: &ScopeSpans| {
+        s.scope.as_ref().map_or(0, |s| {
+            s.name.capacity() + s.version.capacity() + pairs(&s.attributes)
+        }) + s.schema_url.capacity()
+            + s.spans.capacity() * size_of::<Wire>()
+            + s.spans.iter().map(held).sum::<usize>()
+    };
+    let resource = |r: &ResourceSpans| {
+        r.resource.as_ref().map_or(0, |r| pairs(&r.attributes))
+            + r.schema_url.capacity()
+            + r.scope_spans.capacity() * size_of::<ScopeSpans>()
+            + r.scope_spans.iter().map(scope).sum::<usize>()
+    };
+    r.resource_spans.capacity() * size_of::<ResourceSpans>()
+        + r.resource_spans.iter().map(resource).sum::<usize>()
+}
+
 #[test]
 fn the_cost_walk_reads_what_decode_reads() {
     for i in 1..=3 {
-        let body = fixture(&format!("otlp-traces-proto/{i}.body"));
-        assert!(cost(&body, Encoding::Protobuf).unwrap() > body.len(), "{i}");
-        let body = fixture(&format!("otlp-traces-json/{i}.body"));
-        assert!(cost(&body, Encoding::Json).unwrap() > body.len(), "{i}");
+        for (encoding, dir) in [
+            (Encoding::Protobuf, "otlp-traces-proto"),
+            (Encoding::Json, "otlp-traces-json"),
+        ] {
+            let body = fixture(&format!("{dir}/{i}.body"));
+            let request = match encoding {
+                Encoding::Protobuf => ExportTraceServiceRequest::decode(&body[..]).unwrap(),
+                Encoding::Json => serde_json::from_slice(&body).unwrap(),
+            };
+            let (held, decoded) = (held(&request), price(&body, encoding).unwrap().decoded);
+            // The walk prices every list and string decode builds, and a
+            // growth on top: never less, and not twice as much.
+            assert!(
+                held <= decoded && decoded < 2 * held,
+                "{dir} {i}: {held} {decoded}"
+            );
+        }
     }
-    assert!(cost(b"\x0a\xff", Encoding::Protobuf).is_err());
+    assert!(price(b"\x0a\xff", Encoding::Protobuf).is_err());
     // Arrays in arrays, deeper than prost decodes.
     let mut value = AnyValue {
         value: Some(V::IntValue(1)),
@@ -564,12 +607,12 @@ fn the_cost_walk_reads_what_decode_reads() {
         };
     }
     let body = request(vec![kv("deep", value.value.unwrap())], Vec::new()).encode_to_vec();
-    assert!(cost(&body, Encoding::Protobuf).is_err());
-    assert!(parse(&body, Encoding::Protobuf, 7, &mut Batch::new()).is_err());
+    assert!(price(&body, Encoding::Protobuf).is_err());
+    assert!(priced(&body, Encoding::Protobuf, &mut Batch::new()).is_err());
     // serde reads a message given as an array by the order of its fields.
     // OTLP never sends one, and the walk prices only what it names.
     let positional = br#"{"resourceSpans":[[null,[[null,[]]]]]}"#;
     assert!(serde_json::from_slice::<ExportTraceServiceRequest>(positional).is_ok());
-    assert!(cost(positional, Encoding::Json).is_err());
-    assert!(parse(positional, Encoding::Json, 7, &mut Batch::new()).is_err());
+    assert!(price(positional, Encoding::Json).is_err());
+    assert!(priced(positional, Encoding::Json, &mut Batch::new()).is_err());
 }

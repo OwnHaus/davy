@@ -7,11 +7,13 @@
 use davy::{
     envelope::{Envelope, Item, ItemKind},
     logs::otlp::Encoding,
-    traces::{Batch, CHARGE, FIXED, MAX_CONTAINER, charge, otlp, sentry},
+    traces::{Batch, CHARGE, FIXED, MAX_CONTAINER, MAX_SPANS, SCRATCH, charge, otlp, sentry},
 };
 use opentelemetry_proto::tonic::{
     collector::trace::v1::ExportTraceServiceRequest,
-    common::v1::{AnyValue, ArrayValue, KeyValue, KeyValueList, any_value::Value as V},
+    common::v1::{
+        AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, any_value::Value as V,
+    },
     resource::v1::Resource,
     trace::v1::{ResourceSpans, ScopeSpans, Span as Wire, span::Event},
 };
@@ -19,6 +21,10 @@ use peak_alloc::PeakAlloc;
 use prost::Message;
 use serde_json::{Value, json};
 use std::borrow::Cow;
+
+/// The span budget of "Memory" in "Traces" of `docs/design.md`, which step
+/// 5 adds as `body::SPAN_MEMORY`.
+const SPAN_BUDGET: usize = 64 * 1024 * 1024;
 
 #[global_allocator]
 static ALLOC: PeakAlloc = PeakAlloc;
@@ -228,13 +234,24 @@ fn adversarial() -> Vec<(String, ItemKind, Vec<u8>)> {
 }
 
 /// What one OTLP request cost, as [`measure`] does for an item.
+/// The walk that prices a request is measured too: the budget is charged
+/// [`charge`] of the body's bytes before it, so it must fit that.
 fn measure_otlp(name: &str, body: &[u8], encoding: Encoding) -> Cost {
-    let charge = otlp::charge(body, encoding).expect("a request");
+    ALLOC.reset_peak_usage();
+    let before = ALLOC.current_usage();
+    let price = otlp::price(body, encoding).expect("a request");
+    let walk = ALLOC.peak_usage() - before;
+    assert!(
+        walk <= charge(body.len()),
+        "{name}, {encoding:?}: the walk took {walk} B for {} B",
+        body.len()
+    );
     ALLOC.reset_peak_usage();
     let before = ALLOC.current_usage();
     let mut out = Batch::new();
-    otlp::parse(body, encoding, 1, &mut out).expect("a request");
+    otlp::parse(body, encoding, price, 1, &mut out).expect("a request");
     let peak = ALLOC.peak_usage() - before;
+    let charge = price.charge();
     assert!(
         out.heap() <= out.room(),
         "{name}: the batch passed its room"
@@ -377,8 +394,9 @@ fn busy_otlp() -> ExportTraceServiceRequest {
     )
 }
 
-/// Many short attributes, the costliest shape per byte that SDKs send.
-fn short_otlp() -> ExportTraceServiceRequest {
+/// Many short attributes, the costliest shape per byte that SDKs send,
+/// on `n` spans.
+fn short_otlp(n: usize) -> ExportTraceServiceRequest {
     let attributes = |i: usize| {
         let mut out = vec![
             kv("http.request.method", s("GET")),
@@ -392,10 +410,48 @@ fn short_otlp() -> ExportTraceServiceRequest {
         out.extend((0..13).map(|k| kv(&format!("app.flag.{k}"), V::BoolValue(true))));
         out
     };
-    request(
+    scoped(request(
         node_resource(),
-        (0..1000).map(|i| wire(i, attributes(i))).collect(),
-    )
+        (0..n).map(|i| wire(i, attributes(i))).collect(),
+    ))
+}
+
+/// Spans with nothing of their own, so what each copies from its resource
+/// and scope weighs the most beside them.
+fn bare_otlp(n: usize) -> ExportTraceServiceRequest {
+    scoped(request(
+        node_resource(),
+        (0..n).map(|i| wire(i, Vec::new())).collect(),
+    ))
+}
+
+/// `r` with the scope the OTel JS HTTP instrumentation names.
+fn scoped(mut r: ExportTraceServiceRequest) -> ExportTraceServiceRequest {
+    for resource in &mut r.resource_spans {
+        for scope in &mut resource.scope_spans {
+            scope.scope = Some(InstrumentationScope {
+                name: "@opentelemetry/instrumentation-http".into(),
+                version: "0.208.0".into(),
+                ..InstrumentationScope::default()
+            });
+        }
+    }
+    r
+}
+
+/// A release and a scope name of 4 MiB each, which every one of 3,000
+/// spans would copy if they were not cut as they are read.
+fn long_release() -> ExportTraceServiceRequest {
+    let long = "x".repeat(4 << 20);
+    let mut release = scoped(request(
+        vec![kv("service.version", s(&long))],
+        (0..3000).map(|i| wire(i, Vec::new())).collect(),
+    ));
+    release.resource_spans[0].scope_spans[0]
+        .scope
+        .get_or_insert_default()
+        .name = long;
+    release
 }
 
 /// OTLP requests built to cost more than their bytes, each under the
@@ -460,6 +516,7 @@ fn adversarial_otlp() -> Vec<(&'static str, ExportTraceServiceRequest)> {
         vec![kv("a", value)]
     };
     vec![
+        ("a long release and scope name", long_release()),
         (
             "deep arrays of escaped strings",
             request(Vec::new(), spans(&deep)),
@@ -531,9 +588,21 @@ fn what_sdks_send_fits_the_charge_and_keeps_every_span() {
         let json = fixture(&format!("otlp-traces-json/{i}.body"));
         costs.push(measure_otlp(&format!("otlp {i}"), &json, Encoding::Json));
     }
-    for (name, request) in [("busy OTLP", busy_otlp()), ("short OTLP", short_otlp())] {
+    for (name, request) in [("busy OTLP", busy_otlp()), ("short OTLP", short_otlp(1000))] {
         for c in measure_both(name, &request) {
             assert_eq!(c.kept, 1000, "{}", c.name);
+            costs.push(c);
+        }
+    }
+    // As many spans as a request may hold, as a Collector batches them:
+    // charged within the span budget, so one request never waits on it.
+    for (name, request) in [
+        ("short OTLP, most spans", short_otlp(MAX_SPANS)),
+        ("bare OTLP, most spans", bare_otlp(MAX_SPANS)),
+    ] {
+        for c in measure_both(name, &request) {
+            assert_eq!(c.kept, MAX_SPANS, "{}", c.name);
+            assert!(c.charge < SPAN_BUDGET, "{}: charged {}", c.name, c.charge);
             costs.push(c);
         }
     }
@@ -566,4 +635,66 @@ fn input_built_to_cost_more_is_held_to_the_charge() {
             c.name
         );
     }
+}
+
+#[test]
+fn a_huge_value_is_cut_without_being_written_whole() {
+    let _alone = alone();
+    let map = V::KvlistValue(KeyValueList {
+        values: (0..100_000)
+            .map(|i| kv(&format!("k{i}"), V::IntValue(i)))
+            .collect(),
+    });
+    let big = vec![kv("bytes", V::BytesValue(vec![7; 4 << 20])), kv("map", map)];
+    for (body, encoding) in [
+        (
+            request(Vec::new(), vec![wire(0, big.clone())]).encode_to_vec(),
+            Encoding::Protobuf,
+        ),
+        (
+            serde_json::to_vec(&request(Vec::new(), vec![wire(0, big)])).expect("JSON"),
+            Encoding::Json,
+        ),
+    ] {
+        let price = otlp::price(&body, encoding).expect("a request");
+        ALLOC.reset_peak_usage();
+        let before = ALLOC.current_usage();
+        let mut out = Batch::new();
+        otlp::parse(&body, encoding, price, 1, &mut out).expect("a request");
+        let peak = ALLOC.peak_usage() - before;
+        assert_eq!(out.spans.len(), 1);
+        // The base64 of the bytes would take 5.3 MiB beside the decoded
+        // request, and the map 1.5 MiB as JSON.
+        assert!(
+            peak <= price.decoded + SCRATCH,
+            "{encoding:?}: {peak} B, {price:?}"
+        );
+    }
+}
+
+#[test]
+fn the_walk_that_prices_a_request_fits_the_charge_of_its_bytes() {
+    let _alone = alone();
+    let escaped = "\\n".repeat(8 << 20);
+    let walk = |body: &str| {
+        ALLOC.reset_peak_usage();
+        let before = ALLOC.current_usage();
+        let price = otlp::price(body.as_bytes(), Encoding::Json).expect("a request");
+        (ALLOC.peak_usage() - before, price)
+    };
+    // A field serde skips is skipped by the walk too, without a copy.
+    let unknown = format!(
+        r#"{{"resourceSpans":[{{"unknown":"{escaped}","scopeSpans":[{{"spans":[{{"unknown":{{"a":["{escaped}"]}}}}]}}]}}]}}"#
+    );
+    let (held, price) = walk(&unknown);
+    assert!(held < 64 * 1024, "{held} B for {price:?}");
+    // A field decode reads is unescaped into serde_json's scratch, which
+    // grows by doubling: within the charge of the bytes, which the budget
+    // is charged before the walk.
+    let known = format!(
+        r#"{{"resourceSpans":[{{"resource":{{"attributes":[{{"key":"a","value":{{"stringValue":"{escaped}"}}}}]}},"scopeSpans":[{{"spans":[{{"name":"{escaped}"}}]}}]}}]}}"#
+    );
+    let (held, price) = walk(&known);
+    assert!(held > 8 << 20, "{held} B, so the scratch is measured");
+    assert!(held <= charge(known.len()), "{held} B for {price:?}");
 }

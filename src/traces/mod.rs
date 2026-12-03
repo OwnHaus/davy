@@ -336,9 +336,10 @@ pub fn charge(len: usize) -> usize {
 
 /// The spans adapters made from one request, and what they dropped. It
 /// keeps spans in the [`charge`] of the items it was given, less
-/// [`SCRATCH`], and drops a span that would take it past that as
-/// `davy_too_large`. So input built to cost far more than its bytes, such
-/// as long arrays of small numbers, costs spans and not memory.
+/// [`SCRATCH`], or in what an OTLP request's [`otlp::Price`] gives it, and
+/// drops a span that would take it past that as `davy_too_large`. So
+/// input built to cost far more than its bytes, such as long arrays of
+/// small numbers, costs spans and not memory.
 #[derive(Debug)]
 pub struct Batch {
     pub spans: Vec<Span>,
@@ -379,7 +380,18 @@ impl Batch {
 
     /// Grants the room of an item of `len` bytes.
     fn grant(&mut self, len: usize) {
-        self.room = self.room.saturating_add(len.saturating_mul(CHARGE));
+        self.give(len.saturating_mul(CHARGE));
+    }
+
+    /// Grants `bytes` of room: what a request was charged for its spans,
+    /// or what a decoded span gave up as it was moved out of the request.
+    fn give(&mut self, bytes: usize) {
+        self.room = self.room.saturating_add(bytes);
+    }
+
+    /// True when not even a bare span fits the room any more.
+    fn full(&self) -> bool {
+        self.heap.saturating_add(SLOT) > self.room
     }
 
     /// Finishes `draft` and keeps it if it is valid and fits the room.
