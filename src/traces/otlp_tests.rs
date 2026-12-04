@@ -4,7 +4,7 @@
 //! "Traces" of `docs/design.md`.
 
 use super::{
-    otlp::{Price, parse, price, sample_rate},
+    otlp::{Price, keep, parse, price, sample_rate},
     *,
 };
 use crate::{logs::otlp::Encoding, test_support::fixture};
@@ -37,7 +37,7 @@ fn run(body: &[u8], encoding: Encoding) -> Batch {
 /// Prices `body` and parses it, as a request is.
 fn priced(body: &[u8], encoding: Encoding, out: &mut Batch) -> Result<Price, String> {
     let price = price(body, encoding)?;
-    parse(body, encoding, price, 7, out)?;
+    parse(body, encoding, price, 7, &mut keep, out)?;
     Ok(price)
 }
 
@@ -104,18 +104,19 @@ fn one(span: Wire) -> Span {
     out.spans.remove(0)
 }
 
-/// Every attribute of a span: its own, then those of its resource.
-fn attrs(span: &Span) -> impl Iterator<Item = (&str, &AttrValue)> {
-    let own = span.attributes.iter().map(|(k, v)| (k.as_str(), v));
-    own.chain(span.resource_attributes())
-}
-
 fn attr<'a>(span: &'a Span, key: &str) -> Option<&'a AttrValue> {
-    attrs(span).find(|(k, _)| *k == key).map(|(_, v)| v)
+    span.all_attributes()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v)
 }
 
 fn keys(span: &Span) -> Vec<&str> {
-    attrs(span).map(|(k, _)| k).collect()
+    span.all_attributes().map(|(k, _)| k).collect()
+}
+
+/// The attributes of its resource a span keeps.
+fn resource_attributes(span: &Span) -> impl Iterator<Item = (&str, &AttrValue)> {
+    span.all_attributes().skip(span.attributes.len())
 }
 
 fn str_attr<'a>(span: &'a Span, key: &str) -> &'a str {
@@ -173,7 +174,7 @@ fn a_captured_root_is_a_segment_with_its_resource() {
             ("otel.scope.name".into(), "checkout.http".into()),
         ]
     );
-    let resource: Vec<_> = root.resource_attributes().collect();
+    let resource: Vec<_> = resource_attributes(root).collect();
     assert_eq!(resource, [("resource.host.name", &"web-1".into())]);
 }
 
@@ -303,7 +304,7 @@ fn a_huge_resource_is_read_up_to_what_a_segment_keeps() {
     let out = both(&request(resource, vec![wire(ROOT, None)]));
     let root = &out.spans[0];
     assert_eq!(attr(root, "resource.k0"), Some(&AttrValue::Int(1)));
-    let kept = root.resource_attributes().count();
+    let kept = resource_attributes(root).count();
     // The scope name came first.
     assert_eq!(kept, MAX_ATTRIBUTES - 1);
     assert_eq!(attr(root, DROPPED_ATTRIBUTES), Some(&AttrValue::Int(51)));

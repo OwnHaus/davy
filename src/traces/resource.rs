@@ -1,7 +1,7 @@
 //! The attributes of an OTLP resource that its segments get as
-//! `resource.<k>`. They are read once per resource and held once, shared
-//! by every segment of it, so a batch of thousands of segments under one
-//! resource holds it once, not once per segment.
+//! `resource.<k>`. They are read and scrubbed once per resource and held
+//! once, shared by every segment of it, so a batch of thousands of
+//! segments under one resource holds it once, not once per segment.
 
 use super::{
     AttrValue, Attrs, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES, MAX_NAME,
@@ -20,68 +20,80 @@ const PREFIX: &str = "resource.";
 // A segment marks the entries it keeps in a `u128`.
 const _: () = assert!(MAX_ATTRIBUTES <= u128::BITS as usize);
 
-/// A resource's attributes as segments get them: the first value of each
-/// key, at most what one segment keeps, [`MAX_ATTRIBUTES`] of them and
-/// [`MAX_ATTRIBUTE_BYTES`] together, each string cut to [`super::MAX_TEXT`].
-/// A key that is empty or that `resource.` would take past [`MAX_NAME`]
-/// is not kept, and neither are the attributes past the limits: each
-/// segment counts them as dropped.
+/// A resource's attributes as segments get them, reduced once to what a
+/// span with no attributes of its own would keep of them: the first
+/// value of each key, [`MAX_ATTRIBUTES`] of them and
+/// [`MAX_ATTRIBUTE_BYTES`] together, each string cut to
+/// [`super::MAX_TEXT`]. An array too heavy to be built is no value, so a
+/// later value of its key is still read, and each segment counts it as
+/// dropped unless the segment has the key itself. A key that `resource.`
+/// takes past [`MAX_NAME`], and the attributes past the limits, are
+/// counted as dropped by every segment.
 #[derive(Debug, Default)]
 pub struct Shared {
     entries: Vec<Entry>,
+    /// The arrays too heavy to be built, at most [`MAX_ATTRIBUTES`] of
+    /// them; the rest are counted in `extra`.
+    heavy: Vec<Key>,
     /// What the entries weigh together.
     weight: usize,
     /// The attributes not kept, which each segment counts as dropped.
     extra: u64,
-    /// Keyed per process, so no input picks keys that hash alike.
+    /// A new random key for each resource, so no input picks keys that
+    /// hash alike.
     hasher: RandomState,
 }
 
 #[derive(Debug)]
 struct Entry {
-    /// With `resource.` before it.
-    key: String,
-    /// None for an array too heavy to be built, which every segment counts
-    /// as dropped unless the span has the key itself.
-    value: Option<AttrValue>,
+    key: Key,
+    value: AttrValue,
     /// What the key and the value weigh, as [`Attrs`] weighs them.
     weight: usize,
     /// Whether the value was cut.
     cut: bool,
+}
+
+/// A key with `resource.` before it, and its hash.
+#[derive(Debug, PartialEq, Eq)]
+struct Key {
     hash: u64,
+    text: String,
 }
 
 impl Shared {
     /// Reads an attribute `key` of the resource, with its value: None for
     /// an empty one, which is no attribute, and Err for one too heavy to be
-    /// built. A key it holds already keeps its first value.
+    /// built. A key it holds a value of already keeps that value.
     pub(super) fn push(&mut self, key: &str, value: Result<Option<AttrValue>, Heavy>) {
         let value = match value {
             Ok(None) => return,
             Ok(Some(v)) => Some(v),
             Err(Heavy) => None,
         };
-        if self.entries.len() >= MAX_ATTRIBUTES
-            || key.is_empty()
-            || PREFIX.len() + key.len() > MAX_NAME
-        {
+        if PREFIX.len() + key.len() > MAX_NAME {
             self.extra += 1;
             return;
         }
-        let key = format!("{PREFIX}{key}");
-        let hash = self.hasher.hash_one(key.as_str());
-        if self.entries.iter().any(|e| e.hash == hash && e.key == key) {
+        let text = format!("{PREFIX}{key}");
+        let key = Key {
+            hash: self.hasher.hash_one(text.as_str()),
+            text,
+        };
+        if self.entries.iter().any(|e| e.key == key) {
             return;
         }
-        let (value, cut) = match value {
-            Some(mut v) => {
-                let c = cut(&mut v);
-                (Some(v), c)
+        let Some(mut value) = value else {
+            if self.heavy.len() < MAX_ATTRIBUTES {
+                self.heavy.push(key);
+            } else {
+                self.extra += 1;
             }
-            None => (None, false),
+            return;
         };
-        let weight = key.len() + value.as_ref().map_or(0, weigh);
-        if self.weight + weight > MAX_ATTRIBUTE_BYTES {
+        let cut = cut(&mut value);
+        let weight = key.text.len() + weigh(&value);
+        if self.entries.len() >= MAX_ATTRIBUTES || self.weight + weight > MAX_ATTRIBUTE_BYTES {
             self.extra += 1;
             return;
         }
@@ -91,8 +103,43 @@ impl Shared {
             value,
             weight,
             cut,
-            hash,
         });
+    }
+
+    /// Scrubs each value once with `scrub`, which is given its
+    /// `resource.<k>` key, holds the values to the limits again, and
+    /// gives the resource to share. A value scrubbing makes heavier than
+    /// the bytes left is dropped, as [`Shared::push`] drops it.
+    pub(super) fn seal(mut self, scrub: &mut dyn FnMut(&str, &mut AttrValue)) -> Arc<Self> {
+        for e in &mut self.entries {
+            scrub(&e.key.text, &mut e.value);
+            e.cut |= cut(&mut e.value);
+            e.weight = e.key.text.len() + weigh(&e.value);
+        }
+        let (before, mut weight) = (self.entries.len(), 0);
+        self.entries.retain(|e| {
+            let fits = weight + e.weight <= MAX_ATTRIBUTE_BYTES;
+            weight += if fits { e.weight } else { 0 };
+            fits
+        });
+        self.extra += (before - self.entries.len()) as u64;
+        self.weight = weight;
+        self.entries.shrink_to_fit();
+        self.heavy.shrink_to_fit();
+        Arc::new(self)
+    }
+
+    /// Whether `other` holds the same attributes, bit for bit, so the
+    /// segments of both can share one of them.
+    pub(super) fn same(&self, other: &Self) -> bool {
+        let entry = |(a, b): (&Entry, &Entry)| {
+            a.key.text == b.key.text && a.cut == b.cut && identical(&a.value, &b.value)
+        };
+        let keys = |a: &[Key], b: &[Key]| a.iter().map(|k| &k.text).eq(b.iter().map(|k| &k.text));
+        self.extra == other.extra
+            && self.entries.len() == other.entries.len()
+            && self.entries.iter().zip(&other.entries).all(entry)
+            && keys(&self.heavy, &other.heavy)
     }
 
     /// The resource's attributes a segment keeps after its own, which are
@@ -105,21 +152,21 @@ impl Shared {
             .map(|k| (self.hasher.hash_one(k), k))
             .collect();
         own.sort_unstable();
-        let shadowed = |e: &Entry| {
-            let from = own.partition_point(|(h, _)| *h < e.hash);
+        let shadowed = |key: &Key| {
+            let from = own.partition_point(|(h, _)| *h < key.hash);
             own[from..]
                 .iter()
-                .take_while(|(h, _)| *h == e.hash)
-                .any(|(_, k)| *k == e.key)
+                .take_while(|(h, _)| *h == key.hash)
+                .any(|(_, k)| *k == key.text)
         };
+        let heavy = self.heavy.iter().filter(|k| !shadowed(k)).count() as u64;
         let (mut len, mut weight) = (attrs.len(), attrs.weight());
-        let (mut kept, mut dropped, mut truncated) = (0u128, self.extra, false);
+        let (mut kept, mut dropped, mut truncated) = (0u128, self.extra + heavy, false);
         for (i, e) in self.entries.iter().enumerate() {
-            if shadowed(e) {
+            if shadowed(&e.key) {
                 continue;
             }
-            if e.value.is_none() || len >= MAX_ATTRIBUTES || weight + e.weight > MAX_ATTRIBUTE_BYTES
-            {
+            if len >= MAX_ATTRIBUTES || weight + e.weight > MAX_ATTRIBUTE_BYTES {
                 dropped += 1;
                 continue;
             }
@@ -146,10 +193,25 @@ impl Shared {
         let entries = self
             .entries
             .iter()
-            .map(|e| text(e.key.capacity()) + e.value.as_ref().map_or(0, value_heap));
+            .map(|e| text(e.key.text.capacity()) + value_heap(&e.value));
+        let heavy = self.heavy.iter().map(|k| text(k.text.capacity()));
         text(2 * size_of::<usize>() + size_of::<Self>())
             + text(self.entries.capacity() * size_of::<Entry>())
+            + text(self.heavy.capacity() * size_of::<Key>())
             + entries.sum::<usize>()
+            + heavy.sum::<usize>()
+    }
+}
+
+/// Whether two values are the same to the bit, so a float of `-0.0` is
+/// not `0.0`.
+fn identical(a: &AttrValue, b: &AttrValue) -> bool {
+    match (a, b) {
+        (AttrValue::Float(x), AttrValue::Float(y)) => x.to_bits() == y.to_bits(),
+        (AttrValue::Array(x), AttrValue::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| identical(x, y))
+        }
+        (a, b) => a == b,
     }
 }
 
@@ -164,13 +226,13 @@ pub struct ResourceAttrs {
 
 impl ResourceAttrs {
     /// The attributes, as `resource.<k>` and their values.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &AttrValue)> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&str, &AttrValue)> {
         self.shared
             .entries
             .iter()
             .enumerate()
             .filter(|(i, _)| self.kept & (1 << i) != 0)
-            .filter_map(|(_, e)| Some((e.key.as_str(), e.value.as_ref()?)))
+            .map(|(_, e)| (e.key.text.as_str(), &e.value))
     }
 
     pub(super) fn shared(&self) -> &Arc<Shared> {

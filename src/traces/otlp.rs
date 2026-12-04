@@ -31,24 +31,41 @@ pub use cost::{Price, charge, price};
 
 /// Adds the spans of an OTLP request to `out`, given its [`price`], which
 /// the span budget was charged. Errs, refusing the request whole, when the
-/// body does not decode.
+/// body does not decode. `scrub` is given each attribute of a resource
+/// its segments share, once per resource, as it is read; [`keep`] scrubs
+/// nothing.
 ///
 /// Each span gives the batch the room its decoded strings and lists held,
-/// as it is moved out of the request, so a span is weighed against the
-/// room only for what it adds. Once not even a bare span fits, the rest
-/// are counted as `davy_too_large` without being built.
+/// as it is moved out of the request, and each resource the room of its
+/// attributes, so a span is weighed against the room only for what it
+/// adds. A resource the same as the one before it is shared with that
+/// one's segments, as a Collector sends one per batch it forwards. Once
+/// not even a bare span fits, the rest are counted as `davy_too_large`
+/// without being built.
 pub fn parse(
     body: &[u8],
     encoding: Encoding,
     price: Price,
     project_id: i64,
+    scrub: &mut dyn FnMut(&str, &mut AttrValue),
     out: &mut Batch,
 ) -> Result<(), String> {
     let request = decode(body, encoding)?;
     out.give(price.room);
+    let mut last: Option<Arc<Shared>> = None;
     for resource_spans in request.resource_spans {
-        let attributes = resource_spans.resource.map(|r| r.attributes);
-        let resource = Resource::read(attributes.unwrap_or_default());
+        let attributes = resource_spans
+            .resource
+            .map(|r| r.attributes)
+            .unwrap_or_default();
+        out.give(cost::pairs(&attributes));
+        let mut resource = Resource::read(attributes, scrub);
+        if let Some(last) = last.take()
+            && last.same(&resource.rest)
+        {
+            resource.rest = last;
+        }
+        last = Some(Arc::clone(&resource.rest));
         for scope_spans in resource_spans.scope_spans {
             let scope = scope_spans
                 .scope
@@ -69,6 +86,9 @@ pub fn parse(
     }
     Ok(())
 }
+
+/// The scrub of a project without rules: every value stays as it is.
+pub fn keep(_: &str, _: &mut AttrValue) {}
 
 /// `s` cut to just over `max` bytes, so the limits still see it is over
 /// and mark the span, but a value every span copies is copied short.
@@ -113,7 +133,7 @@ struct Resource {
 }
 
 impl Resource {
-    fn read(attributes: Vec<KeyValue>) -> Self {
+    fn read(attributes: Vec<KeyValue>, scrub: &mut dyn FnMut(&str, &mut AttrValue)) -> Self {
         let mut r = Self::default();
         let mut rest = Shared::default();
         let mut older_environment = None;
@@ -142,7 +162,7 @@ impl Resource {
             }
         }
         r.environment = r.environment.or(older_environment);
-        r.rest = Arc::new(rest);
+        r.rest = rest.seal(scrub);
         r
     }
 }

@@ -18,11 +18,11 @@ One `cargo fuzz` target per parser that reads untrusted bytes, as `SECURITY.md` 
 | `cold_file` | a cold log file ("Cold tier" in `docs/design.md`): footer, blocks and a query over them |
 | `cold_stub` | the stub of a cold file in the object store ("Object storage" in `docs/design.md`), checksummed or not, and the footer it holds |
 
-`fuzz/seed` fills `fuzz/corpus/` from the requests in `e2e/fixtures`.
+`fuzz/seed` fills `fuzz/corpus/` from the requests in `e2e/fixtures`, and for the span targets adds inputs built up to 1 MiB: Collector batches of hundreds of Kubernetes resources, spans of long arrays, and a transaction and a container past the room they are charged, so the checks on the span budget see input larger than its fixed MiB.
 
 ## Running
 
-`fuzz/run SECONDS [TARGET...]` runs the targets at once, all of them when none is named. It needs nightly and `cargo-fuzz`. `fuzz/docker` takes the same arguments and runs it in `rust:bookworm`, so it works on macOS without either. `FUZZ_CPUS` caps the cores the container takes (default 6). A run before a release takes 3600 seconds per target. CI runs `fuzz/run 300` every night (`.github/workflows/fuzz.yml`).
+`fuzz/run SECONDS [TARGET...]` runs the targets at once, all of them when none is named. It needs nightly and `cargo-fuzz`. `fuzz/docker` takes the same arguments and runs it in `rust:bookworm`, so it works on macOS without either. `FUZZ_CPUS` caps the cores the container takes (default 6). On macOS `fuzz/run` builds without a sanitizer (`-s none`), because AddressSanitizer hangs as a target starts there; the targets still find panics and their own checks, and `fuzz/docker` runs with AddressSanitizer. `otlp_spans` and `sentry_spans` run with `-max_len=1048576`, so libFuzzer grows inputs up to 1 MiB and not only to its default of 4,096 bytes. A run before a release takes 3600 seconds per target. CI runs `fuzz/run 300` every night (`.github/workflows/fuzz.yml`).
 
 ## A crash
 

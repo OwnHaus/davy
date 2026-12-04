@@ -93,6 +93,12 @@ impl Attrs {
         self.entries.iter().map(|(k, _)| k.as_str())
     }
 
+    /// What a value of `key` may weigh and still be kept beside the
+    /// attributes there are.
+    pub fn left(&self, key: &str) -> usize {
+        MAX_ATTRIBUTE_BYTES.saturating_sub(self.weight + key.len())
+    }
+
     pub fn get(&self, key: &str) -> Option<&AttrValue> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
@@ -251,7 +257,7 @@ pub(super) fn weigh(v: &AttrValue) -> usize {
 }
 
 /// What a number or a bool weighs, and the least an item of an array does.
-const ITEM: usize = 8;
+pub(super) const ITEM: usize = 8;
 
 /// What an item of an array weighs.
 pub(super) fn item_weight(v: &AttrValue) -> usize {

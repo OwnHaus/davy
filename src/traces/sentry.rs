@@ -592,8 +592,14 @@ fn put_members(attrs: &mut Attrs, raw: Field<'_>, members: &[(&str, &str)]) {
     }
 }
 
+/// Puts the value of `key`, read only when the span may keep it: never
+/// for a key it has, which keeps its first value, and an array only as
+/// heavy as the attributes have left.
 fn put_raw(attrs: &mut Attrs, key: &str, raw: Field<'_>) {
-    match raw.map(value) {
+    if attrs.get(key).is_some() {
+        return;
+    }
+    match raw.map(|raw| value(raw, attrs.left(key))) {
         Some(Ok(Some(v))) => attrs.put(key, v),
         Some(Err(Heavy)) => attrs.put_heavy(key),
         None | Some(Ok(None)) => {}

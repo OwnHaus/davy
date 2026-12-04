@@ -7,7 +7,8 @@
 //! private key as a nested document, which `fix(http)` 307b566 took out.
 
 use super::{
-    AttrValue, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES, MAX_TEXT, WireTime, attrs::item_weight,
+    AttrValue, MAX_ATTRIBUTES, MAX_TEXT, WireTime,
+    attrs::{ITEM, item_weight},
     timestamp,
 };
 use std::borrow::Cow;
@@ -308,11 +309,11 @@ pub fn bounded(s: &str, max: usize) -> String {
 
 /// An attribute value. A string, number or bool is itself, null is no
 /// value, an array of those is an array, and anything else is kept as its
-/// JSON text. [`Heavy`] for an array that weighs more than a span's
-/// attributes may, which is dropped without being built.
-pub fn value(raw: Raw<'_>) -> Result<Option<AttrValue>, Heavy> {
+/// JSON text. [`Heavy`] for an array that weighs more than `left`, what
+/// the span's attributes have left, which is dropped without being built.
+pub fn value(raw: Raw<'_>, left: usize) -> Result<Option<AttrValue>, Heavy> {
     match raw.0.as_bytes().first() {
-        Some(b'[') => match array(raw) {
+        Some(b'[') => match array(raw, left) {
             Array::Items(items) => Ok(Some(AttrValue::Array(items))),
             Array::Heavy => Err(Heavy),
             Array::Mixed => Ok(Some(AttrValue::Str(bounded(raw.0, MAX_TEXT)))),
@@ -322,7 +323,7 @@ pub fn value(raw: Raw<'_>) -> Result<Option<AttrValue>, Heavy> {
     }
 }
 
-/// An array attribute heavier than [`MAX_ATTRIBUTE_BYTES`].
+/// An array attribute heavier than a span's attributes have left.
 #[derive(Debug, Clone, Copy)]
 pub struct Heavy;
 
@@ -348,17 +349,21 @@ fn number(json: &str) -> Option<AttrValue> {
 
 enum Array {
     Items(Vec<AttrValue>),
-    /// Weighs more than a span's attributes may.
+    /// Weighs more than a span's attributes have left.
     Heavy,
     /// Holds an object, an array or null, so it is kept as JSON text.
     Mixed,
 }
 
 /// The items of an array of scalars. It stops keeping items before they
-/// weigh more than a span's attributes may, so a heavy array costs no
-/// more than the heaviest one a span keeps.
-fn array(raw: Raw<'_>) -> Array {
-    let mut items = Vec::new();
+/// weigh more than `left`, what the span's attributes have left, so the
+/// span being built and the array beside it never hold more than the
+/// heaviest attributes a span keeps. Each item weighs at least
+/// [`ITEM`], so no more than `left / ITEM` are kept, and the room for
+/// them is taken once, counted first, rather than grown by doubling.
+fn array(raw: Raw<'_>, left: usize) -> Array {
+    let most = left / ITEM;
+    let mut items = Vec::with_capacity(elements(raw).take(most + 1).count().min(most));
     let mut weight = 0;
     let mut heavy = false;
     for raw in elements(raw) {
@@ -367,7 +372,7 @@ fn array(raw: Raw<'_>) -> Array {
         };
         // A string is cut to MAX_TEXT when it is put.
         weight += item_weight(&item).min(MAX_TEXT);
-        heavy |= weight > MAX_ATTRIBUTE_BYTES;
+        heavy |= weight > left;
         if !heavy {
             items.push(item);
         }

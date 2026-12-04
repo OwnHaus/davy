@@ -32,12 +32,19 @@ pub fn measure_otlp(name: &str, body: &[u8], encoding: Encoding) -> Cost {
     ALLOC.reset_peak_usage();
     let before = ALLOC.current_usage();
     let mut out = Batch::new();
-    otlp::parse(body, encoding, price, 1, &mut out).expect("a request");
+    otlp::parse(body, encoding, price, 1, &mut otlp::keep, &mut out).expect("a request");
     let peak = ALLOC.peak_usage() - before;
     let charge = price.charge();
     assert!(
         out.heap() <= out.room(),
         "{name}: the batch passed its room"
+    );
+    // The trace queue weighs a batch by its heap, so it holds no more.
+    let held = ALLOC.current_usage() - before;
+    assert!(
+        held <= out.heap(),
+        "{name}: holds {held} B, heap {}",
+        out.heap()
     );
     Cost {
         name: format!("{name}, {encoding:?}"),

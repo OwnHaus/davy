@@ -91,9 +91,12 @@ pub struct Span {
 }
 
 impl Span {
-    /// The attributes of its resource the span keeps, as `resource.<k>`.
-    pub fn resource_attributes(&self) -> impl Iterator<Item = (&str, &AttrValue)> {
-        self.resource.iter().flat_map(|r| r.iter())
+    /// Every attribute of the span: its own, then those of its resource it
+    /// keeps, as `resource.<k>`. What reads, scrubs or stores attributes
+    /// reads them here, so it never misses the shared ones.
+    pub fn all_attributes(&self) -> impl Iterator<Item = (&str, &AttrValue)> {
+        let own = self.attributes.iter().map(|(k, v)| (k.as_str(), v));
+        own.chain(self.resource.iter().flat_map(|r| r.iter()))
     }
 }
 
@@ -397,9 +400,30 @@ impl Batch {
         Self::default()
     }
 
-    /// The heap the spans hold, by [`heap`].
+    /// The heap the spans hold, by [`heap`], with each resource its
+    /// segments share counted once. The trace queue weighs a whole batch
+    /// by it, so a span never has to carry its resource's weight.
     pub fn heap(&self) -> usize {
         self.heap
+    }
+
+    /// Weighs the spans again as [`Batch::push`] weighed them. What changes
+    /// spans in place after parsing, as scrubbing them does, calls it
+    /// before the batch is queued, so [`Batch::heap`] stays what they hold.
+    pub fn recount(&mut self) {
+        let mut last: Option<&Arc<Shared>> = None;
+        let mut total = 0;
+        for span in &self.spans {
+            total += heap(span);
+            let shared = span.resource.as_ref().map(|r| r.shared());
+            if let Some(shared) = shared
+                && !last.is_some_and(|l| Arc::ptr_eq(l, shared))
+            {
+                total += shared.heap();
+                last = Some(shared);
+            }
+        }
+        self.heap = total;
     }
 
     /// The heap the items given so far may take.
@@ -444,12 +468,19 @@ impl Batch {
             self.counted = Some(Arc::clone(shared));
         }
         self.heap += cost;
+        // A vector's first growth takes room for four spans, more than
+        // the [`SLOT`] one span is weighed at; from two on, it never does.
+        if self.spans.is_empty() {
+            self.spans.reserve_exact(1);
+        }
         self.spans.push(span);
     }
 }
 
 #[cfg(test)]
 mod otlp_tests;
+#[cfg(test)]
+mod resource_tests;
 #[cfg(test)]
 mod sentry_tests;
 #[cfg(test)]

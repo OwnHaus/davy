@@ -511,7 +511,8 @@ fn a_lone_surrogate_is_unescaped_as_a_replacement_char() {
 
 #[test]
 fn a_number_past_f64_is_no_value() {
-    let value = |json: &str| raw::value(raw::parse(json.as_bytes()).unwrap()).unwrap();
+    let value =
+        |json: &str| raw::value(raw::parse(json.as_bytes()).unwrap(), MAX_ATTRIBUTE_BYTES).unwrap();
     assert_eq!(value("1e400"), None);
     assert_eq!(value("1e300"), Some(AttrValue::Float(1e300)));
     assert_eq!(
@@ -519,4 +520,46 @@ fn a_number_past_f64_is_no_value() {
         Some(AttrValue::Float(9.223_372_036_854_776e18))
     );
     assert_eq!(value("-7"), Some(AttrValue::Int(-7)));
+}
+
+#[test]
+fn an_array_is_read_only_as_heavy_as_the_span_has_left() {
+    let zeros = |n: usize| format!("[{}]", vec!["0"; n].join(","));
+    let read = |json: &str, left| raw::value(raw::parse(json.as_bytes()).unwrap(), left);
+    // Room for the items kept is taken once, so it is never grown past them.
+    let items = match read(&zeros(2049), MAX_ATTRIBUTE_BYTES) {
+        Ok(Some(AttrValue::Array(items))) => items,
+        _ => Vec::new(),
+    };
+    assert_eq!((items.len(), items.capacity()), (2049, 2049));
+    assert!(read(&zeros(2048), 2048 * 8).is_ok());
+    assert!(read(&zeros(2049), 2048 * 8).is_err());
+    // A span reads no array heavier than what its attributes have left,
+    // and no key it has: the first value is kept, the second never read.
+    let data = format!(
+        r#"{{"a":{0},"b":{0},"c":{0},"d":{1},"a":{1}}}"#,
+        zeros(2049),
+        zeros(8000)
+    );
+    let span = format!(
+        r#"{{"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","start_timestamp":1,"timestamp":2,"data":{data}}}"#
+    );
+    let cx = sentry::Context {
+        project_id: 1,
+        sample_rate: None,
+    };
+    let mut out = Batch::new();
+    sentry::span(span.as_bytes(), &cx, &mut out);
+    let get = |key: &str| {
+        let span = out.spans.first();
+        span.and_then(|s| s.attributes.iter().find(|(k, _)| k == key))
+            .map(|(_, v)| v.clone())
+    };
+    let a = match get("a") {
+        Some(AttrValue::Array(items)) => items.len(),
+        _ => 0,
+    };
+    assert_eq!(a, 2049);
+    assert_eq!(get("d"), None);
+    assert_eq!(get(DROPPED_ATTRIBUTES), Some(AttrValue::Int(1)));
 }

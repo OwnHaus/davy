@@ -8,7 +8,7 @@ use davy::traces::MAX_SPANS;
 use opentelemetry_proto::tonic::{
     collector::trace::v1::ExportTraceServiceRequest,
     common::v1::{KeyValue, any_value::Value as V},
-    trace::v1::Span as Wire,
+    trace::v1::{ResourceSpans, Span as Wire},
 };
 
 /// The resource of a Node service on Kubernetes in a cloud: 34 attributes,
@@ -108,6 +108,77 @@ fn a_batch_of_segments_keeps_every_span() {
     }
 }
 
+/// `resources` ResourceSpans, each of the k8s resource with a pod IP of
+/// its own, 35 attributes, or of one IP when not `distinct`, with `per`
+/// spans in one segment, each with the attributes of an HTTP server: a
+/// batch from a Collector in front of many pods.
+pub fn pods(resources: usize, per: usize, distinct: bool) -> ExportTraceServiceRequest {
+    let resource_spans = (0..resources)
+        .map(|r| {
+            let mut resource = k8s_resource();
+            let ip = if distinct { r } else { 0 };
+            resource.push(kv(
+                "k8s.pod.ip",
+                s(&format!("10.0.{}.{}", ip / 256, ip % 256)),
+            ));
+            let spans = (0..per)
+                .map(|i| {
+                    let n = r * per + i;
+                    Wire {
+                        parent_span_id: if i == 0 { Vec::new() } else { vec![0xb7; 8] },
+                        kind: if i == 0 { 2 } else { 3 },
+                        ..wire(n, http(n))
+                    }
+                })
+                .collect();
+            let mut one = request(resource, spans).resource_spans;
+            one.pop().expect("a ResourceSpans")
+        })
+        .collect::<Vec<ResourceSpans>>();
+    ExportTraceServiceRequest { resource_spans }
+}
+
+#[test]
+fn a_batch_of_many_resources_keeps_every_span() {
+    let _alone = alone();
+    let mut costs: Vec<Cost> = Vec::new();
+    let shapes = [
+        (1000, 1, true),
+        (500, 2, true),
+        (4096, 2, true),
+        (4096, 2, false),
+    ];
+    for (resources, per, distinct) in shapes {
+        let name = format!("{resources} resources x {per} spans, distinct {distinct}");
+        for c in measure_both(&name, &pods(resources, per, distinct)) {
+            assert_eq!(c.kept, resources * per, "{}", c.name);
+            costs.push(c);
+        }
+    }
+    let table = table(&costs);
+    println!("{table}");
+    for c in &costs {
+        assert!(c.peak <= c.charge, "{} past its charge:\n{table}", c.name);
+        assert!(
+            c.charge < SPAN_BUDGET,
+            "{} past the budget:\n{table}",
+            c.name
+        );
+    }
+}
+
+/// One span under each of 8,192 distinct k8s resources holds about 64 MiB,
+/// so it is charged past the budget and refused whole, as "Memory" in
+/// "Traces" of `docs/design.md` says.
+#[test]
+fn a_resource_for_every_span_is_charged_past_the_budget() {
+    let _alone = alone();
+    for c in measure_both("8192 resources x 1 span", &pods(8192, 1, true)) {
+        assert!(c.charge > SPAN_BUDGET, "{} fits the budget", c.name);
+        assert!(c.peak <= c.charge, "{} past its charge", c.name);
+    }
+}
+
 #[test]
 fn input_built_to_cost_more_keeps_what_the_design_says() {
     let _alone = alone();
@@ -119,5 +190,5 @@ fn input_built_to_cost_more_keeps_what_the_design_says() {
         measure_both(name, &request).map(|c| c.kept)
     };
     assert_eq!(kept("a big resource on 10,000 segments"), [MAX_SPANS; 2]);
-    assert_eq!(kept("a long release and scope name"), [747, 625]);
+    assert_eq!(kept("a long release and scope name"), [991, 869]);
 }

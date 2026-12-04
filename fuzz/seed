@@ -85,5 +85,97 @@ with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("_/_/app.min.js.map", sourcemap)
 put("artifact_bundle", "app", bundle.getvalue())
 
+# Large requests, up to the -max_len fuzz/run gives the span targets, so the
+# span budget's checks see input whose bytes outweigh its fixed MiB: many
+# resources, as a Collector forwards them, and arrays of small numbers,
+# which cost the most per byte.
+def varint(n):
+    out = bytearray()
+    while n > 0x7F:
+        out.append(n & 0x7F | 0x80)
+        n >>= 7
+    out.append(n)
+    return bytes(out)
+
+
+def field(tag, data):
+    return varint(tag << 3 | 2) + varint(len(data)) + data
+
+
+def pb_kv(key, value):
+    if isinstance(value, list):
+        items = b"".join(field(1, varint(3 << 3) + varint(v)) for v in value)
+        any_value = field(5, items)
+    elif isinstance(value, int):
+        any_value = varint(3 << 3) + varint(value)
+    else:
+        any_value = field(1, value.encode())
+    return field(1, key.encode()) + field(2, any_value)
+
+
+def json_value(value):
+    if isinstance(value, list):
+        return {"arrayValue": {"values": [{"intValue": str(v)} for v in value]}}
+    if isinstance(value, int):
+        return {"intValue": str(value)}
+    return {"stringValue": value}
+
+
+def otlp(resources):
+    """Protobuf and JSON of resources, each (attributes, [span attributes])."""
+    pb, js, n = b"", [], 0
+    for attributes, spans in resources:
+        pb_spans, js_spans = b"", []
+        for span in spans:
+            n += 1
+            ids = (b"\x4b" * 16, n.to_bytes(8, "big"))
+            name = f"GET /cart/{n}"
+            pb_spans += field(2, field(1, ids[0]) + field(2, ids[1]) + field(5, name.encode())
+                              + varint(6 << 3) + varint(2)
+                              + varint(7 << 3 | 1) + (1_700_000_000_000_000_000).to_bytes(8, "little")
+                              + varint(8 << 3 | 1) + (1_700_000_000_500_000_000).to_bytes(8, "little")
+                              + b"".join(field(9, pb_kv(k, v)) for k, v in span))
+            js_spans.append({"traceId": ids[0].hex(), "spanId": ids[1].hex(), "name": name, "kind": 2,
+                             "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000500000000",
+                             "attributes": [{"key": k, "value": json_value(v)} for k, v in span]})
+        resource = b"".join(field(1, pb_kv(k, v)) for k, v in attributes)
+        pb += field(1, field(1, resource) + field(2, field(1, field(1, b"checkout.http")) + pb_spans))
+        js.append({"resource": {"attributes": [{"key": k, "value": json_value(v)} for k, v in attributes]},
+                   "scopeSpans": [{"scope": {"name": "checkout.http"}, "spans": js_spans}]})
+    return pb, json.dumps({"resourceSpans": js}).encode()
+
+
+def pod(i):
+    attributes = [(f"k8s.attribute.{k}", f"value-{k}-of-the-pod-{i % 7}") for k in range(34)]
+    return attributes + [("k8s.pod.ip", f"10.0.{i // 256}.{i % 256}")]
+
+
+http = [("http.request.method", "GET"), ("http.response.status_code", 200), ("http.route", "/cart/:id"),
+        ("url.path", "/cart/17"), ("url.scheme", "https"), ("server.address", "shop.example.com"),
+        ("network.peer.address", "10.0.3.7"), ("network.peer.port", 52000),
+        ("user_agent.original", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")]
+arrays = [(f"a{k}", [0] * 500) for k in range(8)]
+for name, pb_spans, js_spans in [("pods", 300, 200), ("arrays", 40, 12)]:
+    for encoding, n in [("proto", pb_spans), ("json", js_spans)]:
+        if name == "pods":
+            resources = [(pod(i), [http, http]) for i in range(n)]
+        else:
+            resources = [(pod(0), [arrays] * n)]
+        body = otlp(resources)[0 if encoding == "proto" else 1]
+        assert len(body) <= 1 << 20, (name, encoding, len(body))
+        put("otlp_spans", f"large-{name}-{encoding}", body)
+
+trace = "4bf92f3577b34da6a3ce929d0e0e4736"
+zeros = {"a": [0] * 2000, "b": [0] * 2000}
+child = {"span_id": "00f067aa0ba902b7", "start_timestamp": 1, "timestamp": 2, "data": zeros}
+put("sentry_spans", "large-transaction", json.dumps({
+    "start_timestamp": 1, "timestamp": 2,
+    "contexts": {"trace": {"trace_id": trace, "span_id": "00f067aa0ba902b7"}},
+    "spans": [child] * 60}).encode())
+put("sentry_spans", "large-container", json.dumps({"version": 2, "items": [
+    {"trace_id": trace, "span_id": f"{i + 1:016x}", "name": f"SELECT {i}", "start_timestamp": 1.0,
+     "end_timestamp": 1.5, "attributes": {f"k{k}": {"value": k, "type": "integer"} for k in range(100)}}
+    for i in range(240)]}).encode())
+
 for target in sorted(corpus.iterdir()):
     print(f"{target.name}: {len(list(target.iterdir()))} seeds")

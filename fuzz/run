@@ -1,21 +1,33 @@
 #!/usr/bin/env bash
 # Runs fuzz targets for SECONDS each, all at once. Without targets it runs all
 # of them. Needs nightly and cargo-fuzz; fuzz/docker brings both. A crash
-# lands in fuzz/artifacts/<target>/ and the run exits non-zero.
+# lands in fuzz/artifacts/<target>/ and the run exits non-zero. On macOS,
+# where AddressSanitizer hangs as a target starts, it builds without a
+# sanitizer; fuzz/docker runs with one. The span targets take inputs up to
+# 1 MiB, so the span budget's checks see input larger than its fixed MiB.
 # Usage: fuzz/run SECONDS [TARGET...]
 set -euo pipefail
 cd "$(dirname "$0")"
 seconds=${1:?usage: fuzz/run SECONDS [TARGET...]}
 shift
 targets=("$@")
-[ ${#targets[@]} -gt 0 ] || mapfile -t targets < <(cargo +nightly fuzz list)
+if [ ${#targets[@]} -eq 0 ]; then
+  while IFS= read -r t; do targets+=("$t"); done < <(cargo +nightly fuzz list)
+fi
 python3 seed >/dev/null
 logs=${FUZZ_LOGS:-target/logs}
 mkdir -p "$logs"
-for t in "${targets[@]}"; do cargo +nightly fuzz build "$t"; done
+sanitizer=()
+[ "$(uname -s)" != Darwin ] || sanitizer=(-s none)
+for t in "${targets[@]}"; do cargo +nightly fuzz build ${sanitizer[@]+"${sanitizer[@]}"} "$t"; done
 pids=()
 for t in "${targets[@]}"; do
-  nice -n 19 cargo +nightly fuzz run "$t" -- -max_total_time="$seconds" \
+  case $t in
+    otlp_spans | sentry_spans) max_len=(-max_len=1048576) ;;
+    *) max_len=() ;;
+  esac
+  nice -n 19 cargo +nightly fuzz run ${sanitizer[@]+"${sanitizer[@]}"} "$t" -- \
+    -max_total_time="$seconds" ${max_len[@]+"${max_len[@]}"} \
     -rss_limit_mb=2048 -timeout=10 -print_final_stats=1 >"$logs/$t.log" 2>&1 &
   pids+=("$!")
 done

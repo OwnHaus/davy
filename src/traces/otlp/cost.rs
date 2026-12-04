@@ -90,7 +90,7 @@ pub fn price(body: &[u8], encoding: Encoding) -> Result<Price, String> {
 /// the decoded request: its slot, and twice that for what it copies from
 /// its resource and scope, the attributes Davy adds, and the rounding of
 /// its strings. A segment shares its resource's attributes, which the
-/// batch counts once. Measured by `tests/span_heap`, a bare span under the
+/// batch counts once, in the room their decoded list gives back. Measured by `tests/span_heap`, a bare span under the
 /// resource and scope the OTel JS SDK sends takes about two slots.
 pub const PER_SPAN: usize = 3 * SPAN_SLOT;
 

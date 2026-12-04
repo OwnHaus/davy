@@ -65,6 +65,13 @@ fn measure(name: &str, item: &Item<'_>) -> Cost {
         out.heap() <= out.room(),
         "{name}: the batch passed its room"
     );
+    // The trace queue weighs a batch by its heap, so it holds no more.
+    let held = ALLOC.current_usage() - before;
+    assert!(
+        held <= out.heap(),
+        "{name}: holds {held} B, heap {}",
+        out.heap()
+    );
     Cost {
         name: name.into(),
         len: item.payload.len(),
@@ -159,6 +166,27 @@ fn streamed_container() -> Vec<u8> {
     }))
 }
 
+/// Arrays that fill most of a span's attributes, then one heavier than
+/// what is left and a key sent again, which serde_json cannot build: a
+/// span reads neither past the weight it has left.
+fn arrays_past_the_weight_left() -> (String, ItemKind, Vec<u8>) {
+    let zeros = |n: usize| format!("[{}]", vec!["0"; n].join(","));
+    let (some, more) = (zeros(2049), zeros(8000));
+    let data = format!(r#"{{"a":{some},"b":{some},"c":{some},"d":{more},"a":{more}}}"#);
+    let child = format!(
+        r#"{{"span_id":"00f067aa0ba902b7","start_timestamp":1,"timestamp":2,"data":{data}}}"#
+    );
+    let tx = format!(
+        r#"{{"start_timestamp":1,"timestamp":2,"contexts":{{"trace":{{"trace_id":"{TRACE}","span_id":"00f067aa0ba902b7"}}}},"spans":[{}]}}"#,
+        vec![child; 15].join(",")
+    );
+    (
+        "transaction of arrays past the weight left".into(),
+        ItemKind::Transaction,
+        tx.into_bytes(),
+    )
+}
+
 /// Input built to cost far more than its bytes.
 fn adversarial() -> Vec<(String, ItemKind, Vec<u8>)> {
     let mut out = Vec::new();
@@ -199,6 +227,7 @@ fn adversarial() -> Vec<(String, ItemKind, Vec<u8>)> {
             tx.to_string().into_bytes(),
         ));
     }
+    out.push(arrays_past_the_weight_left());
     let contexts: serde_json::Map<_, _> = (0..10_000)
         .map(|i| (format!("c{i}"), small.clone()))
         .collect();
@@ -362,7 +391,7 @@ fn a_huge_value_is_cut_without_being_written_whole() {
         ALLOC.reset_peak_usage();
         let before = ALLOC.current_usage();
         let mut out = Batch::new();
-        otlp::parse(&body, encoding, price, 1, &mut out).expect("a request");
+        otlp::parse(&body, encoding, price, 1, &mut otlp::keep, &mut out).expect("a request");
         let peak = ALLOC.peak_usage() - before;
         assert_eq!(out.spans.len(), 1);
         // The base64 of the bytes would take 5.3 MiB beside the decoded
