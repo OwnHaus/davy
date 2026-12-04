@@ -30,6 +30,7 @@ pub mod net;
 mod net_tests;
 pub mod oidc;
 pub mod query;
+pub mod queue;
 pub mod quota;
 pub mod ready;
 pub mod removal;

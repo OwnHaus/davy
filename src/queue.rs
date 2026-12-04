@@ -1,7 +1,6 @@
-//! The queue between log ingest and the log writer.
+//! The queue between ingest and a writer thread: log records to the log
+//! writer, spans to the trace writer.
 
-use super::LogRecord;
-use crate::heap;
 use std::{
     sync::{
         Arc,
@@ -19,8 +18,35 @@ pub enum QueueError {
     Stopped,
 }
 
-/// What the log queue holds, counted in rows and in the heap the records
-/// take, from the moment a batch is queued until the writer is done with it.
+/// A batch a queue holds, weighed as a whole: a batch of spans counts the
+/// resource its segments share once, which no span alone can.
+pub trait Weighed {
+    /// The rows it holds.
+    fn rows(&self) -> usize;
+    /// The heap it holds.
+    fn heap(&self) -> usize;
+}
+
+impl Weighed for Vec<crate::logs::LogRecord> {
+    fn rows(&self) -> usize {
+        self.len()
+    }
+    fn heap(&self) -> usize {
+        self.iter().map(crate::heap::of_record).sum()
+    }
+}
+
+impl Weighed for crate::traces::Batch {
+    fn rows(&self) -> usize {
+        self.spans.len()
+    }
+    fn heap(&self) -> usize {
+        Self::heap(self)
+    }
+}
+
+/// What a queue holds, counted in rows and in heap, from the moment a
+/// batch is queued until the writer is done with it.
 #[derive(Default)]
 struct Load {
     rows: AtomicUsize,
@@ -43,23 +69,34 @@ impl Drop for Held {
     }
 }
 
-/// Ingest side of the log queue. Bounded in rows and bytes rather than
-/// batches, because a batch can hold one record or thousands and memory
-/// follows the records.
-#[derive(Clone)]
-pub struct LogQueue {
-    sender: mpsc::Sender<(Vec<LogRecord>, Held)>,
+/// Ingest side of a queue. Bounded in rows and bytes rather than batches,
+/// because a batch can hold one row or thousands and memory follows the
+/// rows.
+pub struct Queue<B> {
+    sender: mpsc::Sender<(B, Held)>,
     load: Arc<Load>,
     rows: usize,
     bytes: usize,
 }
 
-pub struct LogInbox {
-    receiver: mpsc::Receiver<(Vec<LogRecord>, Held)>,
+impl<B> Clone for Queue<B> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            load: Arc::clone(&self.load),
+            rows: self.rows,
+            bytes: self.bytes,
+        }
+    }
 }
 
-impl LogQueue {
-    pub fn bounded(rows: usize, bytes: usize) -> (Self, LogInbox) {
+/// Writer side of a queue.
+pub struct Inbox<B> {
+    receiver: mpsc::Receiver<(B, Held)>,
+}
+
+impl<B: Weighed> Queue<B> {
+    pub fn bounded(rows: usize, bytes: usize) -> (Self, Inbox<B>) {
         let (sender, receiver) = mpsc::channel();
         let queue = Self {
             sender,
@@ -67,24 +104,23 @@ impl LogQueue {
             rows,
             bytes,
         };
-        (queue, LogInbox { receiver })
+        (queue, Inbox { receiver })
     }
 
     /// Whether `batch` fits now. Other pushes can take the room before
     /// this one's: for a single producer, such as a benchmark, that waits
     /// for room instead of pushing a copy that may be refused.
-    pub fn has_room(&self, batch: &[LogRecord]) -> bool {
-        let bytes: usize = batch.iter().map(heap::of_record).sum();
-        self.load.rows.load(SeqCst) + batch.len() <= self.rows
-            && self.load.bytes.load(SeqCst) + bytes <= self.bytes
+    pub fn has_room(&self, batch: &B) -> bool {
+        self.load.rows.load(SeqCst) + batch.rows() <= self.rows
+            && self.load.bytes.load(SeqCst) + batch.heap() <= self.bytes
     }
 
-    pub fn push(&self, batch: Vec<LogRecord>) -> Result<(), QueueError> {
-        let rows = batch.len();
+    pub fn push(&self, batch: B) -> Result<(), QueueError> {
+        let rows = batch.rows();
         if rows == 0 {
             return Ok(());
         }
-        let bytes = batch.iter().map(heap::of_record).sum();
+        let bytes = batch.heap();
         if rows > self.rows || bytes > self.bytes {
             return Err(QueueError::TooLarge);
         }
@@ -104,17 +140,14 @@ impl LogQueue {
     }
 }
 
-impl LogInbox {
+impl<B> Inbox<B> {
     /// The next batch, and its share of the queue to drop once it is written.
-    pub fn recv_timeout(
-        &self,
-        wait: Duration,
-    ) -> Result<(Vec<LogRecord>, Held), mpsc::RecvTimeoutError> {
+    pub fn recv_timeout(&self, wait: Duration) -> Result<(B, Held), mpsc::RecvTimeoutError> {
         self.receiver.recv_timeout(wait)
     }
 
     /// The next batch, giving back its share of the queue at once.
-    pub fn try_recv(&self) -> Option<Vec<LogRecord>> {
+    pub fn try_recv(&self) -> Option<B> {
         self.receiver.try_recv().ok().map(|(batch, _)| batch)
     }
 }

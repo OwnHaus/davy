@@ -1,4 +1,5 @@
-use super::{LogQueue, QueueError};
+use super::QueueError;
+use crate::logs::store::LogQueue;
 use crate::logs::{LogLevel, LogRecord, LogSource};
 use serde_json::Map;
 use std::time::Duration;

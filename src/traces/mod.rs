@@ -8,6 +8,7 @@ pub mod otlp;
 pub(crate) mod raw;
 mod resource;
 pub mod sentry;
+pub mod store;
 
 pub use attrs::{AttrValue, Attrs, List};
 pub use resource::ResourceAttrs;

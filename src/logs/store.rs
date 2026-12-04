@@ -109,15 +109,17 @@ pub(crate) fn parse_day(name: &str) -> Option<Date> {
     (name.len() == 10 && day.to_string() == name).then_some(day)
 }
 
-fn open_index(root: &Path, day: Date) -> Result<Index> {
+/// The index of `day` under `root`, created with `schema` when there is
+/// none. The log and trace writers both keep their days this way.
+pub(crate) fn open_day(root: &Path, day: Date, schema: Schema) -> Result<Index> {
     let dir = root.join(day.to_string());
-    // A stray in the day's place fails the write rather than take its logs.
+    // A stray in the day's place fails the write rather than take its rows.
     if day_dirs::real_dir(&dir)? && dir.join("meta.json").exists() {
         return Ok(Index::open_in_dir(&dir)?);
     }
     std::fs::create_dir_all(&dir)?;
     Ok(Index::builder()
-        .schema(schema().0)
+        .schema(schema)
         .settings(IndexSettings {
             docstore_compression: Compressor::Zstd(ZstdCompressor::default()),
             ..Default::default()
@@ -273,7 +275,7 @@ impl State {
             // A log for a day turning cold keeps it hot, and one for a
             // day a failure left half cold goes into a new hot day.
             self.unseal(day)?;
-            let index = open_index(&self.root, day)?;
+            let index = open_day(&self.root, day, schema().0)?;
             let values = has_values(&index);
             let pattern = pattern_field(&index);
             let writer = index.writer_with_num_threads(1, WRITER_HEAP)?;
@@ -583,9 +585,10 @@ pub use histogram::{Histogram, LogCounts, MAX_BUCKETS, histogram, histogram_for}
 pub mod aggregate;
 pub use aggregate::{GroupBy, Grouped, GroupedCounts, Grouping, group};
 
-#[path = "queue.rs"]
-mod queue;
-pub use queue::{Held, LogInbox, LogQueue, QueueError};
+pub use crate::queue::{Held, QueueError};
+/// The queue between log ingest and the log writer.
+pub type LogQueue = crate::queue::Queue<Vec<LogRecord>>;
+pub type LogInbox = crate::queue::Inbox<Vec<LogRecord>>;
 
 #[path = "tally.rs"]
 mod tally;
