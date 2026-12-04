@@ -30,15 +30,18 @@ use crate::{
     logs::otlp::{Encoding, Field, KEY_VALUE, RESOURCE, SCOPE},
 };
 use opentelemetry_proto::tonic::{
-    common::v1::{AnyValue, EntityRef, KeyValue, any_value::Value as V},
+    common::v1::{AnyValue, KeyValue, any_value::Value as V},
     trace::v1::{
         ResourceSpans, ScopeSpans, Span,
         span::{Event, Link},
     },
 };
 use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
-use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
 use std::fmt;
+
+mod json;
+use json::json;
 
 /// What an OTLP request is charged, found by walking it without decoding
 /// it. [`super::parse`] takes it, so the body is walked once.
@@ -51,6 +54,40 @@ pub struct Price {
     /// beyond what every batch has: what its spans may add beyond the
     /// strings they move out of the decoded request.
     pub room: usize,
+    /// The spans the request holds, at most [`MAX_SPANS`].
+    pub spans: usize,
+}
+
+/// Why a request has no price.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unpriced {
+    /// The body does not hold the messages it reads.
+    Bad(String),
+    /// It holds this many spans, more than [`MAX_SPANS`], so it is refused
+    /// whole before it is decoded. The walk counts them all, so the
+    /// refusal counts each.
+    TooMany(usize),
+}
+
+impl fmt::Display for Unpriced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bad(why) => f.write_str(why),
+            Self::TooMany(_) => f.write_str(&too_many_spans()),
+        }
+    }
+}
+
+impl From<Unpriced> for String {
+    fn from(unpriced: Unpriced) -> Self {
+        unpriced.to_string()
+    }
+}
+
+impl From<String> for Unpriced {
+    fn from(why: String) -> Self {
+        Self::Bad(why)
+    }
 }
 
 impl Price {
@@ -68,7 +105,7 @@ impl Price {
 /// reads, where JSON gives a message as an array, which serde would read
 /// by field order and OTLP never sends, and where it holds more than
 /// [`MAX_SPANS`] spans, which is refused whole before it is decoded.
-pub fn price(body: &[u8], encoding: Encoding) -> Result<Price, String> {
+pub fn price(body: &[u8], encoding: Encoding) -> Result<Price, Unpriced> {
     let tally = match encoding {
         Encoding::Json => json(body)?,
         Encoding::Protobuf => {
@@ -77,25 +114,31 @@ pub fn price(body: &[u8], encoding: Encoding) -> Result<Price, String> {
             tally
         }
     };
+    if tally.spans > MAX_SPANS {
+        return Err(Unpriced::TooMany(tally.spans));
+    }
     let decoded = tally.decoded();
     let room = tally.spans.saturating_mul(PER_SPAN);
     let floor = charge_bytes(body.len()).saturating_sub(decoded.saturating_add(FIXED));
     Ok(Price {
         decoded,
         room: room.max(floor),
+        spans: tally.spans,
     })
 }
 
 /// The room a span is given beyond the strings and lists it moves out of
-/// the decoded request: its slot, and twice that for what it copies from
+/// the decoded request: its slot, and that again for what it copies from
 /// its resource and scope, the attributes Davy adds, and the rounding of
 /// its strings. A segment shares its resource's attributes, which the
-/// batch counts once, in the room their decoded list gives back. Measured by `tests/span_heap`, a bare span under the
-/// resource and scope the OTel JS SDK sends takes about two slots.
-pub const PER_SPAN: usize = 3 * SPAN_SLOT;
+/// batch counts once, in the room their decoded list gives back.
+/// `tests/span_heap` keeps every span of each shape SDKs and the Collector
+/// send with this room; a bare span under the resource and scope the OTel
+/// JS SDK sends takes about two slots.
+pub const PER_SPAN: usize = 2 * SPAN_SLOT;
 
 /// What the span budget is charged for `body`, [`Price::charge`].
-pub fn charge(body: &[u8], encoding: Encoding) -> Result<usize, String> {
+pub fn charge(body: &[u8], encoding: Encoding) -> Result<usize, Unpriced> {
     price(body, encoding).map(Price::charge)
 }
 
@@ -154,7 +197,9 @@ struct Tally {
     held: usize,
     /// The most one growth holds at once beyond that.
     growth: usize,
-    /// The spans, so a request of too many is refused before it is decoded.
+    /// The spans, so a request of too many is refused before it is
+    /// decoded. The walk counts past [`MAX_SPANS`], as its memory does not
+    /// grow with them, so the refusal counts every span.
     spans: usize,
     /// The buffers of the JSON attribute being read.
     buffers: usize,
@@ -197,12 +242,8 @@ impl Tally {
         }
     }
 
-    fn span(&mut self) -> Result<(), String> {
+    fn span(&mut self) {
         self.spans += 1;
-        if self.spans > MAX_SPANS {
-            return Err(too_many_spans());
-        }
-        Ok(())
     }
 }
 
@@ -271,7 +312,7 @@ fn walk(
             Field::Many(_, sub) | Field::Counted(_, sub) => {
                 merged.entries[i] += 1;
                 if matches!(fields[i].1, Field::Counted(..)) {
-                    tally.span()?;
+                    tally.span();
                 }
                 entry(inner, sub, depth + 1, tally)?;
             }
@@ -367,315 +408,3 @@ static LINK: [(u32, Field); 4] = [
     (4, Field::Many(size_of::<KeyValue>(), &KEY_VALUE)),
 ];
 static STATUS: [(u32, Field); 1] = [(2, Field::Text)];
-
-/// What serde builds from a JSON value, by where it is in a request.
-enum Shape {
-    /// A string, or bytes written as one: hex ids, base64.
-    Text,
-    /// A message, by the names of its fields that take heap.
-    Message(&'static [(&'static str, Shape)]),
-    /// A list of entries of a size.
-    List(usize, &'static Shape),
-    /// The spans of a scope, a list whose entries the walk counts.
-    Spans,
-    /// An `AnyValue`, read through a buffer.
-    Any,
-    /// A field that takes no heap, such as a time or a count, though
-    /// `serde_json` unescapes it into its scratch when it is a string.
-    Other,
-    /// A field serde does not know and skips without reading it, unless an
-    /// `AnyValue` buffers it.
-    Unknown,
-}
-
-/// One slot of serde's buffer, which is as large as a JSON value.
-const SLOT: usize = size_of::<serde_json::Value>();
-
-static JSON_REQUEST: Shape = Shape::Message(&[(
-    "resourceSpans",
-    Shape::List(size_of::<ResourceSpans>(), &JSON_RESOURCE_SPANS),
-)]);
-static JSON_RESOURCE_SPANS: Shape = Shape::Message(&[
-    ("resource", Shape::Message(&JSON_RESOURCE)),
-    (
-        "scopeSpans",
-        Shape::List(size_of::<ScopeSpans>(), &JSON_SCOPE_SPANS),
-    ),
-    ("schemaUrl", Shape::Text),
-]);
-static JSON_RESOURCE: [(&str, Shape); 3] = [
-    ("droppedAttributesCount", Shape::Other),
-    (
-        "attributes",
-        Shape::List(size_of::<KeyValue>(), &JSON_KEY_VALUE),
-    ),
-    (
-        "entityRefs",
-        Shape::List(size_of::<EntityRef>(), &JSON_ENTITY_REF),
-    ),
-];
-static JSON_ENTITY_REF: Shape = Shape::Message(&[
-    ("schemaUrl", Shape::Text),
-    ("type", Shape::Text),
-    ("idKeys", Shape::List(size_of::<String>(), &Shape::Text)),
-    (
-        "descriptionKeys",
-        Shape::List(size_of::<String>(), &Shape::Text),
-    ),
-]);
-static JSON_SCOPE_SPANS: Shape = Shape::Message(&[
-    ("scope", Shape::Message(&JSON_SCOPE)),
-    ("spans", Shape::Spans),
-    ("schemaUrl", Shape::Text),
-]);
-static JSON_SCOPE: [(&str, Shape); 4] = [
-    ("droppedAttributesCount", Shape::Other),
-    ("name", Shape::Text),
-    ("version", Shape::Text),
-    (
-        "attributes",
-        Shape::List(size_of::<KeyValue>(), &JSON_KEY_VALUE),
-    ),
-];
-static JSON_SPAN: Shape = Shape::Message(&[
-    ("traceId", Shape::Text),
-    ("spanId", Shape::Text),
-    ("traceState", Shape::Text),
-    ("parentSpanId", Shape::Text),
-    ("name", Shape::Text),
-    (
-        "attributes",
-        Shape::List(size_of::<KeyValue>(), &JSON_KEY_VALUE),
-    ),
-    ("events", Shape::List(size_of::<Event>(), &JSON_EVENT)),
-    ("links", Shape::List(size_of::<Link>(), &JSON_LINK)),
-    (
-        "status",
-        Shape::Message(&[("message", Shape::Text), ("code", Shape::Other)]),
-    ),
-    ("flags", Shape::Other),
-    ("kind", Shape::Other),
-    ("startTimeUnixNano", Shape::Other),
-    ("endTimeUnixNano", Shape::Other),
-    ("droppedAttributesCount", Shape::Other),
-    ("droppedEventsCount", Shape::Other),
-    ("droppedLinksCount", Shape::Other),
-]);
-static JSON_EVENT: Shape = Shape::Message(&[
-    ("timeUnixNano", Shape::Other),
-    ("droppedAttributesCount", Shape::Other),
-    ("name", Shape::Text),
-    (
-        "attributes",
-        Shape::List(size_of::<KeyValue>(), &JSON_KEY_VALUE),
-    ),
-]);
-static JSON_LINK: Shape = Shape::Message(&[
-    ("flags", Shape::Other),
-    ("droppedAttributesCount", Shape::Other),
-    ("traceId", Shape::Text),
-    ("spanId", Shape::Text),
-    ("traceState", Shape::Text),
-    (
-        "attributes",
-        Shape::List(size_of::<KeyValue>(), &JSON_KEY_VALUE),
-    ),
-]);
-static JSON_KEY_VALUE: Shape = Shape::Message(&[("key", Shape::Text), ("value", Shape::Any)]);
-static JSON_ANY_VALUE: [(&str, Shape); 4] = [
-    ("stringValue", Shape::Text),
-    ("bytesValue", Shape::Text),
-    (
-        "arrayValue",
-        Shape::Message(&[("values", Shape::List(size_of::<AnyValue>(), &Shape::Any))]),
-    ),
-    (
-        "kvlistValue",
-        Shape::Message(&[(
-            "values",
-            Shape::List(size_of::<KeyValue>(), &JSON_KEY_VALUE),
-        )]),
-    ),
-];
-
-fn json(body: &[u8]) -> Result<Tally, String> {
-    let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
-    let mut tally = Tally::default();
-    let mut de = serde_json::Deserializer::from_str(text);
-    Walk {
-        tally: &mut tally,
-        shape: &JSON_REQUEST,
-        copies: 0,
-    }
-    .deserialize(&mut de)
-    .and_then(|()| de.end())
-    .map_err(|e| e.to_string())?;
-    Ok(tally)
-}
-
-/// A JSON value walked as serde reads it into `shape`, inside `copies`
-/// buffers of the `AnyValue`s that hold it.
-struct Walk<'a> {
-    tally: &'a mut Tally,
-    shape: &'static Shape,
-    copies: usize,
-}
-
-impl Walk<'_> {
-    /// A string of `len` bytes: its text if it is kept, and in each buffer
-    /// its copy and the key or value serde reads out of it.
-    fn string(&mut self, len: usize, escaped: bool) {
-        if escaped {
-            self.tally.escaped = self.tally.escaped.max(len);
-        }
-        if matches!(self.shape, Shape::Text) {
-            self.tally.held += text(len);
-        }
-        self.tally.buffers += self.copies * 2 * text(len);
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Walk<'_> {
-    type Value = ();
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        // What serde skips is not unescaped and takes nothing, unless an
-        // `AnyValue` buffers it.
-        if matches!(self.shape, Shape::Unknown) && self.copies == 0 {
-            return d.deserialize_ignored_any(IgnoredAny).map(|_| ());
-        }
-        d.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Walk<'_> {
-    type Value = ();
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("an OTLP trace request")
-    }
-    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_borrowed_str<E>(mut self, s: &'de str) -> Result<(), E> {
-        self.string(s.len(), false);
-        Ok(())
-    }
-    fn visit_str<E>(mut self, s: &str) -> Result<(), E> {
-        self.string(s.len(), true);
-        Ok(())
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        let (size, item) = match self.shape {
-            Shape::List(size, item) => (*size, *item),
-            Shape::Spans => (size_of::<Span>(), &JSON_SPAN),
-            Shape::Message(_) | Shape::Any => {
-                return Err(de::Error::custom("a message given as an array"));
-            }
-            Shape::Text | Shape::Other | Shape::Unknown => (0, &Shape::Other),
-        };
-        let spans = matches!(self.shape, Shape::Spans);
-        let mut n = 0;
-        while seq
-            .next_element_seed(Walk {
-                tally: &mut *self.tally,
-                shape: item,
-                copies: self.copies,
-            })?
-            .is_some()
-        {
-            if spans {
-                self.tally.span().map_err(de::Error::custom)?;
-            }
-            n += 1;
-        }
-        if size > 0 {
-            self.tally.list(n, size);
-        }
-        self.tally.buffer(self.copies, n, SLOT);
-        Ok(())
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let (fields, copies): (&[(&str, Shape)], _) = match self.shape {
-            Shape::Message(fields) => (fields, self.copies),
-            Shape::Any => (&JSON_ANY_VALUE, self.copies + 1),
-            Shape::List(..) | Shape::Spans | Shape::Text | Shape::Other | Shape::Unknown => {
-                (&[], self.copies)
-            }
-        };
-        let mut n = 0;
-        while let Some(shape) = map.next_key_seed(Key {
-            tally: &mut *self.tally,
-            fields,
-            copies,
-        })? {
-            map.next_value_seed(Walk {
-                tally: &mut *self.tally,
-                shape,
-                copies,
-            })?;
-            n += 1;
-        }
-        // A buffer holds each entry as a key and a value.
-        self.tally.buffer(copies, n, 2 * SLOT);
-        if matches!(self.shape, Shape::Any) && self.copies == 0 {
-            let most = self.tally.buffers + self.tally.spike;
-            self.tally.most = self.tally.most.max(most);
-            self.tally.buffers = 0;
-            self.tally.spike = 0;
-        }
-        Ok(())
-    }
-}
-
-/// A key of a message, read as serde matches it to a field.
-struct Key<'a> {
-    tally: &'a mut Tally,
-    fields: &'static [(&'static str, Shape)],
-    copies: usize,
-}
-
-impl Key<'_> {
-    fn shape(self, key: &str, escaped: bool) -> &'static Shape {
-        Walk {
-            tally: self.tally,
-            shape: &Shape::Other,
-            copies: self.copies,
-        }
-        .string(key.len(), escaped);
-        self.fields
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map_or(&Shape::Unknown, |(_, shape)| shape)
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Key<'_> {
-    type Value = &'static Shape;
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<&'static Shape, D::Error> {
-        d.deserialize_str(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Key<'_> {
-    type Value = &'static Shape;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a field name")
-    }
-    fn visit_borrowed_str<E>(self, key: &'de str) -> Result<&'static Shape, E> {
-        Ok(self.shape(key, false))
-    }
-    fn visit_str<E>(self, key: &str) -> Result<&'static Shape, E> {
-        Ok(self.shape(key, true))
-    }
-}

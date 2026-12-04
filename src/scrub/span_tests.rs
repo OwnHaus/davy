@@ -113,13 +113,13 @@ fn personal_off_keeps_ids_and_clients_and_renames_count_up() {
 fn resource_attributes_are_scrubbed_as_a_span_s() {
     let policy = all();
     let mut value = text("me@example.org");
-    policy.resource("resource.user.email", &mut value);
+    policy.unmetered("resource.user.email", &mut value);
     assert_eq!(value, text(EMAIL));
     let mut value = text("hidden");
-    policy.resource("resource.api_key", &mut value);
+    policy.unmetered("resource.api_key", &mut value);
     assert_eq!(value, text(SENSITIVE));
     let mut value = text("shop");
-    policy.resource("resource.service.name", &mut value);
+    policy.unmetered("resource.service.name", &mut value);
     assert_eq!(value, text("shop"));
 }
 
@@ -130,4 +130,31 @@ fn a_refused_payment_stops_the_scrub() {
     let mut meter = Meter::new(&mut pay);
     all().spans(&mut spans, &mut meter);
     assert!(meter.refused());
+}
+
+#[test]
+fn ops_enduser_and_older_client_keys_are_scrubbed() {
+    let mut one = span(vec![
+        ("enduser.id", text("42")),
+        ("enduser.pseudo.id", text("p-1")),
+        ("user.hash", text("ab12")),
+        ("user.roles", AttrValue::Array(vec![text("admin")])),
+        ("http.user_agent", text("curl/8")),
+        ("http.client_ip", text("example.org")),
+    ]);
+    one.op = Some("db from 203.0.113.9".into());
+    let mut spans = [one];
+    all().spans(&mut spans, &mut Meter::unmetered());
+    let span = &spans[0];
+    assert_eq!(span.op.as_deref(), Some("db from [Filtered: ip]"));
+    assert_eq!(get(span, "enduser.id"), &text(PERSONAL));
+    assert_eq!(get(span, "http.user_agent"), &text(PERSONAL));
+    assert_eq!(get(span, "http.client_ip"), &text(PERSONAL));
+    // Pseudonyms and roles, which the conventions give for these, stay.
+    assert_eq!(get(span, "enduser.pseudo.id"), &text("p-1"));
+    assert_eq!(get(span, "user.hash"), &text("ab12"));
+    assert_eq!(
+        get(span, "user.roles"),
+        &AttrValue::Array(vec![text("admin")])
+    );
 }

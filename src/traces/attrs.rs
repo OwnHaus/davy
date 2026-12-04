@@ -37,6 +37,11 @@ pub enum List {
 }
 
 impl List {
+    /// Whether `key` is the key of a list, which only Davy writes.
+    pub fn is_key(key: &str) -> bool {
+        key == Self::Events.key() || key == Self::Links.key()
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::Events => "events",
@@ -233,7 +238,7 @@ fn allowed(key: &str, value: &mut AttrValue) -> bool {
 
 /// The keys only Davy writes: the lists and its own marks.
 fn reserved(key: &str) -> bool {
-    key == List::Events.key() || key == List::Links.key() || key.starts_with("davy.")
+    List::is_key(key) || key.starts_with("davy.")
 }
 
 /// Cuts every string of `v` to [`MAX_TEXT`]. True when it cut one.

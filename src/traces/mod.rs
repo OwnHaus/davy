@@ -534,12 +534,12 @@ impl Batch {
     }
 }
 
-/// A count as the `u64` outcomes are kept in.
 /// Why a request of more than [`MAX_SPANS`] spans is refused whole.
 pub fn too_many_spans() -> String {
     format!("more than {MAX_SPANS} spans")
 }
 
+/// A count as the `u64` outcomes are kept in.
 pub(crate) fn n64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }

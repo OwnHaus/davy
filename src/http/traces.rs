@@ -1,40 +1,37 @@
 //! The span routes, behind `--unstable-traces` ("Traces" in
-//! `docs/design.md`): the `transaction` and `span` items of an envelope and
-//! OTLP's `/v1/traces`, parsed against a span budget of their own and
-//! queued for the trace writer. What is dropped or refused is counted by
-//! reason under the `transaction` and `span` categories, as Sentry counts
-//! it: a transaction once under each, and its child spans under `span`.
+//! `docs/design.md`): the `transaction` and `span` items of an envelope, a
+//! transaction posted to `/store/`, and OTLP's `/v1/traces`, parsed against
+//! a span budget of their own and queued for the trace writer. What is
+//! dropped or refused is counted by reason under the `transaction` and
+//! `span` categories, as Sentry counts it: a transaction once under each,
+//! and its child spans under `span`.
 
 use super::{
-    App, Failure, MAX_ITEM, bad, blocking,
+    App, Failure, MAX_ITEM,
     body::{self, Budget, Held},
-    encoding, header_str, limit, logs,
+    limit::RATE_LIMITS,
     sdk::scrubbed_records,
     writer_stopped,
 };
 use crate::{
     envelope::{Disposition, Envelope, Item, ItemKind, disposition},
-    logs::otlp::Encoding,
     quota,
     scrub::Policy,
     time,
-    token::bearer,
     traces::{
-        self, Batch, MAX_CONTAINER, MAX_SPANS, n64, otlp, sentry,
+        self, Batch, MAX_CONTAINER, MAX_SPANS, n64, sentry,
         store::{QUEUE_BYTES, QUEUE_SPANS, TraceQueue, TraceQueueError},
     },
-    usage::{Count, Signal},
+    usage::{Count, Counter, Signal},
 };
 use axum::{
-    body::Body,
-    extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use opentelemetry_proto::tonic::collector::trace::v1::{
-    ExportTracePartialSuccess, ExportTraceServiceResponse,
-};
-use prost::Message;
+use std::borrow::Cow;
+
+mod otlp;
+pub(super) use otlp::otlp_ingest;
 
 // What the span budget lets one request hold always fits the trace queue,
 // so the queue refuses a batch for want of room now, never for its size.
@@ -52,6 +49,12 @@ const OUT_OF_WINDOW: &str = crate::items::session::OUT_OF_WINDOW;
 /// How long ago a span may have ended. A project's own trace retention
 /// takes its place when the trace tables arrive.
 const WINDOW: i64 = 30 * time::DAY_NS;
+/// How long, in seconds, a client is told to hold back spans that found
+/// no room now: the span budget and the trace queue empty in milliseconds.
+const BUSY_WAIT: u64 = 1;
+/// How long a client is told to hold back spans that found the disk below
+/// its floor or the trace writer stopped, which last longer.
+const DOWN_WAIT: u64 = 60;
 
 /// The trace writer's queue and the memory span parsing may take, which
 /// the other routes do not share.
@@ -95,6 +98,14 @@ fn kept(batch: &Batch) -> Tally {
     }
 }
 
+/// `n` spans refused unread, none of them known to be a transaction.
+fn spans(n: usize) -> Tally {
+    Tally {
+        transactions: 0,
+        spans: n64(n),
+    }
+}
+
 /// Items not parsed, each counted as one span, and a transaction once more.
 fn unparsed(items: &[&Item<'_>]) -> Tally {
     let transactions = items
@@ -107,54 +118,158 @@ fn unparsed(items: &[&Item<'_>]) -> Tally {
     }
 }
 
-fn refuse(app: &App, project: i64, reason: &'static str, tally: Tally) {
-    let (gate, now) = (app.usage.gate(), time::now_ns());
+fn refuse(usage: &Counter, project: i64, reason: &'static str, tally: Tally) {
+    let (gate, now) = (usage.gate(), time::now_ns());
     gate.refuse(project, reason, "transaction", tally.transactions, now);
     gate.refuse(project, reason, "span", tally.spans, now);
 }
 
 /// Counts the spans the adapters and the window dropped, by reason.
-fn refuse_dropped(app: &App, project: i64, batch: &Batch) {
+fn refuse_dropped(usage: &Counter, project: i64, batch: &Batch) {
     let roots = batch.roots;
     for (reason, transactions, spans) in [
         (INVALID, roots.invalid, batch.invalid),
         (TOO_LARGE, roots.too_large, batch.too_large),
         (OUT_OF_WINDOW, roots.out_of_window, batch.out_of_window),
     ] {
-        refuse(
-            app,
-            project,
-            reason,
-            Tally {
-                transactions,
-                spans,
-            },
-        );
+        let tally = Tally {
+            transactions,
+            spans,
+        };
+        refuse(usage, project, reason, tally);
     }
 }
 
-/// What a refusal for `reason` answers: `413` for a batch too large, which
-/// sent again never fits, and `429` for want of room now.
-fn answer(reason: &str) -> Failure {
-    match reason {
-        TOO_LARGE => (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "the spans need more memory than one request may use".into(),
-        ),
-        LOW_DISK => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "the data volume is below its free-disk floor".into(),
-        ),
-        _ => (StatusCode::TOO_MANY_REQUESTS, "trace queue full".into()),
+/// Counts the span items of the envelope in `bytes`, refused whole with it
+/// for `failure`: as `davy_invalid` beside an item that does not parse,
+/// and `davy_too_large` beside one that needs more memory than a request
+/// may use. A `429` counts as one busy request instead.
+pub(super) fn refuse_envelope(usage: &Counter, project: i64, bytes: &[u8], failure: &Failure) {
+    let reason = match failure.0 {
+        StatusCode::BAD_REQUEST => INVALID,
+        StatusCode::PAYLOAD_TOO_LARGE => TOO_LARGE,
+        _ => return,
+    };
+    let Ok(envelope) = Envelope::parse(bytes) else {
+        return;
+    };
+    let items: Vec<&Item<'_>> = envelope.items.iter().filter(|i| is_spans(i)).collect();
+    refuse(usage, project, reason, unparsed(&items));
+}
+
+/// Why spans were refused whole: the reason they count as, and what that
+/// answers.
+#[derive(Debug, Clone)]
+struct Why {
+    reason: &'static str,
+    failure: Failure,
+}
+
+impl Why {
+    /// A refusal of the trace queue's for `reason`: `413` for a batch too
+    /// large, which sent again never fits, and `429` for want of room now.
+    fn queue(reason: &'static str) -> Self {
+        let failure = match reason {
+            TOO_LARGE => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the spans need more memory than one request may use".into(),
+            ),
+            LOW_DISK => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "the data volume is below its free-disk floor".into(),
+            ),
+            _ => (StatusCode::TOO_MANY_REQUESTS, "trace queue full".into()),
+        };
+        Self { reason, failure }
+    }
+
+    /// A refusal of the span budget's: `413` for spans that need more than
+    /// it holds, `429` for want of room now.
+    fn budget(failure: &Failure) -> Self {
+        if failure.0 == StatusCode::PAYLOAD_TOO_LARGE {
+            return Self::queue(TOO_LARGE);
+        }
+        Self {
+            reason: quota::BUSY,
+            failure: (failure.0, "too many spans in flight".into()),
+        }
+    }
+
+    /// More than [`MAX_SPANS`] spans in one request.
+    fn too_many() -> Self {
+        Self {
+            reason: TOO_LARGE,
+            failure: (StatusCode::PAYLOAD_TOO_LARGE, traces::too_many_spans()),
+        }
+    }
+
+    /// The trace writer stopped, which only a restart mends.
+    fn stopped() -> Self {
+        Self {
+            reason: quota::BUSY,
+            failure: writer_stopped(),
+        }
+    }
+
+    /// How long a client is told to send no spans, or `None` for a refusal
+    /// that sending again never helps.
+    fn wait(&self) -> Option<u64> {
+        match (self.failure.0, self.reason) {
+            (StatusCode::SERVICE_UNAVAILABLE, _) | (StatusCode::TOO_MANY_REQUESTS, LOW_DISK) => {
+                Some(DOWN_WAIT)
+            }
+            (StatusCode::TOO_MANY_REQUESTS, _) => Some(BUSY_WAIT),
+            _ => None,
+        }
+    }
+
+    /// Tells a Sentry SDK to hold back transactions and spans, and nothing
+    /// else, for [`Self::wait`], with an `X-Sentry-Rate-Limits` entry after
+    /// those in `h`. An SDK reads that header on any status, and reads
+    /// `Retry-After`, which holds back everything, only without it.
+    fn back_off(&self, h: &mut HeaderMap) {
+        let Some(secs) = self.wait() else {
+            return;
+        };
+        let entry = format!("{secs}:transaction;span:organization:{}", self.reason);
+        let entries = match h.get(RATE_LIMITS).and_then(|v| v.to_str().ok()) {
+            Some(own) => format!("{own}, {entry}"),
+            None => entry,
+        };
+        if let Ok(v) = HeaderValue::from_str(&entries) {
+            h.insert(RATE_LIMITS, v);
+        }
+    }
+
+    /// `Retry-After` for [`Self::wait`], which an OTLP exporter reads.
+    fn retry(&self, h: &mut HeaderMap) {
+        if let Some(secs) = self.wait() {
+            h.insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
     }
 }
 
-/// The reason a span budget refusal counts as.
-fn reason(failure: &Failure) -> &'static str {
-    if failure.0 == StatusCode::PAYLOAD_TOO_LARGE {
-        TOO_LARGE
-    } else {
-        quota::BUSY
+/// Spans refused whole, and whether that answers their envelope.
+pub(super) struct Refused {
+    why: Why,
+    only: bool,
+}
+
+impl Refused {
+    /// The answer to the envelope, when it held nothing else Davy takes.
+    pub(super) fn answer(&self) -> Option<Response> {
+        self.only.then(|| {
+            let mut response = self.why.failure.clone().into_response();
+            self.why.back_off(response.headers_mut());
+            self.why.retry(response.headers_mut());
+            response
+        })
+    }
+
+    /// Tells the SDK to hold back spans on the `200` the rest of the
+    /// envelope gets, as a quota does.
+    pub(super) fn back_off(&self, h: &mut HeaderMap) {
+        self.why.back_off(h);
     }
 }
 
@@ -170,56 +285,95 @@ fn finish(batch: &mut Batch, held: &mut Held, policy: &Policy) -> Result<(), Fai
     Ok(())
 }
 
-/// Queues `batch`, parsed from `bytes`, and counts it: what was dropped by
-/// reason, then the spans queued, or refused for the reason the queue
-/// gives. A refusal comes back as what it answers.
-fn queue(
-    app: &App,
-    traces: &Traces,
-    project: i64,
-    batch: Batch,
-    bytes: usize,
-) -> Result<Option<Failure>, Failure> {
-    refuse_dropped(app, project, &batch);
-    if batch.spans.is_empty() {
-        return Ok(None);
-    }
-    let (tally, count) = (kept(&batch), Count::new(batch.spans.len(), bytes));
-    let reason = match traces.queue.push(batch) {
-        Ok(()) => {
-            app.usage.add(project, Signal::Spans, count);
-            return Ok(None);
-        }
-        Err(TraceQueueError::Stopped) => return Err(writer_stopped()),
-        Err(TraceQueueError::Full) => quota::BUSY,
-        Err(TraceQueueError::LowDisk) => LOW_DISK,
-        Err(TraceQueueError::TooLarge) => TOO_LARGE,
-    };
-    refuse(app, project, reason, tally);
-    Ok(Some(answer(reason)))
-}
-
-/// The spans of an envelope, parsed but not yet queued.
-pub(super) struct EnvelopeSpans {
-    /// Whether the envelope held nothing else, so a refusal of its spans
-    /// answers it.
-    only: bool,
-    outcome: Outcome,
-}
-
+/// Spans parsed, or refused whole.
 enum Outcome {
-    /// With what pays for them, and the bytes of the items parsed.
+    /// With what pays for them, and the bytes they were parsed from.
     Parsed {
         batch: Batch,
         held: Held,
         bytes: usize,
     },
-    /// Refused whole for `reason`, beside what was dropped first.
+    /// Refused whole, beside what was dropped first.
     Refused {
-        reason: &'static str,
+        why: Why,
         tally: Tally,
         dropped: Batch,
     },
+}
+
+impl Outcome {
+    fn refused(why: Why, tally: Tally, dropped: Batch) -> Self {
+        Self::Refused {
+            why,
+            tally,
+            dropped,
+        }
+    }
+
+    /// [`finish`] of `batch`, or its spans refused for the budget that
+    /// scrubbing found short.
+    fn finished(mut batch: Batch, mut held: Held, policy: &Policy, bytes: usize) -> Self {
+        match finish(&mut batch, &mut held, policy) {
+            Ok(()) => Self::Parsed { batch, held, bytes },
+            Err(failure) => {
+                let tally = kept(&batch);
+                batch.spans = Vec::new();
+                Self::refused(Why::budget(&failure), tally, batch)
+            }
+        }
+    }
+
+    /// Queues the spans parsed, or counts those refused, and says why they
+    /// were refused, if they were.
+    fn settle(self, app: &App, traces: &Traces, project: i64) -> Option<Why> {
+        match self {
+            Self::Parsed {
+                batch,
+                held: _held,
+                bytes,
+            } => queue(app, traces, project, batch, bytes),
+            Self::Refused {
+                why,
+                tally,
+                dropped,
+            } => {
+                refuse_dropped(&app.usage, project, &dropped);
+                refuse(&app.usage, project, why.reason, tally);
+                Some(why)
+            }
+        }
+    }
+}
+
+/// Queues `batch`, parsed from `bytes`, and counts it: what was dropped by
+/// reason, then the spans queued, or refused for the reason the queue
+/// gives, which comes back. A stopped writer refuses them as busy.
+fn queue(app: &App, traces: &Traces, project: i64, batch: Batch, bytes: usize) -> Option<Why> {
+    refuse_dropped(&app.usage, project, &batch);
+    if batch.spans.is_empty() {
+        return None;
+    }
+    let (tally, count) = (kept(&batch), Count::new(batch.spans.len(), bytes));
+    let why = match traces.queue.push(batch) {
+        Ok(()) => {
+            app.usage.add(project, Signal::Spans, count);
+            return None;
+        }
+        Err(TraceQueueError::Stopped) => Why::stopped(),
+        Err(TraceQueueError::Full) => Why::queue(quota::BUSY),
+        Err(TraceQueueError::LowDisk) => Why::queue(LOW_DISK),
+        Err(TraceQueueError::TooLarge) => Why::queue(TOO_LARGE),
+    };
+    refuse(&app.usage, project, why.reason, tally);
+    Some(why)
+}
+
+/// The spans of an envelope, parsed but not yet queued.
+pub(super) struct EnvelopeSpans {
+    /// Whether the envelope held nothing else Davy takes, so a refusal of
+    /// its spans answers it.
+    only: bool,
+    outcome: Outcome,
 }
 
 /// The span items of an envelope, moved out of its body.
@@ -259,31 +413,80 @@ fn is_container(item: &Item<'_>) -> bool {
             .is_some_and(sentry::is_container)
 }
 
+fn is_spans(item: &Item<'_>) -> bool {
+    matches!(disposition(&item.kind), Disposition::StoreSpans)
+}
+
+/// Whether Davy takes `item` apart from the spans, so a refusal of the
+/// spans does not answer its envelope. Davy takes no item it drops, nor a
+/// client report, which tells of what the SDK dropped and rides along
+/// with whatever it sends.
+fn taken_apart(item: &Item<'_>) -> bool {
+    item.kind != ItemKind::ClientReport
+        && !matches!(
+            disposition(&item.kind),
+            Disposition::StoreSpans | Disposition::Drop
+        )
+}
+
+/// Whether an event posted to `/store/` is a transaction, which with
+/// traces on is taken as spans: old SDKs sent transactions there. Reads
+/// nothing but the type.
+pub(super) fn is_transaction(json: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Typed<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: Option<Cow<'a, str>>,
+    }
+    serde_json::from_slice::<Typed<'_>>(json)
+        .is_ok_and(|t| t.kind.as_deref() == Some("transaction"))
+}
+
 /// Copies the `transaction` and `span` items of the envelope in `bytes`
 /// into the span budget, so the envelope's own memory goes back to the
-/// shared budget before they are parsed. `None` when it has none. An item
-/// over its limit is dropped unread as one span, and one transaction if
-/// it is one.
+/// shared budget before they are parsed. `None` when it has none. With
+/// `transaction`, `bytes` is a transaction posted to `/store/`
+/// ([`is_transaction`]), taken as an envelope of that one item.
 pub(super) fn split(
     bytes: &[u8],
     traces: &Traces,
     project: i64,
+    transaction: bool,
 ) -> Option<Result<Split, EnvelopeSpans>> {
-    let envelope = Envelope::parse(bytes).ok()?;
-    let cx = sentry::Context {
+    let mut cx = sentry::Context {
         project_id: project,
-        sample_rate: envelope.header.sample_rate,
+        sample_rate: None,
     };
-    let all = envelope.items.len();
-    let items: Vec<&Item<'_>> = envelope
-        .items
-        .iter()
-        .filter(|i| matches!(disposition(&i.kind), Disposition::StoreSpans))
-        .collect();
+    if transaction {
+        let item = Item {
+            kind: ItemKind::Transaction,
+            content_type: None,
+            payload: bytes,
+        };
+        return Some(split_items(vec![&item], true, cx, traces));
+    }
+    let envelope = Envelope::parse(bytes).ok()?;
+    cx.sample_rate = envelope.header.sample_rate;
+    let items: Vec<&Item<'_>> = envelope.items.iter().filter(|i| is_spans(i)).collect();
     if items.is_empty() {
         return None;
     }
-    let only = items.len() == all;
+    let only = !envelope.items.iter().any(taken_apart);
+    Some(split_items(items, only, cx, traces))
+}
+
+/// [`split`] of the span items of one envelope. An item over its limit is
+/// dropped unread as one span, and one transaction if it is one.
+#[expect(
+    clippy::result_large_err,
+    reason = "one a request, moved straight into the answer"
+)]
+fn split_items(
+    items: Vec<&Item<'_>>,
+    only: bool,
+    cx: sentry::Context,
+    traces: &Traces,
+) -> Result<Split, EnvelopeSpans> {
     let (fit, over): (Vec<&Item<'_>>, Vec<&Item<'_>>) = items
         .into_iter()
         .partition(|i| i.payload.len() <= limit_of(i));
@@ -291,21 +494,17 @@ pub(super) fn split(
     let too_large = unparsed(&over);
     batch.too_large += too_large.spans;
     batch.roots.too_large += too_large.transactions;
-    let refused = |reason, dropped| EnvelopeSpans {
+    let refused = |why, dropped| EnvelopeSpans {
         only,
-        outcome: Outcome::Refused {
-            reason,
-            tally: unparsed(&fit),
-            dropped,
-        },
+        outcome: Outcome::refused(why, unparsed(&fit), dropped),
     };
     if traces.queue.low_disk() {
-        return Some(Err(refused(LOW_DISK, batch)));
+        return Err(refused(Why::queue(LOW_DISK), batch));
     }
     let bytes = fit.iter().map(|i| i.payload.len()).sum::<usize>();
     let mut held = traces.budget.hold();
     if let Err(failure) = held.take(bytes.saturating_add(traces::charge(bytes))) {
-        return Some(Err(refused(reason(&failure), batch)));
+        return Err(refused(Why::budget(&failure), batch));
     }
     let items = fit
         .iter()
@@ -315,14 +514,14 @@ pub(super) fn split(
             payload: i.payload.to_vec(),
         })
         .collect();
-    Some(Ok(Split {
+    Ok(Split {
         only,
         cx,
         items,
         held,
         bytes,
         batch,
-    }))
+    })
 }
 
 impl Split {
@@ -337,14 +536,6 @@ impl Split {
             bytes,
             mut batch,
         } = self;
-        let refused = |reason, tally, dropped| EnvelopeSpans {
-            only,
-            outcome: Outcome::Refused {
-                reason,
-                tally,
-                dropped,
-            },
-        };
         let mut items = items.into_iter();
         while let Some(copied) = items.next() {
             let content_type = copied.container.then_some(sentry::SPAN_V2.into());
@@ -365,165 +556,28 @@ impl Split {
                 });
                 let tally = kept(&batch) + rest;
                 batch.spans = Vec::new();
-                return refused(TOO_LARGE, tally, batch);
+                let outcome = Outcome::refused(Why::too_many(), tally, batch);
+                return EnvelopeSpans { only, outcome };
             }
         }
-        let outcome = match finish(&mut batch, &mut held, policy) {
-            Ok(()) => Outcome::Parsed { batch, held, bytes },
-            Err(failure) => {
-                let tally = kept(&batch);
-                batch.spans = Vec::new();
-                return refused(reason(&failure), tally, batch);
-            }
-        };
+        let outcome = Outcome::finished(batch, held, policy, bytes);
         EnvelopeSpans { only, outcome }
     }
 }
 
 /// Queues an envelope's spans, last of its parts, and counts them. A
-/// refusal comes back as what it answers when the envelope held nothing
-/// else, as a log request's does; with an event beside them it answers
-/// `200`, since the event was taken.
+/// refusal comes back: it answers the envelope when the envelope held
+/// nothing else Davy takes, as a log request's does, and otherwise rides
+/// on the `200` that answers what was taken, as a hint to hold back spans.
 pub(super) fn accept(
     app: &App,
     traces: &Traces,
     project: i64,
     spans: EnvelopeSpans,
-) -> Result<Option<Failure>, Failure> {
-    let refused = match spans.outcome {
-        Outcome::Parsed {
-            batch,
-            held: _held,
-            bytes,
-        } => queue(app, traces, project, batch, bytes)?,
-        Outcome::Refused {
-            reason,
-            tally,
-            dropped,
-        } => {
-            refuse_dropped(app, project, &dropped);
-            refuse(app, project, reason, tally);
-            Some(answer(reason))
-        }
-    };
-    Ok(refused.filter(|_| spans.only))
-}
-
-/// OTLP's `/v1/traces`, in protobuf or JSON.
-pub(super) async fn otlp_ingest(State(app): State<App>, req: Request) -> Response {
-    let Some(traces) = app.traces.clone() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let (parts, raw) = req.into_parts();
-    let encoding = Encoding::from_content_type(header_str(&parts.headers, header::CONTENT_TYPE));
-    let run = async {
-        let project = app.keys.authenticate(bearer(&parts.headers))?;
-        let encoding = encoding.ok_or_else(logs::unsupported)?;
-        let taken = take_otlp(&app, &traces, project, &parts.headers, raw, encoding).await;
-        limit::busy(&app, Some(project), taken)
-    };
-    run.await
-        .unwrap_or_else(|failure| logs::otlp_failure(encoding, failure))
-}
-
-/// Reads, parses and queues an OTLP trace request. The body is read into
-/// the span budget, which is charged [`traces::charge`] of the decoded
-/// body before the walk that prices it, then that price.
-async fn take_otlp(
-    app: &App,
-    traces: &Traces,
-    project: i64,
-    headers: &HeaderMap,
-    raw: Body,
-    otlp_encoding: Encoding,
-) -> Result<Response, Failure> {
-    if traces.queue.low_disk() {
-        app.usage
-            .gate()
-            .refuse_request(project, LOW_DISK, time::now_ns());
-        let drained = body::drain(raw, headers, body::COMPRESSED).await;
-        let refused = logs::otlp_failure(Some(otlp_encoding), answer(LOW_DISK));
-        return Ok(body::closing(refused, &drained));
-    }
-    let mut held = traces.budget.hold();
-    let bytes = body::read(raw, &mut held).await?;
-    let (policy, encoding) = (app.keys.policy(project)?, encoding(headers));
-    let (batch, size, _held) = blocking(move || {
-        let body = body::decode(bytes, &encoding, &mut held)?;
-        let mut batch = parse_otlp(&body, otlp_encoding, project, &policy, &mut held)?;
-        let size = body.len();
-        drop(body);
-        finish(&mut batch, &mut held, &policy)?;
-        Ok((batch, size, held))
+) -> Option<Refused> {
+    let why = spans.outcome.settle(app, traces, project)?;
+    Some(Refused {
+        why,
+        only: spans.only,
     })
-    .await?;
-    let rejected = partial_success(otlp_encoding, &batch);
-    Ok(match queue(app, traces, project, batch, size)? {
-        Some(failure) => logs::otlp_failure(Some(otlp_encoding), failure),
-        None => (logs::typed(otlp_encoding), rejected).into_response(),
-    })
-}
-
-fn parse_otlp(
-    body: &[u8],
-    encoding: Encoding,
-    project: i64,
-    policy: &Policy,
-    held: &mut Held,
-) -> Result<Batch, Failure> {
-    let charged = traces::charge(body.len());
-    held.take(charged)?;
-    let price = otlp::price(body, encoding).map_err(|e| {
-        if e == traces::too_many_spans() {
-            (StatusCode::PAYLOAD_TOO_LARGE, e)
-        } else {
-            bad(e)
-        }
-    })?;
-    let priced = price.charge();
-    if priced > charged {
-        held.take(priced - charged)?;
-    } else {
-        held.release(charged - priced);
-    }
-    let mut batch = Batch::new();
-    let mut scrub = |key: &str, value: &mut _| policy.resource(key, value);
-    otlp::parse(body, encoding, price, project, &mut scrub, &mut batch).map_err(bad)?;
-    Ok(batch)
-}
-
-/// OTLP's answer to a request taken: empty, or with the spans dropped as
-/// its `partial_success`.
-fn partial_success(encoding: Encoding, batch: &Batch) -> Vec<u8> {
-    let rejected = batch.invalid + batch.too_large + batch.out_of_window;
-    if rejected == 0 {
-        return crate::logs::otlp::success(encoding);
-    }
-    let why = [
-        (batch.invalid, "invalid"),
-        (batch.too_large, "too large"),
-        (batch.out_of_window, "outside the retention window"),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(n, why)| format!("{n} {why}"))
-    .collect::<Vec<_>>()
-    .join(", ");
-    let message = format!("{rejected} spans dropped: {why}");
-    let rejected_spans = i64::try_from(rejected).unwrap_or(i64::MAX);
-    match encoding {
-        Encoding::Protobuf => ExportTraceServiceResponse {
-            partial_success: Some(ExportTracePartialSuccess {
-                rejected_spans,
-                error_message: message,
-            }),
-        }
-        .encode_to_vec(),
-        Encoding::Json => serde_json::json!({"partialSuccess": {
-            "rejectedSpans": rejected_spans.to_string(),
-            "errorMessage": message,
-        }})
-        .to_string()
-        .into_bytes(),
-    }
 }

@@ -27,13 +27,14 @@ use std::{
 };
 
 pub(super) mod cost;
-pub use cost::{Price, charge, price};
+pub use cost::{Price, Unpriced, charge, price};
 
 /// Adds the spans of an OTLP request to `out`, given its [`price`], which
 /// the span budget was charged. Errs, refusing the request whole, when the
 /// body does not decode. `scrub` is given each attribute of a resource
-/// its segments share, once per resource, as it is read; [`keep`] scrubs
-/// nothing.
+/// its segments share, once per resource, as it is read, and each name
+/// and value of a span's events and links before they become the JSON
+/// text Davy keeps them as; [`keep`] scrubs nothing.
 ///
 /// Each span gives the batch the room its decoded strings and lists held,
 /// as it is moved out of the request, and each resource the room of its
@@ -77,7 +78,7 @@ pub fn parse(
                     out.too_large += 1;
                     continue;
                 }
-                match draft(span, &resource, scope.as_deref()) {
+                match draft(span, &resource, scope.as_deref(), scrub) {
                     Some(draft) => out.push(draft, project_id),
                     None => out.invalid += 1,
                 }
@@ -170,7 +171,12 @@ impl Resource {
 /// A span, or None, to be counted as `davy_invalid`, when its trace or
 /// span id is not 16 or 8 bytes or is all zeros, or a time is past what
 /// `i64` nanoseconds hold.
-fn draft(span: Span, resource: &Resource, scope: Option<&str>) -> Option<Draft> {
+fn draft(
+    span: Span,
+    resource: &Resource,
+    scope: Option<&str>,
+    scrub: &mut dyn FnMut(&str, &mut AttrValue),
+) -> Option<Draft> {
     let trace_id = from_bytes(&span.trace_id)?;
     let span_id = from_bytes(&span.span_id)?;
     let parent_span_id = from_bytes(&span.parent_span_id);
@@ -214,8 +220,11 @@ fn draft(span: Span, resource: &Resource, scope: Option<&str>) -> Option<Draft> 
             attrs.put(key, AttrValue::Int(n.into()));
         }
     }
-    attrs.put_list(List::Events, span.events.iter().map(event));
-    attrs.put_list(List::Links, span.links.iter().map(link));
+    attrs.put_list(
+        List::Events,
+        span.events.into_iter().map(|e| event(e, scrub)),
+    );
+    attrs.put_list(List::Links, span.links.into_iter().map(|l| link(l, scrub)));
     let kept = if segment {
         resource.rest.select(&mut attrs)
     } else {
@@ -352,25 +361,33 @@ fn base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(&bytes[..read])
 }
 
-/// An event as the JSON text a span's `events` keep.
-fn event(e: &Event) -> AttrValue {
+/// The key an event's name is scrubbed under, the attribute OTel
+/// conventions give it.
+const EVENT_NAME: &str = "event.name";
+
+/// An event as the JSON text a span's `events` keep, its name and the
+/// values of its attributes scrubbed first.
+fn event(e: Event, scrub: &mut dyn FnMut(&str, &mut AttrValue)) -> AttrValue {
+    let mut name = AttrValue::Str(bounded(e.name, MAX_TEXT));
+    scrub(EVENT_NAME, &mut name);
     AttrValue::Str(json(|w| {
         w.write_all(b"{\"name\":")?;
-        serde_json::to_writer(&mut *w, &e.name)?;
+        value(w, &name)?;
         write!(
             w,
             ",\"time_unix_nano\":{},\"attributes\":",
             e.time_unix_nano
         )?;
-        pairs(w, &e.attributes)?;
+        object(w, None, e.attributes, scrub)?;
         dropped(w, e.dropped_attributes_count)?;
         w.write_all(b"}")
     }))
 }
 
-/// A link as the JSON text a span's `links` keep. An id is its hex, of no
-/// more bytes than a valid one has.
-fn link(l: &Link) -> AttrValue {
+/// A link as the JSON text a span's `links` keep, the values of its
+/// attributes scrubbed first. An id is its hex, of no more bytes than a
+/// valid one has.
+fn link(l: Link, scrub: &mut dyn FnMut(&str, &mut AttrValue)) -> AttrValue {
     let id = |bytes: &[u8], len: usize| hex(&bytes[..bytes.len().min(len)]);
     AttrValue::Str(json(|w| {
         let (trace, span) = (id(&l.trace_id, 16), id(&l.span_id, 8));
@@ -383,10 +400,97 @@ fn link(l: &Link) -> AttrValue {
             write!(w, ",\"flags\":{}", l.flags)?;
         }
         w.write_all(b",\"attributes\":")?;
-        pairs(w, &l.attributes)?;
+        object(w, None, l.attributes, scrub)?;
         dropped(w, l.dropped_attributes_count)?;
         w.write_all(b"}")
     }))
+}
+
+/// A key-value list as a JSON object, each value scrubbed under its key:
+/// below `parent`, the dotted path to it, cut to its last [`MAX_NAME`]
+/// bytes, so a key nested in `http.request.header` is classed as one of
+/// its headers and a deep path costs no more than that.
+fn object(
+    w: &mut Capped,
+    parent: Option<&str>,
+    pairs: Vec<KeyValue>,
+    scrub: &mut dyn FnMut(&str, &mut AttrValue),
+) -> io::Result<()> {
+    w.write_all(b"{")?;
+    for (i, KeyValue { key, value, .. }) in pairs.into_iter().enumerate() {
+        if i > 0 {
+            w.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *w, &key)?;
+        w.write_all(b":")?;
+        match parent {
+            Some(parent) => {
+                let path = format!("{parent}.{}", tail(&key, MAX_NAME));
+                scrubbed(w, tail(&path, MAX_NAME), value, scrub)?;
+            }
+            None => scrubbed(w, &key, value, scrub)?,
+        }
+    }
+    w.write_all(b"}")
+}
+
+/// The last `max` bytes of `s`, or a few less, at a char boundary.
+fn tail(s: &str, max: usize) -> &str {
+    &s[s.ceil_char_boundary(s.len().saturating_sub(max))..]
+}
+
+/// A value of an event or a link as JSON, each string, number or bytes in
+/// it scrubbed under `key` first, a string [`bounded`] before that.
+fn scrubbed(
+    w: &mut Capped,
+    key: &str,
+    any: Option<AnyValue>,
+    scrub: &mut dyn FnMut(&str, &mut AttrValue),
+) -> io::Result<()> {
+    let leaf = match any.and_then(|v| v.value) {
+        Some(V::ArrayValue(a)) => {
+            w.write_all(b"[")?;
+            for (i, item) in a.values.into_iter().enumerate() {
+                if i > 0 {
+                    w.write_all(b",")?;
+                }
+                scrubbed(w, key, Some(item), scrub)?;
+            }
+            return w.write_all(b"]");
+        }
+        Some(V::KvlistValue(l)) => return object(w, Some(key), l.values, scrub),
+        Some(V::StringValue(s)) => Some(AttrValue::Str(bounded(s, MAX_TEXT))),
+        Some(other) => scalar(other),
+        None => None,
+    };
+    match leaf {
+        Some(mut leaf) => {
+            scrub(key, &mut leaf);
+            value(w, &leaf)
+        }
+        None => w.write_all(b"null"),
+    }
+}
+
+/// An attribute value as JSON.
+fn value(w: &mut Capped, v: &AttrValue) -> io::Result<()> {
+    match v {
+        AttrValue::Str(s) => serde_json::to_writer(&mut *w, s)?,
+        AttrValue::Int(n) => write!(w, "{n}")?,
+        AttrValue::Float(f) => serde_json::to_writer(&mut *w, f)?,
+        AttrValue::Bool(b) => write!(w, "{b}")?,
+        AttrValue::Array(values) => {
+            w.write_all(b"[")?;
+            for (i, v) in values.iter().enumerate() {
+                if i > 0 {
+                    w.write_all(b",")?;
+                }
+                value(w, v)?;
+            }
+            w.write_all(b"]")?;
+        }
+    }
+    Ok(())
 }
 
 fn dropped(w: &mut Capped, n: u32) -> io::Result<()> {

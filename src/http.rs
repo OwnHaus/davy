@@ -475,7 +475,7 @@ fn parse_sentry(
                 }
                 parsed.check_in = Some(one);
             }
-            // Parsed apart, against the span budget, by [`traces::envelope`].
+            // Parsed apart, against the span budget, by [`traces::split`].
             Disposition::StoreError
             | Disposition::Drop
             | Disposition::StoreSpans
@@ -553,13 +553,27 @@ async fn ingest(
     };
     let policy = app.keys.policy(project)?;
     let (maps, spans) = (Arc::clone(&app.sourcemaps), app.traces.clone());
+    let usage = app.usage.clone();
     let (parsed, held, spans) = blocking(move || {
         let body = body::decode(bytes, &encoding, &mut held)?;
-        let mut parsed = parse_sentry(&body, project, legacy, &limits, &maps, &mut held, &policy)?;
-        scrubbed_records(&mut held, |meter| policy.logs(&mut parsed.logs, meter))?;
+        // With traces on, a transaction posted to `/store/` is spans.
+        let transaction = legacy && spans.is_some() && traces::is_transaction(&body);
+        let mut parsed = Parsed::new(None);
+        if !transaction {
+            parsed = parse_sentry(&body, project, legacy, &limits, &maps, &mut held, &policy)
+                .and_then(|mut parsed| {
+                    scrubbed_records(&mut held, |m| policy.logs(&mut parsed.logs, m))?;
+                    Ok(parsed)
+                })
+                .inspect_err(|f| {
+                    if spans.is_some() && !legacy {
+                        traces::refuse_envelope(&usage, project, &body, f);
+                    }
+                })?;
+        }
         let split = spans
-            .filter(|_| !legacy)
-            .and_then(|t| traces::split(&body, &t, project));
+            .filter(|_| !legacy || transaction)
+            .and_then(|t| traces::split(&body, &t, project, transaction));
         let capacity = body.capacity();
         drop(body);
         held.release(capacity);
@@ -580,26 +594,31 @@ async fn ingest(
         .clone()
         .or_else(|| parsed.event.as_ref().map(|e| e.event_id.clone()))
         .unwrap_or_else(EventId::fresh);
-    if let Some(refused) = accept(app, project, parsed, held, spans).await? {
-        return Ok(refused.into_response());
+    let refused = accept(app, project, parsed, held, spans).await?;
+    if let Some(answer) = refused.as_ref().and_then(traces::Refused::answer) {
+        return Ok(answer);
     }
     let mut response = json_response(&json!({"id":id.0}));
-    // The SDK stops sending what a quota refuses, though this request is taken.
+    // The SDK stops sending what a quota or a refusal of its spans holds
+    // back, though this request is taken.
     if let Some(l) = limit::Limited::taken(&limits) {
         l.set(response.headers_mut(), false);
+    }
+    if let Some(refused) = refused {
+        refused.back_off(response.headers_mut());
     }
     Ok(response)
 }
 /// Queues what a Sentry request carried, and counts each part once it is
-/// queued. Spans go last, so a full trace queue costs only spans. What a
-/// refusal of an envelope of spans alone answers comes back.
+/// queued. Spans go last, so a full trace queue costs only spans. A
+/// refusal of the spans comes back.
 async fn accept(
     app: &App,
     project: i64,
     parsed: Parsed,
     held: Held,
     spans: Option<traces::EnvelopeSpans>,
-) -> Result<Option<Failure>, Failure> {
+) -> Result<Option<traces::Refused>, Failure> {
     let tally = parsed.tally;
     let count = |signal| app.usage.add(project, signal, tally.get(signal));
     if !parsed.logs.is_empty() {
@@ -636,7 +655,7 @@ async fn accept(
         queued.applied().await?;
     }
     match (spans, &app.traces) {
-        (Some(spans), Some(t)) => traces::accept(app, t, project, spans),
+        (Some(spans), Some(t)) => Ok(traces::accept(app, t, project, spans)),
         _ => Ok(None),
     }
 }

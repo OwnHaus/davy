@@ -415,3 +415,6 @@ async fn a_10_mib_container_leaves_the_shared_budget_whole() {
     assert_eq!(t.inbox.try_recv().unwrap().spans.len(), 1000);
     assert!(whole(&t));
 }
+
+#[path = "http_traces_more.rs"]
+mod more;

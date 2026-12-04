@@ -1,18 +1,29 @@
 //! Scrubbing spans with a project's rules, as log attributes are scrubbed
 //! ("Server-side data scrubbing" in `docs/design.md`). A span's attributes
 //! are a flat list of dotted keys, so the walk of an event's JSON does not
-//! apply: each key is classed here, with `user.*`, `client.address` and
-//! `user_agent.original` personal as an event's `user` is.
+//! apply: each key is classed here, with `user.*`, `enduser.*`, the
+//! client's address and its user agent personal as an event's `user` is.
 
 use super::{CARD, Meter, PERSONAL, Policy, meter, patterns};
 use crate::{
     heap,
-    traces::{AttrValue, Span},
+    traces::{AttrValue, List, Span},
 };
 
 /// What a span keeps about the client behind a request, personal as an
-/// event's `user` is.
-const CLIENT: &[&str] = &["client.address", "user_agent.original"];
+/// event's `user` is, under the names of current OTel conventions and of
+/// the older ones many agents still send.
+const CLIENT: &[&str] = &[
+    "client.address",
+    "user_agent.original",
+    "http.client_ip",
+    "http.user_agent",
+];
+/// The prefixes of the attributes OTel conventions name a user by: `user.*`
+/// now, `enduser.*` before. Their `id` and `name` are personal, as an
+/// event's `user.id` is; a `user.hash` or `enduser.pseudo.id`, which the
+/// conventions give for a pseudonym, and roles are not.
+const USER: &[&str] = &["user.", "enduser."];
 /// What a span copies from the release and environment, or keeps as ids:
 /// structural, so a release `shop@1.2.3` is not read as an e-mail address.
 const STRUCTURAL: &[&str] = &[
@@ -23,20 +34,26 @@ const STRUCTURAL: &[&str] = &[
 ];
 
 impl Policy {
-    /// Scrubs spans in place, their names, services and attributes, paying
-    /// what they grow with `meter`. A refused payment stops it part way,
-    /// and [`Meter::refused`] says so. The attributes of a resource the
-    /// segments share are scrubbed once, by [`Policy::resource`].
+    /// Scrubs spans in place, their names, ops, services and attributes,
+    /// paying what they grow with `meter`. A refused payment stops it part
+    /// way, and [`Meter::refused`] says so. The attributes of a resource
+    /// the segments share, and those of an OTLP span's events and links,
+    /// are scrubbed as they are read, by [`Policy::unmetered`]: the
+    /// `events` and `links` Davy keeps them in are JSON text, which the
+    /// patterns would break, so they are skipped here.
     pub fn spans(&self, spans: &mut [Span], meter: &mut Meter<'_>) {
+        let text = |text: &mut Option<String>, meter: &mut Meter<'_>| {
+            text.as_mut()
+                .is_none_or(|text| patterns::scrub(self, text, meter))
+        };
         for span in spans {
             let scrubbed = patterns::scrub(self, &mut span.name, meter)
-                && span
-                    .service
-                    .as_mut()
-                    .is_none_or(|service| patterns::scrub(self, service, meter))
+                && text(&mut span.op, meter)
+                && text(&mut span.service, meter)
                 && span
                     .attributes
                     .iter_mut()
+                    .filter(|(key, _)| !List::is_key(key))
                     .all(|(key, value)| self.attribute(key, value, meter))
                 && self.rename(&mut span.attributes, meter);
             if !scrubbed {
@@ -45,17 +62,20 @@ impl Policy {
         }
     }
 
-    /// Scrubs one attribute of an OTLP resource, given as `resource.<k>`,
-    /// as a span's own. Unmetered: the resource is cut to the limits again
-    /// after it, and its batch weighs it then.
-    pub fn resource(&self, key: &str, value: &mut AttrValue) {
+    /// Scrubs one value `otlp::parse` gives as it reads a request, as a
+    /// span's own attribute: an attribute of a resource, as
+    /// `resource.<k>`, or a value of an event or a link, by its key, the
+    /// dotted path of the keys above it in a key-value list. Unmetered:
+    /// each value is cut to the limits before and after it, and the batch
+    /// weighs what it keeps.
+    pub fn unmetered(&self, key: &str, value: &mut AttrValue) {
         let key = key.strip_prefix("resource.").unwrap_or(key);
         self.attribute(key, value, &mut Meter::unmetered());
     }
 
     /// The marker every string of the attribute under `key` becomes.
     fn span_class(&self, key: &str) -> Option<&'static str> {
-        if let Some(field) = key.strip_prefix("user.") {
+        if let Some(field) = USER.iter().find_map(|p| key.strip_prefix(p)) {
             return self.class(field, true);
         }
         if self.personal && CLIENT.contains(&key) {
