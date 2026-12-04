@@ -14,6 +14,16 @@ fn day(n: i64) -> i64 {
     BASE + n * DAY_MS
 }
 
+/// A change of project api's errors alone.
+fn errors_of_api(errors: Setting) -> Change {
+    Change {
+        project: "api".into(),
+        logs_days: None,
+        errors_days: Some(errors),
+        traces_days: None,
+    }
+}
+
 /// A server's writer on a data directory of its own, and a connection to
 /// read what it wrote.
 struct Server {
@@ -252,11 +262,7 @@ fn the_server_default_keeps_errors_until_a_project_says_otherwise() {
     let default = Defaults::default().errors.get();
     s.sweep(day(400), default);
     assert_eq!(s.number("SELECT count(*) FROM events"), 2);
-    let change = |errors| Change {
-        project: "api".into(),
-        logs_days: None,
-        errors_days: Some(errors),
-    };
+    let change = errors_of_api;
     s.run(Job::SetRetention(change(Setting::Days(30)), By::Person))
         .unwrap();
     s.sweep(day(400), default);
@@ -289,11 +295,7 @@ fn the_server_maximum_deletes_what_a_longer_setting_or_default_would_keep() {
     for project in [1, 2] {
         s.ingest(project, vec![error("timeout", day(1), "prod", "v1")]);
     }
-    let change = Change {
-        project: "api".into(),
-        logs_days: None,
-        errors_days: Some(Setting::Days(400)),
-    };
+    let change = errors_of_api(Setting::Days(400));
     s.run(Job::SetRetention(change, By::Person)).unwrap();
     let mut error_days = Defaults::default().error_days();
     s.run(Job::Sweep {
@@ -442,11 +444,7 @@ fn the_server_maximum_deletes_feedback_a_longer_setting_would_keep() {
     let event_id = thrown.event_id.0.clone();
     s.ingest(1, vec![thrown]);
     feedback_on(&s, &event_id, 1, day(1));
-    let change = Change {
-        project: "api".into(),
-        logs_days: None,
-        errors_days: Some(Setting::Days(400)),
-    };
+    let change = errors_of_api(Setting::Days(400));
     s.run(Job::SetRetention(change, By::Person)).unwrap();
     let mut error_days = Defaults::default().error_days();
     let at = day(100);

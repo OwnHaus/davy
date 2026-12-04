@@ -98,12 +98,16 @@ fn health(
     data: &std::path::Path,
     writer: &store::Writer,
     log_writer: &LogWriter,
+    traces: Option<&TraceWriter>,
 ) -> anyhow::Result<Router> {
-    let health = super::health::Health::new(
+    let mut health = super::health::Health::new(
         store::open(data)?,
         writer.beat.clone(),
         log_writer.beat.clone(),
     );
+    if let Some(t) = traces {
+        health = health.with_traces(t.beat.clone());
+    }
     Ok(super::health::routes(health))
 }
 
@@ -140,7 +144,7 @@ fn tasks(
     Outbound { mailing, reach }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
-    log_writer: &LogWriter,
+    (log_writer, traces): (&LogWriter, &TraceWriter),
 ) -> anyhow::Result<(Tasks, Flusher)> {
     let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
     self_report::info(
@@ -187,7 +191,10 @@ fn tasks(
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let flusher = crate::usage::flush_every(
         usage.clone(),
-        log_writer.log_days.clone(),
+        crate::usage::IndexDays {
+            logs: log_writer.log_days.clone(),
+            traces: traces.days.clone(),
+        },
         sender.clone(),
         crate::usage::FLUSH_EVERY,
         stopped,
@@ -364,6 +371,10 @@ pub struct Options {
     pub reach: net::Reach,
     /// Whether ingest takes spans, see `--unstable-traces`.
     pub traces: bool,
+    /// The days a project keeps its spans without a setting of its own,
+    /// see `--trace-retention-days`. Spans a server stored under
+    /// `--unstable-traces` expire by it without the flag too.
+    pub trace_retention_days: u32,
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
@@ -391,18 +402,10 @@ pub async fn serve(
     let writer = store::Writer::start_with(store::open(data)?, 1024, issues);
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
-    let trace_writer = trace_writer(data, options.traces)?;
-    let app = App {
-        keys: Arc::new(Keys::new(store::open(data)?)),
-        sender: writer.sender.clone(),
-        logs: log_writer.queue.clone(),
-        sourcemaps: Arc::new(sourcemaps::Store::open(data)),
-        budget: body::Budget::new(body::MEMORY),
-        usage: crate::usage::Counter::default(),
-        traces: trace_writer
-            .as_ref()
-            .map(|t| super::Traces::new(t.queue.clone())),
-    };
+    let trace_writer = trace_writer(data, &options, writer.traces.clone())?;
+    // Spans come in under `--unstable-traces` only.
+    let ingest = options.traces.then_some(&trace_writer);
+    let app = app(data, &writer, &log_writer, ingest)?;
     let usage = app.usage.clone();
     usage.gate().set_span_default(options.span_quota_default);
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;
@@ -421,7 +424,7 @@ pub async fn serve(
         oidc,
     )?;
     let admin = admin_routes(data, &app, token, public_url, retention, shared)?;
-    let health = health(data, &writer, &log_writer)?;
+    let health = health(data, &writer, &log_writer, ingest)?;
     let routes = router(app, admin.merge(ui).merge(health));
     let mailing = alert::confirm_task::Mailing {
         smtp,
@@ -439,7 +442,7 @@ pub async fn serve(
         },
         public_url,
         &usage,
-        &log_writer,
+        (&log_writer, &trace_writer),
     )?;
     // After the tasks: building their clients can still fail, as under
     // `--reach public` without the host's addresses, and systemd must not
@@ -463,24 +466,54 @@ pub async fn serve(
         reporter.stop().await;
     }
     flusher.stop().await?;
-    stop_traces(trace_writer)?;
-    shut_down(log_writer, &usage, writer).await?;
+    let traces = trace_writer.days.clone();
+    let traces_stopped = stop_traces(trace_writer);
+    shut_down(log_writer, traces, &usage, writer).await?;
+    traces_stopped?;
     result?;
     Ok(())
 }
 
-/// The trace writer of `data`, under `--unstable-traces` only.
-fn trace_writer(data: &std::path::Path, on: bool) -> anyhow::Result<Option<TraceWriter>> {
-    on.then(|| TraceWriter::start(crate::traces::store::dir(data)))
-        .transpose()
+/// The ingest routes' state. Spans go to `traces`, which is there under
+/// `--unstable-traces` only.
+fn app(
+    data: &std::path::Path,
+    writer: &store::Writer,
+    log_writer: &LogWriter,
+    traces: Option<&TraceWriter>,
+) -> anyhow::Result<App> {
+    Ok(App {
+        keys: Arc::new(Keys::new(store::open(data)?)),
+        sender: writer.sender.clone(),
+        logs: log_writer.queue.clone(),
+        sourcemaps: Arc::new(sourcemaps::Store::open(data)),
+        budget: body::Budget::new(body::MEMORY),
+        usage: crate::usage::Counter::default(),
+        traces: traces.map(|t| super::Traces::new(t.queue.clone())),
+    })
+}
+
+/// The trace writer of `data`, which reads the projects' trace retention
+/// under `lock`. It takes spans under `--unstable-traces` only; without
+/// the flag it cuts the spans a server stored with it.
+fn trace_writer(
+    data: &std::path::Path,
+    options: &Options,
+    lock: crate::retention::TraceLock,
+) -> anyhow::Result<TraceWriter> {
+    let root = crate::traces::store::dir(data);
+    let projects = store::open(data)?;
+    let retention = crate::traces::store::Retention::new(
+        options.trace_retention_days,
+        move || crate::retention::trace_days(&projects),
+        lock.with_dir(&root),
+    );
+    TraceWriter::start(root, options.traces, retention)
 }
 
 /// Stops the trace writer once the server and its routes are gone, which
 /// held the other ends of its queue.
-fn stop_traces(writer: Option<TraceWriter>) -> anyhow::Result<()> {
-    let Some(writer) = writer else {
-        return Ok(());
-    };
+fn stop_traces(writer: TraceWriter) -> anyhow::Result<()> {
     drop(writer.queue);
     join([("trace writer", writer.thread)])
 }
@@ -489,13 +522,18 @@ fn stop_traces(writer: Option<TraceWriter>) -> anyhow::Result<()> {
 /// are stopped. The counts go out before the log writer stops, as its stop
 /// commits, settles and waits for merges and can take longer than a
 /// supervisor waits before a kill. They go out once more after it, with
-/// the log writer's last counts and cut marks.
+/// the log writer's last counts and cut marks. The trace writer stopped
+/// before, so `traces` holds its last ones.
 async fn shut_down(
     log_writer: LogWriter,
+    traces: logs::store::LogDays,
     usage: &crate::usage::Counter,
     writer: store::Writer,
 ) -> anyhow::Result<()> {
-    let log_days = log_writer.log_days;
+    let log_days = crate::usage::IndexDays {
+        logs: log_writer.log_days,
+        traces,
+    };
     if let Err(e) = crate::usage::flush(usage, &log_days, &writer.sender).await {
         crate::usage::warn_held(usage, "the counts since the last flush were not stored", &e);
     }

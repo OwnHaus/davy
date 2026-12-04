@@ -27,6 +27,26 @@ fn narrow(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// Where a [`Flush`] is counted: the table of index days, its column of
+/// records, and the column of `removed_projects` a clean pass sets.
+struct Table {
+    days: &'static str,
+    records: &'static str,
+    cut: &'static str,
+}
+
+const LOGS: Table = Table {
+    days: "log_days",
+    records: "records",
+    cut: "logs_cut",
+};
+
+const TRACES: Table = Table {
+    days: "trace_days",
+    records: "spans",
+    cut: "traces_cut",
+};
+
 /// Applies `flush` in its order: each segment's counts, then its marks. A
 /// project being removed keeps its counts: they are the logs still on the
 /// disk, and its row waits until retention cut them. A project gone since
@@ -39,12 +59,24 @@ pub fn write(c: &Connection, flush: &Flush) -> rusqlite::Result<()> {
             (COUNTING_START, at),
         )?;
     }
-    let mut add = c.prepare_cached(
-        "INSERT INTO log_days(day, project_id, records, bytes)
+    write_to(c, flush, &LOGS)?;
+    crate::drops::write(c, &flush.drops)
+}
+
+/// [`write`] for spans, into `trace_days` and `traces_cut`. The trace
+/// writer counts no start and no drops.
+pub fn write_traces(c: &Connection, flush: &Flush) -> rusqlite::Result<()> {
+    write_to(c, flush, &TRACES)
+}
+
+fn write_to(c: &Connection, flush: &Flush, t: &Table) -> rusqlite::Result<()> {
+    let (days, records) = (t.days, t.records);
+    let mut add = c.prepare_cached(&format!(
+        "INSERT INTO {days}(day, project_id, {records}, bytes)
          SELECT ?1, id, ?3, ?4 FROM projects WHERE id=?2
          ON CONFLICT(day, project_id) DO UPDATE
-         SET records=records+excluded.records, bytes=bytes+excluded.bytes",
-    )?;
+         SET {records}={records}+excluded.{records}, bytes=bytes+excluded.bytes"
+    ))?;
     for s in &flush.segments {
         for r in &s.rows {
             add.execute((
@@ -55,38 +87,46 @@ pub fn write(c: &Connection, flush: &Flush) -> rusqlite::Result<()> {
             ))?;
         }
         for m in &s.marks {
-            mark(c, m)?;
+            mark(c, m, t)?;
         }
     }
-    crate::drops::write(c, &flush.drops)
+    Ok(())
 }
 
 /// Sets `cut` on the rows `m` names. A cut row stays cut.
-fn mark(c: &Connection, m: &Mark) -> rusqlite::Result<usize> {
+fn mark(c: &Connection, m: &Mark, t: &Table) -> rusqlite::Result<usize> {
     let list = |ids: &[i64]| serde_json::Value::from(ids).to_string();
+    let (days, cut) = (t.days, t.cut);
     match m {
         Mark::Only(day, ids) => c.execute(
-            "UPDATE log_days SET cut=1 WHERE day=?1 AND cut=0
-             AND project_id IN (SELECT value FROM json_each(?2))",
+            &format!(
+                "UPDATE {days} SET cut=1 WHERE day=?1 AND cut=0
+                 AND project_id IN (SELECT value FROM json_each(?2))"
+            ),
             (day.to_string(), list(ids)),
         ),
         Mark::AllBut(day, ids) => c.execute(
-            "UPDATE log_days SET cut=1 WHERE day=?1 AND cut=0
-             AND project_id NOT IN (SELECT value FROM json_each(?2))",
+            &format!(
+                "UPDATE {days} SET cut=1 WHERE day=?1 AND cut=0
+                 AND project_id NOT IN (SELECT value FROM json_each(?2))"
+            ),
             (day.to_string(), list(ids)),
         ),
         Mark::Absent(present) => {
-            let days: Vec<String> = present.iter().map(Date::to_string).collect();
+            let present: Vec<String> = present.iter().map(Date::to_string).collect();
             c.execute(
-                "UPDATE log_days SET cut=1 WHERE cut=0
-                 AND day NOT IN (SELECT value FROM json_each(?1))",
-                [serde_json::Value::from(days).to_string()],
+                &format!(
+                    "UPDATE {days} SET cut=1 WHERE cut=0
+                     AND day NOT IN (SELECT value FROM json_each(?1))"
+                ),
+                [serde_json::Value::from(present).to_string()],
             )
         }
-        // Every log of a project removed [`removal::LATE_MS`] before the
-        // pass's day began arrived on a day before it, which the pass cut.
+        // Every record of a project removed [`removal::LATE_MS`] before
+        // the pass's day began arrived on a day before it, which the pass
+        // cut.
         Mark::Pass(day) => c.execute(
-            "UPDATE removed_projects SET logs_cut=1 WHERE logs_cut=0 AND removed_at<?1",
+            &format!("UPDATE removed_projects SET {cut}=1 WHERE {cut}=0 AND removed_at<?1"),
             [(time::midnight(*day) / 1_000_000).saturating_sub(removal::LATE_MS)],
         ),
     }

@@ -25,13 +25,13 @@ const COMMIT_AT_DOCS: usize = 100_000;
 const IDLE_CLOSE: Duration = Duration::from_secs(600);
 /// How often the log writer reads the retention settings and deletes what
 /// expired, so a new setting holds within a minute.
-const RETENTION_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const RETENTION_EVERY: Duration = Duration::from_secs(60);
 /// How soon the log writer tries again after a pass failed, doubled after
 /// each failure up to [`RETENTION_EVERY`]. Until the settings are read,
 /// logs are timed by the server default.
-const RETENTION_RETRY: Duration = Duration::from_secs(5);
+pub(crate) const RETENTION_RETRY: Duration = Duration::from_secs(5);
 /// How long one retention pass may spend deleting before it lets writes in.
-const RETENTION_BUDGET: Duration = Duration::from_secs(1);
+pub(crate) const RETENTION_BUDGET: Duration = Duration::from_secs(1);
 const WRITER_HEAP: usize = 64_000_000;
 /// The heap of the logs that may wait in Tantivy's channels, by
 /// [`crate::heap::of_record`], at which the writer commits before the next
@@ -622,11 +622,11 @@ pub use log_writer::LogWriter;
 mod days;
 
 #[path = "day_dirs.rs"]
-mod day_dirs;
+pub(crate) mod day_dirs;
 pub use day_dirs::{Stray, strays};
 
 #[path = "retention.rs"]
-mod retention;
+pub(crate) mod retention;
 use days::Day;
 pub use retention::{Overrides, no_overrides};
 

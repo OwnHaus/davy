@@ -1,7 +1,7 @@
 use super::*;
 use crate::{event::ErrorEvent, store};
 use serde_json::json;
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 #[test]
 fn a_lock_on_the_data_directory_waits_for_another_process_holding_it() {
@@ -86,6 +86,7 @@ fn change(project: &str, logs: Option<Setting>, errors: Option<Setting>) -> Chan
         project: project.to_owned(),
         logs_days: logs,
         errors_days: errors,
+        traces_days: None,
     }
 }
 
@@ -134,6 +135,7 @@ fn a_change_sets_only_the_settings_it_names() {
     let stored = |logs_days, errors_days| Stored {
         logs_days,
         errors_days,
+        traces_days: None,
     };
     let set = |ch: Change| set(&c, &ch, By::Person).unwrap();
     assert_eq!(stored_of(&c, "api"), stored(None, None));
@@ -176,6 +178,7 @@ fn an_agent_may_only_keep_data_longer() {
         errors: Days::new(365).unwrap(),
         max_errors: None,
         hot_days: HotDays::default(),
+        traces: None,
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
     let days = |n| Some(Days::new(n).unwrap());
@@ -188,7 +191,8 @@ fn an_agent_may_only_keep_data_longer() {
         agent(change("api", Some(Setting::Days(90)), Some(default))),
         Ok(Stored {
             logs_days: days(90),
-            errors_days: None
+            errors_days: None,
+            traces_days: None,
         })
     );
     // Back to the default drops a setting of the project's own.
@@ -206,7 +210,8 @@ fn an_agent_may_only_keep_data_longer() {
         stored_of(&c, "api"),
         Stored {
             logs_days: days(90),
-            errors_days: None
+            errors_days: None,
+            traces_days: None,
         }
     );
     assert_eq!(
@@ -234,6 +239,7 @@ fn an_agent_cannot_return_a_projects_own_retention_to_the_default() {
         errors: Days::new(365).unwrap(),
         max_errors: None,
         hot_days: HotDays::default(),
+        traces: None,
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
     let default = Setting::Default(ServerDefault::Default);
@@ -249,6 +255,7 @@ fn an_agent_cannot_return_a_projects_own_retention_to_the_default() {
     let kept = Stored {
         logs_days: days(7),
         errors_days: days(100),
+        traces_days: None,
     };
     assert_eq!(stored_of(&c, "api"), kept);
     // A project that follows the defaults may be told to follow them.
@@ -316,6 +323,7 @@ fn what_a_project_keeps_falls_back_to_the_server_default() {
         errors: Days::new(400).unwrap(),
         max_errors: None,
         hot_days: HotDays::default(),
+        traces: None,
     };
     let now = 1_000 * DAY_MS;
     let all = all(&c, defaults, now).unwrap();
@@ -475,4 +483,50 @@ fn the_migration_backfills_when_each_tag_was_last_seen() {
     assert!(after.contains(&row("environment", "dev", 25)));
     assert!(after.contains(&row("environment", "prod", 30)));
     assert!(after.contains(&row("release", "v3", 25)));
+}
+
+#[test]
+fn a_trace_setting_is_refused_unseen_without_the_flag_and_kept_longer_only_by_an_agent() {
+    let c = memory();
+    store::create_project(&c, "api").unwrap();
+    let traces = |n| Change {
+        traces_days: Some(Setting::Days(n)),
+        ..change("api", None, None)
+    };
+    let without = Defaults::default();
+    assert_eq!(
+        traces(7).hidden(without).as_deref(),
+        Some("unknown field `traces_days`, expected one of `project`, `logs_days`, `errors_days`")
+    );
+    assert_eq!(change("api", None, None).hidden(without), None);
+    let with = Defaults {
+        traces: Some(Days::new(14).unwrap()),
+        ..Defaults::default()
+    };
+    assert_eq!(traces(7).hidden(with), None);
+    let agent = |ch: Change| set(&c, &ch, By::Agent(with)).unwrap();
+    assert_eq!(
+        agent(traces(7)),
+        Err("an agent may only keep data longer: spans are kept 14 days and 7 would delete what is older for good. A person shortens it with `davy project retention` or in the web UI".into())
+    );
+    assert_eq!(
+        agent(traces(60)),
+        Ok(Stored {
+            traces_days: Some(Days::new(60).unwrap()),
+            ..Stored::default()
+        })
+    );
+    let api = store::project_by_slug(&c, "api").unwrap();
+    assert_eq!(
+        trace_days(&c).unwrap(),
+        HashMap::from([(api.cast_unsigned(), 60)])
+    );
+    assert_eq!(log_days(&c).unwrap(), HashMap::new());
+    // What the project keeps names spans only on a server that takes them.
+    let shown = |defaults| Retention::new("api".into(), stored_of(&c, "api"), defaults, 0);
+    assert_eq!(shown(without).traces, None);
+    assert_eq!(
+        shown(with).traces.map(|k| (k.days.get(), k.server_default)),
+        Some((60, false))
+    );
 }

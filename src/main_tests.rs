@@ -422,6 +422,13 @@ fn project_retention_prints_and_changes_a_projects_own_settings() {
     assert_eq!(kept(&["--errors", "30"]), (n(30), n(30)));
     assert_eq!(kept(&["--errors", "default"]), (null.clone(), null));
     assert_eq!(run(&[]).unwrap(), shown("7", "null"));
+    // Spans are named only by a change of them or days of their own.
+    let traced =
+        |traces: &str| shown("7", "null").replace("}\n", &format!(",\"traces_days\":{traces}}}\n"));
+    assert_eq!(run(&["--traces", "14"]).unwrap(), traced("14"));
+    assert_eq!(run(&[]).unwrap(), traced("14"));
+    assert_eq!(run(&["--traces", "default"]).unwrap(), traced("null"));
+    assert_eq!(run(&[]).unwrap(), shown("7", "null"));
     let args = [
         "davy",
         "project",

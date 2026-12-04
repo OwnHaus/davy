@@ -1,4 +1,4 @@
-use super::testing::{Server, cut_logs, held, key, keyed, seed, seeded};
+use super::testing::{Server, cut, held, key, keyed, seed, seeded};
 use super::*;
 use crate::store::Job;
 use serde_json::json;
@@ -64,7 +64,7 @@ fn removing_a_project_deletes_its_data_in_every_store_and_leaves_the_others() {
             "logs_cut": false,
         }})
     );
-    cut_logs(&s.c, 1);
+    cut(&s.c, 1);
     s.expire();
     assert_eq!(held(&s.c, 1), BTreeMap::new());
     assert_eq!(s.number("SELECT count(*) FROM projects WHERE id=1"), 0);
@@ -135,7 +135,7 @@ fn a_removal_is_one_ledger_row_and_a_rerun_shows_what_is_left() {
         ),
         "{summary}"
     );
-    cut_logs(&s.c, 1);
+    cut(&s.c, 1);
     s.sweep();
     assert_eq!(s.remove("shop", true, None).unwrap().0["state"], "removed");
     assert_eq!(
@@ -201,7 +201,7 @@ fn a_slug_is_taken_again_only_once_removed_and_never_with_the_old_id() {
         refused.starts_with("project \"api\" is being removed"),
         "{refused}"
     );
-    cut_logs(&s.c, 2);
+    cut(&s.c, 2);
     s.sweep();
     let (id, key) = store::create_project(&s.c, "api").unwrap();
     assert_eq!(id, 3);
@@ -226,7 +226,7 @@ fn the_log_writer_keeps_a_removed_projects_logs_0_days() {
     assert_eq!(days, [(1, 0), (2, 30)].into());
     // Its id stays once its row is gone, so a late log of it that ingest
     // did not count is cut too.
-    cut_logs(&s.c, 1);
+    cut(&s.c, 1);
     s.sweep();
     assert_eq!(s.number("SELECT count(*) FROM projects WHERE id=1"), 0);
     assert_eq!(days, crate::retention::log_days(&s.c).unwrap());
@@ -265,7 +265,7 @@ fn a_row_left_in_a_table_outside_owned_keeps_the_project_and_the_writer_going() 
     )
     .unwrap();
     s.remove("shop", true, None).unwrap();
-    cut_logs(&s.c, 1);
+    cut(&s.c, 1);
     let at = time::now_ms();
     s.sweep_at(at);
     assert_eq!(s.number("SELECT count(*) FROM projects WHERE id=1"), 1);

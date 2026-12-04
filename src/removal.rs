@@ -85,7 +85,9 @@ pub struct Size {
 /// out, its logs on hot and on cold days as ingest counted them and
 /// retention has not cut yet, and why its row could not go, when it could
 /// not. `logs_cut` is set once the project is being removed: whether a full
-/// log retention pass cut every log of it, counted or not.
+/// log retention pass cut every log of it, counted or not. `traces_cut` is
+/// the same for spans, set only where a server stored spans, under
+/// `--unstable-traces`.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Left {
     pub rows: BTreeMap<&'static str, i64>,
@@ -93,6 +95,8 @@ pub struct Left {
     pub cold: Size,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logs_cut: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traces_cut: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stuck: Option<String>,
 }
@@ -214,16 +218,17 @@ pub fn left(c: &Connection, data: &Path, id: i64) -> Result<Left> {
             out.rows.insert(owned.table, n);
         }
     }
-    if let Some((stuck, cut)) = c
+    if let Some((stuck, cut, traces)) = c
         .query_row(
-            "SELECT stuck, logs_cut FROM removed_projects WHERE id=?1",
+            "SELECT stuck, logs_cut, traces_cut FROM removed_projects WHERE id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
     {
         out.stuck = stuck;
         out.logs_cut = Some(cut);
+        out.traces_cut = crate::traces::store::dir(data).is_dir().then_some(traces);
     }
     let cold: BTreeSet<Date> = crate::logs::store::cold::cold_days(&crate::logs::dir(data))?
         .into_iter()
@@ -268,6 +273,12 @@ fn show(err: &mut impl Write, head: &str, left: &Left) -> Result<()> {
         writeln!(
             err,
             "  logs: cut by the first full log retention pass on a UTC day after the removal"
+        )?;
+    }
+    if left.traces_cut == Some(false) {
+        writeln!(
+            err,
+            "  spans: cut by the first full trace retention pass after the removal"
         )?;
     }
     if let Some(stuck) = &left.stuck {

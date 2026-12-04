@@ -1,4 +1,5 @@
-//! The day directories of the log root, and what only looks like one.
+//! The day directories of the log root, and what only looks like one. The
+//! trace root keeps its days the same way.
 //!
 //! A day is a real directory named `YYYY-MM-DD`. A symlink or a file with
 //! that name, or a directory with another name for a date, such as
@@ -11,10 +12,13 @@ use super::parse_day;
 use anyhow::Result;
 use jiff::civil::Date;
 use serde::Serialize;
-use std::{fs::DirEntry, path::Path};
+use std::{
+    fs::DirEntry,
+    path::{Path, PathBuf},
+};
 
 /// What an entry of the log root is.
-pub(super) enum Entry {
+pub(crate) enum Entry {
     Day(Date),
     Stray(Stray),
     /// Anything not named like a date, such as `.trash`.
@@ -30,7 +34,7 @@ pub struct Stray {
 
 /// What `entry` of the log root is. The type of a symlink is the link's,
 /// not its target's.
-pub(super) fn entry(entry: &DirEntry) -> Entry {
+pub(crate) fn entry(entry: &DirEntry) -> Entry {
     let name = entry.file_name().to_string_lossy().into_owned();
     let stray = |why| {
         Entry::Stray(Stray {
@@ -71,7 +75,7 @@ pub fn strays(root: &Path) -> Result<Vec<Stray>> {
 
 /// Whether `dir` exists as a real directory. A symlink or anything else
 /// there is an error, so nothing is written, renamed or deleted through it.
-pub(super) fn real_dir(dir: &Path) -> Result<bool> {
+pub(crate) fn real_dir(dir: &Path) -> Result<bool> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => Ok(true),
         Ok(_) => anyhow::bail!(
@@ -81,4 +85,55 @@ pub(super) fn real_dir(dir: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Renames the directory of `day` in `root` into `root/.trash`, so a
+/// search sees all of the day or none, and returns where it went, to be
+/// removed.
+pub(crate) fn to_trash(root: &Path, day: Date) -> Result<PathBuf> {
+    let trash = root.join(".trash");
+    std::fs::create_dir_all(&trash)?;
+    anyhow::ensure!(real_dir(&trash)?, "{} is gone", trash.display());
+    let dir = root.join(day.to_string());
+    anyhow::ensure!(real_dir(&dir)?, "{} is gone", dir.display());
+    let target = trash.join(format!("{day}-{}", crate::time::now_ns()));
+    std::fs::rename(&dir, &target)?;
+    Ok(target)
+}
+
+/// Removes what a crash left in `root/.trash` between [`to_trash`] and
+/// removing the day: real directories with the names it gives. Anything
+/// else stays and goes to `report`, and so does a `.trash` that is not a
+/// real directory.
+pub(crate) fn empty_trash(root: &Path, report: fn(&anyhow::Error)) {
+    let trash = root.join(".trash");
+    match real_dir(&trash) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => return report(&e),
+    }
+    let Ok(entries) = std::fs::read_dir(&trash) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if !dir || !trashed(&entry.file_name().to_string_lossy()) {
+            report(&anyhow::anyhow!(
+                "{} is not Davy's, left alone",
+                path.display()
+            ));
+        } else if let Err(e) = std::fs::remove_dir_all(&path) {
+            report(&e.into());
+        }
+    }
+}
+
+/// Whether `name` is one [`to_trash`] gives a day: `YYYY-MM-DD-` and
+/// digits.
+fn trashed(name: &str) -> bool {
+    name.split_at_checked(10).is_some_and(|(day, rest)| {
+        let stamp = rest.strip_prefix('-').unwrap_or_default();
+        parse_day(day).is_some() && !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit())
+    })
 }

@@ -227,14 +227,32 @@ pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Sends the counts and what the log writer stored and cut to the writer
-/// every `period`. What the writer did not commit, because its queue was
+/// What the log writer and the trace writer stored and cut, until the
+/// flusher sends it, as `log_days` and `trace_days`.
+#[derive(Clone, Default)]
+pub struct IndexDays {
+    pub logs: LogDays,
+    pub traces: LogDays,
+}
+
+impl From<LogDays> for IndexDays {
+    /// The log writer's, with no span stored.
+    fn from(logs: LogDays) -> Self {
+        Self {
+            logs,
+            traces: LogDays::default(),
+        }
+    }
+}
+
+/// Sends the counts and what the log and trace writers stored and cut to
+/// the writer every `period`. What the writer did not commit, because its queue was
 /// full or the write failed, waits for the next tick. The task ends when
 /// the writer stops, or between two sends once `stop` resolves, so a job
 /// it sent is answered and one that failed is put back for the last flush.
 pub async fn flush_every(
     counter: Counter,
-    log_days: LogDays,
+    log_days: IndexDays,
     sender: store::Sender,
     period: Duration,
     mut stop: tokio::sync::oneshot::Receiver<()>,
@@ -260,7 +278,7 @@ pub async fn flush_every(
 /// shutdown. A full queue is tried again every 50 ms.
 pub async fn flush(
     counter: &Counter,
-    log_days: &LogDays,
+    log_days: &IndexDays,
     sender: &store::Sender,
 ) -> Result<(), Refused> {
     loop {
@@ -286,12 +304,12 @@ pub fn warn(what: &str, e: &Refused) {
 }
 
 /// Hands the counts, then what the log writer stored and cut, then what
-/// the quota gate refused, to the writer, at most [`MAX_ROWS`] in one job, and waits until each job is
+/// the trace writer did, then what the quota gate refused, to the writer, at most [`MAX_ROWS`] in one job, and waits until each job is
 /// committed. A job the writer did not commit goes back where it came
 /// from, before what was not sent yet.
 async fn send(
     counter: &Counter,
-    log_days: &LogDays,
+    log_days: &IndexDays,
     sender: &store::Sender,
 ) -> Result<(), Refused> {
     loop {
@@ -304,9 +322,15 @@ async fn send(
             return Err(e);
         }
     }
-    while let Some(flush) = log_days.take_up_to(MAX_ROWS) {
+    while let Some(flush) = log_days.logs.take_up_to(MAX_ROWS) {
         if let Err(e) = store::submit(sender, Job::LogDays(flush.clone())).await {
-            log_days.put_back(flush);
+            log_days.logs.put_back(flush);
+            return Err(e);
+        }
+    }
+    while let Some(flush) = log_days.traces.take_up_to(MAX_ROWS) {
+        if let Err(e) = store::submit(sender, Job::TraceDays(flush.clone())).await {
+            log_days.traces.put_back(flush);
             return Err(e);
         }
     }

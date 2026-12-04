@@ -4,7 +4,7 @@
 
 use super::{AttrValue, Span, SpanKind, SpanStatus, hex};
 use crate::{
-    logs::store::open_day,
+    logs::store::{LogDays, open_day},
     pipeline::{Pipeline, by_day},
     time::day_of,
 };
@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result};
 use jiff::civil::Date;
 use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -32,6 +32,10 @@ pub use writer::{SpanInbox, TraceQueue, TraceQueueError, TraceWriter};
 
 #[path = "floor.rs"]
 pub mod floor;
+
+#[path = "retention.rs"]
+mod retention;
+pub use retention::Retention;
 
 /// The directory under the data directory the trace indexes live in.
 pub const DIR: &str = "traces";
@@ -164,6 +168,9 @@ struct OpenDay {
     last_write: Instant,
     dirty: bool,
     pipeline: Pipeline,
+    /// What the day stores per project since its last commit, by
+    /// [`weight`], for `trace_days` once the commit holds.
+    pending: HashMap<i64, crate::usage::Count>,
 }
 
 /// The open days of the trace writer and what it has not committed.
@@ -177,6 +184,10 @@ pub(super) struct State {
     commit_at_heap: usize,
     commit_at_spans: usize,
     idle_close: Duration,
+    /// The days written to since retention last looked.
+    written: HashSet<Date>,
+    /// What the commits stored and retention cut, for `trace_days`.
+    days: LogDays,
 }
 
 impl State {
@@ -189,6 +200,8 @@ impl State {
             commit_at_heap: COMMIT_AT_HEAP,
             commit_at_spans: COMMIT_AT_SPANS,
             idle_close: IDLE_CLOSE,
+            written: HashSet::new(),
+            days: LogDays::new(crate::time::now_ms()),
         }
     }
 
@@ -226,6 +239,7 @@ impl State {
                 last_write: Instant::now(),
                 dirty: false,
                 pipeline: Pipeline::default(),
+                pending: HashMap::new(),
             };
             self.open.insert(day, open);
         }
@@ -258,6 +272,7 @@ impl State {
             first.get_or_insert(e);
         }
         let fields = self.fields;
+        self.written.insert(day);
         for span in spans {
             let waiting: usize = self.open.values().map(|o| o.pipeline.heap()).sum();
             if waiting >= self.commit_at_heap
@@ -265,7 +280,7 @@ impl State {
             {
                 first.get_or_insert(e);
             }
-            let weight = weight(&span);
+            let (weight, project) = (weight(&span), span.project_id);
             let open = match self.writer(day) {
                 Ok(open) => open,
                 Err(e) => {
@@ -283,8 +298,15 @@ impl State {
             open.last_write = Instant::now();
             open.dirty = true;
             open.pipeline.push(weight);
+            let count = crate::usage::Count::new(1, weight);
+            open.pending.entry(project).or_default().add(count);
             self.uncommitted += 1;
         }
+    }
+
+    /// Whether a day holds spans it has not committed.
+    pub(super) fn dirty(&self) -> bool {
+        self.open.values().any(|o| o.dirty)
     }
 
     pub(super) fn commit(&mut self) -> Result<()> {
@@ -294,6 +316,7 @@ impl State {
                 Ok(_) => {
                     open.dirty = false;
                     open.pipeline.clear();
+                    settle(&self.days, *day, &mut open.pending);
                 }
                 Err(e) => failed.push((*day, e)),
             }
@@ -315,8 +338,16 @@ impl State {
             return Ok(());
         };
         open.writer.commit()?;
+        settle(&self.days, day, &mut open.pending);
         open.writer.wait_merging_threads()?;
         Ok(())
+    }
+
+    /// What `day` stored and did not commit is lost with it.
+    fn lost(&mut self, day: Date) {
+        if let Some(open) = self.open.get_mut(&day) {
+            open.pending.clear();
+        }
     }
 
     pub(super) fn close_idle(&mut self) -> Result<()> {
@@ -351,6 +382,14 @@ impl State {
         let mut days: Vec<_> = self.open.keys().copied().collect();
         days.sort_unstable();
         days
+    }
+}
+
+/// Hands what `day` stored since its last commit, which held, to
+/// `trace_days`.
+fn settle(days: &LogDays, day: Date, pending: &mut HashMap<i64, crate::usage::Count>) {
+    if !pending.is_empty() {
+        days.add(day, std::mem::take(pending));
     }
 }
 

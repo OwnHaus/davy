@@ -348,7 +348,13 @@ impl Tools {
         ctx: RequestContext<RoleServer>,
         Parameters(change): Parameters<Change>,
     ) -> Reply {
-        if change.logs_days.is_none() && change.errors_days.is_none() {
+        if let Some(why) = change.hidden(self.retention) {
+            return Err(why);
+        }
+        if change.logs_days.is_none()
+            && change.errors_days.is_none()
+            && change.traces_days.is_none()
+        {
             return Err(
                 "give logs_days, errors_days or both; project_status shows the current settings"
                     .to_owned(),

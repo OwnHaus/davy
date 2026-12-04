@@ -113,10 +113,15 @@ pub fn retention(change: &retention::Change) -> What {
     };
     What {
         project: Some(change.project.clone()),
+        // Traces only when the change sets them, so a server without
+        // spans never names them.
         summary: format!(
-            "logs {}, errors {}",
+            "logs {}, errors {}{}",
             days(change.logs_days),
-            days(change.errors_days)
+            days(change.errors_days),
+            change
+                .traces_days
+                .map_or_else(String::new, |t| format!(", traces {}", days(Some(t))))
         ),
         ..What::default()
     }

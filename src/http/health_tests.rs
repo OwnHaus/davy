@@ -177,3 +177,17 @@ async fn a_writer_whose_writes_fail_on_the_disk_fails() {
     }
     assert_eq!(health.report().await.writer, Check::Fail);
 }
+
+#[tokio::test]
+async fn a_trace_writer_whose_writes_fail_answers_503_naming_it() {
+    let (health, _w, _l) = health("health-traces");
+    let traces = Beat::default();
+    for _ in 0..crate::beat::FAILED_WRITES {
+        traces.failed_write();
+    }
+    let fail = r#"{"status":"fail","checks":{"database":"ok","writer":"ok","log writer":"ok","trace writer":"fail"}}"#;
+    assert_eq!(
+        get(routes(health.with_traces(traces)), Method::GET).await,
+        (StatusCode::SERVICE_UNAVAILABLE, fail.to_owned())
+    );
+}

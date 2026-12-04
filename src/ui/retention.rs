@@ -51,6 +51,9 @@ async fn change(
 ) -> Result<Response, Refusal> {
     let bytes = body::read_small(body, MAX_BODY, super::account::BODY_TIMEOUT).await?;
     let change: Change = serde_json::from_slice(&bytes).map_err(|e| Refusal::bad(e.to_string()))?;
+    if let Some(why) = change.hidden(s.defaults) {
+        return Err(Refusal::bad(why));
+    }
     change.check().map_err(Refusal::bad)?;
     let slug = change.project.clone();
     let unknown = retention::unknown(&slug);

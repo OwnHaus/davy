@@ -22,15 +22,11 @@
 //! Cold days, kept as files of their own, are cut by `cold_retention`.
 
 use super::{
-    DAY_NS, Fields, State, WRITER_HEAP, cold,
+    DAY_NS, State, WRITER_HEAP, cold,
     day_dirs::{self, Entry, Stray, real_dir},
     days, parse_day,
 };
-use crate::{
-    retention::Lock,
-    self_report,
-    time::{day_of, now_ns},
-};
+use crate::{retention::Lock, self_report, time::day_of};
 use anyhow::{Context, Result};
 use jiff::civil::Date;
 use std::{
@@ -43,7 +39,7 @@ use tantivy::{
     index::SegmentId,
     indexer::NoMergePolicy,
     query::{AllQuery, BooleanQuery, Occur, Query, TermQuery},
-    schema::IndexRecordOption,
+    schema::{Field, IndexRecordOption},
 };
 
 /// Where the log writer reads the projects that keep logs for a number of
@@ -72,35 +68,36 @@ pub fn no_overrides() -> Overrides {
     Overrides::new(|| Ok(HashMap::new()), Lock::default())
 }
 
-/// How many days of logs each project keeps.
+/// How many days of logs each project keeps, and of spans in the trace
+/// writer's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Policy {
+pub(crate) struct Policy {
     default: u32,
     projects: HashMap<u64, u32>,
 }
 
 impl Policy {
-    pub(super) fn new(default: u32, projects: HashMap<u64, u32>) -> Self {
+    pub(crate) fn new(default: u32, projects: HashMap<u64, u32>) -> Self {
         Self { default, projects }
     }
 
-    pub(super) fn with_projects(&self, projects: HashMap<u64, u32>) -> Self {
+    pub(crate) fn with_projects(&self, projects: HashMap<u64, u32>) -> Self {
         Self::new(self.default, projects)
     }
 
     /// Whether a project keeps its logs 0 days, which a setting cannot
     /// ask for, so only a removed project does.
-    pub(super) fn removes(&self) -> bool {
+    pub(crate) fn removes(&self) -> bool {
         self.projects.values().any(|d| *d == 0)
     }
 
     /// The days `project` keeps.
-    pub(super) fn days(&self, project: u64) -> u32 {
+    pub(crate) fn days(&self, project: u64) -> u32 {
         self.projects.get(&project).copied().unwrap_or(self.default)
     }
 
     /// What `day` holds that is past its project's retention at `now`.
-    pub(super) fn cut(&self, day: Date, now: i64) -> Cut {
+    pub(crate) fn cut(&self, day: Date, now: i64) -> Cut {
         let expired = |days: u32| day < day_of(now - DAY_NS * i64::from(days));
         let projects = |gone: bool| {
             let p = self
@@ -117,9 +114,9 @@ impl Policy {
     }
 }
 
-/// The logs to delete from one day.
+/// The logs, or spans, to delete from one day.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Cut {
+pub(crate) enum Cut {
     /// The logs of these projects.
     Only(BTreeSet<u64>),
     /// Every log but those of these projects, including projects that are
@@ -128,9 +125,11 @@ pub(super) enum Cut {
 }
 
 impl Cut {
-    fn query(&self, f: &Fields) -> Box<dyn Query> {
+    /// What the cut takes, by `project`, the field of a document's project.
+    pub(crate) fn query(&self, project: Field) -> Box<dyn Query> {
+        let field = project;
         let project = |p: &u64| -> Box<dyn Query> {
-            let term = Term::from_field_u64(f.project, *p);
+            let term = Term::from_field_u64(field, *p);
             Box::new(TermQuery::new(term, IndexRecordOption::Basic))
         };
         let clauses = match self {
@@ -175,7 +174,7 @@ impl State {
     pub(super) fn retention(&mut self, now: i64, budget: Duration) -> Result<()> {
         let deadline = Instant::now().checked_add(budget);
         self.refresh()?;
-        self.empty_trash();
+        day_dirs::empty_trash(&self.root, report_trash);
         // A symlink is not a day, so a deletion never leaves the root.
         let entries: Vec<_> = std::fs::read_dir(&self.root)?
             .map(|e| e.map(|e| day_dirs::entry(&e)))
@@ -377,7 +376,7 @@ impl State {
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
-        let query = cut.query(&self.fields);
+        let query = cut.query(self.fields.project);
         let marked = reader.searcher().search(&*query, &Count)? > 0;
         let metas = index.searchable_segment_metas()?;
         if !marked && !metas.iter().any(tantivy::index::SegmentMeta::has_deletes) {
@@ -424,34 +423,6 @@ impl State {
         self.trash(day, cut).map(|()| false)
     }
 
-    /// Removes what a crash left in `.trash` between renaming a day there
-    /// and removing it: real directories with the names [`State::trash`]
-    /// gives them. Anything else stays and is reported, and so does a
-    /// `.trash` that is not a real directory.
-    fn empty_trash(&self) {
-        let trash = self.root.join(".trash");
-        match real_dir(&trash) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(e) => return report_trash(&e),
-        }
-        let Ok(entries) = std::fs::read_dir(&trash) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if !dir || !trashed(&entry.file_name().to_string_lossy()) {
-                report_trash(&anyhow::anyhow!(
-                    "{} is not Davy's, left alone",
-                    path.display()
-                ));
-            } else if let Err(e) = std::fs::remove_dir_all(&path) {
-                report_trash(&e.into());
-            }
-        }
-    }
-
     /// Deletes the whole of hot `day`, emptied by `cut`: renamed into
     /// `.trash` first, so a search sees all of it or none.
     fn trash(&mut self, day: Date, cut: &Cut) -> Result<()> {
@@ -460,13 +431,7 @@ impl State {
         self.swept.remove(&day);
         self.uncut.remove(&day);
         days::forget(&self.root, day);
-        let trash = self.root.join(".trash");
-        std::fs::create_dir_all(&trash)?;
-        anyhow::ensure!(real_dir(&trash)?, "{} is gone", trash.display());
-        let dir = self.root.join(day.to_string());
-        anyhow::ensure!(real_dir(&dir)?, "{} is gone", dir.display());
-        let target = trash.join(format!("{day}-{}", now_ns()));
-        std::fs::rename(&dir, &target)?;
+        let target = day_dirs::to_trash(&self.root, day)?;
         // Searches no longer see the hot day. When segments hold more of
         // the day, only what the cut took is gone, and marked once.
         // A day whose segments cannot be listed is taken to have some.
@@ -516,15 +481,6 @@ fn report_entry(e: &anyhow::Error) {
 
 fn report_trash(e: &anyhow::Error) {
     self_report::warn("log writer", format_args!("emptying the trash: {e:#}"));
-}
-
-/// Whether `name` is one [`State::trash`] gives a day: `YYYY-MM-DD-` and
-/// digits.
-fn trashed(name: &str) -> bool {
-    name.split_at_checked(10).is_some_and(|(day, rest)| {
-        let stamp = rest.strip_prefix('-').unwrap_or_default();
-        parse_day(day).is_some() && !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit())
-    })
 }
 
 #[cfg(test)]

@@ -528,6 +528,7 @@ async fn a_destructive_job_the_queue_refused_leaves_the_row_to_the_call() {
             project: "api".into(),
             logs_days: Some(retention::Setting::Days(7)),
             errors_days: None,
+            traces_days: None,
         };
         Job::SetRetention(change, retention::By::Agent(Defaults::default()))
     };

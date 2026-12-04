@@ -1,6 +1,6 @@
 //! What a project being removed refuses and stops at once.
 
-use super::testing::{self, Server, cut_logs};
+use super::testing::{self, Server, cut};
 use super::*;
 use crate::{
     alert::{self, Notice},
@@ -114,7 +114,7 @@ fn jobs_queued_before_the_removal_add_no_rows() {
     );
     // Nor once the project is gone, though `refused_requests` has no key
     // on `projects` to refuse them.
-    cut_logs(&s.c, 1);
+    cut(&s.c, 1);
     s.sweep();
     assert_eq!(s.number("SELECT count(*) FROM projects WHERE id=1"), 0);
     for job in late(1) {
@@ -267,11 +267,49 @@ fn the_printed_state_is_removing_until_the_logs_are_cut() {
     let (shown, _) = s.remove("shop", true, None).unwrap();
     assert_eq!(shown["state"], "removing");
     assert_eq!(shown["left"]["logs_cut"], false);
-    cut_logs(&s.c, 1);
+    cut(&s.c, 1);
     s.sweep();
     let (shown, _) = s.remove("shop", true, None).unwrap();
     assert_eq!(
         shown,
         serde_json::json!({"id": 1, "project": "shop", "state": "removed"})
     );
+}
+
+#[test]
+fn a_removed_project_is_forgotten_only_after_a_full_log_and_trace_pass() {
+    let s = Server::new("removal-both-passes");
+    // A server stored spans here, so the state shows the trace cut.
+    std::fs::create_dir_all(crate::traces::store::dir(&s.root)).unwrap();
+    s.remove("shop", true, None).unwrap();
+    s.sweep();
+    let tomorrow = time::day_of(time::now_ns()).tomorrow().unwrap();
+    testing::log_pass(&s.c, tomorrow);
+    s.sweep();
+    let (shown, _) = s.remove("shop", true, None).unwrap();
+    assert_eq!(shown["state"], "removing");
+    assert_eq!(
+        (&shown["left"]["logs_cut"], &shown["left"]["traces_cut"]),
+        (&serde_json::json!(true), &serde_json::json!(false))
+    );
+    testing::trace_pass(&s.c, tomorrow);
+    s.sweep();
+    let (shown, _) = s.remove("shop", true, None).unwrap();
+    assert_eq!(
+        shown,
+        serde_json::json!({"id": 1, "project": "shop", "state": "removed"})
+    );
+}
+
+#[test]
+fn a_trace_pass_alone_does_not_forget_a_removed_project() {
+    let s = Server::new("removal-trace-pass-alone");
+    s.remove("shop", true, None).unwrap();
+    s.sweep();
+    testing::trace_pass(&s.c, time::day_of(time::now_ns()).tomorrow().unwrap());
+    s.sweep();
+    let (shown, _) = s.remove("shop", true, None).unwrap();
+    assert_eq!(shown["state"], "removing");
+    // No server stored spans here, so the state says nothing of them.
+    assert_eq!(shown["left"].get("traces_cut"), None);
 }

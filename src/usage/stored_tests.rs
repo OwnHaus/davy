@@ -341,7 +341,7 @@ async fn stored_logs_go_after_the_counts_and_come_back_when_the_writer_fails() {
     let stored = LogDays::new(1_795_392_000_000);
     let flush = tokio::spawn({
         let (counter, stored) = (counter.clone(), stored.clone());
-        async move { crate::usage::flush(&counter, &stored, &sender).await }
+        async move { crate::usage::flush(&counter, &stored.into(), &sender).await }
     });
     let write = next(&inbox).await;
     assert!(matches!(&write.job, store::Job::Usage(rows) if rows.len() == 1));
@@ -365,7 +365,7 @@ async fn a_stopped_flusher_waits_for_the_job_it_sent_and_puts_a_failed_one_back(
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(crate::usage::flush_every(
         crate::usage::Counter::default(),
-        stored.clone(),
+        stored.clone().into(),
         sender,
         std::time::Duration::from_secs(3600),
         stopped,

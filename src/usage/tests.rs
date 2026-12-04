@@ -119,7 +119,7 @@ async fn the_flush_task_hands_the_counts_to_the_writer_and_stops_with_it() {
     let (_stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(flush_every(
         counter.clone(),
-        LogDays::default(),
+        IndexDays::default(),
         sender,
         Duration::from_millis(1),
         stopped,
@@ -140,7 +140,7 @@ async fn counts_the_writer_failed_to_store_go_out_again_on_the_next_tick() {
     let (_stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(flush_every(
         counter.clone(),
-        LogDays::default(),
+        IndexDays::default(),
         sender,
         Duration::from_millis(1),
         stopped,
@@ -170,7 +170,7 @@ async fn a_flush_of_1001_counts_writes_500_500_and_1() {
     }
     let flush = tokio::spawn({
         let counter = counter.clone();
-        async move { flush(&counter, &LogDays::default(), &sender).await }
+        async move { flush(&counter, &IndexDays::default(), &sender).await }
     });
     let mut sizes = Vec::new();
     for _ in 0..3 {
@@ -190,7 +190,7 @@ async fn a_shutdown_flush_the_writer_failed_says_why_and_keeps_the_counts() {
     counter.put(day("2026-11-24"), 2, Signal::Sessions, Count::new(4, 400));
     let flush = tokio::spawn({
         let counter = counter.clone();
-        async move { flush(&counter, &LogDays::default(), &sender).await }
+        async move { flush(&counter, &IndexDays::default(), &sender).await }
     });
     let (_, write) = next(&inbox).await;
     write.done.send(Err("disk I/O error".into())).unwrap();

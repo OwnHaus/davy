@@ -2,6 +2,7 @@
 
 use super::{TraceQueueError, TraceWriter};
 use crate::{
+    beat::{FAILED_WRITES, State},
     test_support::scratch,
     traces::{
         Batch,
@@ -76,4 +77,33 @@ fn a_volume_that_cannot_be_read_does_not_refuse_spans() {
         drop(writer.queue);
         writer.thread.join().unwrap();
     }
+}
+
+/// Waits up to 10 s for `done`, while the writer runs.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "not {what} within 10 s");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn spans_that_fail_on_the_disk_make_the_writer_failing_until_a_commit_lands() {
+    let root = scratch("trace-beat");
+    let writer = TraceWriter::start_on(root.clone(), roomy).unwrap();
+    // A file where the trace directory was: no day can be made in it.
+    std::fs::remove_dir(&root).unwrap();
+    std::fs::write(&root, b"").unwrap();
+    for _ in 0..FAILED_WRITES {
+        writer.queue.push(one()).unwrap();
+    }
+    until("failing", || writer.beat.state() == State::Failing);
+    std::fs::remove_file(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    writer.queue.push(one()).unwrap();
+    until("healthy", || writer.beat.state().healthy());
+    assert_eq!(ids(&root, date(2026, 12, 4)), [[1; 8]]);
+    drop(writer.queue);
+    writer.thread.join().unwrap();
 }

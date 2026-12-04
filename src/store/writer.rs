@@ -2,18 +2,21 @@
 //! batches, from two queues.
 
 use super::{Job, NewIssues, Outcome, Sender, UI_QUEUE, Write, apply, latest::Latest};
-use crate::{beat::Beat, time};
+use crate::{beat::Beat, retention::TraceLock, time};
 use anyhow::Result;
 use crossbeam_channel::{Receiver, TrySendError, select_biased};
 use rusqlite::{Connection, TransactionBehavior};
-use std::thread;
+use std::{sync::MutexGuard, thread};
 use tokio::sync::oneshot;
 
 const QUEUE_FULL_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 const BATCH: usize = 64;
+/// How soon the writer tries again a change of `traces_days` a trace
+/// retention cut held up: the writer's next tick.
+const DEFERRED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Runs `batch`: every job in one transaction, but each [`Job::Usage`],
-/// [`Job::LogDays`], [`Job::Search`], [`Job::Quota`] and [`Job::Forget`] in
+/// [`Job::LogDays`], [`Job::TraceDays`], [`Job::Search`], [`Job::Quota`] and [`Job::Forget`] in
 /// one of its own, so counting and search history can neither roll back
 /// ingest nor be rolled back with it, and the slow checks of deleting a
 /// project's row do not keep ingest uncommitted.
@@ -26,6 +29,7 @@ fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues, beat: &Bea
             w.job,
             Job::Usage(_)
                 | Job::LogDays(_)
+                | Job::TraceDays(_)
                 | Job::Search { .. }
                 | Job::Quota(_)
                 | Job::Forget { .. }
@@ -108,6 +112,9 @@ pub struct Writer {
     pub ui: Sender,
     /// Held while a batch that changes a retention setting is written.
     pub retention: crate::retention::Lock,
+    /// Held while a batch that changes `traces_days` is written, taken
+    /// only when it is free.
+    pub traces: TraceLock,
     pub thread: thread::JoinHandle<()>,
     /// Whether the thread is alive, not stuck in a batch and its writes
     /// reach the disk, for `/healthz`.
@@ -122,38 +129,107 @@ impl Writer {
         let (sender, ingest) = crossbeam_channel::bounded::<Write>(capacity);
         let (ui, people) = crossbeam_channel::bounded::<Write>(UI_QUEUE);
         let retention = crate::retention::Lock::default();
-        let settings = retention.clone();
+        let traces = TraceLock::default();
+        let (settings, cuts) = (retention.clone(), traces.clone());
         let beat = Beat::default();
         let shared = beat.clone();
         let thread = thread::spawn(move || {
             let _gone = shared.guard();
             let mut queues = Queues::new(people, ingest);
-            while let Some(batch) = queues.next_batch() {
-                shared.busy();
-                // Held until the change is committed, so the log writer
+            // Changes of `traces_days` a cut held up, with the retention
+            // changes queued after them, oldest first.
+            let mut deferred = Vec::new();
+            let runner = Runner {
+                settings: &settings,
+                beat: &shared,
+            };
+            while let Some(batch) =
+                queues.next_batch((!deferred.is_empty()).then_some(DEFERRED_RETRY))
+            {
+                let batch = std::mem::take(&mut deferred)
+                    .into_iter()
+                    .chain(batch)
+                    .collect();
+                // Held until the change is committed, so the trace writer
                 // reads either the old setting before it or the new one.
-                let changes = batch.iter().any(|w| w.job.sets_retention());
-                let held = changes.then(|| settings.hold());
-                let outcomes = write(&mut c, &batch, &mut issues, &shared);
-                drop(held);
-                for (write, outcome) in batch.into_iter().zip(outcomes) {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "a closed receiver means the client hung up, and the batch is written either way"
-                    )]
-                    let _ = write.done.send(outcome);
-                }
-                shared.idle();
+                let (batch, cut) = take_traces(&cuts, batch, &mut deferred);
+                runner.run(&mut c, batch, &mut issues);
+                drop(cut);
+            }
+            // The trace writer stops before this one, so this waits for
+            // no cut.
+            if !deferred.is_empty() {
+                let _cut = cuts.hold();
+                runner.run(&mut c, deferred, &mut issues);
             }
         });
         Self {
             sender,
             ui,
             retention,
+            traces,
             thread,
             beat,
         }
     }
+}
+
+/// What the writer's thread holds across batches.
+struct Runner<'a> {
+    settings: &'a crate::retention::Lock,
+    beat: &'a Beat,
+}
+
+impl Runner<'_> {
+    /// Writes `batch` and answers each of its jobs.
+    fn run(&self, c: &mut Connection, batch: Vec<Write>, issues: &mut NewIssues) {
+        if batch.is_empty() {
+            return;
+        }
+        self.beat.busy();
+        // Held until the change is committed, so the log writer reads
+        // either the old setting before it or the new one.
+        let changes = batch.iter().any(|w| w.job.sets_retention());
+        let held = changes.then(|| self.settings.hold());
+        let outcomes = write(c, &batch, issues, self.beat);
+        drop(held);
+        for (write, outcome) in batch.into_iter().zip(outcomes) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a closed receiver means the client hung up, and the batch is written either way"
+            )]
+            let _ = write.done.send(outcome);
+        }
+        self.beat.idle();
+    }
+}
+
+/// Takes the trace writer's lock for a batch that changes `traces_days`,
+/// without waiting. While a cut holds it, each such change, and every
+/// retention change after the first of them, so the changes of a project
+/// keep their order, moves to `deferred`, and the rest of the batch goes
+/// on: error ingest never waits for a cut.
+fn take_traces<'a>(
+    traces: &'a TraceLock,
+    batch: Vec<Write>,
+    deferred: &mut Vec<Write>,
+) -> (Vec<Write>, Option<MutexGuard<'a, ()>>) {
+    if !batch.iter().any(|w| w.job.sets_trace_retention()) {
+        return (batch, None);
+    }
+    if let Some(held) = traces.try_hold() {
+        return (batch, Some(held));
+    }
+    let (mut go, mut waiting) = (Vec::new(), false);
+    for w in batch {
+        waiting |= w.job.sets_trace_retention();
+        if waiting && w.job.sets_retention() {
+            deferred.push(w);
+        } else {
+            go.push(w);
+        }
+    }
+    (go, None)
 }
 /// The writer's two queues. A queue whose senders are all gone is replaced by
 /// one that never yields, and the writer stops when both are gone.
@@ -172,15 +248,22 @@ impl Queues {
     }
     /// Up to [`BATCH`] jobs, those of people first but at most half of them
     /// while ingest waits, so people who keep writing cannot stop ingest.
-    /// Waits for the first one.
-    fn next_batch(&mut self) -> Option<Vec<Write>> {
+    /// Waits for the first one, at most `wait` when given: none came then.
+    fn next_batch(&mut self, wait: Option<std::time::Duration>) -> Option<Vec<Write>> {
         let first = loop {
             if self.open == 0 {
                 return None;
             }
-            let got = select_biased! {
-                recv(self.ui) -> w => w.map_err(|_gone| &mut self.ui),
-                recv(self.ingest) -> w => w.map_err(|_gone| &mut self.ingest),
+            let got = match wait {
+                None => select_biased! {
+                    recv(self.ui) -> w => w.map_err(|_gone| &mut self.ui),
+                    recv(self.ingest) -> w => w.map_err(|_gone| &mut self.ingest),
+                },
+                Some(wait) => select_biased! {
+                    recv(self.ui) -> w => w.map_err(|_gone| &mut self.ui),
+                    recv(self.ingest) -> w => w.map_err(|_gone| &mut self.ingest),
+                    default(wait) => return Some(Vec::new()),
+                },
             };
             match got {
                 Ok(w) => break w,

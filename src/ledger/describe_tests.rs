@@ -106,6 +106,7 @@ fn a_retention_change_says_both_settings() {
         project: "web".into(),
         logs_days: Some(retention::Setting::Days(3)),
         errors_days: None,
+        traces_days: None,
     };
     assert_eq!(
         retention(&change),
@@ -115,6 +116,15 @@ fn a_retention_change_says_both_settings() {
             target: None,
             summary: "logs 3 days, errors unchanged".into(),
         }
+    );
+    // Traces only when the change sets them.
+    assert_eq!(
+        summary(
+            "set_retention",
+            json!({"project": "api", "logs_days": 90, "errors_days": "default", "traces_days": 14})
+        )
+        .1,
+        "logs 90 days, errors the default, traces 14 days"
     );
 }
 

@@ -97,6 +97,7 @@ async fn set_retention_refuses_an_agent_the_default_and_stores_none_of_the_chang
         project: "api".into(),
         logs_days: Some(Setting::Days(90)),
         errors_days: Some(Setting::Days(400)),
+        traces_days: None,
     };
     retention::set(&c, &own, By::Person).unwrap().unwrap();
     // Refused before the writer, so no job reaches it.
@@ -128,4 +129,31 @@ async fn set_retention_refuses_an_agent_the_default_and_stores_none_of_the_chang
         ),
         (Some(90), Some(400))
     );
+}
+
+#[tokio::test]
+async fn set_retention_does_not_know_traces_days_on_a_server_without_spans() {
+    let s = server();
+    // Refused before the writer, as serde refuses a field it does not know.
+    let call = tool(
+        &s.app,
+        "set_retention",
+        json!({"project": "api", "traces_days": 60}),
+    );
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(10), call)
+        .await
+        .expect("set_retention reached the writer instead of being refused");
+    assert_eq!(
+        refused,
+        (
+            "unknown field `traces_days`, expected one of `project`, `logs_days`, `errors_days`"
+                .to_owned(),
+            true
+        )
+    );
+    let (text, error) = tool(&s.app, "project_status", json!({"slug": "api"})).await;
+    assert!(!error, "{text}");
+    let status: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(status["retention"].get("traces"), None);
+    assert!(status["retention"].get("logs").is_some(), "{text}");
 }

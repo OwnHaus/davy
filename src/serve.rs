@@ -106,6 +106,11 @@ pub struct Args {
     /// `off` for none; 5000000 when absent. Hidden with --unstable-traces.
     #[arg(long, value_name = "N", value_parser = crate::quota::cli::count, hide = true)]
     pub span_quota_default: Option<crate::quota::cli::Limit>,
+    /// Days of spans a project keeps unless it has a setting of its own, 1
+    /// to 36,500. Hidden with --unstable-traces, and spans an earlier run
+    /// stored are cut by it without the flag too.
+    #[arg(long, value_name = "N", default_value_t = retention::DEFAULT_TRACE_DAYS, hide = true)]
+    pub trace_retention_days: u32,
 }
 
 /// What the server listens on and where it is reached.
@@ -196,6 +201,10 @@ fn retention_defaults(args: &Args) -> anyhow::Result<retention::Defaults> {
         errors: days("error-retention-days", args.error_retention_days)?,
         max_errors: args.max_error_retention_days,
         hot_days: args.hot_days,
+        traces: args
+            .unstable_traces
+            .then(|| days("trace-retention-days", args.trace_retention_days))
+            .transpose()?,
     })
 }
 
@@ -249,6 +258,7 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
         trusted_proxies: http::client::TrustedProxies::new(trusted_proxies),
         reach: args.reach,
         traces: args.unstable_traces,
+        trace_retention_days: args.trace_retention_days,
         span_quota_default: args
             .span_quota_default
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),

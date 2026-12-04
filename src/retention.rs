@@ -1,17 +1,26 @@
-//! How long each project keeps its logs and errors, and deleting what is
-//! older in bounded steps.
+//! How long each project keeps its logs, errors and spans, and deleting
+//! what is older in bounded steps.
 //!
 //! A project's own setting wins, and a project without one keeps what the
 //! server default says: `davy serve --log-retention-days` and
 //! `--error-retention-days`, and no project keeps errors longer than
 //! `--max-error-retention-days` when the server has one. The errors are swept by [`errors::sweep`] on
-//! the writer thread, the logs by the log writer, see `src/logs/retention.rs`.
+//! the writer thread, the logs by the log writer, see `src/logs/retention.rs`,
+//! and the spans by the trace writer, see `src/traces/retention.rs`. Spans
+//! and their setting exist only under `--unstable-traces`.
 
 pub mod errors;
 mod lock;
 
 pub use errors::ErrorDays;
 pub use lock::{CLI_WAIT, Held, Lock, SERVER_WAIT};
+
+/// The trace writer's own lock, apart from the log writer's [`Lock`]: a cut
+/// of one project from a span day can hold it for seconds, and the server's
+/// writer only tries it, for a change of `traces_days`, so error ingest
+/// never waits for a cut. The trace writer takes it on the trace directory
+/// too, which `davy project retention --traces` locks.
+pub type TraceLock = Lock;
 
 use anyhow::Result;
 use rmcp::schemars::JsonSchema;
@@ -26,6 +35,9 @@ use std::{
 pub const MAX_DAYS: u32 = 36_500;
 /// Logs a project keeps when neither it nor the server says otherwise.
 pub const DEFAULT_LOG_DAYS: u32 = 30;
+/// Spans a project keeps when neither it nor the server says otherwise,
+/// the same as logs.
+pub const DEFAULT_TRACE_DAYS: u32 = 30;
 /// Errors a project keeps when neither it nor the server says otherwise:
 /// the most there is, so agents can ask about any error ever seen.
 pub const DEFAULT_ERROR_DAYS: u32 = MAX_DAYS;
@@ -159,6 +171,9 @@ pub struct Defaults {
     /// `--max-error-retention-days`, None without it.
     pub max_errors: Option<Days>,
     pub hot_days: HotDays,
+    /// `--trace-retention-days`, None without `--unstable-traces`: the
+    /// setting is then neither shown nor taken.
+    pub traces: Option<Days>,
 }
 
 impl Default for Defaults {
@@ -168,6 +183,7 @@ impl Default for Defaults {
             errors: Days(DEFAULT_ERROR_DAYS),
             max_errors: None,
             hot_days: HotDays::default(),
+            traces: None,
         }
     }
 }
@@ -178,6 +194,13 @@ impl Defaults {
             default: self.errors,
             max: self.max_errors.unwrap_or(Days(MAX_DAYS)),
         }
+    }
+
+    /// The days of spans of a project on the default, the server's
+    /// default without `--unstable-traces` too, which only cuts what an
+    /// earlier run stored.
+    pub fn trace_days(self) -> Days {
+        self.traces.unwrap_or(Days(DEFAULT_TRACE_DAYS))
     }
 }
 
@@ -238,15 +261,33 @@ pub struct Change {
     /// Days of errors to keep, by when Davy received them: events, their issues and user feedback. 1 to 36500, or "default". Leave out to keep it as it is.
     #[cfg_attr(test, ts(optional))]
     pub errors_days: Option<Setting>,
+    /// Days of spans to keep, under `--unstable-traces` only: left out of
+    /// the tool's schema and the web UI's type, and refused without the
+    /// flag, see [`Change::hidden`].
+    #[serde(default)]
+    #[schemars(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub traces_days: Option<Setting>,
 }
 
 impl Change {
     /// Why the change cannot be stored, if it cannot.
     pub fn check(&self) -> Result<(), String> {
-        for setting in [self.logs_days, self.errors_days].into_iter().flatten() {
+        let settings = [self.logs_days, self.errors_days, self.traces_days];
+        for setting in settings.into_iter().flatten() {
             setting.stored()?;
         }
         Ok(())
+    }
+
+    /// The refusal of a change of `traces_days` on a server that takes no
+    /// spans, worded as serde words a field it does not know, so the
+    /// setting stays out of sight without `--unstable-traces`.
+    pub fn hidden(&self, defaults: Defaults) -> Option<String> {
+        (self.traces_days.is_some() && defaults.traces.is_none()).then(|| {
+            "unknown field `traces_days`, expected one of `project`, `logs_days`, `errors_days`"
+                .to_owned()
+        })
     }
 }
 
@@ -255,6 +296,8 @@ impl Change {
 pub struct Stored {
     pub logs_days: Option<Days>,
     pub errors_days: Option<Days>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traces_days: Option<Days>,
 }
 
 /// How long one kind of data is kept.
@@ -276,13 +319,17 @@ pub struct Kept {
     pub server_max: Option<Days>,
 }
 
-/// How long a project keeps its logs and errors.
+/// How long a project keeps its logs and errors, and its spans under
+/// `--unstable-traces`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Retention {
     pub project: String,
     pub logs: Kept,
     pub errors: Kept,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(skip))]
+    pub traces: Option<Kept>,
 }
 
 impl Retention {
@@ -299,6 +346,10 @@ impl Retention {
             project,
             logs: kept(stored.logs_days, logs, None),
             errors: kept(stored.errors_days, errors, defaults.max_errors),
+            traces: defaults.traces.map(|default| {
+                let days = stored.traces_days.unwrap_or(default);
+                kept(stored.traces_days, days, None)
+            }),
         }
     }
 }
@@ -311,12 +362,13 @@ fn days(n: Option<u32>) -> Option<Days> {
 /// The stored settings of the project `slug`, or None when there is none.
 pub fn stored(c: &Connection, slug: &str) -> Result<Option<Stored>> {
     Ok(c.query_row(
-        "SELECT log_retention_days, error_retention_days FROM projects WHERE slug=?1",
+        "SELECT log_retention_days, error_retention_days, trace_retention_days FROM projects WHERE slug=?1",
         [slug],
         |r| {
             Ok(Stored {
                 logs_days: days(r.get(0)?),
                 errors_days: days(r.get(1)?),
+                traces_days: days(r.get(2)?),
             })
         },
     )
@@ -335,12 +387,14 @@ pub fn all(c: &Connection, defaults: Defaults, now_ms: i64) -> Result<Vec<Retent
 /// meanwhile is in the list with its id or not at all.
 pub fn all_by_id(c: &Connection, defaults: Defaults, now_ms: i64) -> Result<Vec<(i64, Retention)>> {
     let mut q = c.prepare(
-        "SELECT id, slug, log_retention_days, error_retention_days FROM projects ORDER BY slug",
+        "SELECT id, slug, log_retention_days, error_retention_days, trace_retention_days
+         FROM projects ORDER BY slug",
     )?;
     let rows = q.query_map([], |r| {
         let stored = Stored {
             logs_days: days(r.get(2)?),
             errors_days: days(r.get(3)?),
+            traces_days: days(r.get(4)?),
         };
         Ok((
             r.get(0)?,
@@ -394,16 +448,26 @@ pub fn set(c: &Connection, change: &Change, by: By) -> Result<Result<Stored, Str
     };
     let (logs_set, logs) = column(change.logs_days);
     let (errors_set, errors) = column(change.errors_days);
+    let (traces_set, traces) = column(change.traces_days);
     c.execute(
         "UPDATE projects SET log_retention_days=CASE WHEN ?2 THEN ?3 ELSE log_retention_days END,
-         error_retention_days=CASE WHEN ?4 THEN ?5 ELSE error_retention_days END WHERE slug=?1",
-        params![change.project, logs_set, logs, errors_set, errors],
+         error_retention_days=CASE WHEN ?4 THEN ?5 ELSE error_retention_days END,
+         trace_retention_days=CASE WHEN ?6 THEN ?7 ELSE trace_retention_days END WHERE slug=?1",
+        params![
+            change.project,
+            logs_set,
+            logs,
+            errors_set,
+            errors,
+            traces_set,
+            traces
+        ],
     )?;
     let Some(after) = stored(c, &change.project)? else {
         return Ok(Err(unknown(&change.project)));
     };
     if after != before {
-        report(by, &change.project, after);
+        report(by, &change.project, after, change.traces_days.is_some());
     }
     Ok(Ok(after))
 }
@@ -437,8 +501,9 @@ fn refusal(c: &Connection, change: &Change, before: Stored, by: By) -> Result<Op
 }
 
 /// One line in the log for each stored change, so it shows who changed
-/// what.
-fn report(by: By, project: &str, now: Stored) {
+/// what. It names traces when the change set them or the project keeps
+/// them for days of its own, so a server without spans never names them.
+fn report(by: By, project: &str, now: Stored, traces: bool) {
     let shown =
         |d: Option<Days>| d.map_or("the default".to_owned(), |d| format!("{} days", d.get()));
     let who = match by {
@@ -446,10 +511,15 @@ fn report(by: By, project: &str, now: Stored) {
         By::Agent(_) => "an agent",
         By::Unlocked(..) => "an agent with destructive changes unlocked",
     };
+    let traces = if traces || now.traces_days.is_some() {
+        format!(", traces {}", shown(now.traces_days))
+    } else {
+        String::new()
+    };
     crate::self_report::info(
         "retention",
         format_args!(
-            "{who} set project {project:?} to logs {}, errors {}",
+            "{who} set project {project:?} to logs {}, errors {}{traces}",
             shown(now.logs_days),
             shown(now.errors_days),
         ),
@@ -475,6 +545,13 @@ fn refused(change: &Change, before: Stored, defaults: Defaults) -> Option<String
             before.errors_days,
             defaults.errors,
             defaults.max_errors,
+        ),
+        (
+            "spans",
+            change.traces_days,
+            before.traces_days,
+            defaults.trace_days(),
+            None,
         ),
     ];
     kinds.into_iter().find_map(|(kind, asked, own, default, max)| {
@@ -526,11 +603,24 @@ pub fn unknown(slug: &str) -> String {
 /// id stays for good, a few bytes per removal, so a log that reached the
 /// disk after its project's row went, uncounted, is cut all the same.
 pub fn log_days(c: &Connection) -> Result<HashMap<u64, u32>> {
-    let mut q = c.prepare(
-        "SELECT id, log_retention_days FROM projects
-         WHERE log_retention_days IS NOT NULL AND id NOT IN (SELECT id FROM removed_projects)
-         UNION ALL SELECT id, 0 FROM removed_projects",
-    )?;
+    own_days(c, "log_retention_days")
+}
+
+/// The projects whose spans follow a setting of their own, by project id,
+/// as [`log_days`] reads those of logs, with 0 days for a project being
+/// removed or removed.
+pub fn trace_days(c: &Connection) -> Result<HashMap<u64, u32>> {
+    own_days(c, "trace_retention_days")
+}
+
+/// The projects with a setting of their own in `column`, and 0 days for
+/// each removed one.
+fn own_days(c: &Connection, column: &str) -> Result<HashMap<u64, u32>> {
+    let mut q = c.prepare(&format!(
+        "SELECT id, {column} FROM projects
+         WHERE {column} IS NOT NULL AND id NOT IN (SELECT id FROM removed_projects)
+         UNION ALL SELECT id, 0 FROM removed_projects"
+    ))?;
     let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)))?;
     let mut days = HashMap::new();
     for row in rows {

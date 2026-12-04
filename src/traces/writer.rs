@@ -1,19 +1,30 @@
 //! The trace writer thread: it takes batches of spans from the trace
-//! queue, writes each span to the day of its end, commits every second and
-//! reads the free space of the data volume every second.
+//! queue, writes each span to the day of its end, commits every second,
+//! reads the free space of the data volume every second and runs retention
+//! every minute. Without `--unstable-traces` it runs retention only, so the
+//! spans of a server that once took them still expire.
 
 use super::{
-    COMMIT_EVERY, QUEUE_BYTES, QUEUE_SPANS, State,
+    COMMIT_EVERY, QUEUE_BYTES, QUEUE_SPANS, Retention, State,
     floor::{self, CHECK_EVERY, Floor, MIN_FLOOR, Volume},
 };
 use crate::{
-    logs::LogLevel,
+    logs::{
+        LogLevel,
+        store::{LogDays, RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY},
+    },
     queue::{Inbox, Queue, QueueError},
     self_report,
+    time::now_ns,
     traces::Batch,
 };
 use anyhow::Result;
-use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 /// Why the trace queue refused a batch.
 #[derive(Debug, PartialEq, Eq)]
@@ -74,77 +85,162 @@ impl TraceQueue {
 }
 
 pub struct TraceWriter {
+    /// Where ingest queues spans. Without `--unstable-traces` no one is
+    /// given it, and dropping it stops the thread either way.
     pub queue: TraceQueue,
     pub thread: thread::JoinHandle<()>,
-    /// Whether the thread is alive and not stuck, for `/healthz`.
+    /// What the writer stored and retention cut, for `trace_days`.
+    pub days: LogDays,
+    /// Whether the thread is alive, not stuck and its writes reach the
+    /// disk, for `/healthz`.
     pub beat: crate::beat::Beat,
 }
 
 impl TraceWriter {
     /// Starts the writer of the day indexes in `root`, the trace directory
-    /// of a data directory ([`super::dir`]).
-    pub fn start(root: PathBuf) -> Result<Self> {
-        Self::start_on(root, floor::statvfs)
+    /// of a data directory ([`super::dir`]), which cuts spans by
+    /// `retention`. It takes spans only when `ingest`: otherwise it neither
+    /// makes `root` nor reads the free space, and a `root` that is not
+    /// there holds no span.
+    pub fn start(root: PathBuf, ingest: bool, retention: Retention) -> Result<Self> {
+        let volume = ingest.then_some(floor::statvfs as Volume);
+        Self::spawn(root, volume, Some(retention))
     }
 
-    /// [`TraceWriter::start`], reading the free space with `volume`.
+    /// A writer that takes spans and reads the free space with `volume`,
+    /// with no retention.
     pub fn start_on(root: PathBuf, volume: Volume) -> Result<Self> {
-        std::fs::create_dir_all(&root)?;
+        Self::spawn(root, Some(volume), None)
+    }
+
+    /// A writer that takes spans when it has a `volume` to read, and runs
+    /// `retention` when there is one.
+    fn spawn(root: PathBuf, volume: Option<Volume>, retention: Option<Retention>) -> Result<Self> {
         let floor = Floor::default();
-        // Read before the queue is handed out, so a volume already below
-        // the floor refuses the first spans too.
-        check_floor(&floor, volume, &root);
+        if let Some(volume) = volume {
+            std::fs::create_dir_all(&root)?;
+            // Read before the queue is handed out, so a volume already
+            // below the floor refuses the first spans too.
+            check_floor(&floor, volume, &root);
+        }
         let (queue, inbox) = TraceQueue::bounded(QUEUE_SPANS, QUEUE_BYTES, floor.clone());
         let state = State::new(root);
+        let days = state.days.clone();
+        let retention = retention.map(|mut r| {
+            r.ingest = volume.is_some();
+            r
+        });
         let beat = crate::beat::Beat::default();
         let shared = beat.clone();
         let thread = thread::spawn(move || {
             let _gone = shared.guard();
-            run(state, &inbox, (&floor, volume), &shared);
+            let floor = volume.map(|v| (&floor, v));
+            run(state, &inbox, floor, retention, &shared);
         });
         Ok(Self {
             queue,
             thread,
+            days,
             beat,
         })
     }
 }
 
+/// When retention runs next, and how long it waits after a failure.
+struct Schedule {
+    next: Instant,
+    retry: Duration,
+}
+
+impl Schedule {
+    /// Runs a pass of `retention` when one is due. Retention goes first,
+    /// so spans are written with each project's own retention read.
+    fn tick(&mut self, retention: &mut Retention, state: &mut State) {
+        if Instant::now() < self.next {
+            return;
+        }
+        let pass = retention.pass(state, now_ns(), RETENTION_BUDGET);
+        let wait = if pass.is_ok() {
+            self.retry = RETENTION_RETRY;
+            RETENTION_EVERY
+        } else {
+            let wait = self.retry;
+            self.retry = (self.retry * 2).min(RETENTION_EVERY);
+            wait
+        };
+        self.next = Instant::now() + wait;
+        report(LogLevel::Warn, "retention", pass);
+    }
+}
+
 /// The writer's loop, on its own thread: until the queue closes it reads
-/// the free space, takes batches and commits.
+/// the free space when it takes spans, runs retention when it has one,
+/// takes batches and commits.
 fn run(
     mut state: State,
     inbox: &SpanInbox,
-    (floor, volume): (&Floor, Volume),
+    floor: Option<(&Floor, Volume)>,
+    mut retention: Option<Retention>,
     beat: &crate::beat::Beat,
 ) {
     let mut next_commit = Instant::now() + COMMIT_EVERY;
     let mut next_floor = Instant::now() + CHECK_EVERY;
+    let mut schedule = Schedule {
+        next: Instant::now(),
+        retry: RETENTION_RETRY,
+    };
     loop {
         beat.busy();
-        if Instant::now() >= next_floor {
+        if let Some((floor, volume)) = floor
+            && Instant::now() >= next_floor
+        {
             check_floor(floor, volume, state.root());
             next_floor = Instant::now() + CHECK_EVERY;
         }
-        let wait = next_commit
-            .min(next_floor)
-            .saturating_duration_since(Instant::now());
+        if let Some(retention) = &mut retention {
+            schedule.tick(retention, &mut state);
+        }
+        let mut until = next_commit;
+        if floor.is_some() {
+            until = until.min(next_floor);
+        }
+        if retention.is_some() {
+            until = until.min(schedule.next);
+        }
         beat.idle();
-        let got = inbox.recv_timeout(wait);
+        let got = inbox.recv_timeout(until.saturating_duration_since(Instant::now()));
         beat.busy();
         match got {
-            Ok((batch, _held)) => report(LogLevel::Error, "write", state.add(batch.spans)),
+            Ok((batch, _held)) => {
+                let added = state.add(batch.spans);
+                if added.is_err() {
+                    beat.failed_write();
+                }
+                report(LogLevel::Error, "write", added);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let now = Instant::now();
         if now >= next_commit {
-            report(LogLevel::Error, "commit", state.commit());
+            commit(&mut state, beat);
             report(LogLevel::Warn, "close idle", state.close_idle());
             next_commit = now + COMMIT_EVERY;
         }
     }
     report(LogLevel::Error, "shutdown", state.close_all());
+}
+
+/// Commits what waits, and tells `beat` whether it reached the disk.
+fn commit(state: &mut State, beat: &crate::beat::Beat) {
+    let dirty = state.dirty();
+    let committed = state.commit();
+    match &committed {
+        Ok(()) if dirty => beat.wrote(),
+        Ok(()) => {}
+        Err(_) => beat.failed_write(),
+    }
+    report(LogLevel::Error, "commit", committed);
 }
 
 /// Reads the free space of the trace directory's volume and says when

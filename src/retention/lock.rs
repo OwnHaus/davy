@@ -5,7 +5,7 @@ use anyhow::Result;
 use std::{
     fs::File,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -62,6 +62,16 @@ impl Lock {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The lock within this server if no one holds it now, without waiting.
+    /// A holder that panicked guarded no data, so its poison is ignored.
+    pub fn try_hold(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.held.try_lock() {
+            Ok(held) => Some(held),
+            Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// Waits for the lock within this server, then for the lock on the data
     /// directory, which other processes take. Always in this order, and the
     /// server's writer and the CLI each take only one of them, so no two
@@ -82,10 +92,7 @@ impl Lock {
     /// Whether someone holds the lock within this server now.
     #[cfg(test)]
     pub fn is_held(&self) -> bool {
-        matches!(
-            self.held.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
+        matches!(self.held.try_lock(), Err(TryLockError::WouldBlock))
     }
 }
 

@@ -271,6 +271,10 @@ enum Project {
         /// their issues and user feedback. 1 to 36500, or `default`.
         #[arg(long, value_parser = retention::Setting::parse)]
         errors: Option<retention::Setting>,
+        /// Days of spans to keep, 1 to 36500, or `default`. Hidden with
+        /// `davy serve --unstable-traces`.
+        #[arg(long, value_parser = retention::Setting::parse, hide = true)]
+        traces: Option<retention::Setting>,
         /// The server's --max-error-retention-days, if it has one. The
         /// output then adds errors_kept_days: the days the server keeps
         /// the project's errors, null where it follows the server default.
@@ -428,6 +432,7 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
             data,
             logs,
             errors,
+            traces,
             max_error_retention_days,
         } => {
             let c = store::open(&data)?;
@@ -435,17 +440,28 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
                 project: slug,
                 logs_days: logs,
                 errors_days: errors,
+                traces_days: traces,
             };
-            let stored = if logs.is_none() && errors.is_none() {
+            let stored = if logs.is_none() && errors.is_none() && traces.is_none() {
                 retention::stored(&c, &change.project)?
                     .ok_or_else(|| retention::unknown(&change.project))
             } else {
-                // A server's log writer may be deleting by the settings
-                // this replaces, so the change waits for it.
-                let lock = retention::Lock::default()
-                    .with_dir(&data)
-                    .waiting(retention::CLI_WAIT);
-                let _held = lock.hold_all()?;
+                // A server's log and trace writers may be deleting by the
+                // settings this replaces, so the change waits for them.
+                let lock = |dir: &Path| {
+                    retention::Lock::default()
+                        .with_dir(dir)
+                        .waiting(retention::CLI_WAIT)
+                };
+                let (data_lock, trace_dir) = (lock(&data), davy::traces::store::dir(&data));
+                let _held = data_lock.hold_all()?;
+                // Only the trace writer takes the trace directory's lock.
+                // Without the directory no span is stored, so no cut runs
+                // by the setting this replaces.
+                let trace_lock = lock(&trace_dir);
+                let _traces = (traces.is_some() && trace_dir.is_dir())
+                    .then(|| trace_lock.hold_all())
+                    .transpose()?;
                 let what = ledger::describe::retention(&change);
                 let entry = ledger::Entry::of(ledger::Who::Cli, "set_retention", what);
                 ledger::recorded(&c, entry, |c| {
@@ -458,6 +474,9 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
                 "logs_days": stored.logs_days,
                 "errors_days": stored.errors_days,
             });
+            if traces.is_some() || stored.traces_days.is_some() {
+                shown["traces_days"] = serde_json::json!(stored.traces_days);
+            }
             if let Some(max) = max_error_retention_days {
                 shown["errors_kept_days"] =
                     serde_json::json!(stored.errors_days.map(|d| d.min(max)));

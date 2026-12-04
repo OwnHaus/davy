@@ -33,6 +33,8 @@ pub struct Health {
     db: Arc<Mutex<Connection>>,
     writer: Beat,
     log_writer: Beat,
+    /// The trace writer's, under `--unstable-traces` only.
+    trace_writer: Option<Beat>,
     /// The last answer and when its check finished.
     last: tokio::sync::Mutex<Option<(Instant, Report)>>,
     /// [`DATABASE_WAIT`], shorter in tests.
@@ -48,6 +50,8 @@ pub struct Report {
     pub writer: Check,
     #[serde(rename = "log writer")]
     pub log_writer: Check,
+    #[serde(rename = "trace writer", skip_serializing_if = "Option::is_none")]
+    pub trace_writer: Option<Check>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -66,8 +70,9 @@ impl Check {
 impl Report {
     fn ok(self) -> bool {
         [self.database, self.writer, self.log_writer]
-            .iter()
-            .all(|c| *c == Check::Ok)
+            .into_iter()
+            .chain(self.trace_writer)
+            .all(|c| c == Check::Ok)
     }
 }
 
@@ -78,10 +83,18 @@ impl Health {
             db: Arc::new(Mutex::new(db)),
             writer,
             log_writer,
+            trace_writer: None,
             last: tokio::sync::Mutex::new(None),
             wait: DATABASE_WAIT,
             clock: Box::new(Instant::now),
         }
+    }
+
+    /// Watches the trace writer too, by `beat`.
+    #[must_use]
+    pub fn with_traces(mut self, beat: Beat) -> Self {
+        self.trace_writer = Some(beat);
+        self
     }
 
     /// The last answer while it is fresh, else a new one. Requests that
@@ -99,10 +112,15 @@ impl Health {
         // its wait.
         let writer = Check::of(self.writer.state().healthy());
         let log_writer = Check::of(self.log_writer.state().healthy());
+        let trace_writer = self
+            .trace_writer
+            .as_ref()
+            .map(|b| Check::of(b.state().healthy()));
         let report = Report {
             database: Check::of(self.database().await),
             writer,
             log_writer,
+            trace_writer,
         };
         *last = Some(((self.clock)(), report));
         report

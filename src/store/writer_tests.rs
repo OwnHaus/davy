@@ -19,7 +19,7 @@ fn a_job_from_a_person_goes_first_while_ingest_is_full() {
     }
     assert!(ingest_tx.try_send(job(3).0).is_err(), "ingest is full");
     ui_tx.try_send(job(99).0).unwrap();
-    let batch = Queues::new(ui, ingest).next_batch().unwrap();
+    let batch = Queues::new(ui, ingest).next_batch(None).unwrap();
     let order: Vec<_> = batch
         .iter()
         .map(|w| match w.job {
@@ -38,7 +38,7 @@ fn people_who_keep_writing_leave_half_of_each_batch_to_ingest() {
         ui_tx.try_send(job(1000 + n).0).unwrap();
         ingest_tx.try_send(job(n).0).unwrap();
     }
-    let batch = Queues::new(ui, ingest).next_batch().unwrap();
+    let batch = Queues::new(ui, ingest).next_batch(None).unwrap();
     let people = batch
         .iter()
         .filter(|w| matches!(w.job, Job::Sweep { at, .. } if at >= 1000))
@@ -84,6 +84,7 @@ fn a_retention_change_waits_while_the_log_writer_deletes() {
         project: "api".into(),
         logs_days: Some(Setting::Days(2)),
         errors_days: None,
+        traces_days: None,
     };
     let (done, outcome) = oneshot::channel();
     let job = Job::SetRetention(change, By::Person);
@@ -97,6 +98,68 @@ fn a_retention_change_waits_while_the_log_writer_deletes() {
     assert_eq!(waited.recv().unwrap().unwrap(), Ok(()));
     let saved = std::collections::HashMap::from([(api.cast_unsigned(), 2)]);
     assert_eq!(log_days(&c).unwrap(), saved);
+    drop((writer.sender, writer.ui));
+    writer.thread.join().unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Queues `change` as the web UI does. Its outcome comes on the receiver.
+fn change(writer: &Writer, change: crate::retention::Change) -> oneshot::Receiver<Outcome> {
+    let (done, outcome) = oneshot::channel();
+    let job = Job::SetRetention(change, crate::retention::By::Person);
+    writer.ui.send(Write { job, done }).unwrap();
+    outcome
+}
+
+#[test]
+fn errors_are_stored_while_a_trace_cut_holds_up_a_trace_retention_change() {
+    use crate::{
+        event::ErrorEvent,
+        retention::{Change, Setting, log_days, trace_days},
+    };
+    let root = crate::test_support::scratch("store-trace-lock");
+    let c = open(&root).unwrap();
+    let (api, _) = create_project(&c, "api").unwrap();
+    let writer = Writer::start(open(&root).unwrap(), 8);
+    let cutting = writer.traces.hold();
+    let days = |logs: Option<u32>, traces: Option<u32>| Change {
+        project: "api".into(),
+        logs_days: logs.map(Setting::Days),
+        errors_days: None,
+        traces_days: traces.map(Setting::Days),
+    };
+    let traces = change(&writer, days(None, Some(3)));
+    // Queued after it, so it waits too and the two keep their order.
+    let mut logs = change(&writer, days(Some(5), None));
+    let event = serde_json::json!({"message": "payment declined", "environment": "prod"});
+    let mut event = ErrorEvent::parse(event).unwrap();
+    event.received_at = time::now_ms();
+    event.timestamp = event.received_at;
+    let (done, stored) = oneshot::channel();
+    let job = Job::Ingest {
+        project: api,
+        events: vec![event],
+        held: crate::http::body::Budget::new(0).hold(),
+    };
+    writer.sender.send(Write { job, done }).unwrap();
+    assert_eq!(stored.blocking_recv().unwrap(), Ok(()));
+    let events = "SELECT count(*) FROM events";
+    assert_eq!(c.query_row(events, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert!(logs.try_recv().is_err(), "the later change waits");
+    assert!(trace_days(&c).unwrap().is_empty());
+    assert!(log_days(&c).unwrap().is_empty());
+    drop(cutting);
+    assert_eq!(traces.blocking_recv().unwrap(), Ok(()));
+    assert_eq!(logs.blocking_recv().unwrap(), Ok(()));
+    let id = api.cast_unsigned();
+    assert_eq!(
+        trace_days(&c).unwrap(),
+        std::collections::HashMap::from([(id, 3)])
+    );
+    assert_eq!(
+        log_days(&c).unwrap(),
+        std::collections::HashMap::from([(id, 5)])
+    );
     drop((writer.sender, writer.ui));
     writer.thread.join().unwrap();
     std::fs::remove_dir_all(&root).unwrap();

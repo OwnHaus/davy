@@ -40,7 +40,7 @@ pub enum Mark {
 
 impl Mark {
     /// The mark of what `cut` deleted from `day`.
-    pub(super) fn of(day: Date, cut: &Cut) -> Self {
+    pub(crate) fn of(day: Date, cut: &Cut) -> Self {
         let ids = |ps: &BTreeSet<u64>| ps.iter().map(|p| p.cast_signed()).collect();
         match cut {
             Cut::Only(ps) => Self::Only(day, ids(ps)),
@@ -100,7 +100,7 @@ impl LogDays {
     }
 
     /// Adds counts whose commit held.
-    fn add(&self, day: Date, counts: HashMap<i64, Count>) {
+    pub(crate) fn add(&self, day: Date, counts: HashMap<i64, Count>) {
         let mut q = self.queue();
         if q.segments.back().is_none_or(|(_, marks)| !marks.is_empty()) {
             q.segments.push_back(Default::default());
@@ -123,7 +123,7 @@ impl LogDays {
     }
 
     /// Queues `mark` after every count added so far.
-    pub(super) fn mark(&self, mark: Mark) {
+    pub(crate) fn mark(&self, mark: Mark) {
         let mut q = self.queue();
         match q.segments.back_mut() {
             Some((_, marks)) => marks.push(mark),

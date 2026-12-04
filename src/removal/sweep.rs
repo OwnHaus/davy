@@ -136,9 +136,11 @@ const ISSUE: &str = "DELETE FROM issues WHERE id=?1";
 const FLOOR: &str = "INSERT INTO id_floor(name, id) VALUES ('issues', ?1)
      ON CONFLICT DO UPDATE SET id=max(id, excluded.id)";
 /// The projects being removed whose row may go: a full log retention pass
-/// cut their logs, and they did not get stuck since ?1.
+/// cut their logs, a full trace retention pass cut their spans, and they
+/// did not get stuck since ?1.
 const GONE: &str = "SELECT r.id FROM removed_projects r JOIN projects p ON p.id=r.id
-     WHERE r.logs_cut=1 AND (r.stuck_at IS NULL OR r.stuck_at<=?1) ORDER BY r.id";
+     WHERE r.logs_cut=1 AND r.traces_cut=1 AND (r.stuck_at IS NULL OR r.stuck_at<=?1)
+     ORDER BY r.id";
 const FORGET: &str = "DELETE FROM projects WHERE id=?1";
 const UNSTUCK: &str = "UPDATE removed_projects SET stuck=NULL, stuck_at=NULL WHERE id=?1";
 const STUCK: &str = "SELECT stuck FROM removed_projects WHERE id=?1";

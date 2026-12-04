@@ -41,7 +41,7 @@ async fn counts_are_stored_before_the_log_writer_stops_and_its_own_after() {
     usage.add(1, Signal::Logs, Count::new(1, 16));
     let stopping = tokio::spawn({
         let usage = usage.clone();
-        async move { shut_down(log_writer, &usage, writer).await }
+        async move { shut_down(log_writer, logs::store::LogDays::default(), &usage, writer).await }
     });
     tokio::time::timeout(Duration::from_secs(30), async {
         while number(&c, "SELECT count(*) FROM usage_daily") == 0 {
