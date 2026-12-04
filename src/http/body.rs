@@ -116,6 +116,14 @@ impl Held {
         Ok(())
     }
 
+    /// Takes what is short of `bytes` paid, for when that much is in use.
+    pub fn cover(&mut self, bytes: usize) -> Result<(), Failure> {
+        match bytes.div_ceil(KIB).saturating_sub(self.kib()) {
+            0 => Ok(()),
+            short => self.take(short * KIB),
+        }
+    }
+
     /// Gives back what is paid beyond `bytes`, for when no more than that is
     /// still in use.
     pub fn keep(&mut self, bytes: usize) {

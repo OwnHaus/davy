@@ -234,6 +234,10 @@ enum Project {
     /// flight when it reached it, and a hard kill of the server can lose up
     /// to 5 s of counts.
     Quota(davy::quota::cli::Args),
+    /// Shows or sets the share of a project's traces Davy keeps. Hidden
+    /// with the span routes until they open.
+    #[command(hide = true)]
+    Traces(davy::traces::project::Args),
     /// Prints project IDs and slugs as JSON.
     List {
         #[arg(long)]
@@ -405,6 +409,7 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
         Project::Scrub(args) => davy::scrub::settings::run(out, &args)?,
         Project::Vercel(args) => davy::vercel::run(out, &args, std::io::stdin().lock())?,
         Project::Quota(args) => davy::quota::cli::run(out, &args)?,
+        Project::Traces(args) => davy::traces::project::run(out, &args)?,
         Project::List { data } => davy::connect::list(out, &data)?,
         Project::Remove(args) => remove_project(out, &args, std::io::stdin().lock())?,
         Project::Create {

@@ -1,5 +1,7 @@
-//! A project's quota and spike settings, kept in its row of `projects`.
+//! A project's quota and spike settings, and the keep rate ingest reads
+//! with them, kept in its row of `projects`.
 
+use crate::traces::Keep;
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
@@ -128,6 +130,10 @@ pub struct Settings {
     pub spans: SpanQuota,
     /// Spans a second, by default [`DEFAULT_SPIKE_SPANS`].
     pub spike_spans: Spike,
+    /// The share of traces kept, `None` for every span. Read with the
+    /// quotas, so ingest has it in its [`super::Limits`], and set only by
+    /// `davy project traces`: [`store`] leaves it as it is.
+    pub keep: Option<Keep>,
 }
 
 impl Default for Settings {
@@ -140,6 +146,7 @@ impl Default for Settings {
             spike_logs: Spike::Default,
             spans: SpanQuota::Default,
             spike_spans: Spike::Default,
+            keep: None,
         }
     }
 }
@@ -182,8 +189,8 @@ impl Settings {
     }
 }
 
-const COLUMNS: &str =
-    "id, quota_errors, quota_logs, quota_warn, spike, spike_logs, quota_spans, spike_spans";
+const COLUMNS: &str = "id, quota_errors, quota_logs, quota_warn, spike, spike_logs, quota_spans,
+    spike_spans, traces_keep";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Settings)> {
     let count = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok());
@@ -197,6 +204,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Settings)> {
             spike_logs: Spike::of_column(r.get(5)?),
             spans: SpanQuota::of_column(r.get(6)?),
             spike_spans: Spike::of_column(r.get(7)?),
+            keep: Keep::of_column(r.get(8)?),
         },
     ))
 }
@@ -207,7 +215,7 @@ pub fn all(c: &Connection) -> Result<HashMap<i64, Settings>> {
         "SELECT {COLUMNS} FROM projects
          WHERE quota_errors IS NOT NULL OR quota_logs IS NOT NULL OR quota_warn<>80
             OR spike IS NOT NULL OR spike_logs IS NOT NULL
-            OR quota_spans IS NOT NULL OR spike_spans IS NOT NULL"
+            OR quota_spans IS NOT NULL OR spike_spans IS NOT NULL OR traces_keep IS NOT NULL"
     ))?;
     let rows = q.query_map([], row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -219,7 +227,8 @@ pub fn of(c: &Connection, project: i64) -> Result<Settings> {
     Ok(q.query_row([project], row)?.1)
 }
 
-/// Replaces the settings of `project`.
+/// Replaces the quota and spike settings of `project`, and leaves its keep
+/// rate, which `--clear` does not remove.
 pub fn store(c: &Connection, project: i64, s: &Settings) -> Result<()> {
     let narrow = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     c.execute(

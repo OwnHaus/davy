@@ -66,7 +66,10 @@ pub fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
     let id = store::project_by_slug(&c, &args.slug)?;
     let mut s = settings::of(&c, id)?;
     if args.clear {
-        s = Settings::default();
+        s = Settings {
+            keep: s.keep,
+            ..Settings::default()
+        };
     }
     if let Some(Limit(n)) = args.errors {
         s.errors = n;

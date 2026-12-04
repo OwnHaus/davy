@@ -4,13 +4,16 @@
 //! in `docs/design.md`.
 
 mod attrs;
+pub mod keep;
 pub mod otlp;
+pub mod project;
 pub(crate) mod raw;
 mod resource;
 pub mod sentry;
 pub mod store;
 
 pub use attrs::{AttrValue, Attrs, List};
+pub use keep::Keep;
 pub use resource::ResourceAttrs;
 
 use resource::Shared;
@@ -394,6 +397,7 @@ pub struct Roots {
     pub invalid: u64,
     pub too_large: u64,
     pub out_of_window: u64,
+    pub sampled: u64,
 }
 
 /// The spans adapters made from one request, and what they dropped. It
@@ -411,6 +415,8 @@ pub struct Batch {
     pub too_large: u64,
     /// Spans dropped as `davy_out_of_window` by [`Batch::window`].
     pub out_of_window: u64,
+    /// Spans dropped as `davy_sampled` by [`Batch::sample`].
+    pub sampled: u64,
     /// The transaction roots among the spans dropped, which count once
     /// more under the `transaction` category.
     pub roots: Roots,
@@ -428,6 +434,7 @@ impl Default for Batch {
             invalid: 0,
             too_large: 0,
             out_of_window: 0,
+            sampled: 0,
             roots: Roots::default(),
             heap: 0,
             room: FIXED - SCRATCH,
@@ -470,7 +477,7 @@ impl Batch {
     /// Spans the request carried: those kept and those dropped. A request
     /// of more than [`MAX_SPANS`] is refused whole.
     pub fn read(&self) -> u64 {
-        n64(self.spans.len()) + self.invalid + self.too_large + self.out_of_window
+        n64(self.spans.len()) + self.invalid + self.too_large + self.out_of_window + self.sampled
     }
 
     /// The transaction roots among the spans kept.

@@ -9,9 +9,8 @@
 use super::{
     App, Failure, MAX_ITEM,
     body::{self, Budget, Held},
-    limit::{Limited, RATE_LIMITS},
+    limit::Limited,
     sdk::scrubbed_records,
-    writer_stopped,
 };
 use crate::{
     envelope::{Disposition, Envelope, Item, ItemKind, disposition},
@@ -19,19 +18,19 @@ use crate::{
     scrub::Policy,
     time,
     traces::{
-        self, Batch, MAX_CONTAINER, MAX_SPANS, n64, sentry,
+        self, Batch, Keep, MAX_CONTAINER, MAX_SPANS, n64, sentry,
         store::{QUEUE_BYTES, QUEUE_SPANS, TraceQueue, TraceQueueError},
     },
     usage::{Count, Counter, Signal},
 };
-use axum::{
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use axum::http::StatusCode;
 use std::borrow::Cow;
 
 mod otlp;
+mod why;
 pub(super) use otlp::otlp_ingest;
+pub(super) use why::Refused;
+use why::{TRACES_OFF, Why};
 
 // What the span budget lets one request hold always fits the trace queue,
 // so the queue refuses a batch for want of room now, never for its size.
@@ -46,15 +45,10 @@ const LOW_DISK: &str = "davy_low_disk";
 const INVALID: &str = "davy_invalid";
 const TOO_LARGE: &str = "davy_too_large";
 const OUT_OF_WINDOW: &str = crate::items::session::OUT_OF_WINDOW;
+const SAMPLED: &str = "davy_sampled";
 /// How long ago a span may have ended. A project's own trace retention
 /// takes its place when the trace tables arrive.
 const WINDOW: i64 = 30 * time::DAY_NS;
-/// How long, in seconds, a client is told to hold back spans that found
-/// no room now: the span budget and the trace queue empty in milliseconds.
-const BUSY_WAIT: u64 = 1;
-/// How long a client is told to hold back spans that found the disk below
-/// its floor or the trace writer stopped, which last longer.
-const DOWN_WAIT: u64 = 60;
 
 /// The trace writer's queue and the memory span parsing may take, which
 /// the other routes do not share.
@@ -137,13 +131,15 @@ fn refuse(usage: &Counter, project: i64, reason: &'static str, tally: Tally) {
     gate.refuse(project, reason, "span", tally.spans, now);
 }
 
-/// Counts the spans the adapters and the window dropped, by reason.
+/// Counts the spans the adapters, the window and the keep rate dropped,
+/// by reason.
 fn refuse_dropped(usage: &Counter, project: i64, batch: &Batch) {
     let roots = batch.roots;
     for (reason, transactions, spans) in [
         (INVALID, roots.invalid, batch.invalid),
         (TOO_LARGE, roots.too_large, batch.too_large),
         (OUT_OF_WINDOW, roots.out_of_window, batch.out_of_window),
+        (SAMPLED, roots.sampled, batch.sampled),
     ] {
         let tally = Tally {
             transactions,
@@ -170,157 +166,21 @@ pub(super) fn refuse_envelope(usage: &Counter, project: i64, bytes: &[u8], failu
     refuse(usage, project, reason, unparsed(&items));
 }
 
-/// Why spans were refused whole: the reason they count as, and what that
-/// answers.
-#[derive(Debug, Clone)]
-struct Why {
-    reason: &'static str,
-    failure: Failure,
-    /// The project's quota or spike rate that refused them, which answers
-    /// with its own wait and entries.
-    limited: Option<Limited>,
-}
-
-impl Why {
-    /// A refusal of the trace queue's for `reason`: `413` for a batch too
-    /// large, which sent again never fits, and `429` for want of room now.
-    fn queue(reason: &'static str) -> Self {
-        let failure = match reason {
-            TOO_LARGE => (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "the spans need more memory than one request may use".into(),
-            ),
-            LOW_DISK => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "the data volume is below its free-disk floor".into(),
-            ),
-            _ => (StatusCode::TOO_MANY_REQUESTS, "trace queue full".into()),
-        };
-        Self {
-            reason,
-            failure,
-            limited: None,
-        }
-    }
-
-    /// Past the project's span quota or spike rate, for `reason`.
-    fn limited(limited: Limited, reason: &'static str) -> Self {
-        Self {
-            reason,
-            failure: (StatusCode::TOO_MANY_REQUESTS, limited.message().into()),
-            limited: Some(limited),
-        }
-    }
-
-    /// A refusal of the span budget's: `413` for spans that need more than
-    /// it holds, `429` for want of room now.
-    fn budget(failure: &Failure) -> Self {
-        if failure.0 == StatusCode::PAYLOAD_TOO_LARGE {
-            return Self::queue(TOO_LARGE);
-        }
-        Self {
-            reason: quota::BUSY,
-            failure: (failure.0, "too many spans in flight".into()),
-            limited: None,
-        }
-    }
-
-    /// More than [`MAX_SPANS`] spans in one request.
-    fn too_many() -> Self {
-        Self {
-            reason: TOO_LARGE,
-            failure: (StatusCode::PAYLOAD_TOO_LARGE, traces::too_many_spans()),
-            limited: None,
-        }
-    }
-
-    /// The trace writer stopped, which only a restart mends.
-    fn stopped() -> Self {
-        Self {
-            reason: quota::BUSY,
-            failure: writer_stopped(),
-            limited: None,
-        }
-    }
-
-    /// How long a client is told to send no spans, or `None` for a refusal
-    /// that sending again never helps, and for a quota or spike rate,
-    /// whose [`Limited`] says it.
-    fn wait(&self) -> Option<u64> {
-        if self.limited.is_some() {
-            return None;
-        }
-        match (self.failure.0, self.reason) {
-            (StatusCode::SERVICE_UNAVAILABLE, _) | (StatusCode::TOO_MANY_REQUESTS, LOW_DISK) => {
-                Some(DOWN_WAIT)
-            }
-            (StatusCode::TOO_MANY_REQUESTS, _) => Some(BUSY_WAIT),
-            _ => None,
-        }
-    }
-
-    /// Tells a Sentry SDK to hold back transactions and spans, and nothing
-    /// else, for [`Self::wait`], with an `X-Sentry-Rate-Limits` entry after
-    /// those in `h`. An SDK reads that header on any status, and reads
-    /// `Retry-After`, which holds back everything, only without it.
-    fn back_off(&self, h: &mut HeaderMap) {
-        let Some(secs) = self.wait() else {
-            return;
-        };
-        let entry = format!("{secs}:transaction;span:organization:{}", self.reason);
-        let entries = match h.get(RATE_LIMITS).and_then(|v| v.to_str().ok()) {
-            Some(own) => format!("{own}, {entry}"),
-            None => entry,
-        };
-        if let Ok(v) = HeaderValue::from_str(&entries) {
-            h.insert(RATE_LIMITS, v);
-        }
-    }
-
-    /// `Retry-After` for [`Self::wait`], which an OTLP exporter reads.
-    fn retry(&self, h: &mut HeaderMap) {
-        if let Some(secs) = self.wait() {
-            h.insert(header::RETRY_AFTER, HeaderValue::from(secs));
-        }
-    }
-}
-
-/// Spans refused whole, and whether that answers their envelope.
-pub(super) struct Refused {
-    why: Why,
-    only: bool,
-}
-
-impl Refused {
-    /// The answer to the envelope, when it held nothing else Davy takes:
-    /// past a quota or spike rate a `429` as a log request gets, with
-    /// `Retry-After` and an entry per category the project may not send.
-    pub(super) fn answer(&self) -> Option<Response> {
-        self.only.then(|| {
-            if let Some(l) = &self.why.limited {
-                return l.refuse(l.message());
-            }
-            let mut response = self.why.failure.clone().into_response();
-            self.why.back_off(response.headers_mut());
-            self.why.retry(response.headers_mut());
-            response
-        })
-    }
-
-    /// Tells the SDK to hold back spans on the `200` the rest of the
-    /// envelope gets, as a quota does. Past a quota the entries the `200`
-    /// gets for the project's quotas tell it already, and a spike rate is
-    /// left untold on a `200` as for logs, so neither adds one.
-    pub(super) fn back_off(&self, h: &mut HeaderMap) {
-        self.why.back_off(h);
-    }
-}
-
-/// Drops the spans outside the window, scrubs the rest, paying from `held`
-/// what scrubbing adds, and keeps paid only what they hold.
-fn finish(batch: &mut Batch, held: &mut Held, policy: &Policy) -> Result<(), Failure> {
+/// Drops the spans outside the window and those of the traces `keep`
+/// does not keep, scrubs the rest, paying from `held` what the marks of
+/// the keep rate and scrubbing add, and keeps paid only what they hold.
+fn finish(
+    batch: &mut Batch,
+    held: &mut Held,
+    policy: &Policy,
+    keep: Option<Keep>,
+) -> Result<(), Failure> {
     let now = time::now_ns();
     batch.window(now.saturating_sub(WINDOW), now);
+    if let Some(keep) = keep {
+        batch.sample(keep);
+        held.cover(batch.heap())?;
+    }
     held.keep(batch.heap());
     scrubbed_records(held, |meter| policy.spans(&mut batch.spans, meter))?;
     batch.recount();
@@ -354,9 +214,15 @@ impl Outcome {
     }
 
     /// [`finish`] of `batch`, or its spans refused for the budget that
-    /// scrubbing found short.
-    fn finished(mut batch: Batch, mut held: Held, policy: &Policy, bytes: usize) -> Self {
-        match finish(&mut batch, &mut held, policy) {
+    /// the marks or scrubbing found short.
+    fn finished(
+        mut batch: Batch,
+        mut held: Held,
+        policy: &Policy,
+        bytes: usize,
+        keep: Option<Keep>,
+    ) -> Self {
+        match finish(&mut batch, &mut held, policy, keep) {
             Ok(()) => Self::Parsed { batch, held, bytes },
             Err(failure) => {
                 let tally = kept(&batch);
@@ -430,6 +296,8 @@ pub(super) struct Split {
     bytes: usize,
     /// Counts the items dropped unread, over their limits.
     batch: Batch,
+    /// The project's keep rate, `None` for every span.
+    keep: Option<Keep>,
 }
 
 struct Copied {
@@ -523,8 +391,9 @@ pub(super) fn split(
 /// [`split`] of the span items of one envelope. An item over its limit is
 /// dropped unread as one span, and one transaction if it is one, and so
 /// is each item refused for want of disk or span budget. Items refused
-/// past the project's span quota or spike rate are counted as Sentry
-/// counts them, which reads each one but builds nothing.
+/// past the project's span quota or spike rate, or with its traces off,
+/// are counted as Sentry counts them, which reads each one but builds
+/// nothing.
 #[expect(
     clippy::result_large_err,
     reason = "one a request, moved straight into the answer"
@@ -547,6 +416,9 @@ fn split_items(
         only,
         outcome: Outcome::refused(why, tally, dropped),
     };
+    if limits.keep.is_some_and(Keep::off) {
+        return Err(refused(Why::traces_off(), counted(&fit), batch));
+    }
     if let Some(l) = Limited::of_signal(limits, Signal::Spans) {
         let why = Why::limited(l, limits.reason(Signal::Spans));
         return Err(refused(why, counted(&fit), batch));
@@ -574,6 +446,7 @@ fn split_items(
         held,
         bytes,
         batch,
+        keep: limits.keep,
     })
 }
 
@@ -588,6 +461,7 @@ impl Split {
             mut held,
             bytes,
             mut batch,
+            keep,
         } = self;
         let mut items = items.into_iter();
         while let Some(copied) = items.next() {
@@ -613,7 +487,7 @@ impl Split {
                 return EnvelopeSpans { only, outcome };
             }
         }
-        let outcome = Outcome::finished(batch, held, policy, bytes);
+        let outcome = Outcome::finished(batch, held, policy, bytes, keep);
         EnvelopeSpans { only, outcome }
     }
 }

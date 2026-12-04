@@ -6,12 +6,14 @@ fn a_quota_names_each_refused_category_until_midnight_or_five_minutes() {
         quota: [false, false, false],
         midnight: 3600,
         spike: [None, None, None],
+        keep: None,
     };
     assert_eq!(Limited::of(&none), None);
     let both = Limits {
         quota: [true, true, false],
         midnight: 3600,
         spike: [None, None, None],
+        keep: None,
     };
     let mut h = HeaderMap::new();
     Limited::of(&both).unwrap().set(&mut h, true);
@@ -24,6 +26,7 @@ fn a_quota_names_each_refused_category_until_midnight_or_five_minutes() {
         quota: [false, true, false],
         midnight: 60,
         spike: [None, None, None],
+        keep: None,
     };
     let mut h = HeaderMap::new();
     Limited::of(&logs).unwrap().set(&mut h, false);
@@ -37,6 +40,7 @@ fn a_spike_names_its_own_category_and_a_quota_waits_over_it() {
         quota: [false, true, false],
         midnight: 3600,
         spike: [Some(2), Some(9), None],
+        keep: None,
     };
     let mut h = HeaderMap::new();
     Limited::of(&spiked).unwrap().set(&mut h, true);

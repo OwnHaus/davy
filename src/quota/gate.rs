@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     time,
+    traces::Keep,
     usage::{Count, Signal},
 };
 use jiff::civil::Date;
@@ -108,6 +109,8 @@ pub struct Limits {
     /// Whole seconds until the spike bucket of errors, logs and spans
     /// takes items again, `None` when it takes them now.
     pub spike: [Option<u64>; 3],
+    /// The share of traces the project keeps, `None` for every span.
+    pub keep: Option<Keep>,
 }
 
 impl Limits {
@@ -317,6 +320,7 @@ impl Gate {
             quota,
             midnight: time::retry_secs(now_ns, end),
             spike,
+            keep: settings.keep,
         }
     }
 

@@ -1,6 +1,6 @@
 //! OTLP's `/v1/traces`, in protobuf or JSON.
 
-use super::{LOW_DISK, Outcome, TOO_LARGE, Traces, Why, spans};
+use super::{LOW_DISK, Outcome, TOO_LARGE, TRACES_OFF, Traces, Why, spans};
 use crate::{
     http::{
         App, Failure, bad, blocking,
@@ -8,11 +8,12 @@ use crate::{
         encoding, header_str, limit, logs,
     },
     logs::otlp::Encoding,
+    quota::Limits,
     scrub::Policy,
     time,
     token::bearer,
     traces::{
-        self, Batch,
+        self, Batch, Keep,
         otlp::{self as wire, Unpriced},
     },
     usage::{Counter, Signal},
@@ -62,8 +63,13 @@ fn too_large(
 }
 
 impl Why {
-    /// What the refusal answers an OTLP exporter, with `Retry-After`.
+    /// What the refusal answers an OTLP exporter, with `Retry-After`. A
+    /// project's traces turned off answer `200`, as taken: they are off
+    /// by the operator's choice, and an exporter retries a refusal.
     fn otlp(&self, encoding: Encoding) -> Response {
+        if self.off() {
+            return (logs::typed(encoding), crate::logs::otlp::success(encoding)).into_response();
+        }
         if let Some(l) = &self.limited {
             let status = crate::logs::otlp::status(encoding, true, l.message());
             return l.refuse((logs::typed(encoding), status));
@@ -79,8 +85,8 @@ impl Why {
 /// client holds none of the span budget. That is charged
 /// [`traces::charge`] of the decoded body before the walk that prices it,
 /// then that price, and the body goes back to the shared budget once its
-/// spans are out. Past the project's span quota or spike rate, or on a
-/// low disk, it is drained unread and counts as one request.
+/// spans are out. With the project's traces off, past its span quota or
+/// spike rate, or on a low disk, it is drained unread ([`unread`]).
 async fn take_otlp(
     app: &App,
     traces: &Traces,
@@ -90,26 +96,18 @@ async fn take_otlp(
     otlp_encoding: Encoding,
 ) -> Result<Response, Failure> {
     let limits = limit::limits(app, project);
-    if let Some(l) = limit::refused(app, project, Signal::Spans, &limits) {
+    if let Some(why) = unread(app, traces, project, &limits) {
         let drained = body::drain(raw, headers, body::COMPRESSED).await;
-        let refused = Why::limited(l, limits.reason(Signal::Spans)).otlp(otlp_encoding);
-        return Ok(body::closing(refused, &drained));
+        return Ok(body::closing(why.otlp(otlp_encoding), &drained));
     }
-    if traces.queue.low_disk() {
-        app.usage
-            .gate()
-            .refuse_request(project, LOW_DISK, time::now_ns());
-        let drained = body::drain(raw, headers, body::COMPRESSED).await;
-        let refused = Why::queue(LOW_DISK).otlp(otlp_encoding);
-        return Ok(body::closing(refused, &drained));
-    }
+    let keep = limits.keep;
     let mut held = app.budget.hold();
     let bytes = body::read(raw, &mut held).await?;
     let (policy, encoding) = (app.keys.policy(project)?, encoding(headers));
     let paid = traces.budget.hold();
     let outcome = blocking(move || {
         let body = body::decode(bytes, &encoding, &mut held)?;
-        parse_otlp(&body, otlp_encoding, project, &policy, paid)
+        parse_otlp(&body, otlp_encoding, project, &policy, paid, keep)
     })
     .await?;
     let rejected = match &outcome {
@@ -122,6 +120,25 @@ async fn take_otlp(
     })
 }
 
+/// Why a request is drained unread and counted as one request refused:
+/// the project's traces are off, it is past its span quota or spike rate,
+/// or the disk is low. `None` when it is read.
+fn unread(app: &App, traces: &Traces, project: i64, limits: &Limits) -> Option<Why> {
+    let now = time::now_ns();
+    if limits.keep.is_some_and(Keep::off) {
+        app.usage.gate().refuse_request(project, TRACES_OFF, now);
+        return Some(Why::traces_off());
+    }
+    if let Some(l) = limit::refused(app, project, Signal::Spans, limits) {
+        return Some(Why::limited(l, limits.reason(Signal::Spans)));
+    }
+    if traces.queue.low_disk() {
+        app.usage.gate().refuse_request(project, LOW_DISK, now);
+        return Some(Why::queue(LOW_DISK));
+    }
+    None
+}
+
 /// Parses `body` into the span budget `held`. Errs for a body that does
 /// not parse, and for one the budget cannot walk, which is counted as a
 /// request; a request priced, and so counted span by span, is refused as
@@ -132,6 +149,7 @@ fn parse_otlp(
     project: i64,
     policy: &Policy,
     mut held: Held,
+    keep: Option<Keep>,
 ) -> Result<Outcome, Failure> {
     let charged = traces::charge(body.len());
     held.take(charged).map_err(|f| Why::budget(&f).failure)?;
@@ -156,11 +174,12 @@ fn parse_otlp(
     let mut batch = Batch::new();
     let mut scrub = |key: &str, value: &mut _| policy.unmetered(key, value);
     wire::parse(body, encoding, price, project, &mut scrub, &mut batch).map_err(bad)?;
-    Ok(Outcome::finished(batch, held, policy, body.len()))
+    Ok(Outcome::finished(batch, held, policy, body.len(), keep))
 }
 
 /// OTLP's answer to a request taken: empty, or with the spans dropped as
-/// its `partial_success`.
+/// its `partial_success`. Spans the keep rate dropped are not in it: an
+/// exporter warns of every answer that has one.
 fn partial_success(encoding: Encoding, batch: &Batch) -> Vec<u8> {
     let rejected = batch.invalid + batch.too_large + batch.out_of_window;
     if rejected == 0 {

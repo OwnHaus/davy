@@ -98,6 +98,7 @@ fn a_quota_refuses_before_the_bucket_and_each_has_its_reason() {
         quota: [true, false, false],
         midnight: 3600,
         spike: [Some(3), Some(4), None],
+        keep: None,
     };
     assert_eq!(
         (

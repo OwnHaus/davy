@@ -7,7 +7,7 @@ use crate::{
     logs::otlp::Encoding,
     test_support::scratch,
     time::DAY_NS,
-    traces::{AttrValue, Batch, Span, SpanKind, SpanSource, SpanStatus, heap, otlp},
+    traces::{AttrValue, Batch, Keep, Span, SpanKind, SpanSource, SpanStatus, heap, otlp},
 };
 use jiff::civil::{Date, date};
 use serde_json::json;
@@ -246,4 +246,20 @@ fn a_queue_without_its_writer_refuses_spans_as_stopped() {
     batch.spans = vec![span(1, MIDNIGHT)];
     batch.recount();
     assert_eq!(queue.push(batch), Err(TraceQueueError::Stopped));
+}
+
+#[test]
+fn a_span_kept_at_a_keep_rate_stores_davy_keep() {
+    let root = scratch("trace-keep");
+    let writer = TraceWriter::start_on(root.clone(), roomy).unwrap();
+    let mut batch = across_midnight();
+    // The low 56 bits of the trace id are 0x69b6… of 2^56, about 0.41.
+    batch.sample(Keep::of(500_000).unwrap());
+    assert_eq!(batch.spans.len(), 2);
+    writer.queue.push(batch).unwrap();
+    drop(writer.queue);
+    writer.thread.join().unwrap();
+    let stored = read_trace(&root, date(2026, 12, 3), 7, TRACE).unwrap();
+    assert_eq!(stored[0].attributes["davy.keep"], json!(0.5));
+    assert_eq!(stored[0].attributes["db.rows"], json!(3));
 }
