@@ -6,9 +6,14 @@
 mod attrs;
 pub mod otlp;
 pub(crate) mod raw;
+mod resource;
 pub mod sentry;
 
 pub use attrs::{AttrValue, Attrs, List};
+pub use resource::ResourceAttrs;
+
+use resource::Shared;
+use std::sync::Arc;
 
 use crate::{heap::text, time};
 
@@ -79,6 +84,17 @@ pub struct Span {
     pub segment: bool,
     pub source: SpanSource,
     pub attributes: Vec<(String, AttrValue)>,
+    /// The attributes of its OTLP resource a segment keeps beside its own,
+    /// held once for all the segments of the resource. None for any other
+    /// span.
+    pub resource: Option<Box<ResourceAttrs>>,
+}
+
+impl Span {
+    /// The attributes of its resource the span keeps, as `resource.<k>`.
+    pub fn resource_attributes(&self) -> impl Iterator<Item = (&str, &AttrValue)> {
+        self.resource.iter().flat_map(|r| r.iter())
+    }
 }
 
 /// The kinds of OTLP, numbered as there.
@@ -243,6 +259,9 @@ pub struct Draft {
     pub segment: bool,
     pub source: SpanSource,
     pub attributes: Attrs,
+    /// What a segment keeps of its OTLP resource, already counted in
+    /// `attributes`.
+    pub resource: Option<Box<ResourceAttrs>>,
 }
 
 impl Draft {
@@ -273,6 +292,7 @@ impl Draft {
             segment: self.segment,
             source: self.source,
             attributes: self.attributes.finish(duration > MAX_DURATION),
+            resource: self.resource,
         })
     }
 }
@@ -301,18 +321,23 @@ pub fn in_window(end: i64, oldest: i64, now: i64) -> bool {
 pub const SLOT: usize = 3 * size_of::<Span>();
 
 /// The heap a span takes in a batch, by the room its strings and vectors
-/// hold, which can be more than their text.
+/// hold, which can be more than their text. The resource a segment shares
+/// is the batch's to count, once.
 pub fn heap(span: &Span) -> usize {
     let names = [&span.op, &span.service]
         .into_iter()
         .flatten()
         .map(|s| text(s.capacity()))
         .sum::<usize>();
-    SLOT + text(span.name.capacity()) + names + attrs::heap(&span.attributes)
+    let resource = span
+        .resource
+        .as_ref()
+        .map_or(0, |_| text(size_of::<ResourceAttrs>()));
+    SLOT + text(span.name.capacity()) + names + attrs::heap(&span.attributes) + resource
 }
 
 /// Heap span parsing may take per byte of the span items of a request,
-/// beyond the items themselves. Measured by `tests/span_heap.rs`, what SDKs
+/// beyond the items themselves. Measured by `tests/span_heap`, what SDKs
 /// send peaks at 1.8 times its bytes for 1,000 streamed Node spans, many
 /// short attributes, and at 1.06 times for a 9.5 MB container of long
 /// ones. A single small item peaks higher, up to 2.8 times its 409 bytes,
@@ -323,7 +348,7 @@ pub const CHARGE: usize = 3;
 pub const FIXED: usize = 1024 * 1024;
 /// What parsing one span takes beyond the spans kept: the span being built
 /// and an array attribute being read, at most the heaviest a span keeps.
-/// Measured by `tests/span_heap.rs` on input built to cost more than its
+/// Measured by `tests/span_heap` on input built to cost more than its
 /// bytes.
 pub const SCRATCH: usize = 512 * 1024;
 
@@ -349,6 +374,9 @@ pub struct Batch {
     pub too_large: u64,
     heap: usize,
     room: usize,
+    /// The resource whose heap was last counted, with the first segment
+    /// kept under it. The segments of one resource come one after another.
+    counted: Option<Arc<Shared>>,
 }
 
 impl Default for Batch {
@@ -359,6 +387,7 @@ impl Default for Batch {
             too_large: 0,
             heap: 0,
             room: FIXED - SCRATCH,
+            counted: None,
         }
     }
 }
@@ -400,10 +429,19 @@ impl Batch {
             self.invalid += 1;
             return;
         };
-        let cost = heap(&span);
+        let counted = self.counted.as_ref();
+        let shared = span
+            .resource
+            .as_ref()
+            .map(|r| r.shared())
+            .filter(|s| !counted.is_some_and(|c| Arc::ptr_eq(c, s)));
+        let cost = heap(&span) + shared.map_or(0, |s| s.heap());
         if self.heap + cost > self.room {
             self.too_large += 1;
             return;
+        }
+        if let Some(shared) = shared {
+            self.counted = Some(Arc::clone(shared));
         }
         self.heap += cost;
         self.spans.push(span);

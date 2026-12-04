@@ -20,6 +20,7 @@ use opentelemetry_proto::tonic::{
     },
 };
 use prost::Message;
+use std::sync::Arc;
 
 const TRACE: [u8; 16] = [0x4b; 16];
 const ROOT: [u8; 8] = [0x00, 0xf0, 0x67, 0xaa, 0x0b, 0xa9, 0x02, 0xb7];
@@ -103,15 +104,18 @@ fn one(span: Wire) -> Span {
     out.spans.remove(0)
 }
 
+/// Every attribute of a span: its own, then those of its resource.
+fn attrs(span: &Span) -> impl Iterator<Item = (&str, &AttrValue)> {
+    let own = span.attributes.iter().map(|(k, v)| (k.as_str(), v));
+    own.chain(span.resource_attributes())
+}
+
 fn attr<'a>(span: &'a Span, key: &str) -> Option<&'a AttrValue> {
-    span.attributes
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v)
+    attrs(span).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
 fn keys(span: &Span) -> Vec<&str> {
-    span.attributes.iter().map(|(k, _)| k.as_str()).collect()
+    attrs(span).map(|(k, _)| k).collect()
 }
 
 fn str_attr<'a>(span: &'a Span, key: &str) -> &'a str {
@@ -167,9 +171,10 @@ fn a_captured_root_is_a_segment_with_its_resource() {
             ("http.request.method".into(), "POST".into()),
             ("http.response.status_code".into(), AttrValue::Int(502)),
             ("otel.scope.name".into(), "checkout.http".into()),
-            ("resource.host.name".into(), "web-1".into()),
         ]
     );
+    let resource: Vec<_> = root.resource_attributes().collect();
+    assert_eq!(resource, [("resource.host.name", &"web-1".into())]);
 }
 
 #[test]
@@ -298,14 +303,50 @@ fn a_huge_resource_is_read_up_to_what_a_segment_keeps() {
     let out = both(&request(resource, vec![wire(ROOT, None)]));
     let root = &out.spans[0];
     assert_eq!(attr(root, "resource.k0"), Some(&AttrValue::Int(1)));
-    let kept = root
-        .attributes
-        .iter()
-        .filter(|(k, _)| k.starts_with("resource."))
-        .count();
+    let kept = root.resource_attributes().count();
     // The scope name came first.
     assert_eq!(kept, MAX_ATTRIBUTES - 1);
     assert_eq!(attr(root, DROPPED_ATTRIBUTES), Some(&AttrValue::Int(51)));
+}
+
+#[test]
+fn segments_share_their_resource_and_keep_what_put_would() {
+    let resource = vec![
+        kv("host.name", text("web-1")),
+        kv("host.name", text("web-2")),
+        kv("k8s.pod.name", text(&"p".repeat(MAX_TEXT + 1))),
+        kv("cloud.region", text("eu")),
+        kv("cached", V::BoolValue(true)),
+    ];
+    let mut own = wire([3; 8], None);
+    own.attributes = vec![kv("resource.cloud.region", text("mine"))];
+    let out = both(&request(resource, vec![wire(ROOT, None), own]));
+    let [first, second] = &out.spans[..] else {
+        panic!()
+    };
+    // The first value of a key; the span's own value of a key it sets.
+    assert_eq!(str_attr(first, "resource.host.name"), "web-1");
+    assert_eq!(str_attr(first, "resource.cloud.region"), "eu");
+    assert_eq!(str_attr(second, "resource.cloud.region"), "mine");
+    assert_eq!(
+        attr(second, "resource.cached"),
+        Some(&AttrValue::Bool(true))
+    );
+    for span in [first, second] {
+        assert_eq!(str_attr(span, "resource.k8s.pod.name").len(), MAX_TEXT);
+        assert_eq!(attr(span, TRUNCATED), Some(&AttrValue::Bool(true)));
+        assert_eq!(attr(span, DROPPED_ATTRIBUTES), None);
+        assert_eq!(
+            keys(span)
+                .iter()
+                .filter(|k| **k == "resource.cloud.region")
+                .count(),
+            1
+        );
+    }
+    let (a, b) = (first.resource.as_ref(), second.resource.as_ref());
+    let shared = |r: Option<&Box<ResourceAttrs>>| r.map(|r| Arc::as_ptr(r.shared()));
+    assert_eq!(shared(a), shared(b), "one resource, held once");
 }
 
 #[test]

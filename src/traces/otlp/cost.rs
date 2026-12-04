@@ -5,7 +5,9 @@
 //! `serde_json` unescapes into, and the buffers of an `AnyValue`.
 //! `opentelemetry-proto` reads an `AnyValue` through `#[serde(flatten)]`,
 //! which first copies the object into a buffer of its own, and an
-//! `AnyValue` inside it copies its part again. The buffers go once the
+//! `AnyValue` inside it copies its part again. The first copy grows one
+//! entry at a time, so while it grows its old room sits beside its new
+//! one; the copies after it know their length. The buffers go once the
 //! attribute is built, so a request holds those of one attribute at a
 //! time, and the walk adds the largest.
 //!
@@ -14,6 +16,9 @@
 //! that holds the most at once: the old room of the largest list beside
 //! its new one, or the copy prost reads the longest string through. Only
 //! one list grows at a time, because an entry is pushed once it is whole.
+//! prost merges every occurrence of a message field into the one it holds,
+//! so a list inside it grows across occurrences: the walk counts a list
+//! by the message it ends up in, not by the occurrence that sent it.
 //!
 //! The generic price of JSON, [`crate::heap::json`], counts every object
 //! as a tree that stays: about 50 times the bytes of what SDKs send, more
@@ -68,7 +73,7 @@ pub fn price(body: &[u8], encoding: Encoding) -> Result<Price, String> {
         Encoding::Json => json(body)?,
         Encoding::Protobuf => {
             let mut tally = Tally::default();
-            walk(body, &REQUEST, 0, &mut tally)?;
+            entry(body, &REQUEST, 0, &mut tally)?;
             tally
         }
     };
@@ -84,7 +89,8 @@ pub fn price(body: &[u8], encoding: Encoding) -> Result<Price, String> {
 /// The room a span is given beyond the strings and lists it moves out of
 /// the decoded request: its slot, and twice that for what it copies from
 /// its resource and scope, the attributes Davy adds, and the rounding of
-/// its strings. Measured by `tests/span_heap.rs`, a bare span under the
+/// its strings. A segment shares its resource's attributes, which the
+/// batch counts once. Measured by `tests/span_heap`, a bare span under the
 /// resource and scope the OTel JS SDK sends takes about two slots.
 pub const PER_SPAN: usize = 3 * SPAN_SLOT;
 
@@ -152,6 +158,10 @@ struct Tally {
     spans: usize,
     /// The buffers of the JSON attribute being read.
     buffers: usize,
+    /// The most one buffer of that attribute holds while it grows: serde
+    /// pushes what it buffers one entry at a time, so a list's old room
+    /// stays beside its new one while it moves.
+    spike: usize,
     /// The most the buffers of one JSON attribute took.
     most: usize,
     /// The longest string `serde_json` unescaped.
@@ -175,6 +185,16 @@ impl Tally {
     fn list(&mut self, n: usize, size: usize) {
         self.held += room(n) * size;
         self.growth = self.growth.max(room(n) / 2 * size);
+    }
+
+    /// `n` entries of `size` in each of `copies` buffers. The first is
+    /// grown one push at a time, which the spike holds; serde knows the
+    /// length when it copies one buffer into the next.
+    fn buffer(&mut self, copies: usize, n: usize, size: usize) {
+        self.buffers += copies * room(n) * size;
+        if copies > 0 {
+            self.spike = self.spike.max(room(n) / 2 * size);
+        }
     }
 
     fn span(&mut self) -> Result<(), String> {
@@ -206,11 +226,11 @@ fn walk(
     fields: &[(u32, Field)],
     depth: usize,
     tally: &mut Tally,
+    merged: &mut Merged,
 ) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("message nested too deep".into());
     }
-    let mut entries = [0usize; 16];
     while !bytes.is_empty() {
         let (tag, wire) = decode_key(&mut bytes).map_err(|e| e.to_string())?;
         let skip = match wire {
@@ -244,27 +264,74 @@ fn walk(
         match &fields[i].1 {
             Field::Text => tally.string(inner.len()),
             Field::Texts => {
-                entries[i] += 1;
+                merged.entries[i] += 1;
                 tally.string(inner.len());
             }
-            Field::One(sub) => walk(inner, sub, depth + 1, tally)?,
-            Field::Many(_, sub) => {
-                entries[i] += 1;
-                if std::ptr::eq(*sub, &raw const SPAN[..]) {
+            Field::One(sub) => walk(inner, sub, depth + 1, tally, merged.one(i))?,
+            Field::Many(_, sub) | Field::Counted(_, sub) => {
+                merged.entries[i] += 1;
+                if matches!(fields[i].1, Field::Counted(..)) {
                     tally.span()?;
                 }
-                walk(inner, sub, depth + 1, tally)?;
+                entry(inner, sub, depth + 1, tally)?;
             }
-        }
-    }
-    for ((_, field), n) in fields.iter().zip(entries) {
-        match field {
-            Field::Many(size, _) => tally.list(n, *size),
-            Field::Texts => tally.list(n, size_of::<String>()),
-            Field::Text | Field::One(_) => {}
         }
     }
     Ok(())
+}
+
+/// Walks a message of `fields` that is a whole entry of a list, so its own
+/// lists are priced once it is read.
+fn entry(
+    bytes: &[u8],
+    fields: &[(u32, Field)],
+    depth: usize,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    let mut merged = Merged::default();
+    walk(bytes, fields, depth, tally, &mut merged)?;
+    merged.close(fields, tally);
+    Ok(())
+}
+
+/// How many entries the lists of a message hold once prost has merged
+/// every occurrence of it, and so of the messages in its singular fields.
+/// A field of a oneof that another variant replaces is still counted,
+/// which only charges more.
+#[derive(Default)]
+struct Merged {
+    /// By the position of the field in its table, which no table passes.
+    entries: [usize; 16],
+    /// The singular message fields read so far, by their position.
+    ones: Vec<(usize, Merged)>,
+}
+
+impl Merged {
+    fn one(&mut self, i: usize) -> &mut Merged {
+        let at = if let Some(at) = self.ones.iter().position(|(j, _)| *j == i) {
+            at
+        } else {
+            self.ones.push((i, Merged::default()));
+            self.ones.len() - 1
+        };
+        &mut self.ones[at].1
+    }
+
+    /// Prices the lists, now that the message is whole.
+    fn close(self, fields: &[(u32, Field)], tally: &mut Tally) {
+        for ((_, field), n) in fields.iter().zip(self.entries) {
+            match field {
+                Field::Many(size, _) | Field::Counted(size, _) => tally.list(n, *size),
+                Field::Texts => tally.list(n, size_of::<String>()),
+                Field::Text | Field::One(_) => {}
+            }
+        }
+        for (i, merged) in self.ones {
+            if let Field::One(sub) = &fields[i].1 {
+                merged.close(sub, tally);
+            }
+        }
+    }
 }
 
 static REQUEST: [(u32, Field); 1] = [(1, Field::Many(size_of::<ResourceSpans>(), &RESOURCE_SPANS))];
@@ -275,7 +342,7 @@ static RESOURCE_SPANS: [(u32, Field); 3] = [
 ];
 static SCOPE_SPANS: [(u32, Field); 3] = [
     (1, Field::One(&SCOPE)),
-    (2, Field::Many(size_of::<Span>(), &SPAN)),
+    (2, Field::Counted(size_of::<Span>(), &SPAN)),
     (3, Field::Text),
 ];
 static SPAN: [(u32, Field); 9] = [
@@ -309,6 +376,8 @@ enum Shape {
     Message(&'static [(&'static str, Shape)]),
     /// A list of entries of a size.
     List(usize, &'static Shape),
+    /// The spans of a scope, a list whose entries the walk counts.
+    Spans,
     /// An `AnyValue`, read through a buffer.
     Any,
     /// A field that takes no heap, such as a time or a count, though
@@ -356,7 +425,7 @@ static JSON_ENTITY_REF: Shape = Shape::Message(&[
 ]);
 static JSON_SCOPE_SPANS: Shape = Shape::Message(&[
     ("scope", Shape::Message(&JSON_SCOPE)),
-    ("spans", Shape::List(size_of::<Span>(), &JSON_SPAN)),
+    ("spans", Shape::Spans),
     ("schemaUrl", Shape::Text),
 ]);
 static JSON_SCOPE: [(&str, Shape); 4] = [
@@ -509,12 +578,13 @@ impl<'de> Visitor<'de> for Walk<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         let (size, item) = match self.shape {
             Shape::List(size, item) => (*size, *item),
+            Shape::Spans => (size_of::<Span>(), &JSON_SPAN),
             Shape::Message(_) | Shape::Any => {
                 return Err(de::Error::custom("a message given as an array"));
             }
             Shape::Text | Shape::Other | Shape::Unknown => (0, &Shape::Other),
         };
-        let spans = std::ptr::eq(item, &raw const JSON_SPAN);
+        let spans = matches!(self.shape, Shape::Spans);
         let mut n = 0;
         while seq
             .next_element_seed(Walk {
@@ -532,14 +602,16 @@ impl<'de> Visitor<'de> for Walk<'_> {
         if size > 0 {
             self.tally.list(n, size);
         }
-        self.tally.buffers += self.copies * room(n) * SLOT;
+        self.tally.buffer(self.copies, n, SLOT);
         Ok(())
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let (fields, copies): (&[(&str, Shape)], _) = match self.shape {
             Shape::Message(fields) => (fields, self.copies),
             Shape::Any => (&JSON_ANY_VALUE, self.copies + 1),
-            Shape::List(..) | Shape::Text | Shape::Other | Shape::Unknown => (&[], self.copies),
+            Shape::List(..) | Shape::Spans | Shape::Text | Shape::Other | Shape::Unknown => {
+                (&[], self.copies)
+            }
         };
         let mut n = 0;
         while let Some(shape) = map.next_key_seed(Key {
@@ -555,10 +627,12 @@ impl<'de> Visitor<'de> for Walk<'_> {
             n += 1;
         }
         // A buffer holds each entry as a key and a value.
-        self.tally.buffers += copies * room(n) * 2 * SLOT;
+        self.tally.buffer(copies, n, 2 * SLOT);
         if matches!(self.shape, Shape::Any) && self.copies == 0 {
-            self.tally.most = self.tally.most.max(self.tally.buffers);
+            let most = self.tally.buffers + self.tally.spike;
+            self.tally.most = self.tally.most.max(most);
             self.tally.buffers = 0;
+            self.tally.spike = 0;
         }
         Ok(())
     }

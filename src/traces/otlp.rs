@@ -8,11 +8,8 @@
 //! of it.
 
 use super::{
-    AttrValue, Attrs, Batch, Draft, List, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES, MAX_NAME, MAX_TEXT,
-    SAMPLE_RATE, SpanKind, SpanSource, SpanStatus,
-    attrs::{item_weight, weigh},
-    from_bytes, hex,
-    raw::Heavy,
+    AttrValue, Attrs, Batch, Draft, List, MAX_ATTRIBUTE_BYTES, MAX_NAME, MAX_TEXT, SAMPLE_RATE,
+    Shared, SpanKind, SpanSource, SpanStatus, attrs::item_weight, from_bytes, hex, raw::Heavy,
 };
 use crate::logs::otlp::Encoding;
 use opentelemetry_proto::tonic::{
@@ -24,7 +21,10 @@ use opentelemetry_proto::tonic::{
     },
 };
 use prost::Message;
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    sync::Arc,
+};
 
 pub(super) mod cost;
 pub use cost::{Price, charge, price};
@@ -101,29 +101,21 @@ fn decode(body: &[u8], encoding: Encoding) -> Result<ExportTraceServiceRequest, 
 }
 
 /// What a resource gives its spans: the service, release and environment
-/// every span gets, and the other attributes, which only segments get.
-/// Its strings are cut once, as it is read, to just over what a span
-/// keeps, so each span copies no more than that.
+/// every span gets, cut once, as it is read, to just over what a span
+/// keeps, so each span copies no more than that; and the other
+/// attributes, which its segments share.
 #[derive(Debug, Default)]
 struct Resource {
     service: Option<String>,
     release: Option<AttrValue>,
     environment: Option<AttrValue>,
-    /// As `resource.<k>`, at most what one segment keeps: [`MAX_ATTRIBUTES`]
-    /// of them, [`MAX_ATTRIBUTE_BYTES`] together.
-    rest: Vec<(String, Result<Option<AttrValue>, Heavy>)>,
-    /// What `rest` weighs.
-    weight: usize,
-    /// The attributes past those, which segments count as dropped.
-    extra: u64,
+    rest: Arc<Shared>,
 }
-
-/// What `resource.` adds to a key.
-const PREFIX: usize = "resource.".len();
 
 impl Resource {
     fn read(attributes: Vec<KeyValue>) -> Self {
         let mut r = Self::default();
+        let mut rest = Shared::default();
         let mut older_environment = None;
         for KeyValue { key, value, .. } in attributes {
             let slot = match key.as_str() {
@@ -141,7 +133,7 @@ impl Resource {
                 "deployment.environment.name" => &mut r.environment,
                 "deployment.environment" => &mut older_environment,
                 _ => {
-                    r.push_rest(&key, value);
+                    rest.push(&key, convert(value));
                     continue;
                 }
             };
@@ -150,32 +142,8 @@ impl Resource {
             }
         }
         r.environment = r.environment.or(older_environment);
+        r.rest = Arc::new(rest);
         r
-    }
-
-    /// Keeps an attribute for segments while one could keep it. A key a
-    /// span would drop is counted without being copied.
-    fn push_rest(&mut self, key: &str, value: Option<AnyValue>) {
-        if self.rest.len() >= MAX_ATTRIBUTES || key.is_empty() || PREFIX + key.len() > MAX_NAME {
-            self.extra += 1;
-            return;
-        }
-        let value = convert(value).map(|v| v.map(bound));
-        let weight = PREFIX + key.len() + value.as_ref().map_or(0, |v| v.as_ref().map_or(0, weigh));
-        if self.weight + weight > MAX_ATTRIBUTE_BYTES {
-            self.extra += 1;
-            return;
-        }
-        self.weight += weight;
-        self.rest.push((format!("resource.{key}"), value));
-    }
-
-    /// Adds the attributes only segments get, after the span's own.
-    fn put_rest(&self, attrs: &mut Attrs) {
-        for (key, value) in &self.rest {
-            put(attrs, key.clone(), value.clone());
-        }
-        attrs.drop_unread(self.extra);
     }
 }
 
@@ -228,9 +196,11 @@ fn draft(span: Span, resource: &Resource, scope: Option<&str>) -> Option<Draft> 
     }
     attrs.put_list(List::Events, span.events.iter().map(event));
     attrs.put_list(List::Links, span.links.iter().map(link));
-    if segment {
-        resource.put_rest(&mut attrs);
-    }
+    let kept = if segment {
+        resource.rest.select(&mut attrs)
+    } else {
+        None
+    };
     Some(Draft {
         trace_id,
         span_id,
@@ -245,6 +215,7 @@ fn draft(span: Span, resource: &Resource, scope: Option<&str>) -> Option<Draft> 
         segment,
         source: SpanSource::Otlp,
         attributes: attrs,
+        resource: kept,
     })
 }
 

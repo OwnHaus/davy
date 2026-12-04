@@ -197,6 +197,7 @@ fn span_v1(raw: &SpanV1<'_>, cx: &Context, parent: Option<&Parent>) -> Option<Dr
             SpanSource::SpanV1
         },
         attributes: attrs,
+        resource: None,
     })
 }
 
@@ -369,6 +370,7 @@ fn root(tx: &Transaction<'_>, cx: &Context) -> Option<(Draft, Parent)> {
         segment: true,
         source: SpanSource::Transaction,
         attributes: attrs,
+        resource: None,
     };
     Some((draft, parent))
 }
@@ -518,6 +520,7 @@ fn span_v2(raw: &SpanV2<'_>, cx: &Context) -> Option<Draft> {
         segment: raw.is_segment.map(Raw::get) == Some("true"),
         source: SpanSource::SpanV2,
         attributes: attrs,
+        resource: None,
     })
 }
 

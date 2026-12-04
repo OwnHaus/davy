@@ -84,6 +84,15 @@ impl Attrs {
         self.entries.is_empty()
     }
 
+    /// What the attributes weigh against [`MAX_ATTRIBUTE_BYTES`].
+    pub fn weight(&self) -> usize {
+        self.weight
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|(k, _)| k.as_str())
+    }
+
     pub fn get(&self, key: &str) -> Option<&AttrValue> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
@@ -222,7 +231,7 @@ fn reserved(key: &str) -> bool {
 }
 
 /// Cuts every string of `v` to [`MAX_TEXT`]. True when it cut one.
-fn cut(v: &mut AttrValue) -> bool {
+pub(super) fn cut(v: &mut AttrValue) -> bool {
     match v {
         AttrValue::Str(s) => cut_text(s, MAX_TEXT),
         AttrValue::Array(a) => a.iter_mut().fold(false, |cut_any, v| cut(v) | cut_any),
@@ -258,7 +267,7 @@ pub(super) fn heap(entries: &Vec<(String, AttrValue)>) -> usize {
             .sum::<usize>()
 }
 
-fn value_heap(v: &AttrValue) -> usize {
+pub(super) fn value_heap(v: &AttrValue) -> usize {
     match v {
         AttrValue::Str(s) => text(s.capacity()),
         AttrValue::Array(a) => {

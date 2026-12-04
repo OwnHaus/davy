@@ -20,6 +20,7 @@ fn draft(start: i64, end: i64) -> Draft {
         segment: true,
         source: SpanSource::SpanV2,
         attributes: Attrs::new(),
+        resource: None,
     }
 }
 
@@ -118,6 +119,7 @@ fn a_finished_span_keeps_what_the_draft_held() {
             segment: true,
             source: SpanSource::SpanV2,
             attributes: vec![("http.route".into(), "/cart".into())],
+            resource: None,
         })
     );
 }

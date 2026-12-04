@@ -177,6 +177,9 @@ pub(crate) enum Field {
     One(&'static [(u32, Field)]),
     /// A message in a list, which takes its size in the list as well.
     Many(usize, &'static [(u32, Field)]),
+    /// A list as [`Field::Many`] whose entries a walk counts: the spans of
+    /// a trace request, of which one may hold no more than a limit.
+    Counted(usize, &'static [(u32, Field)]),
 }
 
 const LARGEST: usize = {
@@ -301,7 +304,9 @@ pub(crate) fn walk(
                 first_room(size) + 3 * size + text(inner.len())
             }
             Field::One(sub) => walk(inner, sub, depth + 1)?,
-            Field::Many(size, sub) => first_room(*size) + 3 * size + walk(inner, sub, depth + 1)?,
+            Field::Many(size, sub) | Field::Counted(size, sub) => {
+                first_room(*size) + 3 * size + walk(inner, sub, depth + 1)?
+            }
         };
     }
     Ok(total)
