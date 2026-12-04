@@ -6,9 +6,10 @@
 //! Spans show only for a project with a span setting of its own or spans
 //! today, as every project has the default span quota: the one the last
 //! `davy serve` recorded in `server_defaults`, see
-//! [`settings::span_default`].
+//! [`settings::span_default`]. A project with a keep rate, or with spans
+//! refused today, shows them too.
 
-use super::{BUSY, DEFAULT_SPAN_QUOTA, QUOTA, SPIKE, Settings, Spike, settings};
+use super::{BUSY, DEFAULT_SPAN_QUOTA, QUOTA, SPIKE, Settings, Spike, TRACES_OFF, settings};
 use crate::{time, usage};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -31,12 +32,16 @@ pub struct Status {
     /// Error events, log bytes and spans stored today, in the order of
     /// [`super::capped`].
     pub today: [u64; 3],
-    /// Items refused today, in the order of [`REASONS`]: error events, log
-    /// records and spans, a refused transaction counted once.
-    pub refused: [u64; 2],
+    /// Items refused today, in the order of [`REASONS`], each per signal
+    /// in the order of [`super::capped`]: error events, log records and
+    /// spans, a refused transaction counted as its spans alone.
+    pub refused: [[u64; 3]; 2],
     /// Log and OTLP trace requests refused today before their body was
     /// read, in the order of [`REASONS`].
     pub requests: [u64; 2],
+    /// Spans and OTLP trace requests refused today because the project's
+    /// traces are off.
+    pub traces_off: [u64; 2],
     /// Requests refused today with a `429` because the body budget or a
     /// queue was full, whatever they carried.
     pub busy: u64,
@@ -48,8 +53,9 @@ impl Default for Status {
             settings: Settings::default(),
             span_default: Some(DEFAULT_SPAN_QUOTA),
             today: [0; 3],
-            refused: [0; 2],
+            refused: [[0; 3]; 2],
             requests: [0; 2],
+            traces_off: [0; 2],
             busy: 0,
         }
     }
@@ -91,7 +97,7 @@ impl Status {
                 "logs": spike(self.settings.spike_logs, self.settings.rate(1)),
             },
             "resets_at": time::rfc3339(time::next_midnight(now_ns)),
-            "refused_today": by_reason(self.refused),
+            "refused_today": by_reason(self.refused.map(|r| r[0] + r[1])),
             "refused_log_requests_today": by_reason(self.requests),
             "busy_refused_requests_today": self.busy,
         });
@@ -102,14 +108,26 @@ impl Status {
             }
             out["spans"] = spans;
             out["spike"]["spans"] = spike(self.settings.spike_spans, self.settings.rate(2));
+            out["refused_spans_today"] = json!(by_reason(self.refused.map(|r| r[2])));
+            let [spans, requests] = self.traces_off;
+            out["traces_off_refused_today"] = json!({"spans": spans, "requests": requests});
         }
         out
     }
 
-    /// Whether the status shows spans: with a span setting of the
-    /// project's own or spans stored today.
+    /// Whether the status shows spans: with a span setting or a keep rate
+    /// of the project's own, or spans stored or refused today.
     pub fn shows_spans(&self) -> bool {
-        self.settings.sets_spans() || self.today[2] > 0
+        self.settings.sets_spans()
+            || self.settings.keep.is_some()
+            || self.today[2] > 0
+            || self.refused.iter().any(|r| r[2] > 0)
+            || self.traces_off != [0, 0]
+    }
+
+    /// Whether the project's traces are off: its keep rate is 0.
+    pub fn traces_off(&self) -> bool {
+        self.settings.keep.is_some_and(crate::traces::Keep::off)
     }
 
     /// The signals the status shows, with their names.
@@ -167,9 +185,21 @@ impl Status {
             time::rfc3339(time::next_midnight(now_ns))
         ));
         for (i, why) in WHY.iter().enumerate() {
+            let [errors, logs, spans] = self.refused[i];
+            let spans = if self.shows_spans() {
+                format!(", {spans} spans")
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "refused today {why}: {} items, {} log requests",
-                self.refused[i], self.requests[i]
+                "refused today {why}: {errors} error events, {logs} log records{spans}, {} requests",
+                self.requests[i]
+            ));
+        }
+        if self.shows_spans() {
+            let [spans, requests] = self.traces_off;
+            lines.push(format!(
+                "refused today with traces off: {spans} spans, {requests} requests"
             ));
         }
         lines.push(format!("refused today while busy: {} requests", self.busy));
@@ -259,35 +289,48 @@ pub fn of(c: &Connection, project: i64, now_ns: i64) -> Result<Status> {
     Ok(status)
 }
 
-/// Adds today's refusals per reason to `out`. A refused transaction counts
-/// under `transaction` and again under `span`, so only its span counts.
+/// Adds today's refusals per reason and signal to `out`, and the spans
+/// refused with traces off. A refused transaction counts under
+/// `transaction` and again under `span`, so only its spans count.
 fn refused(c: &Connection, now_ns: i64, out: &mut HashMap<i64, Status>) -> Result<()> {
     let day_ms = time::midnight(time::day_of(now_ns)) / 1_000_000;
     let mut q = c.prepare_cached(
-        "SELECT project_id, reason, SUM(quantity) FROM client_reports
+        "SELECT project_id, reason, category, SUM(quantity) FROM client_reports
          WHERE day=?1 AND category<>'transaction'
          AND reason IN (SELECT value FROM json_each(?2))
-         GROUP BY project_id, reason",
+         GROUP BY project_id, reason, category",
     )?;
-    let reasons = serde_json::to_string(&REASONS)?;
+    let reasons = serde_json::to_string(&[QUOTA, SPIKE, TRACES_OFF])?;
     let rows = q.query_map((day_ms, reasons), |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
         ))
     })?;
     for row in rows {
-        let (project, reason, n) = row?;
-        if let Some(i) = REASONS.iter().position(|r| *r == reason) {
-            out.entry(project).or_default().refused[i] = u64::try_from(n).unwrap_or(0);
+        let (project, reason, category, n) = row?;
+        let n = u64::try_from(n).unwrap_or(0);
+        // Logs and spans have their own category; any other counts as
+        // errors, as before spans were counted apart.
+        let signal = super::CAPPED[1..]
+            .iter()
+            .position(|s| super::category(*s) == category)
+            .map_or(0, |i| i + 1);
+        if reason == TRACES_OFF {
+            if signal == 2 {
+                out.entry(project).or_default().traces_off[0] += n;
+            }
+        } else if let Some(r) = REASONS.iter().position(|r| *r == reason) {
+            out.entry(project).or_default().refused[r][signal] += n;
         }
     }
     Ok(())
 }
 
-/// Adds today's log and OTLP trace requests refused unread per reason, and the requests
-/// refused while busy, to `out`.
+/// Adds today's log and OTLP trace requests refused unread per reason,
+/// those refused with traces off and those refused while busy, to `out`.
 fn requests(c: &Connection, now_ns: i64, out: &mut HashMap<i64, Status>) -> Result<()> {
     let day_ms = time::midnight(time::day_of(now_ns)) / 1_000_000;
     let mut q =
@@ -304,6 +347,8 @@ fn requests(c: &Connection, now_ns: i64, out: &mut HashMap<i64, Status>) -> Resu
         let n = u64::try_from(n).unwrap_or(0);
         if reason == BUSY {
             out.entry(project).or_default().busy = n;
+        } else if reason == TRACES_OFF {
+            out.entry(project).or_default().traces_off[1] = n;
         } else if let Some(i) = REASONS.iter().position(|r| *r == reason) {
             out.entry(project).or_default().requests[i] = n;
         }

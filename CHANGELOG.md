@@ -6,7 +6,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ### Changed
 
-- The upgrade migrates the database to schema version 33: settings for traces on `projects`, the `trace_days` and `server_defaults` tables and an index that finds an error event by its trace id. Nothing reads them yet. The index reads every event once: on an Apple M2 Max the upgrade of a store of 1,000,000 events, each with a trace id, took 2.7 to 4.3 s and the file grew by 41 MB. Like every upgrade it waits for the old server to stop, and an older Davy refuses the database after it.
+- `davy project quota` names today's refused error events and log records apart, where it added them up as items, and calls the requests it refused unread requests, not log requests. `davy usage` says requests too. The JSON stays as it was.
+- The upgrade migrates the database to schema version 33: settings for traces on `projects`, the `trace_days` and `server_defaults` tables and an index that finds an error event by its trace id. Nothing reads them yet. The index reads every event once: on an Apple M2 Max the upgrade of a store of 1,000,000 events, each with a trace id, took 2.7 to 4.3 s and the file grew by 41 MB. A slow or cold disk takes longer, so before upgrading a large store under systemd raise the start timeout as [Updating](docs/install.md#updating) says. Like every upgrade it waits for the old server to stop, and an older Davy refuses the database after it.
 
 ## 0.5.2 (2026-12-04)
 

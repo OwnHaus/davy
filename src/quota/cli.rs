@@ -44,8 +44,8 @@ pub struct Args {
     /// span routes until they open.
     #[arg(long, value_name = "RATE", value_parser = spike, hide = true)]
     pub spike_spans: Option<Spike>,
-    /// Removes every quota and sets the warning percent and the spike
-    /// rates back to their defaults.
+    /// Removes the project's own quotas and sets the warning percent and
+    /// the spike rates back to their defaults.
     #[arg(
         long,
         conflicts_with_all = ["errors", "logs", "warn", "spike", "spike_logs", "spans", "spike_spans"]

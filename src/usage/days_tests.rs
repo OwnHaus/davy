@@ -298,3 +298,32 @@ fn a_client_report_with_davy_s_own_reasons_adds_to_no_count_of_davy() {
     assert_eq!(counts.unreadable, [0]);
     assert_eq!(counts.sdk_dropped, [1]);
 }
+
+#[test]
+fn a_transaction_davy_refused_counts_once_as_its_spans() {
+    let mut c = Connection::open_in_memory().unwrap();
+    store::init(&mut c).unwrap();
+    store::create_project(&c, "shop").unwrap();
+    let now = at("2026-11-25T12:00:00Z");
+    let day_ms = at("2026-11-25T00:00:00Z") / 1_000_000;
+    // Two transactions holding 6 spans in all, past the quota, and one the
+    // SDK sampled out, which it reports as it likes.
+    for (reason, category, quantity) in [
+        ("davy_quota", "transaction", 2),
+        ("davy_quota", "span", 6),
+        ("davy_sampled", "transaction", 1),
+        ("davy_sampled", "span", 3),
+        ("sample_rate", "transaction", 1),
+    ] {
+        c.execute(
+            "INSERT INTO client_reports(day, project_id, reason, category, quantity) VALUES (?1, 1, ?2, ?3, ?4)",
+            (day_ms, reason, category, quantity),
+        )
+        .unwrap();
+    }
+    let got = days(&c, None, now, now).unwrap();
+    let counts = &got.projects[0].counts;
+    assert_eq!(counts.limited, [6]);
+    assert_eq!(counts.refused, [3]);
+    assert_eq!(counts.sdk_dropped, [1]);
+}

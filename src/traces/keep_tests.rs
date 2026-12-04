@@ -104,7 +104,13 @@ fn a_keep_rate_parses_from_0_to_1_in_millionths() {
         Keep::parse("0.0000004").unwrap_err(),
         "0.0000004 keeps less than one trace in a million"
     );
-    for bad in ["1.5", "-0.1", "10%", "", "NaN", "inf"] {
+    assert_eq!(
+        Keep::parse("0.9999996").unwrap_err(),
+        "0.9999996 drops less than one trace in a million; give 1 to keep every trace"
+    );
+    assert_eq!(Keep::parse("0.9999994"), Ok(Keep::of(999_999)));
+    assert_eq!(Keep::parse("0.0000006"), Ok(Keep::of(1)));
+    for bad in ["1.5", "-0.1", "-0", "-0.0", "10%", "", "NaN", "inf"] {
         assert!(Keep::parse(bad).is_err(), "{bad}");
     }
     assert_eq!(Keep::of_column(None), None);

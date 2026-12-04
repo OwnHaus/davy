@@ -1,6 +1,8 @@
 //! The doctor check `quotas`: each project at or past a daily quota today,
 //! which ingest refuses until midnight UTC. A project near its quota is
-//! left to the warn alert.
+//! left to the warn alert. A project with its traces off is named with
+//! what it refused today, as its spans are answered as taken and leave
+//! no other trace.
 
 use super::{Check, Status, not_ok, ok, sh};
 use crate::{
@@ -30,8 +32,8 @@ pub(super) fn quotas(data: &Path, d: &str, now_ns: i64) -> Check {
     }
 }
 
-/// Each project with a quota of its own, or past the default span quota,
-/// by slug.
+/// Each project with a quota of its own, past the default span quota or
+/// with its traces off, by slug.
 fn read(c: &Connection, now_ns: i64) -> Result<Vec<(String, status::Status)>> {
     let mut all = status::all(c, now_ns)?;
     let mut q = c.prepare("SELECT id, slug FROM projects ORDER BY slug")?;
@@ -41,7 +43,7 @@ fn read(c: &Connection, now_ns: i64) -> Result<Vec<(String, status::Status)>> {
         let (id, slug) = row?;
         if let Some(s) = all
             .remove(&id)
-            .filter(|s| s.settings.has_quota() || s.refusing(2))
+            .filter(|s| s.settings.has_quota() || s.refusing(2) || s.traces_off())
         {
             out.push((slug, s));
         }
@@ -49,8 +51,28 @@ fn read(c: &Connection, now_ns: i64) -> Result<Vec<(String, status::Status)>> {
     Ok(out)
 }
 
-/// A warning naming each quota reached, else how many projects have one.
+/// A warning naming each quota reached, else how many projects have one,
+/// and each project with its traces off.
 fn check(projects: &[(String, status::Status)], d: &str) -> Check {
+    let off: Vec<String> = projects
+        .iter()
+        .filter(|(_, s)| s.traces_off())
+        .map(|(slug, s)| {
+            let [spans, requests] = s.traces_off;
+            format!("{slug} has traces off, refused {spans} spans and {requests} requests today")
+        })
+        .collect();
+    let noted = |text: String| {
+        if off.is_empty() {
+            text
+        } else {
+            format!("{text}; {}", off.join("; "))
+        }
+    };
+    let quotas = projects
+        .iter()
+        .filter(|(_, s)| s.settings.has_quota() || s.refusing(2))
+        .count();
     let mut reached = Vec::new();
     let mut fix = None;
     for (slug, s) in projects {
@@ -84,16 +106,14 @@ fn check(projects: &[(String, status::Status)], d: &str) -> Check {
             "{}; ingest refuses it until midnight UTC",
             reached.join("; ")
         );
-        return not_ok(NAME, Status::Warn, detail, fix);
+        return not_ok(NAME, Status::Warn, noted(detail), fix);
     }
-    match projects.len() {
-        0 => ok(NAME, "no project has a quota"),
-        1 => ok(NAME, "1 project has a quota, not reached today"),
-        n => ok(
-            NAME,
-            format!("{n} projects have a quota, none reached today"),
-        ),
-    }
+    let detail = match quotas {
+        0 => "no project has a quota".to_owned(),
+        1 => "1 project has a quota, not reached today".to_owned(),
+        n => format!("{n} projects have a quota, none reached today"),
+    };
+    ok(NAME, noted(detail))
 }
 
 #[cfg(test)]

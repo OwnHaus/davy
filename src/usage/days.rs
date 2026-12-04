@@ -350,7 +350,9 @@ fn lost(c: &Connection, grid: &mut Grid, first: &str, last: &str) -> Result<()> 
 }
 
 /// What Davy refused and the SDKs dropped, in items. `client_reports`
-/// keys its days by unix milliseconds at midnight UTC.
+/// keys its days by unix milliseconds at midnight UTC. Davy counts a
+/// transaction it refuses once under `transaction` and again, with its
+/// children, under `span`, so only its spans count here.
 fn client_reports(c: &Connection, grid: &mut Grid, first_ms: i64, last_ms: i64) -> Result<()> {
     let mut q = c.prepare(
         "SELECT day, project_id, reason, category, quantity FROM client_reports
@@ -358,12 +360,12 @@ fn client_reports(c: &Connection, grid: &mut Grid, first_ms: i64, last_ms: i64) 
     )?;
     let mut rows = q.query((first_ms, last_ms, grid.only))?;
     while let Some(r) = rows.next()? {
-        let category: String = r.get(3)?;
-        if NOT_ITEMS.contains(&category.as_str()) {
+        let (reason, category): (String, String) = (r.get(2)?, r.get(3)?);
+        let own_transaction = category == "transaction" && reason.starts_with(OWN_PREFIX);
+        if NOT_ITEMS.contains(&category.as_str()) || own_transaction {
             continue;
         }
         let day = time::day_of(r.get::<_, i64>(0)?.saturating_mul(1_000_000)).to_string();
-        let reason: String = r.get(2)?;
         grid.add(r.get(1)?, &day, r.get(4)?, outcome(&reason));
     }
     Ok(())

@@ -24,15 +24,22 @@ impl Keep {
 
     /// The rate of a number from 0 to 1, rounded to a millionth, or `None`
     /// for 1, every trace. Errs for a number outside 0 to 1, and for one
-    /// over 0 that rounds to 0, which would turn traces off.
+    /// that rounds to the other end: over 0 to 0, which would turn traces
+    /// off, or below 1 to 1, which would keep every trace. `-0` is not a
+    /// rate.
     pub fn parse(s: &str) -> Result<Option<Self>, String> {
         let bad = || format!("expected a number from 0 to 1, such as 0.1, got {s:?}");
         let rate = (s.parse::<f64>().ok())
-            .filter(|r| (0.0..=1.0).contains(r))
+            .filter(|r| (0.0..=1.0).contains(r) && r.is_sign_positive())
             .ok_or_else(bad)?;
         let millionths = millionths(rate);
         if rate > 0.0 && millionths == 0 {
             return Err(format!("{s} keeps less than one trace in a million"));
+        }
+        if rate < 1.0 && millionths == MILLION {
+            return Err(format!(
+                "{s} drops less than one trace in a million; give 1 to keep every trace"
+            ));
         }
         Ok(Self::of(millionths))
     }

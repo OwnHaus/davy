@@ -631,7 +631,7 @@ fn a_project_with_a_quota_or_a_spike_rate_shows_a_line_of_its_limits() {
     assert_eq!(
         lines,
         [
-            "api                  spike errors off, logs off, refused today 0 over quota, 0 over spike, log requests 1 over quota, 0 over spike, 2 busy requests",
+            "api                  spike errors off, logs off, refused today 0 over quota, 0 over spike, requests 1 over quota, 0 over spike, 2 busy requests",
             "shop                 errors 40 of 5000 today (0%), logs 1.2 GB of 2.0 GB today (60%), spike errors 4000/s (default), logs off, refused today 0 over quota, 6 over spike",
         ]
     );

@@ -85,7 +85,7 @@ const TRACE_COLUMNS: &str =
     "SELECT trace_retention_days, traces_keep, quota_spans, spike_spans FROM projects WHERE id=?1";
 
 #[test]
-fn an_upgrade_to_traces_lets_a_removal_in_progress_go_on() {
+fn an_upgrade_to_traces_makes_a_removal_in_progress_wait_for_its_spans() {
     let root = crate::test_support::scratch("store-traces");
     // A store as version 32 left it, with a live project, a project being
     // removed, and an error event that carries a trace id.
@@ -123,8 +123,10 @@ fn an_upgrade_to_traces_lets_a_removal_in_progress_go_on() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(cut, (0, 1));
-    // A removal after the upgrade waits for a trace retention pass.
+    // A 0.5 server with `--unstable-traces` may hold spans of a removal in
+    // progress, so it waits for a trace retention pass, as one made after
+    // the upgrade does.
+    assert_eq!(cut, (0, 0));
     c.execute_batch("INSERT INTO removed_projects(id, slug, removed_at) VALUES (1, 'web', 6);")
         .unwrap();
     let cut: i64 = c
@@ -145,14 +147,27 @@ fn an_upgrade_to_traces_lets_a_removal_in_progress_go_on() {
         .query_row("SELECT count(*) FROM trace_days", [], |r| r.get(0))
         .unwrap();
     assert_eq!(days, 0);
-    let plan: String = c
+    // SQLite keeps the statement as written, whatever its version words a
+    // query plan as.
+    let index: String = c
         .query_row(
-            "EXPLAIN QUERY PLAN SELECT payload FROM events WHERE trace_id='0af7651916cd43dd8448eb211c80319c'",
+            "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='events' AND name='events_trace'",
             [],
-            |r| r.get(3),
+            |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(plan, "SEARCH events USING INDEX events_trace (trace_id=?)");
+    assert_eq!(
+        index,
+        "CREATE INDEX events_trace ON events(trace_id) WHERE trace_id IS NOT NULL"
+    );
+    let found: String = c
+        .query_row(
+            "SELECT event_id FROM events WHERE trace_id='0af7651916cd43dd8448eb211c80319c'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(found, "e1");
     std::fs::remove_dir_all(&root).unwrap();
 }
 

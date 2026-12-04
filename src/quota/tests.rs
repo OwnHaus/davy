@@ -314,15 +314,15 @@ fn the_status_shows_the_quota_todays_use_and_refusals() {
         "errors: no quota\nlogs: 1.2 GB of 2.0 GB today (60%)\nwarn at: 80%\n\
          spike errors: 4000 a second, the default\nspike logs: off\n\
          resets at: 2026-11-27T00:00:00Z\n\
-         refused today past a quota: 0 items, 0 log requests\n\
-         refused today past a spike rate: 0 items, 0 log requests\n\
+         refused today past a quota: 0 error events, 0 log records, 0 requests\n\
+         refused today past a spike rate: 0 error events, 0 log records, 0 requests\n\
          refused today while busy: 3 requests\n"
     );
     assert_eq!(
         (all[&NO_PROJECT].busy, all[&NO_PROJECT].requests),
         (5, [0, 0])
     );
-    assert_eq!(all[&2].refused, [4, 0]);
+    assert_eq!(all[&2].refused, [[4, 0, 0], [0, 0, 0]]);
     assert_eq!(all[&2].settings, Settings::default());
     assert_eq!(status::percent(1, 3), 33);
     assert_eq!(status::percent(5, 0), 500);
@@ -368,8 +368,8 @@ async fn the_cli_sets_a_quota_and_prints_it_for_a_person_or_as_json() {
         format!(
             "project: a\nerrors: 0 of 150 today (0%)\nlogs: no quota\nwarn at: 50%\n\
              spike errors: 4000 a second, the default\nspike logs: off\n\
-             resets at: {resets}\nrefused today past a quota: 0 items, 0 log requests\n\
-             refused today past a spike rate: 0 items, 0 log requests\n\
+             resets at: {resets}\nrefused today past a quota: 0 error events, 0 log records, 0 requests\n\
+             refused today past a spike rate: 0 error events, 0 log records, 0 requests\n\
              refused today while busy: 0 requests\n\
              A running server applies a change within 5 s.\n"
         )

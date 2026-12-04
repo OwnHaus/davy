@@ -162,8 +162,20 @@ fn the_status_shows_spans_sent_today_and_counts_a_refused_transaction_once() {
     let all = status::all(&c, NOON).unwrap();
     assert!(!all.contains_key(&2), "a project with no spans shows none");
     let s = all[&1];
-    assert_eq!(s.refused, [4, 0]);
+    assert_eq!(s.refused, [[0, 0, 4], [0, 0, 0]]);
     let json = s.json(NOON);
+    assert_eq!(
+        (
+            &json["refused_today"],
+            &json["refused_spans_today"],
+            &json["traces_off_refused_today"]
+        ),
+        (
+            &serde_json::json!({"davy_quota": 0, "davy_spike": 0}),
+            &serde_json::json!({"davy_quota": 4, "davy_spike": 0}),
+            &serde_json::json!({"spans": 0, "requests": 0}),
+        )
+    );
     assert_eq!(
         json["spans"],
         serde_json::json!({
@@ -182,6 +194,12 @@ fn the_status_shows_spans_sent_today_and_counts_a_refused_transaction_once() {
     );
     assert!(
         text.contains("\nspike spans: 5000 a second, the default\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\nrefused today past a quota: 0 error events, 0 log records, 4 spans, 0 requests\n"
+        ),
         "{text}"
     );
     let quiet = status::Status::default();
@@ -262,4 +280,47 @@ fn only_the_gate_says_whether_spans_are_refused_now() {
     assert_eq!(json["spans"]["refusing"], false);
     status::live(&mut json, &g.limits(1, NOON));
     assert_eq!(json["spans"]["refusing"], true);
+}
+
+#[test]
+fn the_status_shows_what_a_project_with_traces_off_refused_today() {
+    let mut c = Connection::open_in_memory().unwrap();
+    store::init(&mut c).unwrap();
+    store::create_project(&c, "a").unwrap();
+    c.execute("UPDATE projects SET traces_keep=0 WHERE id=1", [])
+        .unwrap();
+    let s = status::of(&c, 1, NOON).unwrap();
+    assert!(s.traces_off());
+    assert_eq!(
+        s.json(NOON)["traces_off_refused_today"],
+        serde_json::json!({"spans": 0, "requests": 0}),
+        "a keep rate shows spans before anything is refused"
+    );
+    client_report::add_own(&c, 1, DAY_MS, TRACES_OFF, "transaction", 1).unwrap();
+    client_report::add_own(&c, 1, DAY_MS, TRACES_OFF, "span", 5).unwrap();
+    let requests = vec![Requests {
+        day: date(2026, 11, 26),
+        project: 1,
+        reason: TRACES_OFF,
+        quantity: 2,
+    }];
+    write(
+        &c,
+        &Flush {
+            requests,
+            ..Flush::default()
+        },
+    )
+    .unwrap();
+    let s = status::of(&c, 1, NOON).unwrap();
+    assert_eq!((s.traces_off, s.refused), ([5, 2], [[0; 3]; 2]));
+    assert_eq!(
+        s.json(NOON)["traces_off_refused_today"],
+        serde_json::json!({"spans": 5, "requests": 2})
+    );
+    let text = s.text(NOON);
+    assert!(
+        text.contains("\nrefused today with traces off: 5 spans, 2 requests\n"),
+        "{text}"
+    );
 }

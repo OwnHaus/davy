@@ -202,7 +202,7 @@ impl Report {
 /// refused nothing today.
 fn limits(s: &Status) -> Option<String> {
     let set = s.settings;
-    let quiet = s.refused == [0, 0] && s.requests == [0, 0] && s.busy == 0;
+    let quiet = s.refused == [[0; 3]; 2] && s.requests == [0, 0] && s.busy == 0;
     let spikes = [set.spike, set.spike_logs, set.spike_spans];
     if !set.has_quota() && spikes == [Spike::Default; 3] && quiet && !s.shows_spans() {
         return None;
@@ -233,15 +233,25 @@ fn limits(s: &Status) -> Option<String> {
     if s.shows_spans() {
         parts.push(format!("spans {}", spike(2)));
     }
-    let [quota, spike] = s.refused;
+    let [quota, spike] = s.refused.map(|r| r[0] + r[1]);
     parts.push(format!(
         "refused today {quota} over quota, {spike} over spike"
     ));
+    if let [quota, spike] = s.refused.map(|r| r[2])
+        && quota + spike > 0
+    {
+        parts.push(format!("spans {quota} over quota, {spike} over spike"));
+    }
     if let [quota, spike] = s.requests
         && quota + spike > 0
     {
+        parts.push(format!("requests {quota} over quota, {spike} over spike"));
+    }
+    if let [spans, requests] = s.traces_off
+        && spans + requests > 0
+    {
         parts.push(format!(
-            "log requests {quota} over quota, {spike} over spike"
+            "traces off refused {spans} spans, {requests} requests"
         ));
     }
     if s.busy > 0 {

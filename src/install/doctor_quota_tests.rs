@@ -154,3 +154,30 @@ fn the_check_reads_the_default_span_quota_the_server_recorded() {
         ok("quotas", "no project has a quota")
     );
 }
+
+#[test]
+fn a_project_with_traces_off_is_named_with_what_it_refused_today() {
+    let settings = Settings {
+        keep: crate::traces::Keep::of(0),
+        ..Settings::default()
+    };
+    let off = status::Status {
+        settings,
+        traces_off: [5, 2],
+        ..status::Status::default()
+    };
+    let projects = [("web".to_owned(), off)];
+    assert_eq!(
+        check(&projects, D),
+        ok(
+            "quotas",
+            "no project has a quota; web has traces off, refused 5 spans and 2 requests today"
+        )
+    );
+    let both = [project("shop", Some(1), None, [1, 0]), projects[0].clone()];
+    assert_eq!(
+        check(&both, D).detail,
+        "shop used 1 of its 1 errors quota today (100%); ingest refuses it until midnight UTC; \
+         web has traces off, refused 5 spans and 2 requests today"
+    );
+}
