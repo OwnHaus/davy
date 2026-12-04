@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.5.1 (2026-12-04)
+
 ### Fixed
 
 - The log writer takes a batch day by day. A batch whose logs went round 4 days, as a client flushing a buffer of old days sends, closed and reopened a day for each log, with a commit and a wait for merges each time, which held the writer and refused logs meanwhile: 2,000 such logs in one batch took 161 s on an Apple M2 Max and take 0.4 s now. A day that cannot be opened or closed now loses only its own logs.
