@@ -15,7 +15,7 @@ use crate::{
         self, Batch,
         otlp::{self as wire, Unpriced},
     },
-    usage::Counter,
+    usage::{Counter, Signal},
 };
 use axum::{
     body::Body,
@@ -64,6 +64,10 @@ fn too_large(
 impl Why {
     /// What the refusal answers an OTLP exporter, with `Retry-After`.
     fn otlp(&self, encoding: Encoding) -> Response {
+        if let Some(l) = &self.limited {
+            let status = crate::logs::otlp::status(encoding, true, l.message());
+            return l.refuse((logs::typed(encoding), status));
+        }
         let mut response = logs::otlp_failure(Some(encoding), self.failure.clone());
         self.retry(response.headers_mut());
         response
@@ -75,7 +79,8 @@ impl Why {
 /// client holds none of the span budget. That is charged
 /// [`traces::charge`] of the decoded body before the walk that prices it,
 /// then that price, and the body goes back to the shared budget once its
-/// spans are out.
+/// spans are out. Past the project's span quota or spike rate, or on a
+/// low disk, it is drained unread and counts as one request.
 async fn take_otlp(
     app: &App,
     traces: &Traces,
@@ -84,6 +89,12 @@ async fn take_otlp(
     raw: Body,
     otlp_encoding: Encoding,
 ) -> Result<Response, Failure> {
+    let limits = limit::limits(app, project);
+    if let Some(l) = limit::refused(app, project, Signal::Spans, &limits) {
+        let drained = body::drain(raw, headers, body::COMPRESSED).await;
+        let refused = Why::limited(l, limits.reason(Signal::Spans)).otlp(otlp_encoding);
+        return Ok(body::closing(refused, &drained));
+    }
     if traces.queue.low_disk() {
         app.usage
             .gate()

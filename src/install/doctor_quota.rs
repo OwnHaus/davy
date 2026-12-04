@@ -30,7 +30,8 @@ pub(super) fn quotas(data: &Path, d: &str, now_ns: i64) -> Check {
     }
 }
 
-/// Each project with a quota, by slug.
+/// Each project with a quota of its own, or past the default span quota,
+/// by slug.
 fn read(c: &Connection, now_ns: i64) -> Result<Vec<(String, status::Status)>> {
     let mut all = status::all(c, now_ns)?;
     let mut q = c.prepare("SELECT id, slug FROM projects ORDER BY slug")?;
@@ -38,7 +39,10 @@ fn read(c: &Connection, now_ns: i64) -> Result<Vec<(String, status::Status)>> {
     let mut out = Vec::new();
     for row in rows {
         let (id, slug) = row?;
-        if let Some(s) = all.remove(&id).filter(|s| s.settings.has_quota()) {
+        if let Some(s) = all
+            .remove(&id)
+            .filter(|s| s.settings.has_quota() || s.refusing(2))
+        {
             out.push((slug, s));
         }
     }
@@ -55,10 +59,10 @@ fn check(projects: &[(String, status::Status)], d: &str) -> Check {
                 continue;
             };
             let logs = signal == usage::Signal::Logs;
-            let (flag, value) = if logs {
-                ("logs", "SIZE")
-            } else {
-                ("errors", "N")
+            let (flag, value) = match signal {
+                usage::Signal::Logs => ("logs", "SIZE"),
+                usage::Signal::Spans => ("spans", "N"),
+                _ => ("errors", "N"),
             };
             let shown = |n: u64| if logs { usage::human(n) } else { n.to_string() };
             reached.push(format!(

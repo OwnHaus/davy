@@ -42,6 +42,26 @@ pub fn parse(item: &Item<'_>, cx: &Context, out: &mut Batch) {
     }
 }
 
+/// What a `transaction` or `span` item counts when it is refused unread,
+/// as Sentry counts it: `(transactions, spans)`. A transaction is one under
+/// each category and its children under `span`, a container each span it
+/// holds and at least one. It reads the JSON but builds nothing.
+pub fn tally(item: &Item<'_>) -> (u64, u64) {
+    let items = |name| {
+        json(item.payload)
+            .and_then(|raw| pick(raw, [name]))
+            .and_then(|[found]| found)
+            .map_or(0, |i| n64(elements(i).count()))
+    };
+    match item.kind {
+        ItemKind::Transaction => (1, 1 + items("spans")),
+        ItemKind::Span if item.content_type.as_deref().is_some_and(is_container) => {
+            (0, items("items").max(1))
+        }
+        _ => (0, 1),
+    }
+}
+
 /// Whether an item of this content type is a v2 span container.
 pub fn is_container(content_type: &str) -> bool {
     let essence = content_type.split(';').next().unwrap_or_default();

@@ -28,6 +28,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         trusted_proxy: vec![],
         reach: crate::net::Reach::Any,
         unstable_traces: false,
+        span_quota_default: None,
     }
 }
 

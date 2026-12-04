@@ -464,3 +464,34 @@ fn a_resource_is_scrubbed_once_before_its_segments_share_it() {
         );
     }
 }
+
+/// The largest resource a request keeps is what one span may hold: a
+/// segment keeps its resource within the 64 KiB of attributes any span
+/// may have, its own included, and drops the rest. So a span quota, a
+/// count, bounds what segments store as it bounds any span (`docs/design.md`,
+/// "Disk").
+#[test]
+fn the_largest_resource_a_segment_keeps_weighs_what_a_span_may() {
+    let heavy: Vec<KeyValue> = (0..16)
+        .map(|i| kv(&format!("k{i:02}"), text(&"r".repeat(MAX_TEXT))))
+        .collect();
+    let out = both(&request(&[heavy], 1), &mut |_, _| {});
+    let segment = &out.spans[0];
+    let weight = |(k, v): (&str, &AttrValue)| k.len() + attrs::weigh(v);
+    let resource: Vec<_> = segment
+        .all_attributes()
+        .skip(segment.attributes.len())
+        .collect();
+    assert_eq!(resource.len(), 7, "7 of 8,204 bytes fit in 64 KiB");
+    let kept: usize = resource.into_iter().map(weight).sum();
+    assert_eq!(kept, 57_428);
+    let all: usize = segment.all_attributes().map(weight).sum();
+    assert!(all <= MAX_ATTRIBUTE_BYTES, "{all}");
+    assert_eq!(
+        segment
+            .attributes
+            .iter()
+            .find(|(k, _)| k == DROPPED_ATTRIBUTES),
+        Some(&(DROPPED_ATTRIBUTES.to_owned(), AttrValue::Int(9)))
+    );
+}

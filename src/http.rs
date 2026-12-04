@@ -573,7 +573,7 @@ async fn ingest(
         }
         let split = spans
             .filter(|_| !legacy || transaction)
-            .and_then(|t| traces::split(&body, &t, project, transaction));
+            .and_then(|t| traces::split(&body, &t, project, transaction, &limits));
         let capacity = body.capacity();
         drop(body);
         held.release(capacity);

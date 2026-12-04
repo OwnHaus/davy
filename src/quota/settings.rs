@@ -11,6 +11,16 @@ pub const DEFAULT_WARN: u8 = 80;
 /// default. Log records have no default rate.
 pub const DEFAULT_SPIKE: u64 = 4_000;
 
+/// Spans a second a project may send when its span spike rate is the
+/// default: a burst of 50,000, ten times a busy service at a 10% sample
+/// rate (estimated in `docs/design.md`, "Quotas, spike and keep rate").
+pub const DEFAULT_SPIKE_SPANS: u64 = 5_000;
+
+/// Spans a project may store a UTC day when neither it nor `davy serve
+/// --span-quota-default` says otherwise: about 0.95 GB a day at the 190
+/// bytes a span measured in `docs/design.md` ("Disk").
+pub const DEFAULT_SPAN_QUOTA: u64 = 5_000_000;
+
 /// A project's spike rate of one signal, in the column `spike` or
 /// `spike_logs`: `NULL` for the default, `0` for off, or the rate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,6 +66,51 @@ impl Spike {
     }
 }
 
+/// A project's daily span quota, in the column `quota_spans`: `NULL` for
+/// the server's default, `0` for none, or the spans a day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpanQuota {
+    #[default]
+    Default,
+    Off,
+    /// Spans a UTC day, over 0.
+    Count(u64),
+}
+
+impl SpanQuota {
+    /// Spans a day the project may store, `None` for no quota, with
+    /// `default` the quota of [`Self::Default`].
+    pub fn quota(self, default: Option<u64>) -> Option<u64> {
+        match self {
+            Self::Default => default,
+            Self::Off => None,
+            Self::Count(n) => Some(n),
+        }
+    }
+    /// The setting's name in status JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Off => "off",
+            Self::Count(_) => "set",
+        }
+    }
+    fn column(self) -> Option<i64> {
+        match self {
+            Self::Default => None,
+            Self::Off => Some(0),
+            Self::Count(n) => Some(i64::try_from(n).unwrap_or(i64::MAX)),
+        }
+    }
+    fn of_column(n: Option<i64>) -> Self {
+        match n.map(u64::try_from) {
+            None | Some(Err(_)) => Self::Default,
+            Some(Ok(0)) => Self::Off,
+            Some(Ok(n)) => Self::Count(n),
+        }
+    }
+}
+
 /// What a project may send in one UTC day, and in one second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -69,6 +124,10 @@ pub struct Settings {
     pub spike: Spike,
     /// Log records a second, by default off.
     pub spike_logs: Spike,
+    /// Spans a UTC day, by default the server's.
+    pub spans: SpanQuota,
+    /// Spans a second, by default [`DEFAULT_SPIKE_SPANS`].
+    pub spike_spans: Spike,
 }
 
 impl Default for Settings {
@@ -79,30 +138,52 @@ impl Default for Settings {
             warn: DEFAULT_WARN,
             spike: Spike::Default,
             spike_logs: Spike::Default,
+            spans: SpanQuota::Default,
+            spike_spans: Spike::Default,
         }
     }
 }
 
 impl Settings {
-    /// The quota of the signal in place `i` of [`super::capped`].
+    /// The quota of the signal in place `i` of [`super::capped`], with
+    /// spans at [`DEFAULT_SPAN_QUOTA`] when the project has the default:
+    /// what the CLI, status and the doctor read, as they cannot see the
+    /// flags of a running server.
     pub fn cap(&self, i: usize) -> Option<u64> {
-        [self.errors, self.logs].get(i).copied().flatten()
+        self.cap_with(i, Some(DEFAULT_SPAN_QUOTA))
+    }
+    /// [`Self::cap`] with `span_default` the server's default span quota.
+    pub fn cap_with(&self, i: usize, span_default: Option<u64>) -> Option<u64> {
+        match i {
+            0 => self.errors,
+            1 => self.logs,
+            2 => self.spans.quota(span_default),
+            _ => None,
+        }
     }
     /// The spike rate of the signal in place `i` of [`super::capped`]:
-    /// error events or log records a second, `None` for none.
+    /// error events, log records or spans a second, `None` for none.
     pub fn rate(&self, i: usize) -> Option<u64> {
         match i {
             0 => self.spike.rate(Some(DEFAULT_SPIKE)),
-            _ => self.spike_logs.rate(None),
+            1 => self.spike_logs.rate(None),
+            _ => self.spike_spans.rate(Some(DEFAULT_SPIKE_SPANS)),
         }
     }
-    /// Whether the project has a daily quota.
+    /// Whether a person set the project a daily quota. The default span
+    /// quota every project has is not one.
     pub fn has_quota(&self) -> bool {
-        self.errors.is_some() || self.logs.is_some()
+        self.errors.is_some() || self.logs.is_some() || matches!(self.spans, SpanQuota::Count(_))
+    }
+    /// Whether a person set the project a span setting other than the
+    /// default.
+    pub fn sets_spans(&self) -> bool {
+        self.spans != SpanQuota::Default || self.spike_spans != Spike::Default
     }
 }
 
-const COLUMNS: &str = "id, quota_errors, quota_logs, quota_warn, spike, spike_logs";
+const COLUMNS: &str =
+    "id, quota_errors, quota_logs, quota_warn, spike, spike_logs, quota_spans, spike_spans";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Settings)> {
     let count = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok());
@@ -114,6 +195,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Settings)> {
             warn: u8::try_from(r.get::<_, i64>(3)?).unwrap_or(DEFAULT_WARN),
             spike: Spike::of_column(r.get(4)?),
             spike_logs: Spike::of_column(r.get(5)?),
+            spans: SpanQuota::of_column(r.get(6)?),
+            spike_spans: Spike::of_column(r.get(7)?),
         },
     ))
 }
@@ -123,7 +206,8 @@ pub fn all(c: &Connection) -> Result<HashMap<i64, Settings>> {
     let mut q = c.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM projects
          WHERE quota_errors IS NOT NULL OR quota_logs IS NOT NULL OR quota_warn<>80
-            OR spike IS NOT NULL OR spike_logs IS NOT NULL"
+            OR spike IS NOT NULL OR spike_logs IS NOT NULL
+            OR quota_spans IS NOT NULL OR spike_spans IS NOT NULL"
     ))?;
     let rows = q.query_map([], row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -140,14 +224,16 @@ pub fn store(c: &Connection, project: i64, s: &Settings) -> Result<()> {
     let narrow = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     c.execute(
         "UPDATE projects SET quota_errors=?2, quota_logs=?3, quota_warn=?4, spike=?5,
-         spike_logs=?6 WHERE id=?1",
+         spike_logs=?6, quota_spans=?7, spike_spans=?8 WHERE id=?1",
         params![
             project,
             narrow(s.errors),
             narrow(s.logs),
             s.warn,
             s.spike.column(),
-            s.spike_logs.column()
+            s.spike_logs.column(),
+            s.spans.column(),
+            s.spike_spans.column()
         ],
     )?;
     Ok(())

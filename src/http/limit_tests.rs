@@ -3,15 +3,15 @@ use super::*;
 #[test]
 fn a_quota_names_each_refused_category_until_midnight_or_five_minutes() {
     let none = Limits {
-        quota: [false, false],
+        quota: [false, false, false],
         midnight: 3600,
-        spike: [None, None],
+        spike: [None, None, None],
     };
     assert_eq!(Limited::of(&none), None);
     let both = Limits {
-        quota: [true, true],
+        quota: [true, true, false],
         midnight: 3600,
-        spike: [None, None],
+        spike: [None, None, None],
     };
     let mut h = HeaderMap::new();
     Limited::of(&both).unwrap().set(&mut h, true);
@@ -21,9 +21,9 @@ fn a_quota_names_each_refused_category_until_midnight_or_five_minutes() {
     );
     assert_eq!(h[header::RETRY_AFTER], "300");
     let logs = Limits {
-        quota: [false, true],
+        quota: [false, true, false],
         midnight: 60,
-        spike: [None, None],
+        spike: [None, None, None],
     };
     let mut h = HeaderMap::new();
     Limited::of(&logs).unwrap().set(&mut h, false);
@@ -34,9 +34,9 @@ fn a_quota_names_each_refused_category_until_midnight_or_five_minutes() {
 #[test]
 fn a_spike_names_its_own_category_and_a_quota_waits_over_it() {
     let spiked = Limits {
-        quota: [false, true],
+        quota: [false, true, false],
         midnight: 3600,
-        spike: [Some(2), Some(9)],
+        spike: [Some(2), Some(9), None],
     };
     let mut h = HeaderMap::new();
     Limited::of(&spiked).unwrap().set(&mut h, true);
@@ -60,7 +60,7 @@ fn a_spike_names_its_own_category_and_a_quota_waits_over_it() {
         ["300:log_item:project:davy_quota"]
     );
     let logs = Limits {
-        spike: [None, Some(1)],
+        spike: [None, Some(1), None],
         ..Limits::default()
     };
     assert_eq!(Limited::of_signal(&logs, Signal::Errors), None);

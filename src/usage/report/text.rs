@@ -203,15 +203,19 @@ impl Report {
 fn limits(s: &Status) -> Option<String> {
     let set = s.settings;
     let quiet = s.refused == [0, 0] && s.requests == [0, 0] && s.busy == 0;
-    let spikes = [set.spike, set.spike_logs];
-    if !set.has_quota() && spikes == [Spike::Default; 2] && quiet {
+    let spikes = [set.spike, set.spike_logs, set.spike_spans];
+    if !set.has_quota() && spikes == [Spike::Default; 3] && quiet && !s.shows_spans() {
         return None;
     }
-    let mut parts: Vec<String> = [(0, "errors"), (1, "logs")]
+    let mut shown = vec![(0, "errors"), (1, "logs")];
+    if s.shows_spans() {
+        shown.push((2, "spans"));
+    }
+    let mut parts: Vec<String> = shown
         .into_iter()
         .filter_map(|(i, name)| {
             let quota = set.cap(i)?;
-            let shown = |n: u64| if i == 0 { n.to_string() } else { human(n) };
+            let shown = |n: u64| if i == 1 { human(n) } else { n.to_string() };
             Some(format!(
                 "{name} {} of {} today ({}%)",
                 shown(s.today[i]),
@@ -226,6 +230,9 @@ fn limits(s: &Status) -> Option<String> {
         (Some(n), _) => format!("{n}/s"),
     };
     parts.push(format!("spike errors {}, logs {}", spike(0), spike(1)));
+    if s.shows_spans() {
+        parts.push(format!("spans {}", spike(2)));
+    }
     let [quota, spike] = s.refused;
     parts.push(format!(
         "refused today {quota} over quota, {spike} over spike"

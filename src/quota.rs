@@ -3,9 +3,11 @@
 //! quota`. Ingest checks them in memory against today's counts, which the
 //! usage counter keeps as it counts what ingest accepts, so the hot path
 //! never reads SQLite. What ingest refuses is counted in `client_reports`
-//! under [`QUOTA`] or [`SPIKE`], in items, and a log request refused
-//! before its body was read in `refused_requests`, in requests, as is a
-//! `429` of a full body budget or queue under [`BUSY`].
+//! under [`QUOTA`] or [`SPIKE`], in items, and a log or OTLP trace request
+//! refused before its body was read in `refused_requests`, in requests, as
+//! is a `429` of a full body budget or queue under [`BUSY`]. Spans have a
+//! quota by default, [`DEFAULT_SPAN_QUOTA`] or `davy serve
+//! --span-quota-default`.
 
 use crate::{
     alert,
@@ -24,7 +26,9 @@ pub mod settings;
 mod spike;
 pub mod status;
 pub use gate::{Alert, Crossed, Flush, Gate, Limits, Refusal, Requests};
-pub use settings::{DEFAULT_SPIKE, Settings, Spike};
+pub use settings::{
+    DEFAULT_SPAN_QUOTA, DEFAULT_SPIKE, DEFAULT_SPIKE_SPANS, Settings, SpanQuota, Spike,
+};
 pub use spike::BURST_SECS;
 
 /// The client report reason of items refused past a daily quota.
@@ -59,17 +63,19 @@ CREATE TABLE refused_requests(day INTEGER NOT NULL, project_id INTEGER NOT NULL,
 pub const UNDO: &str = "DROP TABLE refused_requests; DROP TABLE quota_alerts; ALTER TABLE projects DROP COLUMN spike_logs; ALTER TABLE projects DROP COLUMN spike; ALTER TABLE projects DROP COLUMN quota_warn; ALTER TABLE projects DROP COLUMN quota_logs; ALTER TABLE projects DROP COLUMN quota_errors;";
 
 /// The place of a signal a quota can cap: error events, counted in
-/// events, and logs, counted in bytes as received.
+/// events, logs, counted in bytes as received, and spans, counted in
+/// spans.
 pub fn capped(signal: Signal) -> Option<usize> {
     match signal {
         Signal::Errors => Some(0),
         Signal::Logs => Some(1),
-        Signal::Sessions | Signal::Feedback | Signal::Checkins | Signal::Spans => None,
+        Signal::Spans => Some(2),
+        Signal::Sessions | Signal::Feedback | Signal::Checkins => None,
     }
 }
 
 /// The signals a quota can cap, in the order of [`capped`].
-pub const CAPPED: [Signal; 2] = [Signal::Errors, Signal::Logs];
+pub const CAPPED: [Signal; 3] = [Signal::Errors, Signal::Logs, Signal::Spans];
 
 /// The name of a capped signal in `quota_alerts`, alerts and status.
 pub fn name(signal: Signal) -> &'static str {
@@ -249,3 +255,7 @@ mod alert_tests;
 #[cfg(test)]
 #[path = "quota/spike_tests.rs"]
 mod spike_tests;
+
+#[cfg(test)]
+#[path = "quota/span_tests.rs"]
+mod span_tests;

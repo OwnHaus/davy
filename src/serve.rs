@@ -102,6 +102,10 @@ pub struct Args {
     /// can be read.
     #[arg(long, hide = true)]
     pub unstable_traces: bool,
+    /// Spans a project without a quota of its own may store a UTC day, or
+    /// `off` for none; 5000000 when absent. Hidden with --unstable-traces.
+    #[arg(long, value_name = "N", value_parser = crate::quota::cli::count, hide = true)]
+    pub span_quota_default: Option<crate::quota::cli::Limit>,
 }
 
 /// What the server listens on and where it is reached.
@@ -245,6 +249,9 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
         trusted_proxies: http::client::TrustedProxies::new(trusted_proxies),
         reach: args.reach,
         traces: args.unstable_traces,
+        span_quota_default: args
+            .span_quota_default
+            .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
     }
 }
 

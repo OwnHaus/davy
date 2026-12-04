@@ -9,13 +9,13 @@
 use super::{
     App, Failure, MAX_ITEM,
     body::{self, Budget, Held},
-    limit::RATE_LIMITS,
+    limit::{Limited, RATE_LIMITS},
     sdk::scrubbed_records,
     writer_stopped,
 };
 use crate::{
     envelope::{Disposition, Envelope, Item, ItemKind, disposition},
-    quota,
+    quota::{self, Limits},
     scrub::Policy,
     time,
     traces::{
@@ -106,6 +106,19 @@ fn spans(n: usize) -> Tally {
     }
 }
 
+/// Items refused unread, counted as Sentry counts them: a transaction once
+/// under each category and its children under `span`, a container each
+/// span it holds.
+fn counted(items: &[&Item<'_>]) -> Tally {
+    items.iter().fold(Tally::default(), |t, i| {
+        let (transactions, spans) = sentry::tally(i);
+        t + Tally {
+            transactions,
+            spans,
+        }
+    })
+}
+
 /// Items not parsed, each counted as one span, and a transaction once more.
 fn unparsed(items: &[&Item<'_>]) -> Tally {
     let transactions = items
@@ -163,6 +176,9 @@ pub(super) fn refuse_envelope(usage: &Counter, project: i64, bytes: &[u8], failu
 struct Why {
     reason: &'static str,
     failure: Failure,
+    /// The project's quota or spike rate that refused them, which answers
+    /// with its own wait and entries.
+    limited: Option<Limited>,
 }
 
 impl Why {
@@ -180,7 +196,20 @@ impl Why {
             ),
             _ => (StatusCode::TOO_MANY_REQUESTS, "trace queue full".into()),
         };
-        Self { reason, failure }
+        Self {
+            reason,
+            failure,
+            limited: None,
+        }
+    }
+
+    /// Past the project's span quota or spike rate, for `reason`.
+    fn limited(limited: Limited, reason: &'static str) -> Self {
+        Self {
+            reason,
+            failure: (StatusCode::TOO_MANY_REQUESTS, limited.message().into()),
+            limited: Some(limited),
+        }
     }
 
     /// A refusal of the span budget's: `413` for spans that need more than
@@ -192,6 +221,7 @@ impl Why {
         Self {
             reason: quota::BUSY,
             failure: (failure.0, "too many spans in flight".into()),
+            limited: None,
         }
     }
 
@@ -200,6 +230,7 @@ impl Why {
         Self {
             reason: TOO_LARGE,
             failure: (StatusCode::PAYLOAD_TOO_LARGE, traces::too_many_spans()),
+            limited: None,
         }
     }
 
@@ -208,12 +239,17 @@ impl Why {
         Self {
             reason: quota::BUSY,
             failure: writer_stopped(),
+            limited: None,
         }
     }
 
     /// How long a client is told to send no spans, or `None` for a refusal
-    /// that sending again never helps.
+    /// that sending again never helps, and for a quota or spike rate,
+    /// whose [`Limited`] says it.
     fn wait(&self) -> Option<u64> {
+        if self.limited.is_some() {
+            return None;
+        }
         match (self.failure.0, self.reason) {
             (StatusCode::SERVICE_UNAVAILABLE, _) | (StatusCode::TOO_MANY_REQUESTS, LOW_DISK) => {
                 Some(DOWN_WAIT)
@@ -256,9 +292,14 @@ pub(super) struct Refused {
 }
 
 impl Refused {
-    /// The answer to the envelope, when it held nothing else Davy takes.
+    /// The answer to the envelope, when it held nothing else Davy takes:
+    /// past a quota or spike rate a `429` as a log request gets, with
+    /// `Retry-After` and an entry per category the project may not send.
     pub(super) fn answer(&self) -> Option<Response> {
         self.only.then(|| {
+            if let Some(l) = &self.why.limited {
+                return l.refuse(l.message());
+            }
             let mut response = self.why.failure.clone().into_response();
             self.why.back_off(response.headers_mut());
             self.why.retry(response.headers_mut());
@@ -267,7 +308,9 @@ impl Refused {
     }
 
     /// Tells the SDK to hold back spans on the `200` the rest of the
-    /// envelope gets, as a quota does.
+    /// envelope gets, as a quota does. Past a quota the entries the `200`
+    /// gets for the project's quotas tell it already, and a spike rate is
+    /// left untold on a `200` as for logs, so neither adds one.
     pub(super) fn back_off(&self, h: &mut HeaderMap) {
         self.why.back_off(h);
     }
@@ -446,12 +489,14 @@ pub(super) fn is_transaction(json: &[u8]) -> bool {
 /// into the span budget, so the envelope's own memory goes back to the
 /// shared budget before they are parsed. `None` when it has none. With
 /// `transaction`, `bytes` is a transaction posted to `/store/`
-/// ([`is_transaction`]), taken as an envelope of that one item.
+/// ([`is_transaction`]), taken as an envelope of that one item. Past the
+/// project's span quota or spike rate in `limits` they are refused unread.
 pub(super) fn split(
     bytes: &[u8],
     traces: &Traces,
     project: i64,
     transaction: bool,
+    limits: &Limits,
 ) -> Option<Result<Split, EnvelopeSpans>> {
     let mut cx = sentry::Context {
         project_id: project,
@@ -463,7 +508,7 @@ pub(super) fn split(
             content_type: None,
             payload: bytes,
         };
-        return Some(split_items(vec![&item], true, cx, traces));
+        return Some(split_items(vec![&item], true, cx, traces, limits));
     }
     let envelope = Envelope::parse(bytes).ok()?;
     cx.sample_rate = envelope.header.sample_rate;
@@ -472,11 +517,14 @@ pub(super) fn split(
         return None;
     }
     let only = !envelope.items.iter().any(taken_apart);
-    Some(split_items(items, only, cx, traces))
+    Some(split_items(items, only, cx, traces, limits))
 }
 
 /// [`split`] of the span items of one envelope. An item over its limit is
-/// dropped unread as one span, and one transaction if it is one.
+/// dropped unread as one span, and one transaction if it is one, and so
+/// is each item refused for want of disk or span budget. Items refused
+/// past the project's span quota or spike rate are counted as Sentry
+/// counts them, which reads each one but builds nothing.
 #[expect(
     clippy::result_large_err,
     reason = "one a request, moved straight into the answer"
@@ -486,6 +534,7 @@ fn split_items(
     only: bool,
     cx: sentry::Context,
     traces: &Traces,
+    limits: &Limits,
 ) -> Result<Split, EnvelopeSpans> {
     let (fit, over): (Vec<&Item<'_>>, Vec<&Item<'_>>) = items
         .into_iter()
@@ -494,17 +543,21 @@ fn split_items(
     let too_large = unparsed(&over);
     batch.too_large += too_large.spans;
     batch.roots.too_large += too_large.transactions;
-    let refused = |why, dropped| EnvelopeSpans {
+    let refused = |why, tally, dropped| EnvelopeSpans {
         only,
-        outcome: Outcome::refused(why, unparsed(&fit), dropped),
+        outcome: Outcome::refused(why, tally, dropped),
     };
+    if let Some(l) = Limited::of_signal(limits, Signal::Spans) {
+        let why = Why::limited(l, limits.reason(Signal::Spans));
+        return Err(refused(why, counted(&fit), batch));
+    }
     if traces.queue.low_disk() {
-        return Err(refused(Why::queue(LOW_DISK), batch));
+        return Err(refused(Why::queue(LOW_DISK), unparsed(&fit), batch));
     }
     let bytes = fit.iter().map(|i| i.payload.len()).sum::<usize>();
     let mut held = traces.budget.hold();
     if let Err(failure) = held.take(bytes.saturating_add(traces::charge(bytes))) {
-        return Err(refused(Why::budget(&failure), batch));
+        return Err(refused(Why::budget(&failure), unparsed(&fit), batch));
     }
     let items = fit
         .iter()

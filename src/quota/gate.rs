@@ -1,8 +1,10 @@
 //! The gate ingest asks before it parses a request: today's counts of
-//! each project against its quota and its spike buckets of errors and
-//! of logs, in memory, behind one lock.
+//! each project against its quota and its spike buckets of errors, logs
+//! and spans, in memory, behind one lock.
 
-use super::{CAPPED, QUOTA, SPIKE, Settings, capped, spike::Buckets, status::percent};
+use super::{
+    CAPPED, DEFAULT_SPAN_QUOTA, QUOTA, SPIKE, Settings, capped, spike::Buckets, status::percent,
+};
 use crate::{
     time,
     usage::{Count, Signal},
@@ -31,6 +33,18 @@ struct State {
     fired: HashSet<(i64, usize, Crossed, u64)>,
     alerts: Vec<Alert>,
     buckets: Buckets,
+    span_default: SpanDefault,
+}
+
+/// The span quota of a project with the default, `davy serve
+/// --span-quota-default`, `None` for none.
+#[derive(Clone, Copy)]
+struct SpanDefault(Option<u64>);
+
+impl Default for SpanDefault {
+    fn default() -> Self {
+        Self(Some(DEFAULT_SPAN_QUOTA))
+    }
 }
 
 /// Which line of a quota a project crossed.
@@ -65,7 +79,8 @@ pub struct Alert {
     pub project: i64,
     pub signal: Signal,
     pub crossed: Crossed,
-    /// Error events or log bytes used, and the quota, when it crossed.
+    /// Error events, log bytes or spans used, and the quota, when it
+    /// crossed.
     pub used: u64,
     pub quota: u64,
     pub warn: u8,
@@ -77,21 +92,22 @@ pub struct Alert {
 /// One project's day.
 #[derive(Default)]
 struct Today {
-    /// Error events and log bytes accepted today, in the order of
+    /// Error events, log bytes and spans accepted today, in the order of
     /// [`capped`].
-    used: [u64; 2],
+    used: [u64; 3],
 }
 
 /// What a project may send now, read once per request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
-    /// Errors and logs past today's quota, in the order of [`capped`].
-    pub quota: [bool; 2],
+    /// Errors, logs and spans past today's quota, in the order of
+    /// [`capped`].
+    pub quota: [bool; 3],
     /// Whole seconds until midnight UTC, when the quotas start again.
     pub midnight: u64,
-    /// Whole seconds until the spike bucket of errors and of logs takes
-    /// items again, `None` when it takes them now.
-    pub spike: [Option<u64>; 2],
+    /// Whole seconds until the spike bucket of errors, logs and spans
+    /// takes items again, `None` when it takes them now.
+    pub spike: [Option<u64>; 3],
 }
 
 impl Limits {
@@ -170,11 +186,10 @@ impl State {
     /// Queues an alert when `project`'s use of place `i` crossed a line
     /// of its quota not yet alerted on today. A jump past both lines
     /// queues `Reached` alone, and `Reached` drops a `Warn` still queued.
+    /// A project with the defaults has the default span quota.
     fn check(&mut self, project: i64, i: usize, now_ns: i64) {
-        let Some(settings) = self.settings.get(&project).copied() else {
-            return;
-        };
-        let Some(quota) = settings.cap(i) else {
+        let settings = self.settings.get(&project).copied().unwrap_or_default();
+        let Some(quota) = settings.cap_with(i, self.span_default.0) else {
             return;
         };
         let used = self.today.get(&project).map_or(0, |t| t.used[i]);
@@ -207,9 +222,12 @@ impl State {
         });
     }
 
-    /// [`Self::check`] for every project with a quota.
+    /// [`Self::check`] for every project with a setting or a count today:
+    /// the default span quota needs no setting.
     fn check_all(&mut self, now_ns: i64) {
-        let projects: Vec<i64> = self.settings.keys().copied().collect();
+        let projects: HashSet<i64> = (self.settings.keys().chain(self.today.keys()))
+            .copied()
+            .collect();
         for project in projects {
             for i in 0..CAPPED.len() {
                 self.check(project, i, now_ns);
@@ -233,7 +251,7 @@ impl Gate {
         let mut s = self.state();
         s.roll(now_ns);
         let changed: Vec<(i64, usize)> = (s.settings.keys().chain(all.keys()))
-            .flat_map(|p| [(*p, 0), (*p, 1)])
+            .flat_map(|p| [(*p, 0), (*p, 1), (*p, 2)])
             .filter(|&(p, i)| rate(&s.settings, p, i) != rate(&all, p, i))
             .collect();
         for key in changed {
@@ -242,6 +260,12 @@ impl Gate {
         s.settings = all;
         s.check_all(now_ns);
         s.buckets.prune(now_ns);
+    }
+
+    /// Sets the span quota of a project with the default, `None` for
+    /// none. `davy serve` sets it once, before it loads the settings.
+    pub fn set_span_default(&self, quota: Option<u64>) {
+        self.state().span_default = SpanDefault(quota);
     }
 
     /// Marks the alerts of `day` that `quota_alerts` holds as sent, each
@@ -279,9 +303,11 @@ impl Gate {
         let mut s = self.state();
         let (_, end) = s.roll(now_ns);
         let settings = s.settings.get(&project).copied().unwrap_or_default();
-        let used = s.today.get(&project).map_or([0; 2], |t| t.used);
-        let quota = [0, 1].map(|i| settings.cap(i).is_some_and(|cap| used[i] >= cap));
-        let spike = [0, 1].map(|i| {
+        let used = s.today.get(&project).map_or([0; 3], |t| t.used);
+        let span_default = s.span_default.0;
+        let quota = [0, 1, 2]
+            .map(|i| (settings.cap_with(i, span_default)).is_some_and(|cap| used[i] >= cap));
+        let spike = [0, 1, 2].map(|i| {
             let until = s
                 .buckets
                 .refused_until((project, i), settings.rate(i), now_ns);
@@ -295,9 +321,10 @@ impl Gate {
     }
 
     /// Counts what ingest accepted for `project` at `now_ns`: its error
-    /// events or log records against the signal's spike bucket, and its
-    /// error events or log bytes against today's quota. Other signals
-    /// meet neither. The usage counter calls it with each count it adds.
+    /// events, log records or spans against the signal's spike bucket,
+    /// and its error events, log bytes or spans against today's quota.
+    /// Other signals meet neither. The usage counter calls it with each
+    /// count it adds.
     pub fn used(&self, project: i64, signal: Signal, count: Count, now_ns: i64) {
         let Some(i) = capped(signal) else {
             return;
@@ -402,7 +429,7 @@ impl Gate {
 }
 
 /// What a count adds to the quota in place `i`: events for errors, bytes
-/// for logs.
+/// for logs, spans for spans.
 fn amount(i: usize, count: Count) -> u64 {
-    if i == 0 { count.records } else { count.bytes }
+    if i == 1 { count.bytes } else { count.records }
 }

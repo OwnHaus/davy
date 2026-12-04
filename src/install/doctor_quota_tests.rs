@@ -16,7 +16,7 @@ fn project(
     };
     let s = status::Status {
         settings,
-        today,
+        today: [today[0], today[1], 0],
         ..status::Status::default()
     };
     (slug.to_owned(), s)

@@ -364,6 +364,9 @@ pub struct Options {
     pub reach: net::Reach,
     /// Whether ingest takes spans, see `--unstable-traces`.
     pub traces: bool,
+    /// The span quota of a project without one of its own, `None` for
+    /// none, see `--span-quota-default`.
+    pub span_quota_default: Option<u64>,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -398,6 +401,7 @@ pub async fn serve(
             .map(|t| super::Traces::new(t.queue.clone())),
     };
     let usage = app.usage.clone();
+    usage.gate().set_span_default(options.span_quota_default);
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;
     let reporter = early.map(|early| early.start(data, &app));
     // One disk walk a minute and one limit on usage reads, for the MCP

@@ -28,9 +28,9 @@ pub struct Incident {
 /// A project's use of a daily quota, as an alert shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Quota {
-    /// `errors` or `logs`.
+    /// `errors`, `logs` or `spans`.
     pub signal: &'static str,
-    /// Error events or log bytes today, and the quota.
+    /// Error events, log bytes or spans today, and the quota.
     pub used: u64,
     pub quota: u64,
     pub percent: u64,
@@ -40,24 +40,24 @@ pub struct Quota {
 }
 
 impl Quota {
-    /// `1.6 GB of 2.0 GB` or `4000 of 5000 events`.
+    /// `1.6 GB of 2.0 GB`, `4000 of 5000 events` or `4000 of 5000 spans`.
     fn amounts(&self) -> (String, String) {
-        if self.signal == "logs" {
-            (
+        match self.signal {
+            "logs" => (
                 crate::usage::human(self.used),
                 crate::usage::human(self.quota),
-            )
-        } else {
-            (self.used.to_string(), format!("{} events", self.quota))
+            ),
+            "spans" => (self.used.to_string(), format!("{} spans", self.quota)),
+            _ => (self.used.to_string(), format!("{} events", self.quota)),
         }
     }
 
-    /// `Logs` or `Errors`.
+    /// `Logs`, `Spans` or `Errors`.
     fn title(&self) -> &'static str {
-        if self.signal == "logs" {
-            "Logs"
-        } else {
-            "Errors"
+        match self.signal {
+            "logs" => "Logs",
+            "spans" => "Spans",
+            _ => "Errors",
         }
     }
 }

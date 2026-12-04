@@ -2,7 +2,7 @@
 //! rate. A running server reads the change within
 //! [`super::RELOAD_EVERY`].
 
-use super::{Settings, Spike, settings, status};
+use super::{Settings, SpanQuota, Spike, settings, status};
 use crate::{store, time};
 use clap::Parser;
 use std::{io::Write, path::PathBuf};
@@ -35,9 +35,21 @@ pub struct Args {
     /// seconds of them: a rate, or `off` (the default) for no limit.
     #[arg(long, value_name = "RATE", value_parser = spike)]
     pub spike_logs: Option<Spike>,
+    /// Spans a UTC day, `off` for no quota, or `default`, the server's
+    /// `--span-quota-default`. Hidden with the span routes until they open.
+    #[arg(long, value_name = "N", value_parser = span_quota, hide = true)]
+    pub spans: Option<SpanQuota>,
+    /// Spans a second the project may send, with a burst of 10 seconds of
+    /// them: a rate, `off` for no limit, or `default`. Hidden with the
+    /// span routes until they open.
+    #[arg(long, value_name = "RATE", value_parser = spike, hide = true)]
+    pub spike_spans: Option<Spike>,
     /// Removes every quota and sets the warning percent and the spike
     /// rates back to their defaults.
-    #[arg(long, conflicts_with_all = ["errors", "logs", "warn", "spike", "spike_logs"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["errors", "logs", "warn", "spike", "spike_logs", "spans", "spike_spans"]
+    )]
     pub clear: bool,
     /// Prints the same as JSON, numbers only.
     #[arg(long)]
@@ -71,6 +83,12 @@ pub fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
     if let Some(spike) = args.spike_logs {
         s.spike_logs = spike;
     }
+    if let Some(spans) = args.spans {
+        s.spans = spans;
+    }
+    if let Some(spike) = args.spike_spans {
+        s.spike_spans = spike;
+    }
     if s != settings::of(&c, id)? {
         settings::store(&c, id, &s)?;
     }
@@ -98,6 +116,20 @@ pub fn count(s: &str) -> Result<Limit, String> {
     match s.parse::<u64>() {
         Ok(n) if n > 0 && i64::try_from(n).is_ok() => Ok(Limit(Some(n))),
         _ => Err(format!("expected a whole number over 0 or off, got {s:?}")),
+    }
+}
+
+/// Spans a day over 0, `off` or `default`.
+pub fn span_quota(s: &str) -> Result<SpanQuota, String> {
+    match s {
+        "off" => Ok(SpanQuota::Off),
+        "default" => Ok(SpanQuota::Default),
+        _ => match count(s) {
+            Ok(Limit(Some(n))) => Ok(SpanQuota::Count(n)),
+            _ => Err(format!(
+                "expected spans a day over 0, off or default, got {s:?}"
+            )),
+        },
     }
 }
 

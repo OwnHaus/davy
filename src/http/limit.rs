@@ -28,7 +28,7 @@ const OVER_QUOTA: &str = "over the project's daily quota";
 const OVER_SPIKE: &str = "over the project's spike rate";
 
 /// Why ingest refused, or would refuse, some of a request.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Limited {
     /// Seconds until the client may send again.
     retry_after: u64,
@@ -71,7 +71,7 @@ impl Limited {
             retry_after,
             entries: waits
                 .iter()
-                .map(|(s, secs, reason)| entry(*secs, quota::category(*s), reason))
+                .map(|(s, secs, reason)| entry(*secs, categories(*s), reason))
                 .collect(),
             message: if past_quota { OVER_QUOTA } else { OVER_SPIKE },
         })
@@ -93,7 +93,7 @@ impl Limited {
     /// `200` would hold back what the bucket takes again by then.
     pub(super) fn taken(limits: &Limits) -> Option<Self> {
         Self::of(&Limits {
-            spike: [None; 2],
+            spike: [None; 3],
             ..*limits
         })
     }
@@ -125,6 +125,16 @@ fn entry(secs: u64, categories: &str, reason: &str) -> String {
     format!("{secs}:{categories}:project:{reason}")
 }
 
+/// The rate limit categories of a capped signal: spans hold back
+/// transactions too, which a Sentry SDK sends their spans in.
+fn categories(signal: Signal) -> &'static str {
+    if signal == Signal::Spans {
+        "transaction;span"
+    } else {
+        quota::category(signal)
+    }
+}
+
 /// What `project` may send now.
 pub(super) fn limits(app: &App, project: i64) -> Limits {
     app.usage.gate().limits(project, time::now_ns())
@@ -133,13 +143,13 @@ pub(super) fn limits(app: &App, project: i64) -> Limits {
 /// When `limits` refuses `signal`, past a quota or its spike rate, counts
 /// the refused request and says why. For a route that carries one
 /// signal, before its body is read: a `/store/` request is one error
-/// event, counted as one item, and a log request holds records nobody
-/// counted, so it counts as one request.
+/// event, counted as one item, and a log or OTLP trace request holds
+/// records nobody counted, so it counts as one request.
 pub(super) fn refused(app: &App, project: i64, signal: Signal, limits: &Limits) -> Option<Limited> {
     let limited = Limited::of_signal(limits, signal)?;
     let gate = app.usage.gate();
     let (reason, now) = (limits.reason(signal), time::now_ns());
-    if signal == Signal::Logs {
+    if matches!(signal, Signal::Logs | Signal::Spans) {
         gate.refuse_request(project, reason, now);
     } else {
         gate.refuse(project, reason, quota::category(signal), 1, now);
@@ -149,7 +159,8 @@ pub(super) fn refused(app: &App, project: i64, signal: Signal, limits: &Limits) 
 
 /// Counts what an envelope sent of each signal `limits` refused, past a
 /// quota or a spike rate: its first event, and the log records of each
-/// skipped log item.
+/// skipped log item. Its spans are counted where they are split from it,
+/// as [`super::traces`] counts them.
 pub(super) fn count_skipped(app: &App, project: i64, skipped: [u64; 2], limits: &Limits) {
     let now = time::now_ns();
     for (signal, n) in quota::CAPPED.into_iter().zip(skipped) {

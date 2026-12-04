@@ -398,3 +398,6 @@ async fn ops_events_and_links_are_scrubbed_on_each_route() {
     );
     assert_eq!(event["attributes"]["peer"], "[Filtered: ip]");
 }
+
+#[path = "http_traces_quota.rs"]
+mod quota;
