@@ -116,6 +116,46 @@ fn assignment_keys_encoded_up_to_three_times_are_decoded() {
 }
 
 #[test]
+fn an_extra_key_matches_the_last_dotted_segment_of_a_key() {
+    let policy: Policy =
+        serde_json::from_value(json!({"keys":false,"extra_keys":["customer_id"]})).unwrap();
+    let mut value = json!({"app.customer_id":"c-1","app.customer-id.v2":"c-2",
+        "customer_id.kind":"c-3","app.customer":"c-4",
+        "message":"app.customerId=c-5&app.customer=c-6"});
+    policy.value(&mut value);
+    assert_eq!(
+        value,
+        json!({"app.customer_id":"[Filtered: sensitive]","app.customer-id.v2":"c-2",
+        "customer_id.kind":"c-3","app.customer":"c-4",
+        "message":"app.customerId=[Filtered: sensitive]&app.customer=c-6"})
+    );
+}
+
+#[test]
+fn a_log_attribute_matches_an_extra_key_by_its_last_dotted_segment() {
+    let policy: Policy = serde_json::from_value(json!({"extra_keys":["customer_id"]})).unwrap();
+    let attributes = json!({"app.customer_id": "c-1", "app.order": "o-1"});
+    let mut record = crate::logs::LogRecord {
+        project_id: 1,
+        timestamp: 0,
+        observed_at: 0,
+        source: crate::logs::LogSource::Otlp,
+        level: crate::logs::LogLevel::Info,
+        level_unknown: false,
+        message: "paid".into(),
+        service: None,
+        trace_id: None,
+        span_id: None,
+        attributes: serde_json::from_value(attributes).unwrap(),
+    };
+    policy.logs(std::slice::from_mut(&mut record), &mut Meter::unmetered());
+    assert_eq!(
+        Value::Object(record.attributes),
+        json!({"app.customer_id": "[Filtered: sensitive]", "app.order": "o-1"})
+    );
+}
+
+#[test]
 fn extra_keys_apply_with_the_keys_class_off() {
     let policy: Policy =
         serde_json::from_value(json!({"keys":false,"extra_keys":["customer_id"]})).unwrap();

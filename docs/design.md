@@ -1578,10 +1578,12 @@ such as `о` and `ο`, and soft hyphens, zero-width and other invisible
 format characters drop. So `passwоrd` with a Cyrillic `о`, `ｐａｓｓｗｏｒｄ`
 and `pass\u200bword` are all `password`. Any other non-ASCII character
 separates words. Extra keys fold the same way when stored, and apply
-whether or not the `keys` class is on. A key longer than 256 bytes is
-checked by its first and last 256 bytes. Each window is folded whole: a
-run of separators folds to one, so no character takes more than twice its
-bytes (`㎯` is `rad-s2`), and a character that decomposes into many letters
+whether or not the `keys` class is on. An extra key matches a whole key or
+its last dotted segment, so `customer_id` hides `app.customer_id`, as
+OpenTelemetry attributes and tags name keys by namespace. A key longer
+than 256 bytes is checked by its first and last 256 bytes. Each window is
+folded whole: a run of separators folds to one, so no character takes more
+than twice its bytes (`㎯` is `rad-s2`), and a character that decomposes into many letters
 cannot push a root out of the window.
 Sensitive keys split on separators and camelCase. Distinctive roots
 (password, passphrase, secret, credential, accountkey, sharedaccesskey and

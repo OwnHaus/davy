@@ -288,7 +288,20 @@ impl Policy {
     /// Whether the key is an operator's extra key, which applies whether or
     /// not the `keys` class is on, or one of the built-in roots.
     fn sensitive_words(&self, ascii: &str, normalized: &str) -> bool {
-        self.extra_keys.contains(normalized) || (self.keys && builtin(ascii, normalized))
+        self.extra_key(ascii, normalized) || (self.keys && builtin(ascii, normalized))
+    }
+
+    /// Whether the key, or its last dotted segment, is an extra key, so
+    /// `customer_id` hides `app.customer_id` as it hides `customer_id`.
+    fn extra_key(&self, ascii: &str, normalized: &str) -> bool {
+        if self.extra_keys.contains(normalized) {
+            return true;
+        }
+        let Some((_, last)) = ascii.rsplit_once('.') else {
+            return false;
+        };
+        let mut out = [0; FOLDED];
+        self.extra_keys.contains(normalize(last, &mut out))
     }
 }
 

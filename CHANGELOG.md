@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Fixed
+
+- An extra scrub key now also hides a value whose key ends in it after a dot. With `customer_id` among a project's `extra_keys`, a log attribute or an event tag named `app.customer_id`, and `app.customer_id=...` in text, kept their value; they are now `[Filtered: sensitive]`, as `customer_id` and `customerId` already were. Records stored before stay as they are.
+
 ## 0.5.1 (2026-12-04)
 
 ### Fixed
