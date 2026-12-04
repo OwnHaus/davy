@@ -55,15 +55,18 @@ pub enum Signal {
     Sessions,
     Feedback,
     Checkins,
+    /// Counted per span, the root of a transaction included.
+    Spans,
 }
 
 impl Signal {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Errors,
         Self::Logs,
         Self::Sessions,
         Self::Feedback,
         Self::Checkins,
+        Self::Spans,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -72,6 +75,7 @@ impl Signal {
             Self::Sessions => "sessions",
             Self::Feedback => "feedback",
             Self::Checkins => "checkins",
+            Self::Spans => "spans",
         }
     }
     fn parse(s: &str) -> Option<Self> {
@@ -103,7 +107,7 @@ impl Count {
 /// What one request carries, counted while it is parsed and kept until
 /// each part is accepted.
 #[derive(Debug, Default)]
-pub struct Tally([Count; 5]);
+pub struct Tally([Count; Signal::ALL.len()]);
 
 impl Tally {
     pub fn add(&mut self, signal: Signal, count: Count) {

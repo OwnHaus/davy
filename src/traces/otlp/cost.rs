@@ -24,7 +24,7 @@
 //! as a tree that stays: about 50 times the bytes of what SDKs send, more
 //! than the span budget holds for a request of 1.5 MB.
 
-use super::super::{FIXED, MAX_SPANS, SLOT as SPAN_SLOT, charge as charge_bytes};
+use super::super::{FIXED, MAX_SPANS, SLOT as SPAN_SLOT, charge as charge_bytes, too_many_spans};
 use crate::{
     heap::text,
     logs::otlp::{Encoding, Field, KEY_VALUE, RESOURCE, SCOPE},
@@ -200,7 +200,7 @@ impl Tally {
     fn span(&mut self) -> Result<(), String> {
         self.spans += 1;
         if self.spans > MAX_SPANS {
-            return Err(format!("more than {MAX_SPANS} spans"));
+            return Err(too_many_spans());
         }
         Ok(())
     }

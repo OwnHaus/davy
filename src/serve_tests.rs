@@ -27,6 +27,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         no_self_report: false,
         trusted_proxy: vec![],
         reach: crate::net::Reach::Any,
+        unstable_traces: false,
     }
 }
 

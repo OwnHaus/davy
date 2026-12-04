@@ -41,6 +41,11 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const DRAIN_FOR: Duration = Duration::from_secs(2);
 /// What all requests together may hold while they are read and parsed.
 pub const MEMORY: usize = 256 * 1024 * 1024;
+/// What span parsing may hold, apart from [`MEMORY`], so spans never take
+/// the memory errors and logs need: the bodies of `/v1/traces`, the span
+/// items an envelope moves here once it is split, what parsing them builds
+/// and the spans waiting for the trace queue.
+pub const SPAN_MEMORY: usize = 64 * 1024 * 1024;
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
 /// The first room of a buffer that grows.

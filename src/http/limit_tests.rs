@@ -73,7 +73,7 @@ fn a_spike_names_its_own_category_and_a_quota_waits_over_it() {
 #[test]
 fn merge_puts_a_handlers_entries_after_the_fixed_ones() {
     let mut h = HeaderMap::new();
-    merge(&mut h, false);
+    merge(&mut h, false, super::super::RATE);
     assert_eq!(
         h[RATE_LIMITS],
         "86400:transaction;span;replay;profile;profile_chunk:organization"
@@ -85,13 +85,13 @@ fn merge_puts_a_handlers_entries_after_the_fixed_ones() {
         HeaderValue::from_static("60:error:project:davy_quota"),
     );
     h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
-    merge(&mut h, true);
+    merge(&mut h, true, super::super::RATE);
     assert_eq!(
         h[RATE_LIMITS],
         "86400:transaction;span;replay;profile;profile_chunk:organization, 60:error:project:davy_quota"
     );
     assert_eq!(h[header::RETRY_AFTER], "60");
     let mut h = HeaderMap::new();
-    merge(&mut h, true);
+    merge(&mut h, true, super::super::RATE);
     assert_eq!(h[header::RETRY_AFTER], "1");
 }

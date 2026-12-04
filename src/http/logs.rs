@@ -6,7 +6,7 @@ use super::{
     too_many_records, vercel,
 };
 use crate::{
-    http::sdk::scrubbed_logs,
+    http::sdk::scrubbed_records,
     logs::{LogRecord, logtail, otlp},
     scrub::Policy,
     time,
@@ -87,7 +87,7 @@ pub(super) async fn ingest_logs(
         if records.len() > MAX_RECORDS {
             return Err(too_many_records());
         }
-        scrubbed_logs(&mut held, |meter| policy.logs(&mut records, meter))?;
+        scrubbed_records(&mut held, |meter| policy.logs(&mut records, meter))?;
         Ok((records, body.len(), held))
     })
     .await?;
@@ -128,12 +128,7 @@ pub(super) async fn otlp_ingest(State(app): State<App>, req: Request) -> Respons
         otlp::Encoding::from_content_type(header_str(&parts.headers, header::CONTENT_TYPE));
     let run = async {
         let project = app.keys.authenticate(bearer(&parts.headers))?;
-        let encoding = encoding.ok_or_else(|| {
-            (
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "expected application/x-protobuf or application/json".to_owned(),
-            )
-        })?;
+        let encoding = encoding.ok_or_else(unsupported)?;
         let outcome = ingest_logs(
             &app,
             project,
@@ -151,17 +146,38 @@ pub(super) async fn otlp_ingest(State(app): State<App>, req: Request) -> Respons
         let outcome = limit::busy(&app, Some(project), outcome)?;
         Ok::<_, Failure>((encoding, outcome))
     };
-    let typed = |encoding: otlp::Encoding| [(header::CONTENT_TYPE, encoding.content_type())];
-    match (run.await, encoding) {
-        (Ok((encoding, outcome)), _) => outcome
+    match run.await {
+        Ok((encoding, outcome)) => outcome
             .answer((typed(encoding), otlp::success(encoding)), |why| {
                 (typed(encoding), otlp::status(encoding, true, why))
             }),
-        (Err((status, message)), Some(encoding)) => {
+        Err(failure) => otlp_failure(encoding, failure),
+    }
+}
+
+/// The answer of an OTLP route to a request in neither of its encodings.
+pub(super) fn unsupported() -> Failure {
+    (
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "expected application/x-protobuf or application/json".to_owned(),
+    )
+}
+
+/// The content type of an OTLP answer in `encoding`.
+pub(super) fn typed(encoding: otlp::Encoding) -> [(header::HeaderName, &'static str); 1] {
+    [(header::CONTENT_TYPE, encoding.content_type())]
+}
+
+/// A failure of an OTLP route, as an OTLP `Status` in the request's
+/// encoding, or as text when it had none Davy reads.
+pub(super) fn otlp_failure(encoding: Option<otlp::Encoding>, failure: Failure) -> Response {
+    let (status, message) = failure;
+    match encoding {
+        Some(encoding) => {
             let exhausted = status == StatusCode::TOO_MANY_REQUESTS;
             let body = otlp::status(encoding, exhausted, &message);
             (status, typed(encoding), body).into_response()
         }
-        (Err(failure), None) => failure.into_response(),
+        None => (status, message).into_response(),
     }
 }

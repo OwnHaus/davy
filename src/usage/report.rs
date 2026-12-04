@@ -53,7 +53,7 @@ pub struct Project {
     pub slug: String,
     pub logs_days: u32,
     pub errors_days: u32,
-    pub counts: [Count; 5],
+    pub counts: [Count; Signal::ALL.len()],
     /// Raw bytes of the logs stored on the index days of the window and
     /// tomorrow, as the pattern counters count them. Never subtracted from what the
     /// clients sent: the two count different bytes on different days.

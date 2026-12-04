@@ -11,7 +11,7 @@
 
 use super::{
     AttrValue, Attrs, Batch, Draft, MAX_ATTRIBUTES, MAX_CHILDREN, MAX_CONTAINER,
-    MAX_CONTAINER_SPANS, MAX_NAME, MAX_TEXT, SAMPLE_RATE, SpanKind, SpanSource, SpanStatus,
+    MAX_CONTAINER_SPANS, MAX_NAME, MAX_TEXT, SAMPLE_RATE, SpanKind, SpanSource, SpanStatus, n64,
     raw::{Fields, Heavy, Raw, bounded, elements, fields, parse as json, pick, text, time, value},
     span_id, trace_id,
 };
@@ -42,7 +42,8 @@ pub fn parse(item: &Item<'_>, cx: &Context, out: &mut Batch) {
     }
 }
 
-fn is_container(content_type: &str) -> bool {
+/// Whether an item of this content type is a v2 span container.
+pub fn is_container(content_type: &str) -> bool {
     let essence = content_type.split(';').next().unwrap_or_default();
     essence.trim().eq_ignore_ascii_case(SPAN_V2)
 }
@@ -279,11 +280,13 @@ pub fn transaction(payload: &[u8], cx: &Context, out: &mut Batch) {
     out.grant(payload.len());
     let Some(tx) = json(payload).and_then(Transaction::read) else {
         out.invalid += 1;
+        out.roots.invalid += 1;
         return;
     };
     let children = tx.spans.into_iter().flat_map(elements);
     let Some((root, parent)) = root(&tx, cx) else {
         out.invalid += 1 + n64(children.count());
+        out.roots.invalid += 1;
         return;
     };
     out.push(root, cx.project_id);
@@ -630,8 +633,4 @@ fn kind(attrs: &Attrs, key: &str) -> SpanKind {
         Some(AttrValue::Str(name)) => SpanKind::from_name(name),
         _ => SpanKind::Unspecified,
     }
-}
-
-fn n64(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
 }

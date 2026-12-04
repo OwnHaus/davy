@@ -39,12 +39,14 @@ mod limit;
 mod logs;
 mod sdk;
 mod serve;
+mod traces;
 mod vercel;
 use crate::scrub::{Item, Policy};
 use heartbeat::{fail, ping};
 use logs::{ingest_logs, logtail_ingest, otlp_ingest};
-use sdk::{check_in, scrubbed, scrubbed_logs, sdk_item};
+use sdk::{check_in, scrubbed, scrubbed_records, sdk_item};
 pub use serve::{Listen, Options, Secrets, serve};
+pub use traces::Traces;
 
 /// Sentry's limit for one event or log item, so a client that works with Sentry fits.
 const MAX_ITEM: usize = 1024 * 1024;
@@ -137,6 +139,8 @@ pub struct App {
     pub budget: body::Budget,
     /// What ingest accepted, until the next flush.
     pub usage: usage::Counter,
+    /// Span ingest, with `--unstable-traces` only.
+    pub traces: Option<Traces>,
 }
 /// Ingest, the `admin` routes, and a 404 for anything else, all with
 /// [`protect`]ive headers.
@@ -153,7 +157,13 @@ pub fn router(app: App, admin: Router) -> Router {
 }
 fn ingest_routes(app: App) -> Router {
     let preflight = || async { StatusCode::NO_CONTENT };
-    Router::new()
+    // Without traces, SDKs are told to keep their spans for a day.
+    let rate = if app.traces.is_some() {
+        traces::RATE
+    } else {
+        RATE
+    };
+    let mut routes = Router::new()
         .route(
             "/api/{project}/envelope/",
             post(envelope).options(preflight),
@@ -168,9 +178,16 @@ fn ingest_routes(app: App) -> Router {
         .route("/v1/logs", post(otlp_ingest).options(preflight))
         .route("/vercel/logs", post(vercel::ingest))
         .route("/api/heartbeat/{token}", get(ping).post(ping))
-        .route("/api/heartbeat/{token}/fail", get(fail).post(fail))
+        .route("/api/heartbeat/{token}/fail", get(fail).post(fail));
+    if app.traces.is_some() {
+        let otlp = post(traces::otlp_ingest).options(preflight);
+        routes = routes.route("/v1/traces", otlp);
+    }
+    routes
         .with_state(app)
-        .layer(middleware::from_fn(headers))
+        .layer(middleware::from_fn(move |req, next| {
+            headers(req, next, rate)
+        }))
 }
 /// Outside `/ui/` Davy serves only the static pages of `/confirm/`, which
 /// run no script, so a browser may not sniff, run, frame or cache anything
@@ -198,7 +215,7 @@ async fn protect(req: Request, next: Next) -> Response {
     }
     response
 }
-async fn headers(req: Request, next: Next) -> Response {
+async fn headers(req: Request, next: Next, rate: &'static str) -> Response {
     let mut response = next.run(req).await;
     let throttled = response.status() == StatusCode::TOO_MANY_REQUESTS;
     let h = response.headers_mut();
@@ -217,7 +234,7 @@ async fn headers(req: Request, next: Next) -> Response {
     for (name, value) in fixed {
         h.insert(name, HeaderValue::from_static(value));
     }
-    limit::merge(h, throttled);
+    limit::merge(h, throttled, rate);
     response
 }
 pub(crate) type Failure = (StatusCode, String);
@@ -362,7 +379,10 @@ fn blocked(d: &Disposition, limits: &Limits) -> Option<usize> {
     let signal = match d {
         Disposition::StoreError => Signal::Errors,
         Disposition::StoreLogs => Signal::Logs,
-        Disposition::SdkItem | Disposition::CheckIn | Disposition::Drop => return None,
+        Disposition::SdkItem
+        | Disposition::CheckIn
+        | Disposition::StoreSpans
+        | Disposition::Drop => return None,
     };
     limits
         .refuses(signal)
@@ -455,8 +475,10 @@ fn parse_sentry(
                 }
                 parsed.check_in = Some(one);
             }
+            // Parsed apart, against the span budget, by [`traces::envelope`].
             Disposition::StoreError
             | Disposition::Drop
+            | Disposition::StoreSpans
             | Disposition::SdkItem
             | Disposition::CheckIn => {}
             Disposition::StoreLogs => {
@@ -530,20 +552,25 @@ async fn ingest(
         (body::read(raw, &mut held).await?, limits)
     };
     let policy = app.keys.policy(project)?;
-    let maps = Arc::clone(&app.sourcemaps);
-    let (parsed, held) = blocking(move || {
+    let (maps, spans) = (Arc::clone(&app.sourcemaps), app.traces.clone());
+    let (parsed, held, spans) = blocking(move || {
         let body = body::decode(bytes, &encoding, &mut held)?;
         let mut parsed = parse_sentry(&body, project, legacy, &limits, &maps, &mut held, &policy)?;
-        scrubbed_logs(&mut held, |meter| policy.logs(&mut parsed.logs, meter))?;
+        scrubbed_records(&mut held, |meter| policy.logs(&mut parsed.logs, meter))?;
+        let split = spans
+            .filter(|_| !legacy)
+            .and_then(|t| traces::split(&body, &t, project));
         let capacity = body.capacity();
         drop(body);
         held.release(capacity);
-        Ok((parsed, held))
+        let spans = split.map(|s| s.map_or_else(|refused| refused, |s| s.parse(&policy)));
+        Ok((parsed, held, spans))
     })
     .await?;
     limit::count_skipped(app, project, parsed.skipped, &limits);
     if let Some(l) = limit::Limited::of(&limits)
         && parsed.is_empty()
+        && spans.is_none()
         && parsed.skipped.iter().any(|n| *n > 0)
     {
         return Ok(l.refuse(l.message()));
@@ -553,7 +580,9 @@ async fn ingest(
         .clone()
         .or_else(|| parsed.event.as_ref().map(|e| e.event_id.clone()))
         .unwrap_or_else(EventId::fresh);
-    accept(app, project, parsed, held).await?;
+    if let Some(refused) = accept(app, project, parsed, held, spans).await? {
+        return Ok(refused.into_response());
+    }
     let mut response = json_response(&json!({"id":id.0}));
     // The SDK stops sending what a quota refuses, though this request is taken.
     if let Some(l) = limit::Limited::taken(&limits) {
@@ -562,8 +591,15 @@ async fn ingest(
     Ok(response)
 }
 /// Queues what a Sentry request carried, and counts each part once it is
-/// queued.
-async fn accept(app: &App, project: i64, parsed: Parsed, held: Held) -> Result<(), Failure> {
+/// queued. Spans go last, so a full trace queue costs only spans. What a
+/// refusal of an envelope of spans alone answers comes back.
+async fn accept(
+    app: &App,
+    project: i64,
+    parsed: Parsed,
+    held: Held,
+    spans: Option<traces::EnvelopeSpans>,
+) -> Result<Option<Failure>, Failure> {
     let tally = parsed.tally;
     let count = |signal| app.usage.add(project, signal, tally.get(signal));
     if !parsed.logs.is_empty() {
@@ -599,7 +635,10 @@ async fn accept(app: &App, project: i64, parsed: Parsed, held: Held) -> Result<(
         count(Signal::Checkins);
         queued.applied().await?;
     }
-    Ok(())
+    match (spans, &app.traces) {
+        (Some(spans), Some(t)) => traces::accept(app, t, project, spans),
+        _ => Ok(None),
+    }
 }
 #[cfg(test)]
 #[path = "http/key_tests.rs"]

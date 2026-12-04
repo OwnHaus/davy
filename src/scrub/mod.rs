@@ -4,6 +4,7 @@ mod keys;
 mod meter;
 mod patterns;
 pub mod settings;
+mod span;
 
 pub use input::{Missing, parse};
 pub use meter::Meter;
@@ -16,6 +17,7 @@ use std::collections::HashSet;
 pub(crate) const SENSITIVE: &str = "[Filtered: sensitive]";
 const EMAIL: &str = "[Filtered: email]";
 const CARD: &str = "[Filtered: card]";
+const PERSONAL: &str = "[Filtered: personal]";
 const REQUEST_BODY: &str = "[Filtered: request body]";
 /// Keys whose string values identify, group or route a record where they
 /// are the item's own fields. Patterns that a version or an id can look

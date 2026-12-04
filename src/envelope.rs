@@ -2,7 +2,7 @@ use crate::event::EventId;
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use std::borrow::Cow;
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
     Event,
     Transaction,
@@ -50,6 +50,9 @@ pub enum Disposition {
     /// Kept in SQLite through [`crate::items`].
     SdkItem,
     CheckIn,
+    /// Spans, kept by the trace writer when `--unstable-traces` is set and
+    /// dropped otherwise.
+    StoreSpans,
     Drop,
 }
 pub fn disposition(kind: &ItemKind) -> Disposition {
@@ -62,6 +65,7 @@ pub fn disposition(kind: &ItemKind) -> Disposition {
         | ItemKind::Session
         | ItemKind::Sessions => Disposition::SdkItem,
         ItemKind::CheckIn => Disposition::CheckIn,
+        ItemKind::Transaction | ItemKind::Span => Disposition::StoreSpans,
         _ => Disposition::Drop,
     }
 }

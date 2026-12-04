@@ -10,6 +10,7 @@ use crate::{
     },
     mcp, monitor, net, self_report, sourcemaps, store,
     token::Token,
+    traces::store::TraceWriter,
     upload,
 };
 use axum::Router;
@@ -361,6 +362,8 @@ pub struct Options {
     /// The addresses HTTP checks and webhook and Slack deliveries may
     /// connect to, see src/net.rs.
     pub reach: net::Reach,
+    /// Whether ingest takes spans, see `--unstable-traces`.
+    pub traces: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -382,6 +385,7 @@ pub async fn serve(
     let writer = store::Writer::start_with(store::open(data)?, 1024, issues);
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
+    let trace_writer = trace_writer(data, options.traces)?;
     let app = App {
         keys: Arc::new(Keys::new(store::open(data)?)),
         sender: writer.sender.clone(),
@@ -389,6 +393,9 @@ pub async fn serve(
         sourcemaps: Arc::new(sourcemaps::Store::open(data)),
         budget: body::Budget::new(body::MEMORY),
         usage: crate::usage::Counter::default(),
+        traces: trace_writer
+            .as_ref()
+            .map(|t| super::Traces::new(t.queue.clone())),
     };
     let usage = app.usage.clone();
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;
@@ -449,9 +456,26 @@ pub async fn serve(
         reporter.stop().await;
     }
     flusher.stop().await?;
+    stop_traces(trace_writer)?;
     shut_down(log_writer, &usage, writer).await?;
     result?;
     Ok(())
+}
+
+/// The trace writer of `data`, under `--unstable-traces` only.
+fn trace_writer(data: &std::path::Path, on: bool) -> anyhow::Result<Option<TraceWriter>> {
+    on.then(|| TraceWriter::start(crate::traces::store::dir(data)))
+        .transpose()
+}
+
+/// Stops the trace writer once the server and its routes are gone, which
+/// held the other ends of its queue.
+fn stop_traces(writer: Option<TraceWriter>) -> anyhow::Result<()> {
+    let Some(writer) = writer else {
+        return Ok(());
+    };
+    drop(writer.queue);
+    join([("trace writer", writer.thread)])
 }
 
 /// Stops the log writer, then the writer, once the tasks and the server

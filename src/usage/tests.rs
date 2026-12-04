@@ -356,11 +356,13 @@ fn the_sweep_deletes_at_most_10000_old_counts_at_a_time() {
         c.query_row("SELECT COUNT(*) FROM usage_daily", [], |r| r.get(0))
             .unwrap()
     };
-    assert_eq!(left(&c), 10_005);
+    let all = 2001 * i64::try_from(Signal::ALL.len()).unwrap();
+    assert!(all > 10_000);
+    assert_eq!(left(&c), all);
     // 2026-11-23, 400 days after 2025-10-19.
     let at = 1_795_392_000_000;
     prune(&c, at).unwrap();
-    assert_eq!(left(&c), 5);
+    assert_eq!(left(&c), all - 10_000);
     prune(&c, at).unwrap();
     assert_eq!(left(&c), 0);
 }

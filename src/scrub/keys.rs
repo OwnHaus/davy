@@ -257,7 +257,7 @@ impl Policy {
                 "id" | "name" | "username" | "fullname" | "userid"
             )
         {
-            return Some("[Filtered: personal]");
+            return Some(super::PERSONAL);
         }
         if self.email && matches!(normalized, "email" | "contactemail") {
             return Some(super::EMAIL);

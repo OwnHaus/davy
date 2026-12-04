@@ -100,6 +100,7 @@ fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
             "target/no-sourcemaps",
         ))),
         usage: crate::usage::Counter::default(),
+        traces: None,
     };
     let public_url = url::Url::parse("https://davy.example/").unwrap();
     let reads = super::issues::Reads::new(

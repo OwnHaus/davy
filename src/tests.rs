@@ -29,13 +29,13 @@ fn fixtures() {
     }
 }
 #[test]
-fn fixture_transactions_are_dropped() {
+fn fixture_transactions_are_stored_as_spans() {
     for n in [5, 6] {
         let body = fixture(&format!("sentry-node-10/{n}.body"));
         let e = Envelope::parse(&body).unwrap();
         assert_eq!(e.items.len(), 1);
         assert_eq!(e.items[0].kind, ItemKind::Transaction);
-        assert_eq!(disposition(&e.items[0].kind), Disposition::Drop);
+        assert_eq!(disposition(&e.items[0].kind), Disposition::StoreSpans);
     }
 }
 fn event(v: serde_json::Value) -> ErrorEvent {

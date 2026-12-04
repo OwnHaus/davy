@@ -97,6 +97,11 @@ pub struct Args {
     /// the operator's and may be at any address.
     #[arg(long, value_enum, default_value_t = crate::net::Reach::Any)]
     pub reach: crate::net::Reach,
+    /// Takes spans: transactions and spans in envelopes, and OTLP on
+    /// /v1/traces, into DATA/traces. Unfinished, and hidden until traces
+    /// can be read.
+    #[arg(long, hide = true)]
+    pub unstable_traces: bool,
 }
 
 /// What the server listens on and where it is reached.
@@ -239,6 +244,7 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
         confirm_email_recipients: args.confirm_email_recipients,
         trusted_proxies: http::client::TrustedProxies::new(trusted_proxies),
         reach: args.reach,
+        traces: args.unstable_traces,
     }
 }
 

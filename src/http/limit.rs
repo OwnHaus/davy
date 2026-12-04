@@ -3,7 +3,8 @@
 //! `Retry-After` until midnight UTC or until the signal's bucket takes
 //! items again, at most [`MAX_WAIT`], and an `X-Sentry-Rate-Limits` entry
 //! per refused category, which the [`super::headers`] middleware puts
-//! after Davy's fixed [`super::RATE`].
+//! after Davy's fixed [`super::RATE`], or [`super::traces::RATE`] with
+//! traces on.
 
 use super::{App, Failure};
 use crate::{
@@ -183,12 +184,12 @@ pub(super) fn busy_of<T>(
     result
 }
 
-/// The handler's rate limit entries after Davy's fixed ones, and
+/// The handler's rate limit entries after Davy's fixed ones, `rate`, and
 /// `Retry-After: 1` on a `429` that did not set its own.
-pub(super) fn merge(h: &mut HeaderMap, throttled: bool) {
+pub(super) fn merge(h: &mut HeaderMap, throttled: bool, rate: &'static str) {
     let merged = match h.get(RATE_LIMITS).and_then(|v| v.to_str().ok()) {
-        Some(own) => HeaderValue::from_str(&format!("{}, {own}", super::RATE)).ok(),
-        None => Some(HeaderValue::from_static(super::RATE)),
+        Some(own) => HeaderValue::from_str(&format!("{rate}, {own}")).ok(),
+        None => Some(HeaderValue::from_static(rate)),
     };
     if let Some(v) = merged {
         h.insert(RATE_LIMITS, v);

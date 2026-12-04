@@ -64,7 +64,7 @@ pub fn capped(signal: Signal) -> Option<usize> {
     match signal {
         Signal::Errors => Some(0),
         Signal::Logs => Some(1),
-        Signal::Sessions | Signal::Feedback | Signal::Checkins => None,
+        Signal::Sessions | Signal::Feedback | Signal::Checkins | Signal::Spans => None,
     }
 }
 
@@ -79,6 +79,7 @@ pub fn name(signal: Signal) -> &'static str {
         Signal::Sessions => "sessions",
         Signal::Feedback => "feedback",
         Signal::Checkins => "checkins",
+        Signal::Spans => "spans",
     }
 }
 
@@ -90,6 +91,7 @@ pub fn category(signal: Signal) -> &'static str {
         Signal::Sessions => "session",
         Signal::Feedback => "feedback",
         Signal::Checkins => "monitor",
+        Signal::Spans => "span",
     }
 }
 

@@ -11,9 +11,9 @@ pub(super) fn scrubbed(held: &mut Held, scrub: impl FnOnce(&mut Meter<'_>)) -> R
     pay_scrub(held, 2, scrub)
 }
 
-/// Scrubs log records, which are kept as they are, so what they add is
-/// paid once.
-pub(super) fn scrubbed_logs(
+/// Scrubs log records or spans, which are kept as they are, so what they
+/// add is paid once.
+pub(super) fn scrubbed_records(
     held: &mut Held,
     scrub: impl FnOnce(&mut Meter<'_>),
 ) -> Result<(), Failure> {

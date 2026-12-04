@@ -1,7 +1,7 @@
 use super::memory;
 use crate::test_support::fixture;
 use crate::{
-    http::{App, Keys, RATE, body::Budget, router},
+    http::{App, Keys, RATE, Traces, body::Budget, router},
     logs::{
         LogLevel,
         store::{LogInbox, LogQueue},
@@ -50,6 +50,11 @@ impl Reply {
 }
 
 fn server() -> Server {
+    server_with(None)
+}
+
+/// [`server`], taking spans when `traces` is given.
+fn server_with(traces: Option<Traces>) -> Server {
     let c = memory();
     store::create_project(&c, "a").unwrap();
     store::create_project(&c, "b").unwrap();
@@ -83,6 +88,7 @@ fn server() -> Server {
                 "target/no-sourcemaps",
             ))),
             usage: usage.clone(),
+            traces,
         },
         Router::new().route("/admin", axum::routing::get(|| async { "ok" })),
     );
@@ -675,3 +681,6 @@ mod surface;
 mod usage_http;
 #[path = "http_vercel.rs"]
 mod vercel;
+
+#[path = "http_traces.rs"]
+mod traces;

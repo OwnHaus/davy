@@ -92,6 +92,12 @@ pub struct Span {
 }
 
 impl Span {
+    /// Whether the span is the root of a Sentry transaction, which a
+    /// refusal counts once more, under the `transaction` category.
+    pub fn is_transaction(&self) -> bool {
+        self.source == SpanSource::Transaction && self.segment
+    }
+
     /// Every attribute of the span: its own, then those of its resource it
     /// keeps, as `resource.<k>`. What reads, scrubs or stores attributes
     /// reads them here, so it never misses the shared ones.
@@ -363,6 +369,16 @@ pub fn charge(len: usize) -> usize {
     len.saturating_mul(CHARGE).saturating_add(FIXED)
 }
 
+/// The transaction roots a [`Batch`] dropped, by reason. A refused
+/// transaction counts 1 under the `transaction` category and its spans,
+/// the root included, under `span`, as Sentry counts it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Roots {
+    pub invalid: u64,
+    pub too_large: u64,
+    pub out_of_window: u64,
+}
+
 /// The spans adapters made from one request, and what they dropped. It
 /// keeps spans in the [`charge`] of the items it was given, less
 /// [`SCRATCH`], or in what an OTLP request's [`otlp::Price`] gives it, and
@@ -376,6 +392,11 @@ pub struct Batch {
     pub invalid: u64,
     /// Spans dropped as `davy_too_large`.
     pub too_large: u64,
+    /// Spans dropped as `davy_out_of_window` by [`Batch::window`].
+    pub out_of_window: u64,
+    /// The transaction roots among the spans dropped, which count once
+    /// more under the `transaction` category.
+    pub roots: Roots,
     heap: usize,
     room: usize,
     /// The resource whose heap was last counted, with the first segment
@@ -389,6 +410,8 @@ impl Default for Batch {
             spans: Vec::new(),
             invalid: 0,
             too_large: 0,
+            out_of_window: 0,
+            roots: Roots::default(),
             heap: 0,
             room: FIXED - SCRATCH,
             counted: None,
@@ -427,6 +450,36 @@ impl Batch {
         self.heap = total;
     }
 
+    /// Spans the request carried: those kept and those dropped. A request
+    /// of more than [`MAX_SPANS`] is refused whole.
+    pub fn read(&self) -> u64 {
+        n64(self.spans.len()) + self.invalid + self.too_large + self.out_of_window
+    }
+
+    /// The transaction roots among the spans kept.
+    pub fn transactions(&self) -> u64 {
+        n64(self.spans.iter().filter(|s| s.is_transaction()).count())
+    }
+
+    /// Drops the spans that end outside the window of [`in_window`], as
+    /// `davy_out_of_window`, so the writer never opens a day far off.
+    pub fn window(&mut self, oldest: i64, now: i64) {
+        let before = self.spans.len();
+        let mut roots = 0;
+        self.spans.retain(|s| {
+            let keep = in_window(s.end, oldest, now);
+            roots += u64::from(!keep && s.is_transaction());
+            keep
+        });
+        let dropped = before - self.spans.len();
+        if dropped > 0 {
+            self.out_of_window += n64(dropped);
+            self.roots.out_of_window += roots;
+            self.spans.shrink_to_fit();
+            self.recount();
+        }
+    }
+
     /// The heap the items given so far may take.
     pub fn room(&self) -> usize {
         self.room
@@ -450,8 +503,10 @@ impl Batch {
 
     /// Finishes `draft` and keeps it if it is valid and fits the room.
     fn push(&mut self, draft: Draft, project_id: i64) {
+        let root = u64::from(draft.source == SpanSource::Transaction && draft.segment);
         let Some(span) = draft.finish(project_id) else {
             self.invalid += 1;
+            self.roots.invalid += root;
             return;
         };
         let counted = self.counted.as_ref();
@@ -463,6 +518,7 @@ impl Batch {
         let cost = heap(&span) + shared.map_or(0, |s| s.heap());
         if self.heap + cost > self.room {
             self.too_large += 1;
+            self.roots.too_large += root;
             return;
         }
         if let Some(shared) = shared {
@@ -476,6 +532,16 @@ impl Batch {
         }
         self.spans.push(span);
     }
+}
+
+/// A count as the `u64` outcomes are kept in.
+/// Why a request of more than [`MAX_SPANS`] spans is refused whole.
+pub fn too_many_spans() -> String {
+    format!("more than {MAX_SPANS} spans")
+}
+
+pub(crate) fn n64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
