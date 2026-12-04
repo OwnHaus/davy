@@ -36,6 +36,9 @@ pub const QUOTA: &str = "davy_quota";
 /// The client report reason of items, or of log requests refused unread,
 /// past a spike rate.
 pub const SPIKE: &str = "davy_spike";
+/// The client report reason of spans, and of OTLP trace requests, refused
+/// because the project's keep rate is 0, which turns its traces off.
+pub const TRACES_OFF: &str = "davy_traces_off";
 /// The reason of requests refused with `429` because the body budget or a
 /// queue was full, counted in `refused_requests` under the project their
 /// key picked, or [`NO_PROJECT`] when the key was not read yet.

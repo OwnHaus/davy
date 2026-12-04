@@ -18,7 +18,7 @@ pub struct Args {
     pub data: PathBuf,
     /// The share of traces to keep, whole, from 0 to 1: 0.1 keeps a tenth,
     /// 1 every span the SDK sends (the default), and 0 turns traces off,
-    /// which tells SDKs to send none for a day at a time.
+    /// which tells SDKs to send none for an hour at a time.
     #[arg(long, value_name = "RATE", value_parser = rate, allow_hyphen_values = true)]
     pub keep: Option<Rate>,
     /// Prints the same as JSON.

@@ -326,7 +326,7 @@ async fn an_envelope_of_more_than_10_000_spans_is_413() {
 }
 
 #[tokio::test]
-async fn a_low_disk_refuses_spans_before_they_are_read() {
+async fn a_low_disk_refuses_spans_before_they_are_parsed() {
     let t = traced(100);
     assert_eq!(t.floor.read(0, 1 << 40), Some(true));
     let r =
@@ -347,10 +347,10 @@ async fn a_low_disk_refuses_spans_before_they_are_read() {
     assert_eq!(
         refused,
         [
-            ("davy_low_disk", "span", 1),
+            ("davy_low_disk", "span", 2),
             ("davy_low_disk", "transaction", 1)
         ],
-        "an item refused unread counts as one span"
+        "a transaction counts its root and its child, as past a quota"
     );
     assert!(t.inbox.try_recv().is_none());
 }

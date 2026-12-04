@@ -16,8 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-/// Spans of a project whose keep rate is 0, which turns traces off.
-pub(super) const TRACES_OFF: &str = "davy_traces_off";
+pub(super) use crate::quota::TRACES_OFF;
 /// How long, in seconds, a client is told to hold back spans that found
 /// no room now: the span budget and the trace queue empty in milliseconds.
 const BUSY_WAIT: u64 = 1;
@@ -25,8 +24,9 @@ const BUSY_WAIT: u64 = 1;
 /// its floor or the trace writer stopped, which last longer.
 const DOWN_WAIT: u64 = 60;
 /// How long a client is told to hold back the spans of a project whose
-/// traces are off: a day, as Davy without traces tells it.
-const OFF_WAIT: u64 = 86_400;
+/// traces are off: an hour, so spans come back within one after a person
+/// turns traces on again, while each refused envelope renews the wait.
+const OFF_WAIT: u64 = 3_600;
 
 /// Why spans were refused whole: the reason they count as, and what that
 /// answers.
@@ -94,7 +94,7 @@ impl Why {
 
     /// The project's keep rate is 0, which turns its traces off: the spans
     /// are answered as taken, so a client sends them no more, with an
-    /// entry that holds back spans for a day.
+    /// entry that holds back spans for an hour.
     pub(super) fn traces_off() -> Self {
         Self {
             reason: TRACES_OFF,
@@ -119,7 +119,7 @@ impl Why {
 
     /// How long a client is told to send no spans, or `None` for a refusal
     /// that sending again never helps, and for a quota or spike rate,
-    /// whose [`Limited`] says it. Traces turned off wait a day.
+    /// whose [`Limited`] says it. Traces turned off wait an hour.
     pub(super) fn wait(&self) -> Option<u64> {
         if self.limited.is_some() {
             return None;
@@ -188,6 +188,11 @@ impl Refused {
             self.why.retry(response.headers_mut());
             response
         })
+    }
+
+    /// Whether the project's span quota or spike rate refused the spans.
+    pub(in crate::http) fn limited(&self) -> bool {
+        self.why.limited.is_some()
     }
 
     /// Tells the SDK to hold back spans on the `200` the rest of the

@@ -80,10 +80,34 @@ impl Limited {
     /// [`Self::of`] for a request of `signal` alone, which waits and is
     /// told why for that signal, or `None` when `limits` takes it.
     pub(super) fn of_signal(limits: &Limits, signal: Signal) -> Option<Self> {
-        let (secs, reason) = wait(limits, signal)?;
+        let mut held = [false; 3];
+        if let Some(i) = quota::CAPPED.iter().position(|s| *s == signal) {
+            held[i] = true;
+        }
+        Self::of_held(limits, held)
+    }
+
+    /// [`Self::of`] for a request that held the signals `held` marks, in
+    /// the order of [`quota::CAPPED`]: it waits the soonest wait of those
+    /// `limits` refuses and is told why for them, as a wait of a signal it
+    /// did not hold says nothing of when it may send again. `None` when
+    /// `limits` refuses none of them.
+    pub(super) fn of_held(limits: &Limits, held: [bool; 3]) -> Option<Self> {
+        let waits: Vec<(u64, &str)> = quota::CAPPED
+            .into_iter()
+            .zip(held)
+            .filter(|(_, h)| *h)
+            .filter_map(|(s, _)| wait(limits, s))
+            .collect();
+        let retry_after = waits.iter().map(|w| w.0).min()?;
+        let past_quota = waits.iter().any(|w| w.1 == quota::QUOTA);
         Self::of(limits).map(|l| Self {
-            retry_after: secs,
-            message: message(reason),
+            retry_after,
+            message: message(if past_quota {
+                quota::QUOTA
+            } else {
+                quota::SPIKE
+            }),
             ..l
         })
     }
@@ -155,6 +179,16 @@ pub(super) fn refused(app: &App, project: i64, signal: Signal, limits: &Limits) 
         gate.refuse(project, reason, quota::category(signal), 1, now);
     }
     Some(limited)
+}
+
+/// The `429` for an envelope ingest took nothing of, as a quota or a
+/// spike rate refused all it dropped: its error events and log records by
+/// `skipped`, and its spans when `spans` says a limit refused them.
+/// `Retry-After` is the soonest wait of those signals, and the entries
+/// name every signal the project may not send.
+pub(super) fn refuse_all(limits: &Limits, skipped: [u64; 2], spans: bool) -> Option<Response> {
+    let held = [skipped[0] > 0, skipped[1] > 0, spans];
+    Limited::of_held(limits, held).map(|l| l.refuse(l.message()))
 }
 
 /// Counts what an envelope sent of each signal `limits` refused, past a

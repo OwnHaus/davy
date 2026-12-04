@@ -161,3 +161,84 @@ async fn past_the_span_spike_rate_spans_wait_for_the_bucket() {
         "a spike rate is not told on a 200"
     );
 }
+
+#[tokio::test]
+async fn past_both_quotas_an_error_and_a_transaction_answer_429() {
+    let t = traced(100);
+    let quotas = Settings {
+        errors: Some(1),
+        spans: SpanQuota::Count(1),
+        ..Settings::default()
+    };
+    set(&t, quotas).await;
+    let gate = t.s.usage.gate();
+    gate.used(1, Signal::Errors, Count::new(1, 1), time::now_ns());
+    gate.used(1, Signal::Spans, Count::new(1, 1), time::now_ns());
+    let both = post(ENVELOPE, &[], envelope(&[error(), transaction_of(2)]));
+    let r = t.s.send(both).await;
+    assert_eq!(r.status, 429, "nothing was taken");
+    assert_eq!(
+        own_entries(&r),
+        "S:error:project:davy_quota, S:transaction;span:project:davy_quota"
+    );
+    assert_eq!(
+        refused(&t.s),
+        [
+            ("davy_quota", "error", 1),
+            ("davy_quota", "span", 3),
+            ("davy_quota", "transaction", 1)
+        ]
+    );
+    assert!(t.s.error_inbox.try_recv().is_err());
+    assert!(t.inbox.try_recv().is_none());
+}
+
+#[tokio::test]
+async fn an_error_past_its_quota_waits_for_the_quota_not_a_span_spike() {
+    let t = traced(100);
+    let settings = Settings {
+        errors: Some(1),
+        spike_spans: Spike::Rate(1),
+        ..Settings::default()
+    };
+    set(&t, settings).await;
+    let gate = t.s.usage.gate();
+    gate.used(1, Signal::Errors, Count::new(1, 1), time::now_ns());
+    let burst = post(ENVELOPE, &[], envelope(&[container(11, 0)]));
+    assert_eq!(t.s.send(burst).await.status, 200);
+    let spans = t.s.send(post(ENVELOPE, &[], envelope(&[single()]))).await;
+    let span_wait: u64 = retry_after(&spans).parse().unwrap();
+    assert!(
+        span_wait < 5,
+        "the span bucket refills in seconds: {span_wait}"
+    );
+    let r = t.s.send(post(ENVELOPE, &[], envelope(&[error()]))).await;
+    assert_eq!(r.status, 429);
+    let retry: u64 = retry_after(&r).parse().unwrap();
+    assert!((5..=300).contains(&retry), "until midnight UTC: {retry}");
+    assert_eq!(r.body, b"over the project's daily quota");
+}
+
+#[tokio::test]
+async fn past_the_error_quota_store_takes_a_transaction_and_refuses_an_error() {
+    let t = traced(100);
+    set(
+        &t,
+        Settings {
+            errors: Some(1),
+            ..Settings::default()
+        },
+    )
+    .await;
+    let gate = t.s.usage.gate();
+    gate.used(1, Signal::Errors, Count::new(1, 1), time::now_ns());
+    let store = "/api/1/store/?sentry_key=key-a";
+    let r = t.s.send(post(store, &[], transaction_of(2).1)).await;
+    assert_eq!(r.status, 200, "the span quota has room");
+    assert_eq!(t.inbox.try_recv().unwrap().spans.len(), 3);
+    let r = t.s.send(post(store, &[], error().1)).await;
+    assert_eq!(r.status, 429);
+    assert_eq!(own_entries(&r), "S:error:project:davy_quota");
+    assert_eq!(refused(&t.s), [("davy_quota", "error", 1)]);
+    assert!(t.s.error_inbox.try_recv().is_err());
+}

@@ -429,7 +429,9 @@ fn parse_sentry(
 ) -> Result<Parsed, Failure> {
     if legacy {
         let mut parsed = Parsed::new(None);
-        if bytes.len() <= MAX_ITEM {
+        if limits.refuses(Signal::Errors) {
+            parsed.skipped[0] = 1;
+        } else if bytes.len() <= MAX_ITEM {
             parsed.tally.add(Signal::Errors, Count::new(1, bytes.len()));
             parsed.event = Some(event(bytes, maps, held, policy)?);
         }
@@ -523,34 +525,11 @@ async fn ingest(
     legacy: bool,
     known: &mut Option<i64>,
 ) -> Result<Response, Failure> {
-    let (parts, raw) = req.into_parts();
-    let presented = key(&parts.headers, parts.uri.query(), None);
-    let encoding = encoding(&parts.headers);
-    let mut held = app.budget.hold();
-    // Only an envelope can carry its key in the body, in the DSN of its header line.
-    let (bytes, limits) = if presented.is_none() && !legacy {
-        let bytes = body::read_envelope(raw, &mut held, &encoding, |header| {
-            let dsn = header.dsn.as_deref();
-            let key = key(&HeaderMap::new(), None, dsn);
-            authorize(&app.keys, project, key.as_deref())?;
-            *known = Some(project);
-            Ok(())
-        })
-        .await?;
-        (bytes, limit::limits(app, project))
-    } else {
-        authorize(&app.keys, project, presented.as_deref())?;
-        *known = Some(project);
-        let limits = limit::limits(app, project);
-        // A legacy request is one event, refused before its body is read. An
-        // envelope is parsed, as a quota or a bucket refuses some of its
-        // items and takes the rest, such as a check-in.
-        if legacy && let Some(l) = limit::refused(app, project, Signal::Errors, &limits) {
-            let drained = body::drain(raw, &parts.headers, body::COMPRESSED).await;
-            return Ok(body::closing(l.refuse(l.message()), &drained));
-        }
-        (body::read(raw, &mut held).await?, limits)
-    };
+    let (bytes, encoding, mut held, limits) =
+        match receive(app, project, req, legacy, known).await? {
+            Ok(received) => received,
+            Err(answer) => return Ok(answer),
+        };
     let policy = app.keys.policy(project)?;
     let (maps, spans) = (Arc::clone(&app.sourcemaps), app.traces.clone());
     let usage = app.usage.clone();
@@ -581,13 +560,15 @@ async fn ingest(
         Ok((parsed, held, spans))
     })
     .await?;
-    limit::count_skipped(app, project, parsed.skipped, &limits);
-    if let Some(l) = limit::Limited::of(&limits)
-        && parsed.is_empty()
+    let skipped = parsed.skipped;
+    limit::count_skipped(app, project, skipped, &limits);
+    // Nothing taken and all dropped past a limit answers `429`.
+    let nothing_taken = parsed.is_empty() && skipped.iter().any(|n| *n > 0);
+    if nothing_taken
         && spans.is_none()
-        && parsed.skipped.iter().any(|n| *n > 0)
+        && let Some(answer) = limit::refuse_all(&limits, skipped, false)
     {
-        return Ok(l.refuse(l.message()));
+        return Ok(answer);
     }
     let id = parsed
         .id
@@ -596,6 +577,12 @@ async fn ingest(
         .unwrap_or_else(EventId::fresh);
     let refused = accept(app, project, parsed, held, spans).await?;
     if let Some(answer) = refused.as_ref().and_then(traces::Refused::answer) {
+        return Ok(answer);
+    }
+    if nothing_taken
+        && refused.as_ref().is_some_and(traces::Refused::limited)
+        && let Some(answer) = limit::refuse_all(&limits, skipped, true)
+    {
         return Ok(answer);
     }
     let mut response = json_response(&json!({"id":id.0}));
@@ -608,6 +595,50 @@ async fn ingest(
         refused.back_off(response.headers_mut());
     }
     Ok(response)
+}
+/// Authorizes a Sentry request and reads its body as sent, or answers a
+/// legacy request refused unread. Sets `known` once its key picked the
+/// project.
+async fn receive(
+    app: &App,
+    project: i64,
+    req: Request,
+    legacy: bool,
+    known: &mut Option<i64>,
+) -> Result<Result<(Vec<u8>, String, Held, Limits), Response>, Failure> {
+    let (parts, raw) = req.into_parts();
+    let presented = key(&parts.headers, parts.uri.query(), None);
+    let encoding = encoding(&parts.headers);
+    let mut held = app.budget.hold();
+    // Only an envelope can carry its key in the body, in the DSN of its header line.
+    let (bytes, limits) = if presented.is_none() && !legacy {
+        let bytes = body::read_envelope(raw, &mut held, &encoding, |header| {
+            let dsn = header.dsn.as_deref();
+            let key = key(&HeaderMap::new(), None, dsn);
+            authorize(&app.keys, project, key.as_deref())?;
+            *known = Some(project);
+            Ok(())
+        })
+        .await?;
+        (bytes, limit::limits(app, project))
+    } else {
+        authorize(&app.keys, project, presented.as_deref())?;
+        *known = Some(project);
+        let limits = limit::limits(app, project);
+        // A legacy request is one event, refused before its body is read. An
+        // envelope is parsed, as a quota or a bucket refuses some of its
+        // items and takes the rest, such as a check-in. With traces on a
+        // legacy body may be a transaction, which only its body tells.
+        if legacy
+            && app.traces.is_none()
+            && let Some(l) = limit::refused(app, project, Signal::Errors, &limits)
+        {
+            let drained = body::drain(raw, &parts.headers, body::COMPRESSED).await;
+            return Ok(Err(body::closing(l.refuse(l.message()), &drained)));
+        }
+        (body::read(raw, &mut held).await?, limits)
+    };
+    Ok(Ok((bytes, encoding, held, limits)))
 }
 /// Queues what a Sentry request carried, and counts each part once it is
 /// queued. Spans go last, so a full trace queue costs only spans. A

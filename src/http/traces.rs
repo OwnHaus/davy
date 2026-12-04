@@ -390,10 +390,10 @@ pub(super) fn split(
 
 /// [`split`] of the span items of one envelope. An item over its limit is
 /// dropped unread as one span, and one transaction if it is one, and so
-/// is each item refused for want of disk or span budget. Items refused
-/// past the project's span quota or spike rate, or with its traces off,
-/// are counted as Sentry counts them, which reads each one but builds
-/// nothing.
+/// is each item refused for want of span budget, as reading it costs the
+/// memory it lacks. Items refused past the project's span quota or spike
+/// rate, with its traces off or below the free-disk floor are counted as
+/// Sentry counts them, which reads each one but builds nothing.
 #[expect(
     clippy::result_large_err,
     reason = "one a request, moved straight into the answer"
@@ -424,7 +424,7 @@ fn split_items(
         return Err(refused(why, counted(&fit), batch));
     }
     if traces.queue.low_disk() {
-        return Err(refused(Why::queue(LOW_DISK), unparsed(&fit), batch));
+        return Err(refused(Why::queue(LOW_DISK), counted(&fit), batch));
     }
     let bytes = fit.iter().map(|i| i.payload.len()).sum::<usize>();
     let mut held = traces.budget.hold();

@@ -1,6 +1,6 @@
 //! A project's keep rate: the same traces kept in every project, the
 //! spans kept marked with `davy.keep`, those dropped counted as
-//! `davy_sampled`, and a rate of 0 that turns traces off for a day.
+//! `davy_sampled`, and a rate of 0 that turns traces off an hour at a time.
 
 use super::*;
 use crate::{
@@ -107,7 +107,7 @@ async fn keep_0_answers_200_and_holds_back_spans_for_a_day() {
     assert!(r.headers.get("retry-after").is_none());
     assert_eq!(
         r.headers["x-sentry-rate-limits"],
-        format!("{TRACE_RATE}, 86400:transaction;span:project:davy_traces_off").as_str()
+        format!("{TRACE_RATE}, 3600:transaction;span:project:davy_traces_off").as_str()
     );
     assert_eq!(
         refused(&t.s),
