@@ -291,7 +291,7 @@ fn the_migration_adds_both_tables_to_a_store_of_version_19() {
     let mut c = memory();
     write(&c, &rows(vec![row("2026-11-23", 1, 1, 1)])).unwrap();
     c.execute_batch(&format!(
-        "{removal} {cap} {confirm} {} {} {} {} {} {} {} {} {UNDO} PRAGMA user_version=19;",
+        "{traces} {removal} {cap} {confirm} {} {} {} {} {} {} {} {} {UNDO} PRAGMA user_version=19;",
         crate::accounts::sso::UNDO,
         crate::ledger::UNDO,
         crate::tokens::UNDO,
@@ -300,6 +300,7 @@ fn the_migration_adds_both_tables_to_a_store_of_version_19() {
         crate::usage::savings::UNDO,
         crate::self_report::own::UNDO,
         crate::vercel::UNDO,
+        traces = crate::traces::UNDO,
         removal = removal::UNDO,
         cap = store::new_issues::UNDO,
         confirm = crate::alert::confirm::UNDO

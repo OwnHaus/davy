@@ -122,18 +122,22 @@ fn error(message: &str) -> ErrorEvent {
 }
 
 /// Gives project `id` a row in each table of [`OWNED`], logs of a day
-/// retention has not cut yet, user feedback, a discarded issue, and a
+/// retention has not cut yet, a trace day it cut, user feedback, a discarded issue, and a
 /// monitor and a channel with a check and a notification that went out:
 /// data in every store but its events.
 pub fn seed(c: &Connection, id: i64) {
     let now = time::now_ms();
     for o in &OWNED {
-        if !matches!(o.table, "drop_rules" | "log_days" | "notifications") {
+        if !matches!(
+            o.table,
+            "drop_rules" | "log_days" | "trace_days" | "notifications"
+        ) {
             seed_row(c, o.table, id);
         }
     }
     c.execute_batch(&format!(
         "INSERT INTO log_days(day, project_id, records, bytes) VALUES ('2026-11-30', {id}, 3, 2048);
+         INSERT INTO trace_days(day, project_id, spans, bytes, cut) VALUES ('2026-11-30', {id}, 3, 2048, 1);
          INSERT INTO drop_rules(project_id, position, live, by, level, keep_percent, created_at, changed_at)
            VALUES ({id}, 1, 1, 'person', 5, 0, 1, 1);
          INSERT INTO user_feedback(project_id, received_at, issue_id, message)

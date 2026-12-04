@@ -47,8 +47,9 @@ const fn owned(table: &'static str, lead: Lead, key: &'static str) -> Owned {
 /// `monitors` and `channels` on their own, so with those this is every
 /// table with a `project_id` column, which a test checks. A row of
 /// `log_days` goes once retention cut its logs, so it stays while logs
-/// ingest counted for the project are on the disk.
-pub(crate) const OWNED: [Owned; 16] = [
+/// ingest counted for the project are on the disk, and a row of
+/// `trace_days` once retention cut its spans.
+pub(crate) const OWNED: [Owned; 17] = [
     owned("releases", Lead::Project, "rowid"),
     owned(
         "client_reports",
@@ -70,6 +71,10 @@ pub(crate) const OWNED: [Owned; 16] = [
     Owned {
         only: " AND t.cut=1",
         ..owned("log_days", Lead::Day, "day, project_id")
+    },
+    Owned {
+        only: " AND t.cut=1",
+        ..owned("trace_days", Lead::Day, "day, project_id")
     },
     owned("discarded_daily", Lead::Day, "day, project_id"),
     owned("searches", Lead::Project, "rowid"),

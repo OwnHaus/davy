@@ -79,3 +79,102 @@ fn an_upgrade_counts_every_channel_it_finds_as_confirmed() {
     assert_eq!(at, 7);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// The columns migration 33 gives `projects`, in order.
+const TRACE_COLUMNS: &str =
+    "SELECT trace_retention_days, traces_keep, quota_spans, spike_spans FROM projects WHERE id=?1";
+
+#[test]
+fn an_upgrade_to_traces_lets_a_removal_in_progress_go_on() {
+    let root = crate::test_support::scratch("store-traces");
+    // A store as version 32 left it, with a live project, a project being
+    // removed, and an error event that carries a trace id.
+    let before = MIGRATIONS
+        .iter()
+        .position(|m| *m == crate::traces::MIGRATION)
+        .unwrap();
+    assert_eq!(before, 32);
+    std::fs::create_dir_all(&root).unwrap();
+    let c = Connection::open(root.join(DB_FILE)).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    for sql in &MIGRATIONS[..before] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.execute_batch(
+        "PRAGMA user_version=32;
+         INSERT INTO projects(id,slug,public_key,created_at) VALUES (1,'web','k1',0),(2,'old','k2',0);
+         INSERT INTO removed_projects(id, slug, removed_at) VALUES (2, 'old', 5);
+         INSERT INTO issues(id,project_id,grouping_version,fingerprint,title,level,status,first_seen,last_seen,event_count)
+           VALUES (1,1,1,'f','t','error','unresolved',0,0,1);
+         INSERT INTO events(project_id,issue_id,event_id,timestamp,received_at,level,trace_id)
+           VALUES (1,1,'e1',0,0,'error','0af7651916cd43dd8448eb211c80319c');",
+    )
+    .unwrap();
+    drop(c);
+    let c = open(&root).unwrap();
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 33);
+    let cut: (i64, i64) = c
+        .query_row(
+            "SELECT logs_cut, traces_cut FROM removed_projects WHERE id=2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(cut, (0, 1));
+    // A removal after the upgrade waits for a trace retention pass.
+    c.execute_batch("INSERT INTO removed_projects(id, slug, removed_at) VALUES (1, 'web', 6);")
+        .unwrap();
+    let cut: i64 = c
+        .query_row(
+            "SELECT traces_cut FROM removed_projects WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cut, 0);
+    let unset: (Option<i64>, Option<f64>, Option<i64>, Option<i64>) = c
+        .query_row(TRACE_COLUMNS, [1], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap();
+    assert_eq!(unset, (None, None, None, None));
+    let days: i64 = c
+        .query_row("SELECT count(*) FROM trace_days", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(days, 0);
+    let plan: String = c
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT payload FROM events WHERE trace_id='0af7651916cd43dd8448eb211c80319c'",
+            [],
+            |r| r.get(3),
+        )
+        .unwrap();
+    assert_eq!(plan, "SEARCH events USING INDEX events_trace (trace_id=?)");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_trace_settings_refuse_values_out_of_range() {
+    let mut c = Connection::open_in_memory().unwrap();
+    init(&mut c).unwrap();
+    c.execute_batch("INSERT INTO projects(id,slug,public_key,created_at) VALUES (1,'web','k',0);")
+        .unwrap();
+    for set in [
+        "trace_retention_days=0",
+        "trace_retention_days=36501",
+        "traces_keep=-0.1",
+        "traces_keep=1.1",
+        "quota_spans=-1",
+        "spike_spans=-1",
+    ] {
+        let sql = format!("UPDATE projects SET {set} WHERE id=1");
+        assert!(c.execute_batch(&sql).is_err(), "{set}");
+    }
+    c.execute_batch(
+        "UPDATE projects SET trace_retention_days=36500, traces_keep=0, quota_spans=0, spike_spans=0 WHERE id=1",
+    )
+    .unwrap();
+}

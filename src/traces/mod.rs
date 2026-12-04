@@ -61,6 +61,23 @@ pub const DROPPED_LINKS: &str = "davy.dropped_links";
 /// Set on a span of over [`MAX_DURATION`].
 pub const LONG_SPAN: &str = "davy.long_span";
 
+/// Migration 33 ("Migration 33" in `docs/design.md`). Every new column of
+/// `projects` is `NULL` until set, which reads as the server's default, so
+/// no row is rewritten. A removal in progress gets `traces_cut=1`: before
+/// this migration Davy stored no span, so it has none to wait for. The
+/// index finds a trace's day from an error event; partial, because most
+/// events carry no trace id.
+pub const MIGRATION: &str = "ALTER TABLE projects ADD COLUMN trace_retention_days INTEGER CHECK(trace_retention_days BETWEEN 1 AND 36500);
+ALTER TABLE projects ADD COLUMN traces_keep REAL CHECK(traces_keep BETWEEN 0 AND 1);
+ALTER TABLE projects ADD COLUMN quota_spans INTEGER CHECK(quota_spans >= 0);
+ALTER TABLE projects ADD COLUMN spike_spans INTEGER CHECK(spike_spans >= 0);
+CREATE TABLE trace_days(day TEXT NOT NULL, project_id INTEGER NOT NULL REFERENCES projects(id), spans INTEGER NOT NULL, bytes INTEGER NOT NULL, cut INTEGER NOT NULL DEFAULT 0 CHECK(cut IN (0, 1)), PRIMARY KEY(day, project_id)) WITHOUT ROWID;
+ALTER TABLE removed_projects ADD COLUMN traces_cut INTEGER NOT NULL DEFAULT 0 CHECK(traces_cut IN (0, 1));
+UPDATE removed_projects SET traces_cut=1;
+CREATE INDEX events_trace ON events(trace_id) WHERE trace_id IS NOT NULL;";
+/// Undoes [`MIGRATION`], for tests that run the migrations again.
+pub const UNDO: &str = "DROP INDEX events_trace; ALTER TABLE removed_projects DROP COLUMN traces_cut; DROP TABLE trace_days; ALTER TABLE projects DROP COLUMN spike_spans; ALTER TABLE projects DROP COLUMN quota_spans; ALTER TABLE projects DROP COLUMN traces_keep; ALTER TABLE projects DROP COLUMN trace_retention_days;";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Span {
     pub project_id: i64,
