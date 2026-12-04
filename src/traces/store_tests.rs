@@ -1,6 +1,5 @@
 use super::{
-    COMMIT_AT_HEAP, MAX_OPEN_DAYS, Pipeline, State, StoredSpan, TraceQueue, TraceQueueError,
-    TraceWriter,
+    COMMIT_AT_HEAP, MAX_OPEN_DAYS, State, StoredSpan, TraceQueue, TraceQueueError, TraceWriter,
     floor::{Floor, back, roomy},
     read_trace,
 };
@@ -13,13 +12,13 @@ use crate::{
 use jiff::civil::{Date, date};
 use serde_json::json;
 
-const TRACE: [u8; 16] = [
+pub(super) const TRACE: [u8; 16] = [
     0x5b, 0x8e, 0xff, 0xf7, 0x98, 0x03, 0x81, 0x03, 0xd2, 0x69, 0xb6, 0x33, 0x81, 0x3f, 0xc6, 0x0c,
 ];
 const ROOT: [u8; 8] = [0xee, 0xe1, 0x9b, 0x7e, 0xc3, 0xc1, 0xb1, 0x74];
 const CHILD: [u8; 8] = [0xee, 0xe1, 0x9b, 0x7e, 0xc3, 0xc1, 0xb1, 0x75];
 /// 2026-12-04T00:00:00Z.
-const MIDNIGHT: i64 = 1_796_342_400_000_000_000;
+pub(super) const MIDNIGHT: i64 = 1_796_342_400_000_000_000;
 const GIB: u64 = 1024 * 1024 * 1024;
 
 /// A request whose root span starts on 3 December and ends on 4 December,
@@ -105,19 +104,24 @@ fn a_trace_across_midnight_is_written_to_both_days_and_read_back() {
             .clone(),
     };
     assert_eq!(
-        read_trace(&root, date(2026, 12, 3), TRACE).unwrap(),
+        read_trace(&root, date(2026, 12, 3), 7, TRACE).unwrap(),
         [child]
     );
     assert_eq!(
-        read_trace(&root, date(2026, 12, 4), TRACE).unwrap(),
+        read_trace(&root, date(2026, 12, 4), 7, TRACE).unwrap(),
         [root_span]
     );
-    assert_eq!(read_trace(&root, date(2026, 12, 5), TRACE).unwrap(), []);
-    assert_eq!(read_trace(&root, date(2026, 12, 4), [1; 16]).unwrap(), []);
+    assert_eq!(read_trace(&root, date(2026, 12, 5), 7, TRACE).unwrap(), []);
+    assert_eq!(
+        read_trace(&root, date(2026, 12, 4), 7, [1; 16]).unwrap(),
+        []
+    );
+    // Another project's trace of the same id is not this one.
+    assert_eq!(read_trace(&root, date(2026, 12, 4), 8, TRACE).unwrap(), []);
 }
 
 /// A bare span of the test trace that ends at `end`.
-fn span(span_id: u8, end: i64) -> Span {
+pub(super) fn span(span_id: u8, end: i64) -> Span {
     Span {
         project_id: 1,
         trace_id: TRACE,
@@ -137,8 +141,9 @@ fn span(span_id: u8, end: i64) -> Span {
     }
 }
 
-fn ids(root: &std::path::Path, day: Date) -> Vec<[u8; 8]> {
-    let spans = read_trace(root, day, TRACE).unwrap();
+/// The span ids of the test trace the index of `day` holds.
+pub(super) fn ids(root: &std::path::Path, day: Date) -> Vec<[u8; 8]> {
+    let spans = read_trace(root, day, 1, TRACE).unwrap();
     spans.into_iter().map(|s| s.span_id).collect()
 }
 
@@ -234,14 +239,11 @@ fn the_writer_commits_once_the_spans_it_handed_over_weigh_the_cap() {
 }
 
 #[test]
-fn only_the_last_10000_spans_handed_to_a_day_count_as_waiting() {
-    let mut pipeline = Pipeline::default();
-    for _ in 0..10_000 {
-        pipeline.push(2);
-    }
-    assert_eq!(pipeline.heap, 20_000);
-    pipeline.push(5);
-    assert_eq!(pipeline.heap, 20_003);
-    pipeline.clear();
-    assert_eq!(pipeline.heap, 0);
+fn a_queue_without_its_writer_refuses_spans_as_stopped() {
+    let (queue, inbox) = TraceQueue::bounded(10, 1 << 20, Floor::default());
+    drop(inbox);
+    let mut batch = Batch::new();
+    batch.spans = vec![span(1, MIDNIGHT)];
+    batch.recount();
+    assert_eq!(queue.push(batch), Err(TraceQueueError::Stopped));
 }

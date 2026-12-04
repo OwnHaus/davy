@@ -238,6 +238,17 @@ impl ResourceAttrs {
     pub(super) fn shared(&self) -> &Arc<Shared> {
         &self.shared
     }
+
+    /// The heap the attributes this segment keeps would take as its own,
+    /// priced as [`super::attrs::heap`] prices a span's: what a copy of
+    /// them into the segment's document holds, where the batch counts the
+    /// shared copy once.
+    pub(super) fn heap(&self) -> usize {
+        let (count, inside) = self.iter().fold((0, 0), |(n, sum), (k, v)| {
+            (n + 1, sum + text(k.len()) + value_heap(v))
+        });
+        text(count * size_of::<(String, AttrValue)>()) + inside
+    }
 }
 
 impl PartialEq for ResourceAttrs {

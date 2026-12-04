@@ -3,7 +3,7 @@
 //! "Storage" under "Traces" in docs/design.md.
 //!
 //! cargo run --release --example span_ingest -- ingest DATA [SPANS]
-//! cargo run --release --example span_ingest -- limits DATA [SECONDS]
+//! cargo run --release --example span_ingest -- limits DATA [SECONDS [both|spans|logs|shared]]
 //!
 //! `ingest`: SPANS (300,000 by default) spans of a web backend, made before
 //! the clock starts, are written through the trace queue as fast as the
@@ -11,7 +11,10 @@
 //! `limits`: for SECONDS (20 by default) both writers are flooded with rows
 //! as heavy as the limits let them be, spans over the 2 days the trace
 //! writer keeps open and logs over the 3 the log writer does, so both
-//! queues stay full to their bytes. Each part runs in a process of its own,
+//! queues stay full to their bytes; `spans` or `logs` floods one writer
+//! and leaves the other idle, and `shared` floods the trace writer with
+//! requests of 10,000 segments under one heavy resource, which each
+//! segment's document copies. Each part runs in a process of its own,
 //! so what one leaves in the allocator does not count in the other. The
 //! resident memory of the process is sampled every 100 ms.
 //!
@@ -25,12 +28,13 @@ use davy::{
         LogLevel, LogRecord, LogSource,
         store::{LogWriter, QueueError, no_overrides},
     },
-    time::{DAY_NS, now_ns},
+    time::now_ns,
     traces::{
         AttrValue, Batch, Span, SpanKind, SpanSource, SpanStatus,
         store::{TraceWriter, floor},
     },
 };
+use heavy::{Texts, heavy_logs, heavy_spans, shared_spans};
 use serde_json::{Map, json};
 use std::{
     io::Write,
@@ -42,6 +46,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "span_ingest/heavy.rs"]
+mod heavy;
 
 struct Rng(u64);
 impl Rng {
@@ -511,78 +518,6 @@ fn ingest(data: &Path, total: usize, sampler: &Sampler, out: &mut impl Write) ->
     Ok(())
 }
 
-/// 64 texts of 8 KiB of words and ids, as long messages and long
-/// attributes hold, made once so the floods are not slowed by making them.
-struct Texts(Vec<String>);
-
-const WORDS: [&str; 16] = [
-    "order", "cart", "payment", "timeout", "retry", "user", "session", "query", "index", "cache",
-    "miss", "upstream", "latency", "worker", "batch", "commit",
-];
-
-impl Texts {
-    fn new(rng: &mut Rng) -> Self {
-        let texts = (0..64)
-            .map(|_| {
-                let mut t = String::with_capacity(8_300);
-                while t.len() < 8_192 {
-                    if rng.below(4) == 0 {
-                        t.push_str(&rng.hex(8));
-                    } else {
-                        t.push_str(rng.pick(&WORDS));
-                    }
-                    t.push(' ');
-                }
-                t
-            })
-            .collect();
-        Self(texts)
-    }
-
-    /// `len` bytes of text, starting with an id of its own.
-    fn take(&self, rng: &mut Rng, len: usize) -> String {
-        let mut t = String::with_capacity(len + 8_192);
-        t.push_str(&rng.hex(16));
-        while t.len() < len {
-            t.push(' ');
-            let i = usize::try_from(rng.below(64)).unwrap_or(0);
-            t.push_str(&self.0[i]);
-        }
-        t.truncate(len);
-        t
-    }
-}
-
-/// 100 spans as heavy as the limits let them be: 8 attributes of 7,900
-/// bytes, just under the 64 KiB a span's attributes may weigh. Their ends
-/// alternate between today and yesterday, the 2 days the writer keeps open.
-fn heavy_spans(rng: &mut Rng, texts: &Texts) -> Batch {
-    let now = now_ns();
-    let mut spans = web_batches(rng, 100, 100)
-        .pop()
-        .map(|b| b.spans)
-        .unwrap_or_default();
-    for (i, span) in spans.iter_mut().enumerate() {
-        span.end = now - i64::try_from(i % 2).unwrap_or(0) * DAY_NS;
-        span.attributes = (0..8)
-            .map(|k| (format!("attr.{k}"), AttrValue::Str(texts.take(rng, 7_900))))
-            .collect();
-    }
-    batch(spans)
-}
-
-/// 100 logs of 60,000-byte messages, over today and the 2 days before,
-/// the 3 days the log writer keeps open.
-fn heavy_logs(rng: &mut Rng, texts: &Texts) -> Vec<LogRecord> {
-    let now = now_ns();
-    (0..100)
-        .map(|i| {
-            let message = texts.take(rng, 60_000);
-            log(rng, now - (i % 3) * DAY_NS, message)
-        })
-        .collect()
-}
-
 /// Both writers, or one of them as `flood` says, flooded with heavy rows
 /// for `seconds`; the other is started and left idle.
 fn limits(
@@ -600,7 +535,7 @@ fn limits(
         let feeder = scope.spawn(|| {
             let mut rng = Rng(0x2545_f491_4f6c_dd1d);
             let next = || heavy_logs(&mut rng, &texts);
-            if flood == "spans" {
+            if flood == "spans" || flood == "shared" {
                 stop.store(true, Relaxed);
             }
             feed_logs(&logs.queue, &stop, false, next)
@@ -612,7 +547,12 @@ fn limits(
             thread::sleep(until.saturating_duration_since(Instant::now()));
         }
         while Instant::now() < until {
-            push_spans(&traces, heavy_spans(&mut rng, &texts), &mut spans)?;
+            let batch = if flood == "shared" {
+                shared_spans(&mut rng, &texts)?
+            } else {
+                heavy_spans(&mut rng, &texts)
+            };
+            push_spans(&traces, batch, &mut spans)?;
         }
         stop.store(true, Relaxed);
         let logged = feeder
@@ -621,11 +561,12 @@ fn limits(
         Ok((spans, logged))
     })?;
     let full = sampler.take();
+    let closing = Instant::now();
     drop(traces.queue);
     drop(logs.queue);
     join(traces.thread, "trace writer")?;
     join(logs.thread, "log writer")?;
-    let after = sampler.take();
+    let (after, closed) = (sampler.take(), closing.elapsed().as_secs_f64());
     #[expect(clippy::cast_precision_loss, reason = "a rate to 3 digits")]
     let rate = |p: &Pushed| mib(p.heap) / seconds as f64;
     writeln!(
@@ -640,13 +581,13 @@ fn limits(
     )?;
     writeln!(
         out,
-        "limits: before, {base}; peak while flooded, {full}; peak while the writers closed, {after}"
+        "limits: before, {base}; peak while flooded, {full}; peak while the writers closed, {after}; they took {closed:.1}s to close"
     )?;
     Ok(())
 }
 
 fn main() -> Result<()> {
-    let usage = "usage: span_ingest ingest DATA [SPANS] | span_ingest limits DATA [SECONDS [both|spans|logs]]";
+    let usage = "usage: span_ingest ingest DATA [SPANS] | span_ingest limits DATA [SECONDS [both|spans|logs|shared]]";
     let mut args = std::env::args().skip(1);
     let part = args.next().context(usage)?;
     let data = PathBuf::from(args.next().context(usage)?);
@@ -668,7 +609,7 @@ fn main() -> Result<()> {
         }
         "limits" => {
             let flood = args.next().unwrap_or_else(|| "both".into());
-            if !["both", "spans", "logs"].contains(&flood.as_str()) {
+            if !["both", "spans", "logs", "shared"].contains(&flood.as_str()) {
                 bail!(usage);
             }
             let seconds = number.unwrap_or(20);

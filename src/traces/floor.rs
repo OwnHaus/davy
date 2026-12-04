@@ -2,7 +2,7 @@
 //! spans as `davy_low_disk`, so spans never fill the disk errors and logs
 //! are written to. See "Disk" under "Traces" in docs/design.md.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::{
     path::Path,
     sync::{
@@ -12,8 +12,10 @@ use std::{
     time::Duration,
 };
 
-/// How often the trace writer reads the free space of the data volume.
-pub const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often the trace writer reads the free space of the data volume. A
+/// reading costs microseconds, and what the writer can write between two
+/// readings is the margin the floor must leave.
+pub const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// The floor on a volume small enough that 5% of it is less.
 pub const MIN_FLOOR: u64 = 1024 * 1024 * 1024;
 
@@ -55,8 +57,13 @@ impl Floor {
     }
 
     /// Reads the volume that holds `dir` with `volume`, as [`Floor::read`].
+    /// A volume that reports no size is a failed reading, not one that is
+    /// always below the floor.
     pub fn check(&self, dir: &Path, volume: Volume) -> Result<Option<bool>> {
         let (free, total) = volume(dir)?;
+        if total == 0 {
+            bail!("the volume of {} reports a size of 0", dir.display());
+        }
         Ok(self.read(free, total))
     }
 }

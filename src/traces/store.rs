@@ -3,19 +3,23 @@
 //! ([`TraceWriter`]). See "Storage" under "Traces" in docs/design.md.
 
 use super::{AttrValue, Span, SpanKind, SpanStatus, hex};
-use crate::{logs::store::open_day, time::day_of};
+use crate::{
+    logs::store::open_day,
+    pipeline::{Pipeline, by_day},
+    time::day_of,
+};
 use anyhow::{Context as _, Result};
 use jiff::civil::Date;
 use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tantivy::{
     DocAddress, Index, IndexWriter, ReloadPolicy, Searcher, TantivyDocument, Term,
     collector::DocSetCollector,
-    query::TermQuery,
+    query::{BooleanQuery, Query, TermQuery},
     schema::{
         FAST, Field, INDEXED, IndexRecordOption, OwnedValue, STORED, STRING, Schema, TEXT,
         Value as _,
@@ -45,21 +49,19 @@ pub const WRITER_HEAP: usize = 32_000_000;
 /// Spans the trace queue holds at most, beside [`QUEUE_BYTES`].
 pub const QUEUE_SPANS: usize = 20_000;
 /// The heap the spans in the trace queue may hold, by
-/// [`super::Batch::heap`].
-pub const QUEUE_BYTES: usize = 32 * 1024 * 1024;
+/// [`super::Batch::heap`]: the span budget's 64 MiB, so a batch parsed
+/// within the budget is one the queue can take once it is empty.
+pub const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const COMMIT_EVERY: Duration = Duration::from_secs(1);
 const COMMIT_AT_SPANS: usize = 100_000;
 /// The heap of the spans that may wait in Tantivy's channels, by
-/// [`super::heap`], at which the writer commits before the next span.
-/// Tantivy's `IndexWriter` holds up to [`PIPELINE`] documents in a channel
-/// before its indexing thread, whatever they weigh, and a commit is the one
-/// call that waits for that channel to empty. Without this, 2 open days of
-/// spans of 64 KiB of attributes held about 1.1 GB there (measured in
-/// "Memory" under "Traces" in docs/design.md).
+/// [`weight`], at which the writer commits before the next span. Tantivy's
+/// `IndexWriter` holds up to [`crate::pipeline::DOCS`] documents in a
+/// channel before its indexing thread, whatever they weigh, and a commit is
+/// the one call that waits for that channel to empty. Without this, 2 open
+/// days of spans of 64 KiB of attributes held about 1.1 GB there (measured
+/// in "Memory" under "Traces" in docs/design.md).
 pub const COMMIT_AT_HEAP: usize = 32 * 1024 * 1024;
-/// Documents Tantivy 0.27's `IndexWriter` holds in its channel at most
-/// (`PIPELINE_MAX_SIZE_IN_DOCS`, which it does not let a caller set).
-const PIPELINE: usize = 10_000;
 const IDLE_CLOSE: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy)]
@@ -134,10 +136,23 @@ fn document(f: &Fields, span: Span) -> TantivyDocument {
     d
 }
 
+/// What a span's document holds and may wait in Tantivy's channel: the
+/// span, and the attributes of its resource, which [`document`] copies
+/// into each segment's document while the batch holds them once.
+fn weight(span: &Span) -> usize {
+    super::heap(span) + span.resource.as_ref().map_or(0, |r| r.heap())
+}
+
 fn owned(v: AttrValue) -> OwnedValue {
     match v {
         AttrValue::Str(s) => OwnedValue::Str(s),
         AttrValue::Int(n) => OwnedValue::I64(n),
+        // JSON has no NaN or infinity, so the index would read them back as
+        // null. They are kept as OTLP JSON writes them.
+        AttrValue::Float(n) if n.is_nan() => OwnedValue::Str("NaN".into()),
+        AttrValue::Float(n) if n.is_infinite() => {
+            OwnedValue::Str(if n > 0.0 { "Infinity" } else { "-Infinity" }.into())
+        }
         AttrValue::Float(n) => OwnedValue::F64(n),
         AttrValue::Bool(b) => OwnedValue::Bool(b),
         AttrValue::Array(items) => OwnedValue::Array(items.into_iter().map(owned).collect()),
@@ -151,39 +166,17 @@ struct OpenDay {
     pipeline: Pipeline,
 }
 
-/// The weights of the last [`PIPELINE`] spans handed to a day since its
-/// last commit: those that may still wait in Tantivy's channel. Spans of
-/// a kilobyte never fill [`COMMIT_AT_HEAP`] this way, so they commit once
-/// a second as before; only heavy ones commit sooner.
-#[derive(Default)]
-struct Pipeline {
-    weights: VecDeque<usize>,
-    heap: usize,
-}
-
-impl Pipeline {
-    fn push(&mut self, weight: usize) {
-        self.weights.push_back(weight);
-        self.heap += weight;
-        if self.weights.len() > PIPELINE
-            && let Some(old) = self.weights.pop_front()
-        {
-            self.heap -= old;
-        }
-    }
-
-    fn clear(&mut self) {
-        self.weights.clear();
-        self.heap = 0;
-    }
-}
-
 /// The open days of the trace writer and what it has not committed.
 pub(super) struct State {
     root: PathBuf,
     fields: Fields,
     open: HashMap<Date, OpenDay>,
     uncommitted: usize,
+    /// [`COMMIT_AT_HEAP`], [`COMMIT_AT_SPANS`] and [`IDLE_CLOSE`], lower in
+    /// tests.
+    commit_at_heap: usize,
+    commit_at_spans: usize,
+    idle_close: Duration,
 }
 
 impl State {
@@ -193,6 +186,9 @@ impl State {
             fields: schema().1,
             open: HashMap::new(),
             uncommitted: 0,
+            commit_at_heap: COMMIT_AT_HEAP,
+            commit_at_spans: COMMIT_AT_SPANS,
+            idle_close: IDLE_CLOSE,
         }
     }
 
@@ -200,19 +196,29 @@ impl State {
         &self.root
     }
 
-    /// The writer of `day`, opened when it is not, closing the day written
-    /// least recently when [`MAX_OPEN_DAYS`] are open.
+    /// Closes the day written least recently when [`MAX_OPEN_DAYS`] are open
+    /// and `day` is not one of them. The day closed is out of the open days
+    /// whether its close holds or not, so `day` can open either way.
+    fn room(&mut self, day: Date) -> Result<()> {
+        if self.open.contains_key(&day) || self.open.len() < MAX_OPEN_DAYS {
+            return Ok(());
+        }
+        let Some(oldest) = self
+            .open
+            .iter()
+            .min_by_key(|(_, o)| o.last_write)
+            .map(|(d, _)| *d)
+        else {
+            return Ok(());
+        };
+        self.close(oldest)
+            .with_context(|| format!("close the trace day {oldest}"))
+    }
+
+    /// The writer of `day`, opened when it is not.
     fn writer(&mut self, day: Date) -> Result<&mut OpenDay> {
         if !self.open.contains_key(&day) {
-            if self.open.len() >= MAX_OPEN_DAYS
-                && let Some(oldest) = self
-                    .open
-                    .iter()
-                    .min_by_key(|(_, o)| o.last_write)
-                    .map(|(d, _)| *d)
-            {
-                self.close(oldest)?;
-            }
+            self.room(day)?;
             let index = open_day(&self.root, day, schema().0)?;
             let writer = index.writer_with_num_threads(1, WRITER_HEAP)?;
             let open = OpenDay {
@@ -226,45 +232,59 @@ impl State {
         Ok(self.open.get_mut(&day).expect("inserted above"))
     }
 
-    /// Adds `spans`, each to the day of its end. A day that cannot be
-    /// opened, such as a stray in its place, loses its own spans, not those
-    /// of the other days.
+    /// Adds `spans`, each to the day of its end, day by day: the open days
+    /// first, then the others oldest first, so a batch opens each of its
+    /// days once, however its ends go round them. A day that fails loses
+    /// its own spans, not those of the other days.
     pub(super) fn add(&mut self, spans: Vec<Span>) -> Result<()> {
+        let open = &self.open;
+        let days = by_day(spans, |s| day_of(s.end), |d| open.contains_key(&d));
+        let mut first = None;
+        for (day, spans) in days {
+            self.add_day(day, spans, &mut first);
+        }
+        if self.uncommitted >= self.commit_at_spans
+            && let Err(e) = self.commit()
+        {
+            first.get_or_insert(e);
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Adds the spans of `day`, keeping the first error in `first`.
+    fn add_day(&mut self, day: Date, spans: Vec<Span>, first: &mut Option<anyhow::Error>) {
+        // A day closed to make room is reported, and `day` opens anyway.
+        if let Err(e) = self.room(day) {
+            first.get_or_insert(e);
+        }
         let fields = self.fields;
-        let (mut failed, mut first) = (HashSet::new(), None);
         for span in spans {
-            let day = day_of(span.end);
-            if failed.contains(&day) {
-                continue;
-            }
-            let waiting: usize = self.open.values().map(|o| o.pipeline.heap).sum();
-            if waiting >= COMMIT_AT_HEAP
+            let waiting: usize = self.open.values().map(|o| o.pipeline.heap()).sum();
+            if waiting >= self.commit_at_heap
                 && let Err(e) = self.commit()
             {
                 first.get_or_insert(e);
             }
-            let weight = super::heap(&span);
+            let weight = weight(&span);
             let open = match self.writer(day) {
                 Ok(open) => open,
                 Err(e) => {
-                    failed.insert(day);
                     first.get_or_insert(e);
-                    continue;
+                    return;
                 }
             };
             if let Err(e) = open.writer.add_document(document(&fields, span)) {
+                // As after a failed commit, the writer may have lost its
+                // indexing thread. The day opens again on its next span.
                 self.open.remove(&day);
-                return Err(e.into());
+                first.get_or_insert(e.into());
+                return;
             }
             open.last_write = Instant::now();
             open.dirty = true;
             open.pipeline.push(weight);
             self.uncommitted += 1;
         }
-        if self.uncommitted >= COMMIT_AT_SPANS {
-            self.commit()?;
-        }
-        first.map_or(Ok(()), Err)
     }
 
     pub(super) fn commit(&mut self) -> Result<()> {
@@ -303,7 +323,7 @@ impl State {
         let idle: Vec<_> = self
             .open
             .iter()
-            .filter(|(_, o)| o.last_write.elapsed() >= IDLE_CLOSE)
+            .filter(|(_, o)| o.last_write.elapsed() >= self.idle_close)
             .map(|(d, _)| *d)
             .collect();
         self.close_each(idle)
@@ -353,9 +373,15 @@ pub struct StoredSpan {
     pub attributes: Map<String, Value>,
 }
 
-/// The spans of `trace` the index of `day` under `root` holds, by end and
-/// then span id. None of them when the day has no index.
-pub fn read_trace(root: &Path, day: Date, trace: [u8; 16]) -> Result<Vec<StoredSpan>> {
+/// The spans of `trace` in `project` the index of `day` under `root`
+/// holds, by end and then span id. None of them when the day has no index.
+/// It collects every match: the query step bounds what it reads.
+pub fn read_trace(
+    root: &Path,
+    day: Date,
+    project: i64,
+    trace: [u8; 16],
+) -> Result<Vec<StoredSpan>> {
     let dir = root.join(day.to_string());
     if !dir.join("meta.json").exists() {
         return Ok(Vec::new());
@@ -367,8 +393,11 @@ pub fn read_trace(root: &Path, day: Date, trace: [u8; 16]) -> Result<Vec<StoredS
         .try_into()
         .map(|r: tantivy::IndexReader| r.searcher())?;
     let f = schema().1;
-    let term = Term::from_field_text(f.trace_id, &hex(&trace));
-    let query = TermQuery::new(term, IndexRecordOption::Basic);
+    let term = |t| Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>;
+    let query = BooleanQuery::intersection(vec![
+        term(Term::from_field_text(f.trace_id, &hex(&trace))),
+        term(Term::from_field_u64(f.project, project.cast_unsigned())),
+    ]);
     let mut spans = searcher
         .search(&query, &DocSetCollector)?
         .into_iter()
@@ -420,3 +449,7 @@ fn stored(searcher: &Searcher, f: &Fields, at: DocAddress) -> Result<StoredSpan>
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_day_tests.rs"]
+mod day_tests;

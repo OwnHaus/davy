@@ -1,6 +1,6 @@
 //! The trace writer thread: it takes batches of spans from the trace
 //! queue, writes each span to the day of its end, commits every second and
-//! reads the free space of the data volume every 10 s.
+//! reads the free space of the data volume every second.
 
 use super::{
     COMMIT_EVERY, QUEUE_BYTES, QUEUE_SPANS, State,
@@ -91,6 +91,9 @@ impl TraceWriter {
     pub fn start_on(root: PathBuf, volume: Volume) -> Result<Self> {
         std::fs::create_dir_all(&root)?;
         let floor = Floor::default();
+        // Read before the queue is handed out, so a volume already below
+        // the floor refuses the first spans too.
+        check_floor(&floor, volume, &root);
         let (queue, inbox) = TraceQueue::bounded(QUEUE_SPANS, QUEUE_BYTES, floor.clone());
         let state = State::new(root);
         let beat = crate::beat::Beat::default();
@@ -116,7 +119,7 @@ fn run(
     beat: &crate::beat::Beat,
 ) {
     let mut next_commit = Instant::now() + COMMIT_EVERY;
-    let mut next_floor = Instant::now();
+    let mut next_floor = Instant::now() + CHECK_EVERY;
     loop {
         beat.busy();
         if Instant::now() >= next_floor {
@@ -145,13 +148,15 @@ fn run(
 }
 
 /// Reads the free space of the trace directory's volume and says when
-/// spans start or stop being refused for it.
+/// spans start or stop being refused for it. A reading that fails leaves
+/// the floor as it was and warns: spans are not refused for good because
+/// the volume could not be read once.
 fn check_floor(floor: &Floor, volume: Volume, root: &std::path::Path) {
     match floor.check(root, volume) {
         Ok(Some(true)) => self_report::warn(
             "trace writer",
             format_args!(
-                "free disk space is below the larger of 5% of the volume and {} GiB: spans are refused until it is 1% above it",
+                "free disk space is below the larger of 5% of the volume and {} GiB: spans are refused until it is back to the floor plus 1% of the volume",
                 MIN_FLOOR >> 30
             ),
         ),
@@ -171,3 +176,7 @@ fn report(level: LogLevel, what: &str, r: Result<()>) {
         self_report::log(level, "trace writer", format_args!("{what}: {e:#}"));
     }
 }
+
+#[cfg(test)]
+#[path = "writer_tests.rs"]
+mod tests;
