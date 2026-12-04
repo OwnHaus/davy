@@ -29,6 +29,7 @@ pub mod net;
 #[cfg(test)]
 mod net_tests;
 pub mod oidc;
+mod pipeline;
 pub mod query;
 pub mod queue;
 pub mod quota;

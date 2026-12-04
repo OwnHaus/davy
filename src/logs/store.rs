@@ -1,6 +1,6 @@
 use super::{LogLevel, LogRecord, LogSource, ORIGINAL_TIMESTAMP, patterns};
 use crate::time::{DAY_NS, day_of};
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -33,6 +33,13 @@ const RETENTION_RETRY: Duration = Duration::from_secs(5);
 /// How long one retention pass may spend deleting before it lets writes in.
 const RETENTION_BUDGET: Duration = Duration::from_secs(1);
 const WRITER_HEAP: usize = 64_000_000;
+/// The heap of the logs that may wait in Tantivy's channels, by
+/// [`crate::heap::of_record`], at which the writer commits before the next
+/// log: as much as the queue holds. Each open day's `IndexWriter` holds up
+/// to [`crate::pipeline::DOCS`] documents before its indexing thread,
+/// whatever they weigh, so 3 days of logs of 64 KiB could hold about 1.9 GB
+/// there. Logs of a few kilobytes never reach it and commit once a second.
+const COMMIT_AT_HEAP: usize = QUEUE_BYTES;
 pub const QUEUE_ROWS: usize = 50_000;
 pub const QUEUE_BYTES: usize = 128 * 1024 * 1024;
 /// 100 years. A longer window would overflow the nanosecond cutoff.
@@ -187,6 +194,7 @@ struct OpenDay {
     pattern: Option<Field>,
     last_write: Instant,
     dirty: bool,
+    pipeline: crate::pipeline::Pipeline,
 }
 
 pub(super) struct State {
@@ -205,6 +213,8 @@ pub(super) struct State {
     strays: HashSet<String>,
     open: HashMap<Date, OpenDay>,
     uncommitted: usize,
+    /// [`COMMIT_AT_HEAP`], lower in tests.
+    commit_at_heap: usize,
     tallies: Arc<Mutex<tally::Days>>,
     /// Counts of `log_days` per day and project until their commit holds.
     pending: HashMap<Date, HashMap<i64, crate::usage::Count>>,
@@ -237,6 +247,7 @@ impl State {
             strays: HashSet::new(),
             open: HashMap::new(),
             uncommitted: 0,
+            commit_at_heap: COMMIT_AT_HEAP,
             pending: HashMap::new(),
             log_days: LogDays::new(crate::time::now_ms()),
             listed: false,
@@ -261,17 +272,28 @@ impl State {
         }
     }
 
+    /// Closes the day written least recently when [`MAX_OPEN_DAYS`] are open
+    /// and `day` is not one of them. The day closed is out of the open days
+    /// whether its close holds or not, so `day` can open either way.
+    fn room(&mut self, day: Date) -> Result<()> {
+        if self.open.contains_key(&day) || self.open.len() < MAX_OPEN_DAYS {
+            return Ok(());
+        }
+        let Some(oldest) = self
+            .open
+            .iter()
+            .min_by_key(|(_, o)| o.last_write)
+            .map(|(d, _)| *d)
+        else {
+            return Ok(());
+        };
+        self.close(oldest)
+            .with_context(|| format!("close the log day {oldest}"))
+    }
+
     fn writer(&mut self, day: Date) -> Result<&mut OpenDay> {
         if !self.open.contains_key(&day) {
-            if self.open.len() >= MAX_OPEN_DAYS
-                && let Some(oldest) = self
-                    .open
-                    .iter()
-                    .min_by_key(|(_, o)| o.last_write)
-                    .map(|(d, _)| *d)
-            {
-                self.close(oldest)?;
-            }
+            self.room(day)?;
             // A log for a day turning cold keeps it hot, and one for a
             // day a failure left half cold goes into a new hot day.
             self.unseal(day)?;
@@ -287,71 +309,103 @@ impl State {
                     pattern,
                     last_write: Instant::now(),
                     dirty: false,
+                    pipeline: crate::pipeline::Pipeline::default(),
                 },
             );
         }
         Ok(self.open.get_mut(&day).expect("inserted above"))
     }
 
+    /// Adds `batch`, judged in the order it came, as the drop rules count
+    /// it, and written day by day, so a batch opens each of its days once.
+    /// A day that fails loses its own logs, not those of the other days.
     pub(super) fn add(&mut self, batch: Vec<LogRecord>) -> Result<()> {
-        let fields = self.fields;
-        let (mut failed, mut first) = (HashSet::new(), None);
         self.judge.refresh();
+        let mut kept = Vec::with_capacity(batch.len());
         for mut r in batch {
             self.settle(&mut r);
             // A dropped line is counted for its rule and nowhere else: not
             // stored, so not in `log_days` or the pattern counters.
             let mut seen = crate::drops::Seen::default();
-            if !self.judge.keep(&r, &mut seen) {
-                continue;
+            if self.judge.keep(&r, &mut seen) {
+                kept.push((r, seen));
             }
-            let day = day_of(r.timestamp);
-            if failed.contains(&day) {
-                continue;
+        }
+        self.log_days.add_drops(self.judge.take());
+        let open = &self.open;
+        let days = crate::pipeline::by_day(
+            kept,
+            |(r, _)| day_of(r.timestamp),
+            |d| open.contains_key(&d),
+        );
+        let mut first = None;
+        for (day, logs) in days {
+            self.add_day(day, logs, &mut first);
+        }
+        if self.uncommitted >= COMMIT_AT_DOCS
+            && let Err(e) = self.commit()
+        {
+            first.get_or_insert(e);
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Adds the logs of `day`, keeping the first error in `first`.
+    fn add_day(
+        &mut self,
+        day: Date,
+        logs: Vec<(LogRecord, crate::drops::Seen)>,
+        first: &mut Option<anyhow::Error>,
+    ) {
+        // `settle` judges a log by when it was observed, so one that waited
+        // in the queue can land in a day retention has gone through
+        // already. The next pass checks the day again. A failed cut of its
+        // counters is not tried again, as it would take the counts of this
+        // log too.
+        self.swept.remove(&day);
+        self.uncut.remove(&day);
+        if let Err(e) = self.room(day) {
+            first.get_or_insert(e);
+        }
+        let fields = self.fields;
+        for (r, mut seen) in logs {
+            let waiting: usize = self.open.values().map(|o| o.pipeline.heap()).sum();
+            if waiting >= self.commit_at_heap
+                && let Err(e) = self.commit()
+            {
+                first.get_or_insert(e);
             }
-            // `settle` judges a log by when it was observed, so one that
-            // waited in the queue can land in a day retention has gone
-            // through already. The next pass checks the day again. A
-            // failed cut of its counters is not tried again, as it would
-            // take the counts of this log too.
-            self.swept.remove(&day);
-            self.uncut.remove(&day);
-            // A day that cannot be opened, such as a stray in its place,
-            // loses its own logs, not those of the other days. Counted once
-            // the day is open, so a day that fails to open counts nothing. A
-            // day index created before patterns has no field to stamp, so
-            // its records are not counted by pattern: a report would list
-            // ids that find none of them. `log_days` counts them all.
+            // Counted once the day is open, so a day that fails to open,
+            // such as a stray in its place, counts nothing. A day index
+            // created before patterns has no field to stamp, so its records
+            // are not counted by pattern: a report would list ids that find
+            // none of them. `log_days` counts them all.
             let stamp = match self.writer(day) {
                 Ok(open) => open.pattern,
                 Err(e) => {
-                    failed.insert(day);
                     first.get_or_insert(e);
-                    continue;
+                    return;
                 }
             };
-            let bytes = seen.bytes(&r);
+            let (bytes, weight) = (seen.bytes(&r), crate::heap::of_record(&r));
             let source = r.source;
             self.count_stored(day, r.project_id, bytes);
             let id = stamp.map(|field| (field, self.tally(day, &r, bytes, seen.take_pattern())));
-            let open = self.writer(day)?;
+            let open = self.open.get_mut(&day).expect("opened above");
             if let Err(e) = open
                 .writer
                 .add_document(document(&fields, r, open.values, id))
             {
                 self.discard(day);
-                return Err(e.into());
+                first.get_or_insert(e.into());
+                return;
             }
             open.last_write = Instant::now();
             open.dirty = true;
+            open.pipeline.push(weight);
             self.uncommitted += 1;
             self.foreign |= source != LogSource::Davy;
         }
-        self.log_days.add_drops(self.judge.take());
-        if self.uncommitted >= COMMIT_AT_DOCS {
-            self.commit()?;
-        }
-        first.map_or(Ok(()), Err)
     }
 
     pub(super) fn commit(&mut self) -> Result<()> {
@@ -360,6 +414,7 @@ impl State {
             match open.writer.commit() {
                 Ok(_) => {
                     open.dirty = false;
+                    open.pipeline.clear();
                     committed.push(*day);
                 }
                 Err(e) => failed.push((*day, e)),
@@ -612,3 +667,7 @@ mod values_tests;
 #[cfg(test)]
 #[path = "text_query_tests.rs"]
 mod text_query_tests;
+
+#[cfg(test)]
+#[path = "by_day_tests.rs"]
+mod by_day_tests;

@@ -4,6 +4,11 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Fixed
+
+- The log writer takes a batch day by day. A batch whose logs went round 4 days, as a client flushing a buffer of old days sends, closed and reopened a day for each log, with a commit and a wait for merges each time, which held the writer and refused logs meanwhile: 2,000 such logs in one batch took 161 s on an Apple M2 Max and take 0.4 s now. A day that cannot be opened or closed now loses only its own logs.
+- The log writer commits early once the logs waiting in Tantivy's channels weigh 128 MiB. A flood of logs of 64 KiB could hold up to about 1.9 GB of heap there; in a 2 GB container the heap of such a flood peaked at 734 MiB before and 314 MiB now.
+
 ## 0.5.0 (2026-12-02)
 
 ### Added
