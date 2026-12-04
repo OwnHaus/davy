@@ -6,7 +6,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ### Changed
 
-- The upgrade migrates the database to schema version 33: settings for traces on `projects`, the `trace_days` table and an index that finds an error event by its trace id. Nothing reads them yet. The index reads every event once: on an Apple M2 Max the upgrade of a store of 1,000,000 events, each with a trace id, took 2.7 to 4.3 s and the file grew by 41 MB. Like every upgrade it waits for the old server to stop, and an older Davy refuses the database after it.
+- The upgrade migrates the database to schema version 33: settings for traces on `projects`, the `trace_days` and `server_defaults` tables and an index that finds an error event by its trace id. Nothing reads them yet. The index reads every event once: on an Apple M2 Max the upgrade of a store of 1,000,000 events, each with a trace id, took 2.7 to 4.3 s and the file grew by 41 MB. Like every upgrade it waits for the old server to stop, and an older Davy refuses the database after it.
 
 ## 0.5.2 (2026-12-04)
 

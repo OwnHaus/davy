@@ -214,7 +214,7 @@ fn limits(s: &Status) -> Option<String> {
     let mut parts: Vec<String> = shown
         .into_iter()
         .filter_map(|(i, name)| {
-            let quota = set.cap(i)?;
+            let quota = s.cap(i)?;
             let shown = |n: u64| if i == 1 { human(n) } else { n.to_string() };
             Some(format!(
                 "{name} {} of {} today ({}%)",

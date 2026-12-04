@@ -121,13 +121,17 @@ fn span_settings_are_stored_and_read_back() {
         settings::all(&c).unwrap(),
         HashMap::from([(1, s), (2, spans(SpanQuota::Off))])
     );
-    assert_eq!((s.cap(2), s.rate(2)), (Some(1_000), Some(50)));
+    assert_eq!((s.cap(2, Some(7)), s.rate(2)), (Some(1_000), Some(50)));
     let defaults = Settings::default();
     assert_eq!(
-        (defaults.cap(2), defaults.rate(2)),
-        (Some(5_000_000), Some(5_000))
+        (
+            defaults.cap(2, Some(7)),
+            defaults.cap(2, None),
+            defaults.rate(2)
+        ),
+        (Some(7), None, Some(5_000))
     );
-    assert_eq!(spans(SpanQuota::Off).cap(2), None);
+    assert_eq!(spans(SpanQuota::Off).cap(2, Some(7)), None);
 }
 
 #[test]
@@ -183,4 +187,79 @@ fn the_status_shows_spans_sent_today_and_counts_a_refused_transaction_once() {
     let quiet = status::Status::default();
     assert_eq!(quiet.json(NOON).get("spans"), None);
     assert!(!quiet.text(NOON).contains("spans"));
+}
+
+/// A store with project 1 and `spans` of them stored today.
+fn stored_spans(spans: usize) -> Connection {
+    let mut c = Connection::open_in_memory().unwrap();
+    store::init(&mut c).unwrap();
+    store::create_project(&c, "a").unwrap();
+    let row = Row {
+        day: date(2026, 11, 26),
+        project: 1,
+        signal: Signal::Spans,
+        count: Count::new(spans, spans * 190),
+    };
+    crate::usage::write(&c, &[row]).unwrap();
+    c
+}
+
+/// [`stored_spans`] with `quota` the default span quota `davy serve`
+/// recorded.
+fn recorded(spans: usize, quota: Option<u64>) -> Connection {
+    let c = stored_spans(spans);
+    settings::record_span_default(&c, quota).unwrap();
+    c
+}
+
+#[test]
+fn the_status_reads_the_default_span_quota_the_server_recorded() {
+    let lowered = status::all(&recorded(4, Some(3)), NOON).unwrap()[&1];
+    assert_eq!(
+        lowered.json(NOON)["spans"],
+        serde_json::json!({
+            "quota": 3, "today": 4, "percent": 133,
+            "refusing": true, "setting": "default",
+        })
+    );
+    let text = lowered.text(NOON);
+    assert!(
+        text.contains("\nspans: 4 of 3 today (133%), refusing\n"),
+        "{text}"
+    );
+    let c = recorded(6_000_000, Some(10_000_000));
+    let raised = status::of(&c, 1, NOON).unwrap();
+    assert_eq!(
+        raised.json(NOON)["spans"],
+        serde_json::json!({
+            "quota": 10_000_000, "today": 6_000_000, "percent": 60,
+            "refusing": false, "setting": "default",
+        })
+    );
+    let off = status::all(&recorded(6_000_000, None), NOON).unwrap()[&1];
+    assert_eq!(off.json(NOON)["spans"], serde_json::Value::Null);
+    assert!(off.text(NOON).contains("\nspans: no quota\n"));
+    let unrecorded = status::all(&stored_spans(6_000_000), NOON).unwrap()[&1];
+    assert_eq!(unrecorded.json(NOON)["spans"]["quota"], 5_000_000);
+    // A later server records its own default over the last one.
+    settings::record_span_default(&c, Some(5)).unwrap();
+    assert_eq!(settings::span_default(&c).unwrap(), Some(5));
+}
+
+#[test]
+fn only_the_gate_says_whether_spans_are_refused_now() {
+    let stored = status::all(&recorded(4, Some(3)), NOON).unwrap()[&1];
+    let mut json = stored.json(NOON);
+    assert_eq!(json["spans"]["refusing"], true);
+    // A server that refuses at another default than the recorded one.
+    status::live(&mut json, &Gate::default().limits(1, NOON));
+    assert_eq!(json["spans"]["refusing"], false);
+    let g = Gate::default();
+    g.set_span_default(Some(2));
+    g.used(1, Signal::Spans, Count::new(2, 1), NOON);
+    let quiet = recorded(1, Some(3));
+    let mut json = status::of(&quiet, 1, NOON).unwrap().json(NOON);
+    assert_eq!(json["spans"]["refusing"], false);
+    status::live(&mut json, &g.limits(1, NOON));
+    assert_eq!(json["spans"]["refusing"], true);
 }

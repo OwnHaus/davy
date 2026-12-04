@@ -385,6 +385,9 @@ pub async fn serve(
     let data = claim.data();
     let early = options.self_report.then(|| Early::install(data));
     let issues = store::new_issues::NewIssues::new(options.new_issues_per_hour);
+    // Before the writer starts, so this write is alone; status and the
+    // doctor read it in their own processes.
+    crate::quota::settings::record_span_default(&store::open(data)?, options.span_quota_default)?;
     let writer = store::Writer::start_with(store::open(data)?, 1024, issues);
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;

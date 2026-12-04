@@ -192,7 +192,7 @@ impl State {
     /// A project with the defaults has the default span quota.
     fn check(&mut self, project: i64, i: usize, now_ns: i64) {
         let settings = self.settings.get(&project).copied().unwrap_or_default();
-        let Some(quota) = settings.cap_with(i, self.span_default.0) else {
+        let Some(quota) = settings.cap(i, self.span_default.0) else {
             return;
         };
         let used = self.today.get(&project).map_or(0, |t| t.used[i]);
@@ -308,8 +308,11 @@ impl Gate {
         let settings = s.settings.get(&project).copied().unwrap_or_default();
         let used = s.today.get(&project).map_or([0; 3], |t| t.used);
         let span_default = s.span_default.0;
-        let quota = [0, 1, 2]
-            .map(|i| (settings.cap_with(i, span_default)).is_some_and(|cap| used[i] >= cap));
+        let quota = [0, 1, 2].map(|i| {
+            settings
+                .cap(i, span_default)
+                .is_some_and(|cap| used[i] >= cap)
+        });
         let spike = [0, 1, 2].map(|i| {
             let until = s
                 .buckets

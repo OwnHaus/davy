@@ -55,7 +55,7 @@ fn check(projects: &[(String, status::Status)], d: &str) -> Check {
     let mut fix = None;
     for (slug, s) in projects {
         for (i, signal) in quota::CAPPED.into_iter().enumerate() {
-            let Some(cap) = s.settings.cap(i).filter(|cap| s.today[i] >= *cap) else {
+            let Some(cap) = s.cap(i).filter(|cap| s.today[i] >= *cap) else {
                 continue;
             };
             let logs = signal == usage::Signal::Logs;

@@ -153,14 +153,9 @@ impl Default for Settings {
 
 impl Settings {
     /// The quota of the signal in place `i` of [`super::capped`], with
-    /// spans at [`DEFAULT_SPAN_QUOTA`] when the project has the default:
-    /// what the CLI, status and the doctor read, as they cannot see the
-    /// flags of a running server.
-    pub fn cap(&self, i: usize) -> Option<u64> {
-        self.cap_with(i, Some(DEFAULT_SPAN_QUOTA))
-    }
-    /// [`Self::cap`] with `span_default` the server's default span quota.
-    pub fn cap_with(&self, i: usize, span_default: Option<u64>) -> Option<u64> {
+    /// `span_default` the span quota of a project with the default: the
+    /// server's, which [`span_default`] reads outside it.
+    pub fn cap(&self, i: usize, span_default: Option<u64>) -> Option<u64> {
         match i {
             0 => self.errors,
             1 => self.logs,
@@ -246,4 +241,33 @@ pub fn store(c: &Connection, project: i64, s: &Settings) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// The row of `server_defaults` that holds the default span quota.
+const SPAN_DEFAULT: &str = "span_quota";
+
+/// Records `quota`, the default span quota `davy serve` started with,
+/// `None` for none, so [`span_default`] reads it in another process.
+/// `davy serve` calls it before its writers start.
+pub fn record_span_default(c: &Connection, quota: Option<u64>) -> Result<()> {
+    let quota = quota.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    c.execute(
+        "INSERT INTO server_defaults(name, value) VALUES (?1, ?2)
+         ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+        params![SPAN_DEFAULT, quota],
+    )?;
+    Ok(())
+}
+
+/// The default span quota the last `davy serve` started with, `None` for
+/// none, and [`DEFAULT_SPAN_QUOTA`] before any server recorded one.
+pub fn span_default(c: &Connection) -> Result<Option<u64>> {
+    let mut q = c.prepare_cached("SELECT value FROM server_defaults WHERE name=?1")?;
+    let mut rows = q.query([SPAN_DEFAULT])?;
+    Ok(match rows.next()? {
+        None => Some(DEFAULT_SPAN_QUOTA),
+        Some(r) => r
+            .get::<_, Option<i64>>(0)?
+            .and_then(|n| u64::try_from(n).ok()),
+    })
 }

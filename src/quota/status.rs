@@ -4,12 +4,11 @@
 //! stored: the counts of the last few seconds wait in memory for the next
 //! flush, so a server may refuse a few seconds before `refusing` says so.
 //! Spans show only for a project with a span setting of its own or spans
-//! today, as every project has the default span quota. Its number is
-//! [`super::DEFAULT_SPAN_QUOTA`]: a server started with another
-//! `--span-quota-default` refuses at that number, which the server alone
-//! knows, so `refusing` comes from its gate.
+//! today, as every project has the default span quota: the one the last
+//! `davy serve` recorded in `server_defaults`, see
+//! [`settings::span_default`].
 
-use super::{BUSY, QUOTA, SPIKE, Settings, Spike, settings};
+use super::{BUSY, DEFAULT_SPAN_QUOTA, QUOTA, SPIKE, Settings, Spike, settings};
 use crate::{time, usage};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -23,9 +22,12 @@ pub const REASONS: [&str; 2] = [QUOTA, SPIKE];
 const WHY: [&str; 2] = ["past a quota", "past a spike rate"];
 
 /// One project's quotas and its use today.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     pub settings: Settings,
+    /// The span quota of a project with the default, `None` for none: the
+    /// server's, see [`settings::span_default`].
+    pub span_default: Option<u64>,
     /// Error events, log bytes and spans stored today, in the order of
     /// [`super::capped`].
     pub today: [u64; 3],
@@ -40,12 +42,31 @@ pub struct Status {
     pub busy: u64,
 }
 
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            span_default: Some(DEFAULT_SPAN_QUOTA),
+            today: [0; 3],
+            refused: [0; 2],
+            requests: [0; 2],
+            busy: 0,
+        }
+    }
+}
+
 impl Status {
+    /// The quota of the signal in place `i` of [`super::capped`], `None`
+    /// for none.
+    pub fn cap(&self, i: usize) -> Option<u64> {
+        self.settings.cap(i, self.span_default)
+    }
+
     /// The status as JSON at `now_ns`, numbers only: events for errors,
     /// bytes for logs, spans for spans.
     pub fn json(&self, now_ns: i64) -> Value {
         let signal = |i: usize| {
-            self.settings.cap(i).map(|quota| {
+            self.cap(i).map(|quota| {
                 json!({
                     "quota": quota,
                     "today": self.today[i],
@@ -103,7 +124,7 @@ impl Status {
     /// Whether ingest refuses the signal in place `i` of
     /// [`super::capped`] past its quota, by what is stored today.
     pub fn refusing(&self, i: usize) -> bool {
-        self.settings.cap(i).is_some_and(|cap| self.today[i] >= cap)
+        self.cap(i).is_some_and(|cap| self.today[i] >= cap)
     }
 
     /// The status as lines for a person, sizes in powers of 1000.
@@ -117,7 +138,7 @@ impl Status {
                     n.to_string()
                 }
             };
-            lines.push(match self.settings.cap(i) {
+            lines.push(match self.cap(i) {
                 None => format!("{name}: no quota"),
                 Some(cap) => format!(
                     "{name}: {} of {} today ({}%){}",
@@ -160,12 +181,14 @@ impl Status {
 /// Sets `refusing` in `json`, a status as [`Status::json`] gives it, to
 /// what the running server's gate says now: past a quota by the stored
 /// counts or those still in memory, and per signal past its spike rate,
-/// which only the server knows. Spans count only where `json` shows them.
+/// which only the server knows. Spans count only where `json` shows them,
+/// and only by the gate, as only the server is sure of its default span
+/// quota.
 pub fn live(json: &mut Value, gate: &super::Limits) {
     for (i, name) in ["errors", "logs", "spans"].into_iter().enumerate() {
         if let Some(quota) = json.get_mut(name).and_then(Value::as_object_mut) {
             let stored = quota.get("refusing").and_then(Value::as_bool);
-            let refusing = stored.unwrap_or(false) || gate.quota[i];
+            let refusing = (i < 2 && stored.unwrap_or(false)) || gate.quota[i];
             quota.insert("refusing".to_owned(), json!(refusing));
         }
         if let Some(spike) = json["spike"].get_mut(name).and_then(Value::as_object_mut) {
@@ -195,6 +218,7 @@ pub fn percent(used: u64, quota: u64) -> u64 {
 /// refusal or spans today, keyed by project. A project not in it has the
 /// defaults, refused nothing and sent no spans.
 pub fn all(c: &Connection, now_ns: i64) -> Result<HashMap<i64, Status>> {
+    let span_default = settings::span_default(c)?;
     let mut out: HashMap<i64, Status> = settings::all(c)?
         .into_iter()
         .map(|(id, settings)| {
@@ -221,6 +245,9 @@ pub fn all(c: &Connection, now_ns: i64) -> Result<HashMap<i64, Status>> {
     }
     refused(c, now_ns, &mut out)?;
     requests(c, now_ns, &mut out)?;
+    for status in out.values_mut() {
+        status.span_default = span_default;
+    }
     Ok(out)
 }
 
@@ -228,6 +255,7 @@ pub fn all(c: &Connection, now_ns: i64) -> Result<HashMap<i64, Status>> {
 pub fn of(c: &Connection, project: i64, now_ns: i64) -> Result<Status> {
     let mut status = all(c, now_ns)?.remove(&project).unwrap_or_default();
     status.settings = settings::of(c, project)?;
+    status.span_default = settings::span_default(c)?;
     Ok(status)
 }
 
