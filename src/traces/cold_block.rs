@@ -353,16 +353,32 @@ fn text(r: &mut Reader<'_>, optional: bool) -> Result<Option<String>> {
 
 /// The attributes frame of a block of `rows` rows: each row's JSON object.
 pub(crate) fn attributes(raw: &[u8], rows: u32) -> Result<Vec<Map<String, Value>>> {
+    let all = attributes_of(raw, rows, |_| true)?;
+    Ok(all.into_iter().map(|(_, m)| m).collect())
+}
+
+/// The JSON object of each row `keep` takes, with its row, from the
+/// attributes frame of a block of `rows` rows. The other rows are skipped
+/// unparsed, so a trace lookup parses only the rows of its trace.
+pub(crate) fn attributes_of(
+    raw: &[u8],
+    rows: u32,
+    keep: impl Fn(usize) -> bool,
+) -> Result<Vec<(usize, Map<String, Value>)>> {
     let mut r = Reader::new(raw);
-    let mut out = Vec::with_capacity(rows as usize);
-    for _ in 0..rows {
+    let mut out = Vec::new();
+    for row in 0..rows as usize {
         let len = usize::try_from(r.varint()?)?;
-        if len == 0 {
-            out.push(Map::new());
+        let bytes = r.take(len)?;
+        if !keep(row) {
             continue;
         }
-        match serde_json::from_slice(r.take(len)?) {
-            Ok(Value::Object(m)) => out.push(m),
+        if len == 0 {
+            out.push((row, Map::new()));
+            continue;
+        }
+        match serde_json::from_slice(bytes) {
+            Ok(Value::Object(m)) => out.push((row, m)),
             Ok(_) => bail!("attributes that are not an object"),
             Err(e) => return Err(e).context("attributes not JSON"),
         }

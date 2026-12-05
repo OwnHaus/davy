@@ -104,7 +104,9 @@ pub(crate) fn scan(
             let Some(mut file) = open(root, (day, *seq, project), deadline)? else {
                 continue;
             };
-            for i in 0..file.footer.blocks.len() {
+            // Last block first: a range read from the store fetches the
+            // bytes before a block with it, so the blocks before come free.
+            for i in (0..file.footer.blocks.len()).rev() {
                 if which.wants(&file.footer.blocks[i].header) {
                     read += 1;
                     visit(project, &file.columns(i)?);

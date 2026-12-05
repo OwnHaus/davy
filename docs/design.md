@@ -2949,7 +2949,8 @@ How step 11 turns, reads and cuts a span day (`src/traces/cold_turn.rs`, `cold_r
 - The trace writer turns days cold on its commit tick, one at a time, and only while it takes spans. Without `--unstable-traces` no day turns cold, and the writer's retention still cuts the cold days a server with the flag left. The days are those older than the log tier's `--hot-days`: one flag for both.
 - The trace retention lock guards step 3 and every cold cut, with the settings read again under it, as the log tier uses its own lock. A cold pass leaves a day alone while it turns cold and says the pass was not clean, so a removal waits for the next pass rather than vouch for spans being written into a segment.
 - A late span for a cold day makes a new hot day; reads take both, and the next turn writes segment N+1. Retention cuts a project's spans by deleting its file in each segment and then the hot day as before; a day with no file left goes whole. A removal (0 days) is that cut, over hot and cold days alike.
-- `span_stats` and searches read blocks by header: all, those with the segment bit, or error blocks with the error bit (`cold_read::Blocks`), decompressing the column frame only.
+- `span_stats` and searches read blocks by header: all, those with the segment bit, or error blocks with the error bit (`cold_read::Blocks`), decompressing the column frame only. They read a file's blocks last to first: a range from the object store fetches the bytes before the block it needs, so the blocks before come with it.
+- A trace lookup decompresses the attribute frame only of a block that holds a span of the trace, and parses the JSON of those rows only; the other rows' lengths are still checked, so a frame with bytes left over or too few fails.
 
 How step 11 puts span files in the object store (`src/traces/cold_settle.rs`), where the outline said only "the same object storage upload and stubs":
 
@@ -2995,10 +2996,30 @@ A throwaway benchmark (not committed) wrote synthetic spans shaped like a web ba
 - SQLite ran every query with `project` and used its `(project, end)` index (the query plans are in the scratch output), so its times are of a quarter of the day's rows, not of a table scan.
 - The span writer committed 139 times in 292 s: under this load a commit took more than a second and the next one waited for it. A commit held a few seconds of spans, far below the 32 MB heap, so the smaller heap costs nothing at this rate. The day ended with 14 segments.
 - The bloom let 1.7 blocks per lookup through on a day of 3,690 blocks, 0.047% a block, as the formula estimates.
-- Cold sizes are of block files the benchmark wrote in the layout above, with the bloom and the footer, not of Davy's own writer. Step 11 measures that writer with `examples/span_cold.rs`.
+- Cold sizes are of block files the benchmark wrote in the layout above, with the bloom and the footer, not of Davy's own writer. Davy's writer is measured below (`examples/span_cold.rs`).
 - The benchmark process peaked at 760 MB resident. It held both stores, both writers and the generator, so the figure says nothing about the server. Step 4 measured the writers on a 2 GB Linux container ("Memory"): a peak of 425 MiB of heap for both at their limits, 129 MiB for the trace writer alone.
 - The ingest rate above was taken at background priority under a load of about 20. `examples/span_ingest.rs`, through Davy's own `TraceWriter` at normal priority, took about 107,000 to 113,000 spans a second on 2 Linux CPUs and 124,000 on the Mac ("Memory").
-- Not measured here: ingest through HTTP and the parsers, and cold files on an object store. Step 2 and step 11 measure them with `examples/` programs before they are merged, as the log path did.
+- Not measured here: ingest through HTTP and the parsers. Step 2 measures them with an `examples/` program before it is merged, as the log path did.
+
+Davy's own writer, measured with `examples/span_cold.rs` on 2026-12-05 on the same Mac (macOS 26.5.1, release build, normal priority, the disk 95% full and other agents' builds beside it). Its spans are plainer than the benchmark's: traces of ten spans of two projects, a server root and children named for database, cache and HTTP client calls, 1% failed, two attributes on a child (`host.name`, `thread.id`) and six on a segment. A trace writer wrote 5,000,000 spans to the day 11 days back and 1,000,000 each to the days 10 and 12 back, 7 million in 41.9 s; a second writer with 3 hot days turned them cold, and the cold files then went to the test object store (`cold_store::fake`, on a loopback port) answering each request after 30 ms. Lookups are medians of 200 ids of the big day (40 from the store) and of ids stored nowhere. "Without a day" reads days newest first and stops after the older neighbour of the first day that holds the trace, as the newest-first row of the hot benchmark above; for an id stored nowhere it reads every day. `span_stats` is the median of 3 runs; durations are collected per name and sorted for p50, p95 and p99.
+
+| The 5M day | Hot index | Cold files on disk | Stubs, files in the store at 30 ms |
+|---|---|---|---|
+| Size | 584 MB, 116.7 bytes per span | 104 MB, 20.7 bytes per span | 2.1 MB of stubs, 0.4 bytes per span |
+| Blocks | | 566, 112 with the segment bit, 6 with the error bit | the same |
+| Trace by id, found, with its day | 2.31 ms | 3.04 ms, 2.2 blocks | 130.6 ms, 2.2 GETs |
+| Trace by id, found, without a day | 5.48 ms | 3.35 ms, 2.2 blocks | 129.3 ms, 2.3 GETs |
+| Trace by id, not there, with its day | 2.23 ms | 0.65 ms, 0.1 blocks | 1.38 ms, 0.1 GETs |
+| Trace by id, not there, without a day (3 days) | 5.81 ms | 0.99 ms, 0.1 blocks | 2.21 ms, 0.2 GETs |
+| Failed spans (50,074) | | 11.8 ms, 6 blocks | 384.6 ms, 6 GETs |
+| `span_stats` by name, segments (500,000) | | 103.5 ms, 112 blocks | 1,480 ms, 22 GETs |
+| `span_stats` by name, all spans (5,000,000) | | 1,010 ms, 566 blocks | 2,584 ms, 26 GETs |
+
+- 20.7 bytes per span against the benchmark's 35.7: these spans carry 2 to 6 attributes, the benchmark's 7 to 18. The forecast keeps the 36 bytes of the richer benchmark as its prior ("Usage"), as real spans carry the attributes their SDKs add.
+- The two small days took 20.7 bytes per span as well, and 426 KB of stubs each.
+- A trace by id costs a GET a block it reads, about 59 ms each: the store's 30 ms and the fetch and read of the 4 MiB window that ends at the block. A trace read with its day costs one or two blocks, as its ten spans may sit in a segment block and in the other one.
+- Two changes came from this run. A lookup parsed the attributes of every row of a block it read, 5.2 ms a trace on a smaller run; it now parses only the rows of the trace and checks the length of the others, 2.0 ms. A scan read blocks first to last, and a range from the store fetches the bytes before a block with it, so each block cost a GET; it now reads them last to first and the window brings the blocks before it free: all spans of a 1M day went from 107 ms to 33 ms at 5 ms latency.
+- The run took 2 minutes and a few hundred MB under its data directory, removed after.
 
 ### Rejected storage
 

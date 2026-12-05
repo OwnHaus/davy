@@ -1,4 +1,4 @@
-use super::{Builder, Columns, attributes};
+use super::{Builder, Columns, attributes, attributes_of};
 use crate::traces::{
     SpanKind, SpanStatus,
     store::{StoredSpan, cold::format::BlockKind},
@@ -107,4 +107,21 @@ fn unknown_flags_and_bad_strings_and_attributes_are_refused() {
     assert!(attributes(&[1, b'{'], 1).is_err(), "not JSON");
     assert_eq!(attributes(&[0], 1).unwrap(), [serde_json::Map::new()]);
     assert!(attributes(&[0, 0], 1).is_err(), "a byte too many");
+}
+
+#[test]
+fn a_lookup_parses_only_the_rows_it_takes() {
+    // Rows 0 and 2 are objects, row 1 is not JSON at all.
+    let mut raw = vec![7];
+    raw.extend(br#"{"a":1}"#);
+    raw.extend([1, b'{', 0]);
+    let a = attributes_of(&raw, 3, |row| row != 1).unwrap();
+    let want = [(0, json!({"a": 1})), (2, json!({}))];
+    let a: Vec<(usize, serde_json::Value)> = a
+        .into_iter()
+        .map(|(row, m)| (row, serde_json::Value::Object(m)))
+        .collect();
+    assert_eq!(a, want);
+    assert!(attributes_of(&raw, 3, |_| true).is_err(), "row 1 parsed");
+    assert!(attributes_of(&raw, 4, |_| false).is_err(), "a row short");
 }

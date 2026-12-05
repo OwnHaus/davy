@@ -2,7 +2,7 @@
 
 use super::{
     super::StoredSpan,
-    block::{Builder, Columns, attributes},
+    block::{Builder, Columns, attributes, attributes_of},
     bloom,
     format::{
         BlockKind, Entry, Footer, HEAD, HEAD_LEN, HEADER, Header, MAX_FOOTER, Meta, TRAILER,
@@ -318,14 +318,30 @@ impl<S: Source> SpanFile<S> {
                 continue;
             }
             read += 1;
-            let (columns, attrs) = self.block(i)?;
-            for (row, a) in attrs.into_iter().enumerate() {
-                if &columns.trace_ids[row] == id {
-                    spans.push(columns.span(row, project, a));
-                }
-            }
+            spans.extend(self.trace_in(i, id, project)?);
         }
         Ok((spans, read))
+    }
+
+    /// The spans of trace `id` in block `i`, checked whole. The attributes
+    /// frame is decompressed only when a row is of the trace, as the bloom
+    /// lets other blocks through, and only those rows are parsed.
+    fn trace_in(&mut self, i: usize, id: &[u8; 16], project: u64) -> Result<Vec<StoredSpan>> {
+        let bytes = self.checked(i)?;
+        let h = self.footer.blocks[i].header;
+        let at = h.attributes_at();
+        let raw = self.inflate(i, &bytes[HEADER..at], h.columns_raw)?;
+        let columns = Columns::decode(&raw, &h).with_context(|| format!("block {i}"))?;
+        if !columns.trace_ids.contains(id) {
+            return Ok(Vec::new());
+        }
+        let raw = self.inflate(i, &bytes[at..], h.attributes_raw)?;
+        let ours = |row: usize| &columns.trace_ids[row] == id;
+        let attrs = attributes_of(&raw, h.rows, ours).with_context(|| format!("block {i}"))?;
+        Ok(attrs
+            .into_iter()
+            .map(|(row, a)| columns.span(row, project, a))
+            .collect())
     }
 }
 

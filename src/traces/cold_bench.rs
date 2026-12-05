@@ -7,11 +7,22 @@ use super::{
     file::SpanFile,
     read,
 };
+use crate::{
+    logs::store::cold::{
+        Kind,
+        parts::Parts,
+        remote::{Remote, register},
+        settle::settle_link,
+        upload::Link,
+    },
+    retention::TraceLock,
+};
 use anyhow::Result;
 use jiff::civil::Date;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// What the conversion of a day wrote.
@@ -92,4 +103,31 @@ pub fn read(bytes: &[u8], trace: &[u8; 16]) -> Result<u64> {
     }
     f.trace(trace)?;
     Ok(rows)
+}
+
+/// How many spans of `trace` in `project` the cold files of `day` under
+/// the trace directory `root` hold, and how many blocks were read for
+/// them.
+pub fn trace_blocks(
+    root: &Path,
+    day: Date,
+    project: u64,
+    trace: &[u8; 16],
+) -> Result<(usize, usize)> {
+    let parts = Parts::of(root, day)?;
+    let (spans, blocks) = read::trace(root, &parts, project, trace)?;
+    Ok((spans.len(), blocks))
+}
+
+/// Moves every cold file under the trace directory `root` to `remote` as
+/// the trace writer's uploader does, leaving its stub, and registers
+/// `remote` for the reads that follow. No trace writer may run on `root`.
+pub fn upload(root: &Path, remote: Arc<Remote>) -> Result<()> {
+    register(root, Arc::clone(&remote));
+    let lock = TraceLock::default().with_dir(&super::super::lock_dir(root));
+    let (mut link, mut up) = Link::inline(root, remote, lock.clone())?;
+    let passed = up.pass();
+    let settled = settle_link(&mut link, Kind::Spans, &lock, None);
+    up.end();
+    passed.and(settled)
 }
