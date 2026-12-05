@@ -6,15 +6,15 @@ use super::{
     file::{ColdFile, Source},
     format::HEAD,
     layout,
-    remote::Remote,
-    stub::Stub,
+    remote::{self, Remote},
+    stub::{Stub, open_regular},
 };
 use crate::cold_store::{Kind, StoreError};
 use anyhow::Result;
 use std::{
     cell::RefCell,
     fs::File,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -27,7 +27,7 @@ pub(in crate::logs::store) const WINDOW: u64 = 4 << 20;
 const RETRY_LEFT: Duration = Duration::from_millis(250);
 
 /// A cold file as a reader sees it.
-pub(in crate::logs::store) enum Seg {
+pub(crate) enum Seg {
     Local(File),
     Remote(RemoteSource),
 }
@@ -55,11 +55,11 @@ impl Source for Seg {
 }
 
 /// The store a remote file is read from, or why there is none.
-pub(in crate::logs::store) type Store = Result<Arc<Remote>, String>;
+pub(crate) type Store = Result<Arc<Remote>, String>;
 
 /// A remote file: the head and the tail from its stub, its blocks by
 /// range, each request within `deadline`.
-pub(in crate::logs::store) struct RemoteSource {
+pub(crate) struct RemoteSource {
     store: Store,
     key: String,
     stub: Stub,
@@ -141,21 +141,41 @@ impl Source for RemoteSource {
     }
 }
 
-/// Opens the cold file or stub at `path`, `project`'s in segment `seq` of
-/// `day`. A stub costs no request; its blocks are fetched from `store`,
-/// each request ending by `deadline`. A cold file that is gone was swapped
-/// for its stub since its directory was listed: `path` becomes the stub,
-/// and the stub is opened.
-pub(in crate::logs::store) fn open(
+/// Opens the cold log file or stub at `path`, see [`open_with`].
+pub(super) fn open(
     path: &mut PathBuf,
-    (day, seq, project): (jiff::civil::Date, u32, u64),
+    at: (jiff::civil::Date, u32, u64),
     store: impl FnOnce() -> Store,
     deadline: Instant,
 ) -> Result<ColdFile<Seg>> {
-    if !layout::is_stub(layout::Kind::Logs, path) {
-        match ColdFile::open_as(path, Seg::Local) {
-            Err(e) if missing(&e) => path.set_extension(layout::Kind::Logs.stub()),
-            opened => return opened,
+    open_with(
+        path,
+        layout::Kind::Logs,
+        at,
+        store,
+        deadline,
+        ColdFile::read,
+    )
+}
+
+/// Opens the cold file of `kind` or its stub at `path`, `project`'s in
+/// segment `seq` of `day`, with `read`. A stub costs no request; its
+/// blocks are fetched from `store`, each request ending by `deadline`. A
+/// cold file that is gone was swapped for its stub since its directory
+/// was listed: `path` becomes the stub, and the stub is opened.
+pub(crate) fn open_with<F>(
+    path: &mut PathBuf,
+    kind: layout::Kind,
+    (day, seq, project): (jiff::civil::Date, u32, u64),
+    store: impl FnOnce() -> Store,
+    deadline: Instant,
+    read: impl FnOnce(Seg) -> Result<F>,
+) -> Result<F> {
+    if !layout::is_stub(kind, path) {
+        match open_regular(path) {
+            Ok(file) => return read(Seg::Local(file)),
+            Err(e) if missing(&e) => path.set_extension(kind.stub()),
+            Err(e) => return Err(e),
         };
     }
     let stub = Stub::read(path)?;
@@ -164,28 +184,45 @@ pub(in crate::logs::store) fn open(
         .as_ref()
         .map(|r| r.object(day, seq, project))
         .unwrap_or_default();
-    remote(stub, store, key, deadline)
+    read(remote_source(stub, store, key, deadline))
 }
 
 /// Opens the object `key` of `store` behind `stub`: its footer from the
 /// stub, each block by range, each request ending by `deadline`.
-pub(in crate::logs::store) fn remote(
+pub(super) fn remote(
     stub: Stub,
     store: Store,
     key: String,
     deadline: Instant,
 ) -> Result<ColdFile<Seg>> {
-    ColdFile::read(Seg::Remote(RemoteSource {
+    ColdFile::read(remote_source(stub, store, key, deadline))
+}
+
+fn remote_source(stub: Stub, store: Store, key: String, deadline: Instant) -> Seg {
+    Seg::Remote(RemoteSource {
         store,
         key,
         stub,
         deadline,
         window: RefCell::new(None),
-    }))
+    })
+}
+
+/// The store the cold files of `kind` under `root` are read from, or why
+/// there is none.
+pub(crate) fn store(root: &Path, kind: layout::Kind) -> Store {
+    match remote::of(root, kind) {
+        Ok(Some(r)) => Ok(r),
+        Ok(None) => Err(format!(
+            "a cold file is in the object store, but {} names no store",
+            layout::cold_root(root).join(remote::RECORD).display()
+        )),
+        Err(e) => Err(format!("{e:#}")),
+    }
 }
 
 /// Whether `e` is a file that is not there.
-pub(in crate::logs::store) fn missing(e: &anyhow::Error) -> bool {
+pub(crate) fn missing(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
         c.downcast_ref::<std::io::Error>()
             .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)

@@ -301,16 +301,7 @@ impl<'q> Scan<'q> {
     /// The store of `root`, looked up once a pass.
     fn store_of(&mut self, root: &Path) -> Store {
         self.store
-            .get_or_insert_with(|| match super::remote::of(root, layout::Kind::Logs) {
-                Ok(Some(r)) => Ok(r),
-                Ok(None) => Err(format!(
-                    "a cold file is in the object store, but {} names no store",
-                    layout::cold_root(root)
-                        .join(super::remote::RECORD)
-                        .display()
-                )),
-                Err(e) => Err(format!("{e:#}")),
-            })
+            .get_or_insert_with(|| source::store(root, layout::Kind::Logs))
             .clone()
     }
 

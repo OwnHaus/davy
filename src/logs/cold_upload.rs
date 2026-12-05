@@ -39,11 +39,11 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 const LANDS: Duration = Duration::from_mins(2);
 
 /// A file the store holds and checked, for the writer's steps 6 and 7.
-pub(in crate::logs::store) struct Uploaded {
+pub(crate) struct Uploaded {
     /// The local file, `<project>.dlc`.
-    pub(in crate::logs::store) path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Its stub, encoded.
-    pub(in crate::logs::store) stub: Vec<u8>,
+    pub(crate) stub: Vec<u8>,
     /// When the marker was last renewed, as the upload ended: the writer
     /// settles nothing once the renewal is due again.
     pub(in crate::logs::store) held: Held,
@@ -54,7 +54,7 @@ pub(in crate::logs::store) struct Uploaded {
 type Window = Box<dyn FnMut(&Lock) + Send>;
 
 /// The uploader's side: what it needs to work, apart from the writer.
-pub(in crate::logs::store) struct Uploader {
+pub(crate) struct Uploader {
     root: PathBuf,
     remote: Arc<Remote>,
     lock: Lock,
@@ -89,10 +89,10 @@ pub(in crate::logs::store) struct Uploader {
 }
 
 /// The writer's side of the uploader.
-pub(in crate::logs::store) struct Link {
-    pub(in crate::logs::store) done: mpsc::Receiver<Uploaded>,
+pub(crate) struct Link {
+    pub(crate) done: mpsc::Receiver<Uploaded>,
     /// What the writer could not settle yet, for the lock.
-    pub(in crate::logs::store) waiting: Vec<Uploaded>,
+    pub(crate) waiting: Vec<Uploaded>,
     failed: mpsc::Sender<PathBuf>,
     thread: Option<Running>,
 }
@@ -106,11 +106,7 @@ struct Running {
 
 impl Link {
     /// Starts the uploader of the log root `root`.
-    pub(in crate::logs::store) fn start(
-        root: &Path,
-        remote: Arc<Remote>,
-        lock: Lock,
-    ) -> Result<Self> {
+    pub(crate) fn start(root: &Path, remote: Arc<Remote>, lock: Lock) -> Result<Self> {
         let (mut link, mut uploader) = Self::inline(root, remote, lock)?;
         let stop = uploader.stop.clone();
         let (wake, woken) = mpsc::channel();
@@ -131,11 +127,7 @@ impl Link {
     }
 
     /// The two sides with no thread: a test runs passes itself.
-    pub(in crate::logs::store) fn inline(
-        root: &Path,
-        remote: Arc<Remote>,
-        lock: Lock,
-    ) -> Result<(Self, Uploader)> {
+    pub(crate) fn inline(root: &Path, remote: Arc<Remote>, lock: Lock) -> Result<(Self, Uploader)> {
         let (done, rx) = mpsc::channel();
         let (failed, failures) = mpsc::channel();
         let uploader = Uploader {
@@ -167,12 +159,12 @@ impl Link {
 
     /// Hands back a file the writer could not settle: the uploader sends
     /// it again on its next pass.
-    pub(in crate::logs::store) fn failed(&self, path: PathBuf) {
+    pub(crate) fn failed(&self, path: PathBuf) {
         let _gone = self.failed.send(path);
     }
 
     /// Starts a pass now rather than at the next minute.
-    pub(in crate::logs::store) fn nudge(&self) {
+    pub(crate) fn nudge(&self) {
         if let Some(r) = &self.thread {
             let _gone = r.wake.send(());
         }
@@ -183,7 +175,7 @@ impl Link {
     /// did not answer failed in the last 2 min; a request in flight gets
     /// a few seconds. Past them the thread is left to end on its own,
     /// which loses nothing: a file is local until the writer settles it.
-    pub(in crate::logs::store) fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         let Some(r) = self.thread.take() else {
             return;
         };
@@ -272,7 +264,7 @@ impl Uploader {
     /// One pass: the lease renewed when due, with or without work, the
     /// deletes the tombstones ask for, then the uploads, oldest day first.
     /// Stops at the first failure of the store.
-    pub(in crate::logs::store) fn pass(&mut self) -> Result<()> {
+    pub(crate) fn pass(&mut self) -> Result<()> {
         self.lease.hold(&self.remote)?;
         self.deletes()?;
         self.uploads()

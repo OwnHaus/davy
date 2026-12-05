@@ -23,15 +23,15 @@ pub mod remote;
 #[path = "cold_retention.rs"]
 mod retention;
 #[path = "cold_settle.rs"]
-mod settle;
+pub(crate) mod settle;
 #[path = "cold_source.rs"]
-mod source;
+pub(crate) mod source;
 #[path = "cold_stub.rs"]
-mod stub;
+pub(crate) mod stub;
 #[path = "cold_turn.rs"]
 pub(crate) mod turn;
 #[path = "cold_upload.rs"]
-mod upload;
+pub(crate) mod upload;
 pub(super) use turn::Cold;
 #[path = "cold_parts.rs"]
 pub(crate) mod parts;

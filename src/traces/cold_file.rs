@@ -12,6 +12,7 @@ use super::{
 use crate::logs::store::cold::{
     file::Source,
     format::{Reader, checksum},
+    stub::open_regular,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value};
@@ -180,13 +181,7 @@ impl<S: Source> SpanFile<S> {
     /// As [`SpanFile::open`], reading through the source `wrap` makes of
     /// the file.
     pub(crate) fn open_as(path: &Path, wrap: impl FnOnce(File) -> S) -> Result<Self> {
-        let file = File::options()
-            .read(true)
-            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-            .open(path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        ensure!(file.metadata()?.is_file(), "not a regular file");
-        Self::read(wrap(file))
+        Self::read(wrap(open_regular(path)?))
     }
 
     /// Reads the head, trailer and footer of `source`.

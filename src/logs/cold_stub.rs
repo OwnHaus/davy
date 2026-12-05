@@ -80,7 +80,7 @@ impl Stub {
                 None
             }
         };
-        let file = open(path)?;
+        let file = open_regular(path)?;
         let size = file.metadata()?.len();
         let mut trailer = [0; TRAILER_LEN];
         file.read_exact_at(&mut trailer, size - TRAILER)?;
@@ -181,7 +181,7 @@ impl Stub {
     /// Reads the stub at `path`. Only a regular file is read, and no more
     /// than the largest stub.
     pub(crate) fn read(path: &Path) -> Result<Self> {
-        let file = open(path)?;
+        let file = open_regular(path)?;
         let len = file.metadata()?.len();
         ensure!(len <= MAX_STUB, "a stub of {len} bytes");
         let mut bytes = Vec::with_capacity(usize::try_from(len)?);
@@ -203,8 +203,9 @@ impl Stub {
     }
 }
 
-/// Opens a regular file at `path` for reading, never through a symlink.
-fn open(path: &Path) -> Result<File> {
+/// Opens a regular file at `path` for reading. A symlink is not followed
+/// and a FIFO does not hold up the reader.
+pub(crate) fn open_regular(path: &Path) -> Result<File> {
     let file = File::options()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)

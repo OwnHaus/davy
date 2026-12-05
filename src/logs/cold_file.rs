@@ -7,6 +7,7 @@ use super::{
         Entry, Footer, HEAD, HEAD_LEN, HEADER, Header, MAX_DICT, Meta, Reader, TRAILER,
         TRAILER_LEN, check_head, checksum, head,
     },
+    stub::open_regular,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -196,13 +197,7 @@ impl<S: Source> ColdFile<S> {
     /// As [`ColdFile::open`], reading through the source `wrap` makes of
     /// the file.
     pub(super) fn open_as(path: &Path, wrap: impl FnOnce(File) -> S) -> Result<Self> {
-        let file = File::options()
-            .read(true)
-            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-            .open(path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        ensure!(file.metadata()?.is_file(), "not a regular file");
-        Self::read(wrap(file))
+        Self::read(wrap(open_regular(path)?))
     }
 
     /// Reads the head, trailer and footer of `source`.
