@@ -68,10 +68,7 @@ impl State {
 
     /// The tombstones of every file of `day`, before the day goes whole.
     pub(in crate::logs::store) fn tombstone_day(&self, day: Date) -> Result<()> {
-        if self.cold.remote.is_none() {
-            return Ok(());
-        }
-        tombstone_day(&self.root, Kind::Logs, day)
+        tombstone_day(&self.root, Kind::Logs, day, self.cold.remote.is_some())
     }
 }
 
@@ -132,15 +129,19 @@ pub(crate) fn tombstones(root: &Path, day: Date, seq: u32, projects: &[u64]) -> 
     layout::sync_dir(&dir)
 }
 
-/// The tombstones of every file of `day`, before the day goes whole.
-pub(crate) fn tombstone_day(root: &Path, kind: Kind, day: Date) -> Result<()> {
+/// The tombstones of every file of `day`, before the day goes whole, when
+/// the root has a `store`. The files are listed either way, so a day whose
+/// files cannot be listed is not cut whole.
+pub(crate) fn tombstone_day(root: &Path, kind: Kind, day: Date, store: bool) -> Result<()> {
     for seq in layout::segments(root, day)? {
         let seg = layout::segment_dir(root, day, seq);
         let projects: Vec<u64> = layout::files(kind, &seg)?
             .into_iter()
             .map(|(p, _)| p)
             .collect();
-        tombstones(root, day, seq, &projects)?;
+        if store {
+            tombstones(root, day, seq, &projects)?;
+        }
     }
     Ok(())
 }
@@ -212,7 +213,7 @@ fn recover_segment(kind: Kind, seg: &Path) -> Result<()> {
 /// the stub when it does not read or is another file's, so the file is
 /// sent again.
 fn recover_pair(kind: Kind, local: &Path, stub: &Path) -> std::path::PathBuf {
-    let Ok(remote) = Stub::read(stub) else {
+    let Ok(remote) = Stub::read(stub, kind) else {
         return stub.to_path_buf();
     };
     match Stub::of(local, kind) {

@@ -178,7 +178,7 @@ pub(crate) fn open_with<F>(
             Err(e) => return Err(e),
         };
     }
-    let stub = Stub::read(path)?;
+    let stub = Stub::read(path, kind)?;
     let store = store();
     let key = store
         .as_ref()

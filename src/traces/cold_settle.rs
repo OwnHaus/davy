@@ -68,10 +68,7 @@ impl State {
 
     /// The tombstones of every file of `day`, before the day goes whole.
     pub(in crate::traces::store) fn tombstone_day(&self, day: Date) -> Result<()> {
-        if self.cold.remote.is_none() {
-            return Ok(());
-        }
-        tombstone_day(&self.root, Kind::Spans, day)
+        tombstone_day(&self.root, Kind::Spans, day, self.cold.remote.is_some())
     }
 }
 

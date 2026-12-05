@@ -89,7 +89,10 @@ fn a_file_is_swapped_for_its_stub_only_when_it_is_the_file_sent() {
     };
     settle(Kind::Logs, &done, None).unwrap();
     assert_eq!(names(&dir), ["3.dlr"]);
-    assert_eq!(Stub::read(&dir.join("3.dlr")).unwrap().encode(), done.stub);
+    assert_eq!(
+        Stub::read(&dir.join("3.dlr"), Kind::Logs).unwrap().encode(),
+        done.stub
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -136,6 +139,21 @@ fn recovery_keeps_the_side_that_holds_the_file() {
     std::fs::write(&stub, &broken).unwrap();
     recover_segment(Kind::Logs, &dir).unwrap();
     assert_eq!(names(&dir), ["3.dlc"]);
+
+    // A span file's stub where a log stub belongs does not decode, and
+    // goes, as in 0.5.2, also beside a file that does not read.
+    let span = Stub {
+        size: 28,
+        tail_at: 12,
+        head: *b"DAVYSPAN\x01\0\0\0",
+        tail: vec![0; 16],
+    };
+    std::fs::write(&stub, span.encode()).unwrap();
+    std::fs::write(&local, b"not a cold file").unwrap();
+    recover_segment(Kind::Logs, &dir).unwrap();
+    assert_eq!(names(&dir), ["3.dlc"]);
+    assert_eq!(std::fs::read(&local).unwrap(), b"not a cold file");
+    let local = write(&dir, 100);
 
     // A stub that decodes but is another file's goes: the file is sent
     // again.

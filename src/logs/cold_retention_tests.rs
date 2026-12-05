@@ -156,6 +156,31 @@ fn a_cold_day_older_than_every_retention_goes_whole() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// As in 0.5.2, a day whose files cannot be listed is reported and kept
+/// whole, with or without a store.
+#[test]
+fn a_cold_day_whose_files_cannot_be_listed_stays() {
+    if crate::test_support::as_root() {
+        return;
+    }
+    let dir = scratch("cold-retention-unlisted");
+    let settings = Settings::default();
+    let mut state = state(&dir, 30, &settings);
+    let old = cold_day(&mut state, 20);
+    state.close_all().unwrap();
+    let seg = layout::segment_dir(&dir, old, 1);
+    let mode = crate::test_support::Mode::set(&seg, 0o000, 0o755);
+
+    let mut state = self::state(&dir, 15, &settings);
+    state.retention(now_ns(), PASS).unwrap();
+    assert_eq!(layout::segments(&dir, old).unwrap(), [1]);
+    drop(mode);
+    state.retention(now_ns(), PASS).unwrap();
+    assert!(!layout::day_dir(&dir, old).exists());
+    state.close_all().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_day_turning_cold_is_cut_once_it_is_cold() {
     let dir = scratch("cold-retention-busy");

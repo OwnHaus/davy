@@ -141,7 +141,7 @@ pub fn stub(bytes: &[u8]) -> Result<(usize, usize)> {
 }
 
 fn open_stub(bytes: &[u8]) -> Result<(usize, usize)> {
-    let stub = Stub::decode(bytes)?;
+    let stub = Stub::decode(bytes, super::layout::Kind::Logs)?;
     assert_eq!(stub.encode(), bytes, "a stub encodes back to its bytes");
     let none = Err("no store".to_owned());
     let mut f = source::remote(stub, none, String::new(), Instant::now())?;

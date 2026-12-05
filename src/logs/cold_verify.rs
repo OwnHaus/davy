@@ -141,7 +141,7 @@ fn check_stub<F: Checked>(
     found: &mut Verified,
 ) -> Result<()> {
     found.remote += 1;
-    found.remote_bytes += Stub::read(path)?.size;
+    found.remote_bytes += Stub::read(path, kind)?.size;
     let no_store = || Err("doctor reads no block from the store".to_owned());
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut path = path.to_path_buf();

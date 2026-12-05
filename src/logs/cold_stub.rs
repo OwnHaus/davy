@@ -37,22 +37,24 @@ const FIXED: usize = 8 + 4 + 8 + 8 + HEAD_LEN + 4;
 const MAX_TAIL: u64 = MAX_DICT as u64 + MAX_FOOTER + TRAILER;
 /// The longest tail of a span file: the largest footer and the trailer.
 const MAX_SPAN_TAIL: u64 = span::MAX_FOOTER + span::TRAILER;
-/// The longest stub, of either.
-const MAX_STUB: u64 = FIXED as u64 + max(MAX_TAIL, MAX_SPAN_TAIL) + 8;
-
-const fn max(a: u64, b: u64) -> u64 {
-    if a > b { a } else { b }
+/// The longest tail of a file of `kind`.
+const fn max_tail(kind: Kind) -> u64 {
+    match kind {
+        Kind::Logs => MAX_TAIL,
+        Kind::Spans => MAX_SPAN_TAIL,
+    }
 }
 
-/// The longest tail of a file whose head is `head`, `None` for a head of
-/// neither format.
-fn max_tail(head: &[u8]) -> Option<u64> {
-    if check_head(head).is_ok() {
-        Some(MAX_TAIL)
-    } else if span::check_head(head).is_ok() {
-        Some(MAX_SPAN_TAIL)
-    } else {
-        None
+/// The longest stub of a file of `kind`.
+const fn max_stub(kind: Kind) -> u64 {
+    FIXED as u64 + max_tail(kind) + 8
+}
+
+/// Whether `head` is the head of a file of `kind`.
+fn head_of(kind: Kind, head: &[u8]) -> bool {
+    match kind {
+        Kind::Logs => check_head(head).is_ok(),
+        Kind::Spans => span::check_head(head).is_ok(),
     }
 }
 
@@ -111,13 +113,17 @@ impl Stub {
             head,
             tail,
         };
-        ensure!(stub.sane(), "a cold file whose tail does not fit a stub");
+        ensure!(
+            stub.sane(kind),
+            "a cold file whose tail does not fit a stub"
+        );
         Ok(stub)
     }
 
-    /// Whether the fields agree with each other and the format's caps: the
-    /// tail holds at least the trailer and the footer the trailer gives.
-    fn sane(&self) -> bool {
+    /// Whether the fields agree with each other and the caps of the format
+    /// of `kind`: the tail holds at least the trailer and the footer the
+    /// trailer gives.
+    fn sane(&self, kind: Kind) -> bool {
         let tail = self.tail.len() as u64;
         let footer = self
             .tail
@@ -125,10 +131,11 @@ impl Stub {
             .checked_sub(TRAILER_LEN)
             .and_then(|at| self.tail.get(at + 12..at + 16))
             .map(|b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-        max_tail(&self.head).is_some_and(|max| (TRAILER..=max).contains(&tail))
+        (TRAILER..=max_tail(kind)).contains(&tail)
             && footer.is_some_and(|f| tail >= TRAILER + f)
             && self.tail_at >= HEAD
             && self.tail_at.checked_add(tail) == Some(self.size)
+            && head_of(kind, &self.head)
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -145,9 +152,10 @@ impl Stub {
         out
     }
 
-    /// Reads a stub, checked whole: its checksum, its version, and fields
-    /// that agree with each other. Allocates at most the bytes given.
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
+    /// Reads a stub of a file of `kind`, checked whole: its checksum, its
+    /// version, and fields that agree with each other and the format.
+    /// Allocates at most the bytes given.
+    pub(crate) fn decode(bytes: &[u8], kind: Kind) -> Result<Self> {
         ensure!(bytes.len() >= FIXED + 8, "a stub of {} bytes", bytes.len());
         let (body, sum) = bytes.split_at(bytes.len() - 8);
         ensure!(
@@ -174,19 +182,20 @@ impl Stub {
             head,
             tail: body[FIXED..].to_vec(),
         };
-        ensure!(stub.sane(), "a stub whose fields disagree");
+        ensure!(stub.sane(kind), "a stub whose fields disagree");
         Ok(stub)
     }
 
-    /// Reads the stub at `path`. Only a regular file is read, and no more
-    /// than the largest stub.
-    pub(crate) fn read(path: &Path) -> Result<Self> {
+    /// Reads the stub at `path` of a file of `kind`. Only a regular file
+    /// is read, and no more than the largest stub of `kind`.
+    pub(crate) fn read(path: &Path, kind: Kind) -> Result<Self> {
         let file = open_regular(path)?;
         let len = file.metadata()?.len();
-        ensure!(len <= MAX_STUB, "a stub of {len} bytes");
+        let max = max_stub(kind);
+        ensure!(len <= max, "a stub of {len} bytes");
         let mut bytes = Vec::with_capacity(usize::try_from(len)?);
-        file.take(MAX_STUB).read_to_end(&mut bytes)?;
-        Self::decode(&bytes).with_context(|| format!("reading {}", path.display()))
+        file.take(max).read_to_end(&mut bytes)?;
+        Self::decode(&bytes, kind).with_context(|| format!("reading {}", path.display()))
     }
 
     /// The bytes of the object from `at` when the stub holds them all: the
