@@ -98,7 +98,8 @@ fn a_server_that_takes_spans_shows_its_trace_days_and_what_spans_add() {
             "basis": "measured",
             "growth_per_day": 150_000_000,
             "longest_trace_days": 14,
-            "steady_state": 2_250_000_000_u64,
+            // Today and 7 hot days at 150 MB, 7 cold days at 36 MB.
+            "steady_state": 1_452_000_000_u64,
         })
     );
 }
@@ -113,9 +114,9 @@ fn a_server_without_the_flag_names_no_trace_day_and_counts_them_fixed() {
     let f = r.forecast.as_ref().unwrap();
     assert_eq!(f.traces, None);
     // The 1.05 GB of trace days stay as they are; with the flag they grow
-    // to 15 days of 150 MB, 2.25 GB.
+    // to 8 days of 150 MB hot and 7 of 36 MB cold, 1.452 GB.
     let with = report(true).forecast.unwrap().steady_state;
-    assert_eq!(with - f.steady_state, 1_200 * MB);
+    assert_eq!(with - f.steady_state, 402 * MB);
     // They are other files, as before trace days were named.
     assert_eq!(v["davy"]["other"], json!(1_050_000_000));
 }
@@ -141,7 +142,7 @@ fn a_terminal_shows_trace_days_and_their_basis_only_with_the_flag() {
     assert_eq!(
         lines(&report(true), "traces "),
         [
-            "traces    1000000 spans a day at 150 B each, measured: bytes per span measured on 7 of 7 days here; 150.0 MB a day until 14 days of spans and today take 2.3 GB"
+            "traces    1000000 spans a day at 150 B each, measured: bytes per span measured on 7 of 7 days here; 150.0 MB a day until 14 days of spans and today take 1.5 GB"
         ]
     );
     assert_eq!(

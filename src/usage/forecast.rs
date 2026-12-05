@@ -308,7 +308,8 @@ impl Forecast {
 /// bound and for the estimate: the errors' parts, then the spans'.
 fn parts(input: &Input, found: Option<&errors::Found>) -> (Option<Traces>, [Vec<Part>; 2]) {
     let trace_input = input.traces.as_ref();
-    let traces = trace_input.and_then(|t| traces::traces(t, input.today, input.now));
+    let traces =
+        trace_input.and_then(|t| traces::traces(t, input.hot_days, input.today, input.now));
     let trace_part = traces.zip(trace_input).map(|(t, i)| t.part(i.now));
     let with_spans = |errors: &[Part]| errors.iter().copied().chain(trace_part).collect();
     let (bound, estimate) = found.map_or((&[][..], &[][..]), |f| (&f.bound, &f.estimate));

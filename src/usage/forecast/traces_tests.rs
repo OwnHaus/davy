@@ -54,7 +54,7 @@ fn spans_on_seven_closed_days_measure_their_bytes_per_span_and_the_mean_count() 
     ]);
     // 150 bytes a span on each day.
     let closed: Vec<_> = days.iter().map(|d| (d.day, d.spans * 150)).collect();
-    let t = traces(&input(days, closed), today(), midnight()).unwrap();
+    let t = traces(&input(days, closed), None, today(), midnight()).unwrap();
     assert_eq!(
         t,
         Traces {
@@ -76,7 +76,7 @@ fn a_day_retention_cut_or_too_small_measures_nothing_and_the_rest_blend_with_the
     days[1].cut = true;
     let mut closed = sizes(&days, 100 * MB);
     closed[3].1 = 50 * MB;
-    let t = traces(&input(days, closed), today(), midnight()).unwrap();
+    let t = traces(&input(days, closed), None, today(), midnight()).unwrap();
     // 100 bytes a span on the 2 days that measure, 190 on the 5 others.
     assert_eq!(
         (t.own_days, t.basis, t.bytes_per_span),
@@ -94,13 +94,13 @@ fn spans_of_today_alone_are_scaled_to_a_day_at_the_bytes_of_the_benchmark() {
         cut: false,
     }];
     let six = midnight() + 6 * 3_600 * 1_000_000_000;
-    let t = traces(&input(days.clone(), Vec::new()), today(), six).unwrap();
+    let t = traces(&input(days.clone(), Vec::new()), None, today(), six).unwrap();
     assert_eq!(
         (t.spans_per_day, t.bytes_per_span, t.basis, t.growth),
         (2_400, PRIOR_HOT, ErrorBasis::Footprint, 456_000)
     );
     // Within the first hour, as if an hour had passed.
-    let t = traces(&input(days, Vec::new()), today(), midnight() + 1).unwrap();
+    let t = traces(&input(days, Vec::new()), None, today(), midnight() + 1).unwrap();
     assert_eq!(t.spans_per_day, 14_400);
 }
 
@@ -114,23 +114,23 @@ fn a_late_span_of_days_ago_does_not_pull_down_the_first_week() {
     let noon = midnight() + 12 * 3_600 * 1_000_000_000;
     // Counting began today; one span ended 6 days ago.
     let late = vec![span(day("2026-11-18"), 1), span(today(), 2_000_000)];
-    let t = traces(&input(late, Vec::new()), today(), noon).unwrap();
+    let t = traces(&input(late, Vec::new()), None, today(), noon).unwrap();
     assert_eq!(t.spans_per_day, 4_000_000);
     // Spans a client clock dates tomorrow count as today's.
     let ahead = vec![span(day("2026-11-25"), 1_000)];
-    let t = traces(&input(ahead, Vec::new()), today(), noon).unwrap();
+    let t = traces(&input(ahead, Vec::new()), None, today(), noon).unwrap();
     assert_eq!(t.spans_per_day, 2_000);
     // A whole week counted is its mean, whatever today holds.
     let mut week = counted(&[1_000_000; 7]);
     week.push(span(today(), 2_000_000));
-    let t = traces(&input(week, Vec::new()), today(), noon).unwrap();
+    let t = traces(&input(week, Vec::new()), None, today(), noon).unwrap();
     assert_eq!(t.spans_per_day, 1_000_000);
 }
 
 #[test]
 fn no_span_counted_or_on_the_disk_is_no_trace_part() {
     assert_eq!(
-        traces(&input(Vec::new(), Vec::new()), today(), midnight()),
+        traces(&input(Vec::new(), Vec::new()), None, today(), midnight()),
         None
     );
     // Trace days a server once stored are still on the disk.
@@ -138,8 +138,25 @@ fn no_span_counted_or_on_the_disk_is_no_trace_part() {
         now: 10 * MB,
         ..input(Vec::new(), Vec::new())
     };
-    let t = traces(&old, today(), midnight()).unwrap();
+    let t = traces(&old, None, today(), midnight()).unwrap();
     assert_eq!((t.spans_per_day, t.growth, t.steady_state), (0, 0, 0));
+}
+
+#[test]
+fn days_past_the_hot_days_take_the_cold_bytes_per_span() {
+    let days = counted(&[1_000_000; 7]);
+    let closed: Vec<_> = days.iter().map(|d| (d.day, d.spans * 150)).collect();
+    let t = traces(&input(days.clone(), closed), Some(3), today(), midnight()).unwrap();
+    // Today and 3 closed days at 150 bytes a span, 27 at 36.
+    assert_eq!((t.growth, t.steady_state), (150 * MB, 600 * MB + 972 * MB));
+    // Hot days past the retention keep every day hot.
+    let closed: Vec<_> = days.iter().map(|d| (d.day, d.spans * 150)).collect();
+    let t = traces(&input(days.clone(), closed), Some(45), today(), midnight()).unwrap();
+    assert_eq!(t.steady_state, 4_650 * MB);
+    // A cold day never takes more than a hot one.
+    let closed: Vec<_> = days.iter().map(|d| (d.day, d.spans * 20)).collect();
+    let t = traces(&input(days, closed), Some(0), today(), midnight()).unwrap();
+    assert_eq!((t.bytes_per_span, t.steady_state), (20, 620 * MB));
 }
 
 #[test]
@@ -169,5 +186,13 @@ fn spans_fill_the_disk_beside_logs_until_the_longest_trace_retention() {
     assert_eq!(
         f.estimate.map(|e| (e.steady_state, e.fill)),
         Some((304_500 * MB, Fill::new(today(), Some(16))))
+    );
+    // With 3 hot days, 27 of the 30 closed days of spans take 36 bytes a
+    // span: 6 GB hot and 9.72 GB cold.
+    input.hot_days = Some(3);
+    let f = forecast(&input, &WhatIf::default()).unwrap();
+    assert_eq!(
+        f.traces.map(|t| (t.growth, t.steady_state)),
+        Some((1_500 * MB, 15_720 * MB))
     );
 }

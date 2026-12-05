@@ -4,8 +4,9 @@
 //!
 //! Spans of all projects share one index per day, as logs do, so the
 //! forecast takes them as one part kept the longest trace retention of
-//! any project. Until the cold span files of step 11 every trace day
-//! stays hot, so every day takes the hot bytes per span.
+//! any project. The closed days within `--hot-days` take the hot bytes
+//! per span, and the older ones turn into cold span files that take
+//! [`PRIOR_COLD`] bytes per span.
 
 use super::{DAYS, ErrorBasis, fill::Part, median};
 use crate::time::DAY_NS;
@@ -15,7 +16,9 @@ use jiff::{ToSpan as _, civil::Date};
 /// measured it, from `examples/span_ingest.rs` ("Measured" under
 /// "Traces").
 pub const PRIOR_HOT: u64 = 190;
-/// Bytes a span takes in a cold span file, for the cold tier of step 11.
+/// Bytes a span takes in a cold span file, from the benchmark of
+/// "Measured" under "Traces"; Davy's own writer took 20.7 on spans with
+/// fewer attributes.
 pub const PRIOR_COLD: u64 = 36;
 /// Spans a closed day must hold to measure bytes per span: fewer leave
 /// the fixed size of an index above what the spans take.
@@ -57,7 +60,8 @@ pub struct Traces {
     pub growth: u64,
     pub longest_days: u32,
     /// What the trace days take once retention deletes as much as
-    /// arrives: the longest retention's closed days and today.
+    /// arrives: today and the hot closed days at the hot bytes per span,
+    /// the longest retention's other closed days at [`PRIOR_COLD`].
     pub steady_state: u64,
 }
 
@@ -71,9 +75,15 @@ impl Traces {
     }
 }
 
-/// The growth of spans on `today` at `now_ns`, `None` where no span was
-/// counted or is on the disk.
-pub fn traces(input: &TraceInput, today: Date, now_ns: i64) -> Option<Traces> {
+/// The growth of spans on `today` at `now_ns` with `hot_days` closed days
+/// kept hot (all when `None`), `None` where no span was counted or is on
+/// the disk.
+pub fn traces(
+    input: &TraceInput,
+    hot_days: Option<u32>,
+    today: Date,
+    now_ns: i64,
+) -> Option<Traces> {
     if input.days.is_empty() && input.now == 0 {
         return None;
     }
@@ -112,8 +122,24 @@ pub fn traces(input: &TraceInput, today: Date, now_ns: i64) -> Option<Traces> {
         },
         growth,
         longest_days: input.longest_days,
-        steady_state: growth.saturating_mul(u64::from(input.longest_days) + 1),
+        steady_state: steady(spans_per_day, bytes_per_span, input.longest_days, hot_days),
     })
+}
+
+/// What `spans` a day at `bytes` a span hot take kept `days` closed days
+/// and today, of which `hot_days` closed days stay hot and the rest take
+/// [`PRIOR_COLD`] a span, never more than hot.
+fn steady(spans: u64, bytes: u64, days: u32, hot_days: Option<u32>) -> u64 {
+    let hot = hot_days.map_or(days, |h| h.min(days));
+    let cold = PRIOR_COLD.min(bytes);
+    spans
+        .saturating_mul(bytes)
+        .saturating_mul(u64::from(hot) + 1)
+        .saturating_add(
+            spans
+                .saturating_mul(cold)
+                .saturating_mul(u64::from(days - hot)),
+        )
 }
 
 /// The mean spans a day over the closed days of the last [`DAYS`], from
