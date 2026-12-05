@@ -87,11 +87,15 @@ pub fn traces(
     if input.days.is_empty() && input.now == 0 {
         return None;
     }
+    // A late span gives a day already cold a small hot index again, while
+    // its count holds the whole day: only the closed days within
+    // `--hot-days` measure.
+    let first_hot = hot_days.and_then(|h| today.checked_sub(i64::from(h).days()).ok());
     let own: Vec<u64> = input
         .closed
         .iter()
         .rev()
-        .filter(|(day, _)| *day < today)
+        .filter(|(day, _)| *day < today && first_hot.is_none_or(|f| *day >= f))
         .filter_map(|(day, bytes)| {
             let counted = input.days.iter().filter(|d| d.day == *day);
             let (spans, cut) = counted.fold((0, false), |(n, c), d| (n + d.spans, c || d.cut));
