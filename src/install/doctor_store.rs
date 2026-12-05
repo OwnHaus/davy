@@ -1,13 +1,19 @@
 //! The doctor check `cold store`, there only when the data directory has a
 //! store: that its key can write, read, list and delete under the prefix,
 //! that the store honours conditional PUTs, who holds its marker, and what
-//! waits on the disk for the uploader.
+//! waits on the disk for the uploader. `trace cold store` checks the same
+//! of the trace root's store, for a server that takes spans.
 
 use super::{Check, Status, not_ok, ok};
-use crate::logs::store::cold::probe::{self, Holder, STALE, Waiting};
+use crate::logs::store::cold::{
+    Kind,
+    probe::{self, Holder, STALE, Waiting},
+};
 use std::{path::Path, time::Duration};
 
 const NAME: &str = "cold store";
+/// The check of the trace root's store.
+const SPANS: &str = "trace cold store";
 /// A file that waited longer than this for its upload warns.
 const LATE: Duration = Duration::from_hours(24);
 /// The fix when the store ignores conditional PUTs or sends no `ETag`.
@@ -15,16 +21,26 @@ const CONDITIONS: &str = "use a store that sends ETags and honours If-Match and 
 /// The fix when the store refused a request's signature or its time.
 const SKEWED: &str = "check this machine's clock, which `timedatectl` shows synced or not: a store refuses a request signed more than 15 min off its own clock; a refused signature can also mean a wrong secret or region";
 
-/// The check for the data directory `data`, which `d` names for a shell,
-/// or `None` when it keeps its cold files on the disk only.
-pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
-    let root = crate::logs::dir(data);
-    let remote = match probe::store(&root) {
+/// The checks for the data directory `data`, which `d` names for a
+/// shell: of the log root's store, and of the trace root's when `spans`,
+/// the server taking them. A root that keeps its cold files on the disk
+/// only has none.
+pub(super) fn store(data: &Path, d: &str, spans: bool) -> Vec<Check> {
+    let traces = spans.then(|| (crate::traces::store::dir(data), Kind::Spans, SPANS));
+    std::iter::once((crate::logs::dir(data), Kind::Logs, NAME))
+        .chain(traces)
+        .filter_map(|(root, kind, check)| store_of(&root, kind, check, d))
+        .collect()
+}
+
+/// The check `check` of the store of `root`, whose files are of `kind`.
+fn store_of(root: &Path, kind: Kind, check: &'static str, d: &str) -> Option<Check> {
+    let remote = match probe::store(root, kind) {
         Ok(None) => return None,
         Ok(Some(remote)) => remote,
         Err(e) => {
             return Some(not_ok(
-                NAME,
+                check,
                 Status::Fail,
                 format!("{e:#}"),
                 format!(
@@ -35,7 +51,7 @@ pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
         }
     };
     let name = remote.client.config().store();
-    let holder = match probe::probe(&root, &remote) {
+    let holder = match probe::probe(root, &remote) {
         Ok(holder) => holder,
         Err(e) => {
             let detail = format!("{name}: {e:#}");
@@ -48,11 +64,12 @@ pub(super) fn store(data: &Path, d: &str) -> Option<Check> {
             } else {
                 "give the key permission to read, write, list and delete in the bucket, and check the endpoint and region the server starts with"
             };
-            return Some(not_ok(NAME, Status::Fail, detail, fix));
+            return Some(not_ok(check, Status::Fail, detail, fix));
         }
     };
-    let waiting = probe::waiting(&root, std::time::SystemTime::now());
+    let waiting = probe::waiting(root, kind, std::time::SystemTime::now());
     Some(judge(
+        check,
         &name,
         &holder,
         waiting.as_ref().map_err(|e| format!("{e:#}")),
@@ -72,12 +89,17 @@ fn when(age: Option<jiff::SignedDuration>) -> String {
     )
 }
 
-/// The check from what the store and the disk said.
-fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Check {
+/// The check `check` from what the store `name` and the disk said.
+fn judge(
+    check: &'static str,
+    name: &str,
+    holder: &Holder,
+    waiting: Result<&Waiting, String>,
+) -> Check {
     let held = match holder {
         Holder::Other(id) => {
             return not_ok(
-                NAME,
+                check,
                 Status::Fail,
                 format!(
                     "{name} holds the cold files of another Davy, store {id}: this server writes and deletes nothing there"
@@ -88,7 +110,7 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
         Holder::There(age) if age.is_none_or(|a| !stale(a)) => {
             let when = when(*age);
             return not_ok(
-                NAME,
+                check,
                 Status::Warn,
                 format!(
                     "{name}: another server of this store renewed its marker {when}, so this one uploads and deletes nothing"
@@ -113,7 +135,7 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
     let w = match waiting {
         Err(e) => {
             return not_ok(
-                NAME,
+                check,
                 Status::Warn,
                 format!("{name}: {held}, the files waiting not counted: {e}"),
                 "make the data directory readable by the user doctor runs as",
@@ -133,12 +155,12 @@ fn judge(name: &str, holder: &Holder, waiting: Result<&Waiting, String>) -> Chec
     );
     match w.oldest {
         Some(oldest) if oldest > LATE => not_ok(
-            NAME,
+            check,
             Status::Warn,
             format!("{detail}, the oldest for {} h", oldest.as_secs() / 3600),
             "the server's warnings under \"cold store\" in Davy's own project say why its uploads fail",
         ),
-        _ => ok(NAME, detail),
+        _ => ok(check, detail),
     }
 }
 

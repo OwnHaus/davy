@@ -1,4 +1,7 @@
-use super::{super::Status, judge, store};
+use super::{
+    super::{Check, Status},
+    NAME, judge,
+};
 use crate::{
     cold_store::{
         KEY_FILE,
@@ -22,6 +25,14 @@ fn with_store(name: &str, fake: &Fake) -> std::path::PathBuf {
     data
 }
 
+/// The check of the log root's store of `data`, for a server that takes
+/// no spans.
+fn store(data: &Path, d: &str) -> Option<Check> {
+    let mut checks = super::store(data, d, false);
+    assert!(checks.len() <= 1, "{checks:?}");
+    checks.pop()
+}
+
 fn key(data: &Path) {
     let mut f = std::fs::File::options()
         .write(true)
@@ -37,6 +48,35 @@ fn a_data_directory_without_a_store_has_no_check() {
     let data = scratch("doctor-store-none");
     std::fs::create_dir_all(crate::logs::dir(&data)).unwrap();
     assert_eq!(store(&data, "D"), None);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_server_that_takes_spans_checks_the_trace_store_too() {
+    let fake = Fake::start();
+    let data = with_store("doctor-store-traces", &fake);
+    let traces = crate::traces::store::dir(&data);
+    std::fs::create_dir_all(&traces).unwrap();
+    // Without spans, or without a trace record, only the log store.
+    let names = |spans| -> Vec<&str> {
+        let checks = super::store(&data, "D", spans);
+        checks.iter().map(|c| c.name).collect()
+    };
+    assert_eq!(names(true), ["cold store"]);
+    remote::settle(&traces, &fake.config("bucket", "davy")).unwrap();
+    assert_eq!(names(false), ["cold store"]);
+    let checks = super::store(&data, "D", true);
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    let c = &checks[1];
+    assert_eq!(
+        (c.name, c.status),
+        ("trace cold store", Status::Ok),
+        "{c:?}"
+    );
+    assert_eq!(
+        c.detail,
+        "s3://bucket/davy/traces: the key writes, reads, lists and deletes, no marker yet, 0 files wait for upload, 0 for delete"
+    );
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -163,14 +203,14 @@ fn probes_a_crash_left_hide_no_probe_and_a_failed_one_is_deleted() {
 fn another_holder_and_a_late_upload_warn() {
     let none = Waiting::default();
     let mins = |m| jiff::SignedDuration::from_mins(m);
-    let c = judge("s3://b/p", &Holder::There(Some(mins(2))), Ok(&none));
+    let c = judge(NAME, "s3://b/p", &Holder::There(Some(mins(2))), Ok(&none));
     assert_eq!(c.status, Status::Warn, "{c:?}");
     assert!(c.detail.contains("renewed its marker 120 s ago"), "{c:?}");
     assert_eq!(
-        judge("s3://b/p", &Holder::There(None), Ok(&none)).status,
+        judge(NAME, "s3://b/p", &Holder::There(None), Ok(&none)).status,
         Status::Warn
     );
-    let c = judge("s3://b/p", &Holder::There(Some(mins(16))), Ok(&none));
+    let c = judge(NAME, "s3://b/p", &Holder::There(Some(mins(16))), Ok(&none));
     assert_eq!(c.status, Status::Ok, "{c:?}");
     assert!(c.detail.contains("takes the marker over"), "{c:?}");
 
@@ -179,7 +219,7 @@ fn another_holder_and_a_late_upload_warn() {
         oldest: Some(Duration::from_hours(30)),
         deletes: 1,
     };
-    let c = judge("s3://b/p", &Holder::Here(Some(mins(3))), Ok(&none));
+    let c = judge(NAME, "s3://b/p", &Holder::Here(Some(mins(3))), Ok(&none));
     assert_eq!(c.status, Status::Ok, "{c:?}");
     assert!(
         c.detail.contains(
@@ -187,11 +227,11 @@ fn another_holder_and_a_late_upload_warn() {
         ),
         "{c:?}"
     );
-    let c = judge("s3://b/p", &Holder::Here(Some(mins(16))), Ok(&none));
+    let c = judge(NAME, "s3://b/p", &Holder::Here(Some(mins(16))), Ok(&none));
     assert_eq!(c.status, Status::Ok, "{c:?}");
     assert!(c.detail.contains("960 s ago, so the next server"), "{c:?}");
 
-    let c = judge("s3://b/p", &Holder::Here(None), Ok(&late));
+    let c = judge(NAME, "s3://b/p", &Holder::Here(None), Ok(&late));
     assert_eq!(c.status, Status::Warn, "{c:?}");
     assert!(
         c.detail
@@ -203,7 +243,7 @@ fn another_holder_and_a_late_upload_warn() {
         ..late
     };
     assert_eq!(
-        judge("s3://b/p", &Holder::Here(None), Ok(&soon)).status,
+        judge(NAME, "s3://b/p", &Holder::Here(None), Ok(&soon)).status,
         Status::Ok
     );
 }

@@ -31,10 +31,10 @@ pub struct Waiting {
     pub deletes: u64,
 }
 
-/// The store of the log root `root`, as `davy logs` would find it, or
-/// `None` when the data directory has none.
-pub fn store(root: &Path) -> Result<Option<Arc<Remote>>> {
-    super::remote::of(root, Kind::Logs)
+/// The store of the root `root` of files of `kind`, as the server would
+/// find it, or `None` when the root has none.
+pub fn store(root: &Path, kind: Kind) -> Result<Option<Arc<Remote>>> {
+    super::remote::of(root, kind)
 }
 
 /// Writes, reads, lists and deletes a probe under `PREFIX/STORE_ID/doctor/`,
@@ -82,9 +82,9 @@ fn deadline() -> Instant {
     Instant::now() + REQUEST_CAP
 }
 
-/// The cold files under `root` that wait for their upload, how long by
-/// the clock `now`, and the tombstones that wait for their delete.
-pub fn waiting(root: &Path, now: SystemTime) -> Result<Waiting> {
+/// The cold files of `kind` under `root` that wait for their upload, how
+/// long by the clock `now`, and the tombstones that wait for their delete.
+pub fn waiting(root: &Path, kind: Kind, now: SystemTime) -> Result<Waiting> {
     let mut found = Waiting {
         deletes: layout::tombstones(root)?.len() as u64,
         ..Waiting::default()
@@ -92,8 +92,8 @@ pub fn waiting(root: &Path, now: SystemTime) -> Result<Waiting> {
     for day in layout::days(root)? {
         for seq in layout::segments(root, day)? {
             let dir = layout::segment_dir(root, day, seq);
-            for (project, path) in layout::local_files(Kind::Logs, &dir)? {
-                if layout::stub(Kind::Logs, &dir, project).exists() {
+            for (project, path) in layout::local_files(kind, &dir)? {
+                if layout::stub(kind, &dir, project).exists() {
                     continue;
                 }
                 found.files += 1;

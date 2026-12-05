@@ -77,7 +77,7 @@ fn a_cold_day_moves_to_the_store_reads_the_same_and_goes_with_retention() {
     let fake = Fake::start();
     let mut up = with_store(&fake, &dir, &mut state);
     let later = SystemTime::now() + Duration::from_hours(30);
-    let waiting = probe::waiting(&dir, later).unwrap();
+    let waiting = probe::waiting(&dir, Kind::Logs, later).unwrap();
     assert_eq!(waiting.files, 2);
     assert!(
         waiting.oldest > Some(Duration::from_hours(29)),
@@ -87,7 +87,7 @@ fn a_cold_day_moves_to_the_store_reads_the_same_and_goes_with_retention() {
     assert_eq!(on_disk(&dir, day), (2, 0), "local until the writer settles");
     state.settle_uploads().unwrap();
     assert_eq!(on_disk(&dir, day), (0, 2));
-    let waiting = probe::waiting(&dir, SystemTime::now()).unwrap();
+    let waiting = probe::waiting(&dir, Kind::Logs, SystemTime::now()).unwrap();
     assert_eq!(
         (waiting.files, waiting.oldest, waiting.deletes),
         (0, None, 0)
@@ -127,7 +127,7 @@ fn a_cold_day_moves_to_the_store_reads_the_same_and_goes_with_retention() {
     short.cold.remote = state.cold.remote.clone();
     short.cold_retention(now_ns()).unwrap();
     assert_eq!(layout::tombstones(&dir).unwrap().len(), 2);
-    let waiting = probe::waiting(&dir, SystemTime::now()).unwrap();
+    let waiting = probe::waiting(&dir, Kind::Logs, SystemTime::now()).unwrap();
     assert_eq!(waiting.deletes, 2);
     assert_eq!(objects(&fake).len(), 2, "deleted by the uploader only");
     up.pass().unwrap();
@@ -595,7 +595,7 @@ fn a_backup_holds_the_stubs_and_restores_to_logs_read_from_the_store() {
         .open(data.join(crate::cold_store::KEY_FILE))
         .unwrap();
     std::io::Write::write_all(&mut f, key.as_bytes()).unwrap();
-    let r = probe::store(&dir).unwrap().unwrap();
+    let r = probe::store(&dir, Kind::Logs).unwrap().unwrap();
     state.cold.remote = Some(Arc::clone(&r));
     let (link, mut up) = Link::inline(&dir, r, state.overrides.lock.clone()).unwrap();
     state.cold.upload = Some(link);
@@ -613,10 +613,10 @@ fn a_backup_holds_the_stubs_and_restores_to_logs_read_from_the_store() {
     assert!(copy.join(crate::cold_store::KEY_FILE).exists());
     assert!(!layout::cold_root(&root).join(".holder").exists());
     assert_eq!(objects(&fake).len(), 2);
-    probe::store(&root).unwrap().unwrap();
+    probe::store(&root, Kind::Logs).unwrap().unwrap();
     assert_eq!(read(&root), before, "read from the store through the stubs");
     // The restored server waits for the old one's lease to go stale.
-    let remote = probe::store(&root).unwrap().unwrap();
+    let remote = probe::store(&root, Kind::Logs).unwrap().unwrap();
     let e = Lease::new(&root).unwrap().hold(&remote).unwrap_err();
     assert!(format!("{e:#}").contains("another server holds"), "{e:#}");
     state.close_all().unwrap();

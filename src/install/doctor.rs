@@ -178,8 +178,8 @@ pub async fn checks(
     if defaults.traces.is_some() {
         checks.push(traces::traces(data, &d, today));
     }
-    let (dir, shown) = (data.to_path_buf(), d.clone());
-    match tokio::task::spawn_blocking(move || store::store(&dir, &shown)).await {
+    let (dir, shown, spans) = (data.to_path_buf(), d.clone(), defaults.traces.is_some());
+    match tokio::task::spawn_blocking(move || store::store(&dir, &shown, spans)).await {
         Ok(check) => checks.extend(check),
         Err(e) => checks.push(not_ok(
             "cold store",
