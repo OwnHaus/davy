@@ -196,17 +196,20 @@ impl State {
         }
     }
 
-    /// Ends a job that finished and starts the next, for a writer that
-    /// takes spans. Called on each commit tick.
+    /// Settles what the uploader sent, then ends a job that finished and
+    /// starts the next, for a writer that takes spans. Called on each
+    /// commit tick.
     pub(in crate::traces::store) fn cold_tick(
         &mut self,
         retention: &mut Retention,
         now: i64,
     ) -> Result<()> {
+        // A writer that runs retention only settles what its uploader
+        // sent, and turns no day cold.
+        self.settle_uploads(&retention.lock)?;
         if !retention.ingest {
             return Ok(());
         }
-        self.settle_uploads(&retention.lock)?;
         if self
             .cold
             .job

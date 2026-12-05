@@ -266,17 +266,8 @@ fn run(
     if let Some(gate) = &mut gate {
         report(LogLevel::Warn, "backup pause", gate.check());
     }
-    if let Some(retention) = retention.as_ref().filter(|r| r.ingest) {
-        report(
-            LogLevel::Warn,
-            "cold tier",
-            state.recover_cold(&retention.lock),
-        );
-        report(
-            LogLevel::Warn,
-            "cold store",
-            state.start_uploads(&retention.lock),
-        );
+    if let Some(retention) = &retention {
+        state.start_cold(retention, |what, r| report(LogLevel::Warn, what, r));
     }
     let mut next_commit = Instant::now() + COMMIT_EVERY;
     let mut next_floor = Instant::now() + CHECK_EVERY;
