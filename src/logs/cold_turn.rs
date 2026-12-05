@@ -51,7 +51,7 @@ use std::{
 
 /// How cold files are written, chosen by the benchmark in
 /// docs/storage-benchmark.md.
-pub(in crate::logs::store) const SETTINGS: Settings = Settings {
+const SETTINGS: Settings = Settings {
     level: 9,
     block_bytes: 1 << 20,
     dict: false,
@@ -60,7 +60,7 @@ pub(in crate::logs::store) const SETTINGS: Settings = Settings {
 /// Where a test stops a day turning cold, as a crash right after that
 /// step would.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::logs::store) enum Step {
+pub(crate) enum Step {
     Sealed,
     Written,
     Renamed,
@@ -98,9 +98,21 @@ pub(in crate::logs::store) struct Cold {
 
 /// A hold on a conversion, for a test: once its files are written, the
 /// converter says so on `halfway` and waits for `go`, a minute at most.
-pub(in crate::logs::store) struct Pause {
-    pub(in crate::logs::store) halfway: mpsc::Sender<()>,
-    pub(in crate::logs::store) go: mpsc::Receiver<()>,
+pub(crate) struct Pause {
+    pub(crate) halfway: mpsc::Sender<()>,
+    pub(crate) go: mpsc::Receiver<()>,
+}
+
+impl Pause {
+    /// A hold and its two ends: the receiver hears when the conversion
+    /// got there, the sender lets it go on.
+    #[cfg(test)]
+    pub(crate) fn new() -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (halfway, there) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let pause = Self { halfway, go: wait };
+        (pause, there, go)
+    }
 }
 
 struct Job {
@@ -136,9 +148,8 @@ impl Cold {
     /// hears when it got there, the sender lets it go on.
     #[cfg(test)]
     pub(in crate::logs::store) fn pause_next(&mut self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
-        let (halfway, there) = mpsc::channel();
-        let (go, wait) = mpsc::channel();
-        self.pause = Some(Pause { halfway, go: wait });
+        let (pause, there, go) = Pause::new();
+        self.pause = Some(pause);
         (there, go)
     }
 }
@@ -520,21 +531,7 @@ impl State {
     /// Renames `dir` of `day` into `.trash`, where it is removed, and
     /// returns where it went.
     pub(in crate::logs::store) fn to_trash(&self, dir: &Path, day: Date) -> Result<PathBuf> {
-        let trash = self.root.join(".trash");
-        std::fs::create_dir_all(&trash)?;
-        ensure!(
-            super::super::day_dirs::real_dir(&trash)?,
-            "{} is gone",
-            trash.display()
-        );
-        ensure!(
-            super::super::day_dirs::real_dir(dir)?,
-            "{} is gone",
-            dir.display()
-        );
-        let target = trash.join(format!("{day}-{}", now_ns()));
-        std::fs::rename(dir, &target)?;
-        Ok(target)
+        super::super::day_dirs::dir_to_trash(&self.root, dir, day)
     }
 
     /// Stops the job, for a server shutting down, and rolls it back.
@@ -567,28 +564,48 @@ fn segment(
     stop: &AtomicBool,
     pause: Option<Pause>,
 ) -> Result<()> {
+    write_segment(day, temp, stop, pause, |temp| {
+        let name = |project| layout::file(Kind::Logs, temp, project);
+        let stopped = || stop.load(Ordering::Relaxed);
+        convert::day(hot, day, seq, SETTINGS, &name, &stopped)?;
+        let (projects, _aside) = tally::file::projects(hot)?;
+        for project in projects {
+            // A file that cannot be read is left out, as a report leaves it
+            // out.
+            if let Ok(Some(counters)) = tally::file::load(hot, project) {
+                let bytes = tally::file::encode(&counters)?;
+                write_synced(&temp.join(tally::file::name(project)), &bytes)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Step 2 for a file of either kind: `write` fills `temp`, made empty
+/// first, and once a test's `pause` lets it go on and no one stopped it,
+/// `temp` is synced.
+pub(crate) fn write_segment(
+    day: Date,
+    temp: &Path,
+    stop: &AtomicBool,
+    pause: Option<Pause>,
+    write: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     if let Some(parent) = temp.parent() {
         std::fs::create_dir_all(parent)?;
     }
     remove_dir(temp)?;
     std::fs::create_dir(temp)?;
-    let name = |project| layout::file(Kind::Logs, temp, project);
-    let stopped = || stop.load(Ordering::Relaxed);
-    convert::day(hot, day, seq, SETTINGS, &name, &stopped)?;
-    let (projects, _aside) = tally::file::projects(hot)?;
-    for project in projects {
-        // A file that cannot be read is left out, as a report leaves it out.
-        if let Ok(Some(counters)) = tally::file::load(hot, project) {
-            let bytes = tally::file::encode(&counters)?;
-            write_synced(&temp.join(tally::file::name(project)), &bytes)?;
-        }
-    }
+    write(temp)?;
     if let Some(pause) = pause {
         // The test may be gone, and then the conversion goes on.
         let _sent = pause.halfway.send(());
         let _go = pause.go.recv_timeout(Duration::from_secs(60));
     }
-    ensure!(!stopped(), "the conversion of {day} was stopped");
+    ensure!(
+        !stop.load(Ordering::Relaxed),
+        "the conversion of {day} was stopped"
+    );
     layout::sync_dir(temp)
 }
 
@@ -607,7 +624,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Removes the directory at `dir` and what it holds, if it is there. A
 /// symlink in its place is an error, not followed.
-pub(in crate::logs::store) fn remove_dir(dir: &Path) -> Result<()> {
+pub(crate) fn remove_dir(dir: &Path) -> Result<()> {
     if super::super::day_dirs::real_dir(dir)? {
         std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
     }

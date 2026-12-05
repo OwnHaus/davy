@@ -3,7 +3,7 @@
 use super::{
     LogHit, LogQuery,
     cold::{self, ColdScan, Parts, Scan},
-    days, hit, schema,
+    days, hit, retrying, schema,
 };
 use anyhow::Result;
 use std::{path::Path, time::Duration};
@@ -33,24 +33,6 @@ pub fn search_for(root: &Path, q: &LogQuery, budget: Duration) -> Result<Found> 
 #[cfg(test)]
 pub fn search_all(root: &Path, q: &LogQuery) -> Result<Vec<LogHit>> {
     search_for(root, q, Duration::MAX).map(|f| f.hits)
-}
-
-/// Runs `f` a second time when its first pass met a day that retention
-/// deleted between the `meta.json` check and the open, or that turned
-/// cold while it was read. tantivy reports a deleted file only as text, so
-/// a pass that no longer sees the day is the way to recover.
-pub(super) fn retrying<T>(f: impl Fn() -> Result<T>) -> Result<T> {
-    f().or_else(|e| {
-        let missing = format!("{e:#}");
-        if missing.contains("does not exist")
-            || missing.contains("No such file")
-            || missing.contains(cold::CHANGED)
-        {
-            f()
-        } else {
-            Err(e)
-        }
-    })
 }
 
 /// A hit of one day before it is read: a document of the hot index or a

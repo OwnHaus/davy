@@ -1,11 +1,7 @@
 //! Reading cold days for a search, a count or a histogram.
 //!
-//! A day is read as its hot index, if it has one, and its segments, except
-//! that a hot day sealed for a segment that exists is left out: that
-//! segment holds the same logs. The segments are listed first and again
-//! once the day is read. A day that turned cold in between, or lost a
-//! segment to retention, makes the pass start over, as a day deleted while
-//! it is read does: so no log is read twice or missed.
+//! What of a day is read, its hot index and which segments, is `Parts`
+//! (`cold_parts.rs`), so no log is read twice or missed.
 //!
 //! Blocks are read newest first, as their headers order them, and a search
 //! stops once no block left can hold a log newer than those it has. A scan
@@ -28,6 +24,7 @@ use super::{
     file::ColdFile,
     format::Header,
     layout,
+    parts::{CHANGED, Parts},
     query::Matcher,
     source::{self, Seg, Store, missing},
 };
@@ -67,10 +64,6 @@ pub struct ColdScan {
     pub store_failed: bool,
 }
 
-/// Text a pass fails with when a day changed tier while it was read, so
-/// that `retrying` runs it again.
-pub(in crate::logs::store) const CHANGED: &str = "a day changed tier while it was read";
-
 /// The days with logs from `since` to `until`, hot, cold or both, newest
 /// first.
 pub(in crate::logs::store) fn days(root: &Path, since: i64, until: i64) -> Result<Vec<Date>> {
@@ -81,42 +74,6 @@ pub(in crate::logs::store) fn days(root: &Path, since: i64, until: i64) -> Resul
     let (first, last) = (crate::time::day_of(since), crate::time::day_of(until));
     all.retain(|d| (first..=last).contains(d));
     Ok(all)
-}
-
-/// What of one day a pass reads.
-pub(in crate::logs::store) struct Parts {
-    day: Date,
-    /// Whether to read the hot index.
-    pub(in crate::logs::store) hot: bool,
-    /// The segments to read, as listed before the hot day was looked at.
-    pub(in crate::logs::store) segments: Vec<u32>,
-}
-
-impl Parts {
-    pub(in crate::logs::store) fn of(root: &Path, day: Date) -> Result<Self> {
-        let segments = layout::segments(root, day)?;
-        let seal = layout::seal(&root.join(day.to_string()))?;
-        Ok(Self {
-            day,
-            hot: seal.is_none_or(|s| !segments.contains(&s)),
-            segments,
-        })
-    }
-
-    /// The directories of the segments to read, newest first.
-    pub(in crate::logs::store) fn segment_dirs(&self, root: &Path) -> Vec<std::path::PathBuf> {
-        let dirs = self.segments.iter().rev();
-        dirs.map(|s| layout::segment_dir(root, self.day, *s))
-            .collect()
-    }
-
-    /// Fails with [`CHANGED`] when the day's segments are not those read.
-    pub(in crate::logs::store) fn unchanged(&self, root: &Path) -> Result<()> {
-        if layout::segments(root, self.day)? != self.segments {
-            bail!(CHANGED);
-        }
-        Ok(())
-    }
 }
 
 /// One file of a day, open, with what matches in it.

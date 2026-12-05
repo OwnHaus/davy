@@ -87,7 +87,7 @@ impl State {
                 let seg = layout::segment_dir(&self.root, day, seq);
                 let (gone, kept): (Vec<_>, Vec<_>) = layout::files(Kind::Logs, &seg)?
                     .into_iter()
-                    .partition(|(project, _)| cuts(cut, *project));
+                    .partition(|(project, _)| cut.takes(*project));
                 left += kept.len();
                 let projects: Vec<u64> = gone.iter().map(|(p, _)| *p).collect();
                 self.tombstones(day, seq, &projects)?;
@@ -130,14 +130,6 @@ enum Left {
     Hot,
     /// Nothing: the day is gone, and marked so.
     Nothing,
-}
-
-/// Whether `cut` deletes the logs of `project`.
-fn cuts(cut: &Cut, project: u64) -> bool {
-    match cut {
-        Cut::Only(gone) => gone.contains(&project),
-        Cut::AllBut(kept) => !kept.contains(&project),
-    }
 }
 
 #[cfg(test)]

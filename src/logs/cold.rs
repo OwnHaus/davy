@@ -11,7 +11,7 @@ pub(crate) mod file;
 #[path = "cold_format.rs"]
 pub(crate) mod format;
 #[path = "cold_layout.rs"]
-mod layout;
+pub(crate) mod layout;
 #[path = "cold_marker.rs"]
 mod marker;
 #[path = "cold_probe.rs"]
@@ -29,10 +29,13 @@ mod source;
 #[path = "cold_stub.rs"]
 mod stub;
 #[path = "cold_turn.rs"]
-mod turn;
+pub(crate) mod turn;
 #[path = "cold_upload.rs"]
 mod upload;
 pub(super) use turn::Cold;
+#[path = "cold_parts.rs"]
+pub(crate) mod parts;
+pub(super) use parts::{CHANGED, Parts};
 #[path = "cold_search.rs"]
 mod search;
 pub use search::{BUDGET, ColdScan};
@@ -52,7 +55,7 @@ pub(super) use layout::segments as cold_segments;
 pub use note::ColdNote;
 #[cfg(test)]
 pub(super) use search::BLOCKS_LEFT;
-pub(super) use search::{CHANGED, Parts, Scan, days};
+pub(super) use search::{Scan, days};
 #[path = "cold_verify.rs"]
 mod verify;
 #[cfg(test)]

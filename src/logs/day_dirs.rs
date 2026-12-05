@@ -91,13 +91,18 @@ pub(crate) fn real_dir(dir: &Path) -> Result<bool> {
 /// search sees all of the day or none, and returns where it went, to be
 /// removed.
 pub(crate) fn to_trash(root: &Path, day: Date) -> Result<PathBuf> {
+    dir_to_trash(root, &root.join(day.to_string()), day)
+}
+
+/// Renames `dir`, a directory of `day` under `root`, hot or cold, into
+/// `root/.trash`, as [`to_trash`] does a hot day.
+pub(crate) fn dir_to_trash(root: &Path, dir: &Path, day: Date) -> Result<PathBuf> {
     let trash = root.join(".trash");
     std::fs::create_dir_all(&trash)?;
     anyhow::ensure!(real_dir(&trash)?, "{} is gone", trash.display());
-    let dir = root.join(day.to_string());
-    anyhow::ensure!(real_dir(&dir)?, "{} is gone", dir.display());
+    anyhow::ensure!(real_dir(dir)?, "{} is gone", dir.display());
     let target = trash.join(format!("{day}-{}", crate::time::now_ns()));
-    std::fs::rename(&dir, &target)?;
+    std::fs::rename(dir, &target)?;
     Ok(target)
 }
 

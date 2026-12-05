@@ -125,6 +125,14 @@ pub(crate) enum Cut {
 }
 
 impl Cut {
+    /// Whether the cut takes the rows of `project`.
+    pub(crate) fn takes(&self, project: u64) -> bool {
+        match self {
+            Self::Only(gone) => gone.contains(&project),
+            Self::AllBut(kept) => !kept.contains(&project),
+        }
+    }
+
     /// What the cut takes, by `project`, the field of a document's project.
     pub(crate) fn query(&self, project: Field) -> Box<dyn Query> {
         let field = project;

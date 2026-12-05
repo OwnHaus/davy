@@ -606,7 +606,7 @@ mod hit;
 
 #[path = "search.rs"]
 mod search;
-use search::retrying;
+use cold::parts::retrying;
 #[cfg(test)]
 pub use search::search_all;
 pub use search::{Found, search, search_for};

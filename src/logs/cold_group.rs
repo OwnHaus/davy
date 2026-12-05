@@ -5,7 +5,8 @@
 use super::{
     block::{ATTRIBUTES, Block, SERVICE},
     format::Header,
-    search::{Parts, Rows, Scan},
+    parts::Parts,
+    search::{Rows, Scan},
 };
 use crate::logs::{
     LogLevel,
