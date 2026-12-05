@@ -90,6 +90,9 @@ impl Blocks {
 /// under the trace directory `root` to `visit`, with the project of its
 /// file, decompressing no attributes. Returns how many blocks it read.
 /// Fails with `CHANGED` when the day's segments changed while it read.
+/// It reads the cold part only and visits blocks before that check, so a
+/// search must read the hot part from the same parts, drop the visits of
+/// a scan that fails with `CHANGED` and retry it, as `read_trace` does.
 pub(crate) fn scan(
     root: &Path,
     day: Date,

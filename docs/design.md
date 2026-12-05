@@ -2937,7 +2937,7 @@ The schema:
 
 The file as step 11 writes it (`src/traces/cold_format.rs`), where the outline above left a choice open:
 
-- Its own 12-byte head, `DAVYSPAN` and a version, so a log file is never read as spans or the other way round. The trailer is the log file's: footer length and a checksum of the footer.
+- Its own 12-byte head, `DAVYSPAN` and a version, so a log file is never read as spans or the other way round. The trailer is `DAVYSPAN`, the version and the footer length; the footer's checksum is its last 8 bytes.
 - A block header of 42 bytes: kind, rows, both frames' sizes raw and compressed, the smallest and largest end, the longest duration and the bits. Its footer entry holds offset, length, one blake3-64 checksum per frame, a copy of the header and the bloom. One checksum per frame, so stats over the columns never read the attributes to check them; a header that differs from its copy fails the block.
 - Ends are zigzag varint deltas, the first from 0, so a block decodes without its header.
 - The bloom has words of 64 bits, `max(1, ⌈16 × ids / 64⌉)` of them, ids counted once. Position `i` of an id is `(h1 + i × h2) mod m`, with `h1` and `h2` SplitMix64 mixes of its two halves, `h2` odd. It holds trace ids a block's spans share once, so a block of ten-span traces costs about 0.2 bytes a span.
