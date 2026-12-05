@@ -2935,6 +2935,14 @@ The schema:
 - Each block has a bloom filter of its trace ids in the footer, 16 bits per trace id and 11 hashes, about 0.05% false positives per block and per id looked up (estimated from the bloom formula, measured below).
 - Measured, with the bloom and the footer: 36 bytes per span, 4.6% of the raw JSON and 19% of the hot index (below).
 
+The file as step 11 writes it (`src/traces/cold_format.rs`), where the outline above left a choice open:
+
+- Its own 12-byte head, `DAVYSPAN` and a version, so a log file is never read as spans or the other way round. The trailer is the log file's: footer length and a checksum of the footer.
+- A block header of 42 bytes: kind, rows, both frames' sizes raw and compressed, the smallest and largest end, the longest duration and the bits. Its footer entry holds offset, length, one blake3-64 checksum per frame, a copy of the header and the bloom. One checksum per frame, so stats over the columns never read the attributes to check them; a header that differs from its copy fails the block.
+- Ends are zigzag varint deltas, the first from 0, so a block decodes without its header.
+- The bloom has words of 64 bits, `max(1, ⌈16 × ids / 64⌉)` of them, ids counted once. Position `i` of an id is `(h1 + i × h2) mod m`, with `h1` and `h2` SplitMix64 mixes of its two halves, `h2` odd. It holds trace ids a block's spans share once, so a block of ten-span traces costs about 0.2 bytes a span.
+- A footer may take 64 MiB, its blooms half of that; a day that needs more stays hot until retention takes it. At 2 bytes a span, its worst with a trace for each span, that is 16 million spans of one project in a day (estimated); with ten-span traces about ten times as many.
+
 ### Measured
 
 A throwaway benchmark (not committed) wrote synthetic spans shaped like a web backend through the schema above: traces of one server root and 2 to 16 children (about 10 spans a trace), half database calls, a fifth HTTP clients, a fifth cache calls and a tenth renders, durations log-normal, 2% of roots and 1% of children failed (1.1% of spans). Two projects send as a Sentry SDK (op set, no service, kind Unspecified) and two as OTLP (service and kind set, no op, `resource.*` on segments only). A segment carries 18.0 attributes on average, a child 7.2, `sentry.release` and `sentry.environment` included. Day one holds 5,000,000 spans, day two 1,000,000. The span writer committed every second with a 32 MB heap while a log writer beside it wrote 10,000 logs a second into its own index. It used the crate versions Davy pins (tantivy 0.27.0, rusqlite 0.43, zstd 0.14.5). Measured on 2026-12-02 on an Apple M2 Max (12 cores, 32 GB, macOS 26.5), a release build at background priority (`taskpolicy -b`), while other work kept the load average at about 20 for most of the run. Query times are medians of repeated runs over a warm page cache. Trace lookups are of 200 ids spread over day one and of 200 ids stored nowhere.

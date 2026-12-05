@@ -7,9 +7,9 @@ mod block;
 #[path = "cold_convert.rs"]
 mod convert;
 #[path = "cold_file.rs"]
-mod file;
+pub(crate) mod file;
 #[path = "cold_format.rs"]
-mod format;
+pub(crate) mod format;
 #[path = "cold_layout.rs"]
 mod layout;
 #[path = "cold_marker.rs"]

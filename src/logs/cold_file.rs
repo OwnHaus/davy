@@ -141,7 +141,7 @@ impl Writer {
 /// Where the bytes of a cold file come from: a local file, or bytes in
 /// memory. Reads go by offset, so an object store that serves byte ranges
 /// can be one too.
-pub(super) trait Source {
+pub(crate) trait Source {
     fn size(&self) -> Result<u64>;
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<()>;
     /// Drops what the source kept of bytes it read: some failed a check,

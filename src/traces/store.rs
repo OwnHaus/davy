@@ -37,6 +37,13 @@ pub mod floor;
 mod retention;
 pub use retention::Retention;
 
+#[path = "cold.rs"]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "days turn cold from the next commit of step 11")
+)]
+pub mod cold;
+
 /// The directory under the data directory the trace indexes live in.
 pub const DIR: &str = "traces";
 

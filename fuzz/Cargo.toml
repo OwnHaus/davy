@@ -105,6 +105,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "span_cold"
+path = "fuzz_targets/span_cold.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "sentry_spans"
 path = "fuzz_targets/sentry_spans.rs"
 test = false
