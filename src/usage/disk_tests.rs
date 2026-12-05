@@ -59,12 +59,15 @@ fn a_cold_day_counts_its_segments_and_the_rest_counts_as_other() {
 }
 
 #[test]
-fn trace_days_count_hot_and_cold_apart_from_logs_and_their_locks_as_other() {
+fn trace_days_count_hot_and_cold_apart_from_logs_and_their_locks_and_record_as_other() {
     let data = scratch("usage-disk-traces");
     file(&data, "traces/2026-11-23/a", 100_000);
     file(&data, "traces/2026-11-24/a", 50_000);
     file(&data, "traces/2026-11-25/a", 10_000);
     file(&data, "traces/cold/2026-11-01/1/1.dsc", 30_000);
+    // The store's record and a tombstone are not cold spans.
+    file(&data, "traces/cold/remote.json", 20_000);
+    file(&data, "traces/cold/deletes/2026-11-01.1.2", 0);
     file(&data, "traces/.backup", 0);
     fs::create_dir_all(data.join("traces/.retention")).unwrap();
     file(&data, "logs/2026-11-23/a", 70_000);
@@ -77,7 +80,7 @@ fn trace_days_count_hot_and_cold_apart_from_logs_and_their_locks_as_other() {
     assert!(near(disk.trace_cold, 30_000), "{disk:?}");
     assert!(near(disk.traces(), 190_000), "{disk:?}");
     assert!(near(disk.logs(), 70_000), "{disk:?}");
-    assert!(disk.other < 40_000, "{disk:?}");
+    assert!(near(disk.other, 20_000), "{disk:?}");
     assert_eq!(disk.davy(), disk.logs() + disk.traces() + disk.fixed());
     fs::remove_dir_all(&data).unwrap();
 }

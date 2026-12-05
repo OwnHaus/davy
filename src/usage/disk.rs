@@ -263,9 +263,10 @@ fn measure_logs(walk: &mut Walk, root: &Opened, today: Date, disk: &mut Disk) ->
 }
 
 /// Sorts the entries of `traces` in `root` as [`measure_logs`] does those
-/// of `logs`: closed days, today's and later, and `cold`, which holds the
-/// cold span files. The rest, such as the backup gate and the directory
-/// of the trace retention lock, is other. A directory left out of the
+/// of `logs`: closed days, today's and later, and the days in `cold`,
+/// which hold the cold span files. The rest, such as the backup gate, the
+/// directory of the trace retention lock and the store's record and
+/// tombstones in `cold`, is other. A directory left out of the
 /// walk is named in its gaps; it holds no forecast back, as the trace
 /// part of the forecast rests on counted spans.
 fn measure_traces(walk: &mut Walk, root: &Opened, today: Date, disk: &mut Disk) -> Result<()> {
@@ -273,12 +274,11 @@ fn measure_traces(walk: &mut Walk, root: &Opened, today: Date, disk: &mut Disk) 
         return Ok(());
     };
     walk.each(&dir, |walk, name| {
-        let bytes = walk.size(&dir, name)?;
         let is_dir = Walk::is_dir(&dir, name);
         if name == logs::store::cold::DIR && is_dir {
-            disk.trace_cold = disk.trace_cold.saturating_add(bytes);
-            return Ok(());
+            return measure_trace_cold(walk, &dir, disk);
         }
+        let bytes = walk.size(&dir, name)?;
         let day = name
             .to_str()
             .and_then(logs::store::parse_day)
@@ -290,6 +290,25 @@ fn measure_traces(walk: &mut Walk, root: &Opened, today: Date, disk: &mut Disk) 
             }
             Some(_) => &mut disk.trace_today,
             None => &mut disk.other,
+        };
+        *total = total.saturating_add(bytes);
+        Ok(())
+    })
+}
+
+/// Adds each day directory in `cold` under `traces` to the cold spans,
+/// and anything else to other.
+fn measure_trace_cold(walk: &mut Walk, traces: &Opened, disk: &mut Disk) -> Result<()> {
+    let Some(dir) = walk.open(traces, OsStr::new(logs::store::cold::DIR))? else {
+        return Ok(());
+    };
+    walk.each(&dir, |walk, name| {
+        let bytes = walk.size(&dir, name)?;
+        let day = name.to_str().and_then(logs::store::parse_day).is_some();
+        let total = if day && Walk::is_dir(&dir, name) {
+            &mut disk.trace_cold
+        } else {
+            &mut disk.other
         };
         *total = total.saturating_add(bytes);
         Ok(())
