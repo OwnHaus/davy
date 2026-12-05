@@ -57,3 +57,48 @@ async fn doctor_runs_the_check_only_for_a_server_with_unstable_traces() {
         assert_eq!(found.is_some(), want, "{checks:?}");
     }
 }
+
+#[test]
+fn the_check_reads_every_cold_block_and_warns_on_a_file_that_fails() {
+    use crate::time::{DAY_NS, day_of, now_ns};
+    let data = scratch("doctor-traces-cold");
+    let root = crate::traces::store::dir(&data);
+    let today = day_of(now_ns());
+    let day = day_of(now_ns() - 10 * DAY_NS);
+    cold::cold_day(&root, day, 30).unwrap();
+    // The disk walk counts whole blocks, and a directory takes one of its
+    // own on ext4 but none on APFS, so the size is taken as the walk
+    // sees it: the checksums are what this test is about.
+    let taken = |data: &Path| size(disk::measure(data, today).unwrap().trace_cold);
+    assert_eq!(
+        traces(&data, D, today),
+        ok(
+            "traces",
+            format!(
+                "1 day of spans takes 0 B hot and {} cold; no trace writer runs on them; 6 cold blocks in 2 files, every block's checksum matches",
+                taken(&data)
+            )
+        )
+    );
+
+    let file = root
+        .join("cold")
+        .join(day.to_string())
+        .join("1")
+        .join("2.dsc");
+    std::fs::write(&file, b"not a cold file at all").unwrap();
+    assert_eq!(
+        traces(&data, D, today),
+        not_ok(
+            "traces",
+            Status::Warn,
+            format!(
+                "1 day of spans takes 0 B hot and {} cold; no trace writer runs on them; 3 cold blocks in 2 files, 1 file or block failed the check, and a read that reaches one fails: {}: a cold span file of 22 bytes",
+                taken(&data),
+                file.display()
+            ),
+            "restore each file named from a backup, or delete it to drop its spans",
+        )
+    );
+    std::fs::remove_dir_all(&data).unwrap();
+}

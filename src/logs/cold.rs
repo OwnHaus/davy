@@ -60,6 +60,7 @@ pub(super) use search::{Scan, days};
 mod verify;
 #[cfg(test)]
 pub(crate) use verify::cold_day;
+pub(crate) use verify::{Checked, verify_with};
 pub use verify::{MAX_BAD, Verified, verify};
 #[doc(hidden)]
 #[path = "cold_bench.rs"]

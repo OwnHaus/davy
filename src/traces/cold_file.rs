@@ -10,8 +10,10 @@ use super::{
     },
 };
 use crate::logs::store::cold::{
+    Checked,
     file::Source,
     format::{Reader, checksum},
+    source::Seg,
     stub::open_regular,
 };
 use anyhow::{Context, Result, ensure};
@@ -342,6 +344,25 @@ impl<S: Source> SpanFile<S> {
             .into_iter()
             .map(|(row, a)| columns.span(row, project, a))
             .collect())
+    }
+}
+
+/// `davy doctor` checks cold span files as it checks cold log files.
+impl Checked for SpanFile<Seg> {
+    fn read(seg: Seg) -> Result<Self> {
+        SpanFile::read(seg)
+    }
+
+    fn blocks(&self) -> usize {
+        self.footer.blocks.len()
+    }
+
+    fn belongs(&self, day: jiff::civil::Date, project: u64) -> Result<()> {
+        SpanFile::belongs(self, day, project)
+    }
+
+    fn check(&self, i: usize) -> Result<()> {
+        self.checked(i).map(drop)
     }
 }
 

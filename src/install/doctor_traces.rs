@@ -1,30 +1,40 @@
 //! The doctor check `traces`, shown with `--unstable-traces`: the days of
-//! spans, what they take, and whether a trace writer runs on them.
+//! spans, what they take, whether a trace writer runs on them, and every
+//! cold block's checksum, as the check `cold` reads cold log files.
 
-use super::{Check, Status, not_ok, ok};
-use crate::{backup::pause, logs::store::parse_day, text::size, usage::disk};
+use super::{Check, Status, cold::plural, not_ok, ok};
+use crate::{
+    backup::pause,
+    logs::store::{cold::Verified, parse_day},
+    text::size,
+    traces::store::cold,
+    usage::disk,
+};
 use jiff::civil::Date;
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 const NAME: &str = "traces";
 
 /// The check for the data directory `data`, which `d` names for a shell,
-/// with `today` the UTC day still open. Cold span files have no checksum
-/// to verify yet: none are written before the cold tier of "Traces" in
-/// docs/design.md.
+/// with `today` the UTC day still open.
 pub(super) fn traces(data: &Path, d: &str, today: Date) -> Check {
     let root = crate::traces::store::dir(data);
     if !root.is_dir() {
         return ok(NAME, "no span is stored yet");
     }
-    let days = match std::fs::read_dir(&root) {
+    let mut days: BTreeSet<Date> = match std::fs::read_dir(&root) {
         Ok(entries) => entries
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter(|e| e.file_name().to_str().and_then(parse_day).is_some())
-            .count(),
+            .filter_map(|e| e.file_name().to_str().and_then(parse_day))
+            .collect(),
         Err(e) => return unreadable(&format!("{}: {e}", root.display()), d),
     };
+    let verified = match cold::verify(&root) {
+        Ok(v) => v,
+        Err(e) => return unreadable(&format!("{e:#}"), d),
+    };
+    days.extend(verified.days.iter().map(|(day, _)| *day));
     let taken = match disk::measure(data, today) {
         Ok(disk) if disk.trace_cold > 0 => format!(
             "{} hot and {} cold",
@@ -39,14 +49,52 @@ pub(super) fn traces(data: &Path, d: &str, today: Date) -> Check {
         Ok(false) => "no trace writer runs on them",
         Err(e) => return unreadable(&format!("{e:#}"), d),
     };
-    let (s, take) = if days == 1 {
-        ("", "takes")
+    let take = if days.len() == 1 { "takes" } else { "take" };
+    let n = plural(days.len() as u64, "day", "days");
+    let summary = format!("{n} of spans {take} {taken}; {writer}");
+    checked(summary, &verified)
+}
+
+/// The check's result: `summary`, and what the check of the cold span
+/// files found.
+fn checked(summary: String, v: &Verified) -> Check {
+    if v.files == 0 {
+        return ok(NAME, summary);
+    }
+    let remote = if v.remote > 0 {
+        format!(
+            ", {} of {} in the object store, whose stubs are whole",
+            plural(v.remote, "file", "files"),
+            size(v.remote_bytes),
+        )
     } else {
-        ("s", "take")
+        String::new()
     };
-    ok(
+    let cold = format!(
+        "{} in {}{remote}",
+        plural(v.blocks, "cold block", "cold blocks"),
+        plural(v.files, "file", "files"),
+    );
+    if v.bad_count == 0 {
+        return ok(
+            NAME,
+            format!("{summary}; {cold}, every block's checksum matches"),
+        );
+    }
+    let more = if v.bad_count > v.bad.len() as u64 {
+        "; and more"
+    } else {
+        ""
+    };
+    not_ok(
         NAME,
-        format!("{days} day{s} of spans {take} {taken}; {writer}"),
+        Status::Warn,
+        format!(
+            "{summary}; {cold}, {} failed the check, and a read that reaches one fails: {}{more}",
+            plural(v.bad_count, "file or block", "files or blocks"),
+            v.bad.join("; "),
+        ),
+        "restore each file named from a backup, or delete it to drop its spans",
     )
 }
 

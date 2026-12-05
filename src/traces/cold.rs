@@ -23,6 +23,30 @@ mod turn;
 pub(crate) use file::SpanFile;
 pub(super) use turn::Cold;
 
+use crate::logs::store::cold::{Kind, Verified, source::Seg, verify_with};
+
+/// Checks every cold span file under the trace directory `root`, each
+/// block's header and checksums and each stub's footer, as
+/// [`crate::logs::store::cold::verify`] checks cold log files.
+pub fn verify(root: &std::path::Path) -> anyhow::Result<Verified> {
+    verify_with::<SpanFile<Seg>>(root, Kind::Spans)
+}
+
 #[doc(hidden)]
 #[path = "cold_bench.rs"]
 pub mod bench;
+
+/// Turns `n` test spans of projects 1 and 2 on `day` cold under the trace
+/// directory `root`, for tests outside the store.
+#[cfg(test)]
+pub(crate) fn cold_day(
+    root: &std::path::Path,
+    day: jiff::civil::Date,
+    n: u8,
+) -> anyhow::Result<()> {
+    let mut state = super::State::new(root.to_owned());
+    state.add((0..n).map(|i| turn::tests::nth(day, i)).collect())?;
+    state.commit()?;
+    state.turn_cold(day, &mut turn::tests::retention(root))?;
+    state.close_all()
+}

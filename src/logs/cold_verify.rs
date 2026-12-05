@@ -5,10 +5,15 @@
 //! row would take minutes on a large tier. A block that fails its check is
 //! one a search reports and skips. A file in the object store is checked
 //! through its stub, which holds its head, footer and trailer; its blocks
-//! are not fetched.
+//! are not fetched. Cold span files are checked the same way.
 use crate::logs::store::cold::Kind;
 
-use super::{file::ColdFile, layout, source, stub::Stub};
+use super::{
+    file::ColdFile,
+    layout,
+    source::{self, Seg},
+    stub::{Stub, open_regular},
+};
 use anyhow::Result;
 use jiff::civil::Date;
 use std::{
@@ -52,22 +57,56 @@ impl Verified {
     }
 }
 
+/// A cold file of either kind, as [`verify_with`] checks it.
+pub(crate) trait Checked: Sized {
+    /// Reads the head, trailer and footer of `seg`.
+    fn read(seg: Seg) -> Result<Self>;
+    fn blocks(&self) -> usize;
+    /// Fails unless the file is of `day` and `project`.
+    fn belongs(&self, day: Date, project: u64) -> Result<()>;
+    /// Fails unless block `i`'s header and checksums match the footer.
+    fn check(&self, i: usize) -> Result<()>;
+}
+
+impl Checked for ColdFile<Seg> {
+    fn read(seg: Seg) -> Result<Self> {
+        ColdFile::read(seg)
+    }
+
+    fn blocks(&self) -> usize {
+        self.footer.blocks.len()
+    }
+
+    fn belongs(&self, day: Date, project: u64) -> Result<()> {
+        ColdFile::belongs(self, day, project)
+    }
+
+    fn check(&self, i: usize) -> Result<()> {
+        self.checked(i).map(drop)
+    }
+}
+
 /// Checks every cold file under the log root `root`. A file or block that
 /// fails is counted and named, and the check goes on; a directory that
 /// cannot be listed is an error.
 pub fn verify(root: &Path) -> Result<Verified> {
+    verify_with::<ColdFile<Seg>>(root, Kind::Logs)
+}
+
+/// As [`verify`], for the cold files of `kind` under `root`, which `F`
+/// reads.
+pub(crate) fn verify_with<F: Checked>(root: &Path, kind: Kind) -> Result<Verified> {
     let mut found = Verified::default();
     for day in layout::days(root)? {
         let mut bytes = 0;
         for seq in layout::segments(root, day)? {
-            for (project, path) in layout::files(Kind::Logs, &layout::segment_dir(root, day, seq))?
-            {
+            for (project, path) in layout::files(kind, &layout::segment_dir(root, day, seq))? {
                 found.files += 1;
                 bytes += std::fs::symlink_metadata(&path).map_or(0, |m| m.len());
-                let checked = if layout::is_stub(Kind::Logs, &path) {
-                    check_stub(&path, (day, seq, project), &mut found)
+                let checked = if layout::is_stub(kind, &path) {
+                    check_stub::<F>(&path, kind, (day, seq, project), &mut found)
                 } else {
-                    check(&path, (day, project), &mut found)
+                    check::<F>(&path, (day, project), &mut found)
                 };
                 if let Err(e) = checked {
                     found.fail(&path, &e);
@@ -81,12 +120,12 @@ pub fn verify(root: &Path) -> Result<Verified> {
 
 /// Checks the file at `path`, of the day and project its path gives, each
 /// block that fails noted in `found`.
-fn check(path: &Path, (day, project): (Date, u64), found: &mut Verified) -> Result<()> {
-    let file = ColdFile::open(path)?;
+fn check<F: Checked>(path: &Path, (day, project): (Date, u64), found: &mut Verified) -> Result<()> {
+    let file = F::read(Seg::Local(open_regular(path)?))?;
     file.belongs(day, project)?;
-    for i in 0..file.footer.blocks.len() {
+    for i in 0..file.blocks() {
         found.blocks += 1;
-        if let Err(e) = file.checked(i) {
+        if let Err(e) = file.check(i) {
             found.fail(path, &e);
         }
     }
@@ -95,8 +134,9 @@ fn check(path: &Path, (day, project): (Date, u64), found: &mut Verified) -> Resu
 
 /// Checks the stub at `path` of the file `project`'s in segment `seq` of
 /// `day`: that it is whole and that the footer it holds belongs there.
-fn check_stub(
+fn check_stub<F: Checked>(
     path: &Path,
+    kind: Kind,
     (day, seq, project): (Date, u32, u64),
     found: &mut Verified,
 ) -> Result<()> {
@@ -105,7 +145,8 @@ fn check_stub(
     let no_store = || Err("doctor reads no block from the store".to_owned());
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut path = path.to_path_buf();
-    source::open(&mut path, (day, seq, project), no_store, deadline)?.belongs(day, project)
+    let at = (day, seq, project);
+    source::open_with(&mut path, kind, at, no_store, deadline, F::read)?.belongs(day, project)
 }
 
 /// Writes `logs`, all of one day, under the log root `root` and turns
