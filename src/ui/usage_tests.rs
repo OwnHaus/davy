@@ -82,6 +82,7 @@ async fn the_summary_is_what_davy_usage_json_prints() {
             log_retention_days: crate::retention::DEFAULT_LOG_DAYS,
             max_error_retention_days: None,
             hot_days: crate::retention::HotDays::default(),
+            traces: crate::traces::flags::Flags::default(),
             view: crate::usage::savings::View::Summary,
             top: crate::usage::savings::DEFAULT_TOP,
             json: true,

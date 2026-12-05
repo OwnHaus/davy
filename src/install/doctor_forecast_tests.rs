@@ -15,6 +15,7 @@ fn full_in(basis: Basis, days: u64) -> Forecast {
     let n = i64::try_from(days).unwrap();
     let full_on = Some(today.checked_add(jiff::Span::new().days(n)).unwrap());
     Forecast {
+        traces: None,
         growth: GIB,
         longest_days: 30,
         shortest_days: 30,
@@ -348,6 +349,7 @@ fn a_first_log_line_does_not_clear_a_failing_errors_forecast() {
     let day = |s: &str| -> Date { s.parse().unwrap() };
     let first = day("2026-11-15");
     let mut input = Input {
+        traces: None,
         today: day("2026-11-25"),
         closed: Vec::new(),
         davy: 3 * GIB,

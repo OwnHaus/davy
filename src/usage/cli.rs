@@ -44,6 +44,8 @@ pub struct Args {
     /// that turn cold.
     #[arg(long, default_value_t = retention::HotDays::default())]
     pub hot_days: retention::HotDays,
+    #[command(flatten)]
+    pub traces: crate::traces::flags::Flags,
     /// summary: counts, disk and forecast. savings: where logs and errors
     /// could take less, with the command to try.
     #[arg(long, value_enum, default_value_t)]
@@ -74,6 +76,7 @@ pub fn run(out: &mut impl Write, args: &Args) -> Result<()> {
             logs: retention::Days::new(args.log_retention_days).map_err(anyhow::Error::msg)?,
             max_errors: args.max_error_retention_days,
             hot_days: args.hot_days,
+            traces: args.traces.days()?,
             ..retention::Defaults::default()
         },
     };

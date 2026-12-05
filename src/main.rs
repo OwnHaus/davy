@@ -453,11 +453,12 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
                         .with_dir(dir)
                         .waiting(retention::CLI_WAIT)
                 };
-                let (data_lock, trace_dir) = (lock(&data), davy::traces::store::dir(&data));
+                let trace_dir = davy::traces::store::lock_dir(&davy::traces::store::dir(&data));
+                let data_lock = lock(&data);
                 let _held = data_lock.hold_all()?;
-                // Only the trace writer takes the trace directory's lock.
-                // Without the directory no span is stored, so no cut runs
-                // by the setting this replaces.
+                // Only the trace writer takes the trace retention lock.
+                // It makes the directory once spans are stored, so without
+                // it no cut runs by the setting this replaces.
                 let trace_lock = lock(&trace_dir);
                 let _traces = (traces.is_some() && trace_dir.is_dir())
                     .then(|| trace_lock.hold_all())

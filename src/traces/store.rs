@@ -45,6 +45,16 @@ pub fn dir(data: &Path) -> PathBuf {
     data.join(DIR)
 }
 
+/// The directory in the trace directory `root` that
+/// [`crate::retention::TraceLock`] locks across processes. Not `root`
+/// itself, which the trace writer holds shared for backups (see
+/// `src/backup/pause.rs`): the cut would wait for its own writer. The
+/// trace writer makes it when `root` is there; a dot keeps it out of the
+/// days and of backups.
+pub fn lock_dir(root: &Path) -> PathBuf {
+    root.join(".retention")
+}
+
 /// Days the writer keeps open, half the log writer's 3: keyed by its end, a
 /// span lands in today's index, or yesterday's just after midnight.
 pub const MAX_OPEN_DAYS: usize = 2;

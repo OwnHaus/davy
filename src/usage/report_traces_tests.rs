@@ -1,0 +1,152 @@
+//! Trace days in the report: shown, with the trace part of the forecast,
+//! only on a server with `--unstable-traces`.
+
+use super::*;
+use crate::{
+    logs::store::log_days,
+    store,
+    usage::{Count, stored},
+};
+
+const MB: u64 = 1_000_000;
+const GB: u64 = 1_000 * MB;
+
+fn day(s: &str) -> Date {
+    s.parse().unwrap()
+}
+
+fn at(s: &str) -> i64 {
+    time::nanos(s.parse().unwrap()).unwrap()
+}
+
+/// shop keeps spans 14 days, received errors and stored 1,000,000 spans
+/// on each of the 7 days before 2026-11-24, 150 MB on disk each. With
+/// `traces` the server runs with `--unstable-traces`.
+fn report(traces: bool) -> Report {
+    let mut c = Connection::open_in_memory().unwrap();
+    store::init(&mut c).unwrap();
+    store::create_project(&c, "shop").unwrap();
+    c.execute(
+        "UPDATE projects SET trace_retention_days=14, created_at=?1 WHERE slug='shop'",
+        [at("2026-11-01T00:00:00Z") / 1_000_000],
+    )
+    .unwrap();
+    c.execute_batch(
+        "INSERT INTO usage_daily(day, project_id, signal, records, bytes) VALUES
+         ('2026-11-22', 1, 'errors', 1000, 3000000),
+         ('2026-11-23', 1, 'errors', 1000, 3000000);
+         INSERT INTO issues(id,project_id,grouping_version,fingerprint,title,level,status,first_seen,last_seen,event_count) VALUES
+         (1,1,1,'a','A','error','unresolved',0,0,2000);",
+    )
+    .unwrap();
+    let days: Vec<Date> = (17..=23).map(|d| day(&format!("2026-11-{d}"))).collect();
+    let rows = days
+        .iter()
+        .map(|d| log_days::Row {
+            day: *d,
+            project: 1,
+            count: Count {
+                records: 1_000_000,
+                bytes: 400 * MB,
+            },
+        })
+        .collect();
+    let flush = log_days::Flush {
+        start: None,
+        drops: Vec::new(),
+        segments: vec![log_days::Segment {
+            rows,
+            marks: Vec::new(),
+        }],
+    };
+    stored::write_traces(&c, &flush).unwrap();
+    let req = Request {
+        project: None,
+        since: Some("1d".into()),
+        what_if: WhatIf::default(),
+        defaults: retention::Defaults {
+            traces: traces.then(|| retention::Days::new(30).unwrap()),
+            ..retention::Defaults::default()
+        },
+    };
+    let disk = Disk {
+        trace_closed: days.iter().map(|d| (*d, 150 * MB)).collect(),
+        sqlite: GB,
+        total: 500 * GB,
+        free: 100 * GB,
+        ..Disk::default()
+    };
+    prepare(&c, &req, at("2026-11-24T12:00:00Z"))
+        .unwrap()
+        .finish(Ok(disk))
+}
+
+#[test]
+fn a_server_that_takes_spans_shows_its_trace_days_and_what_spans_add() {
+    let r = report(true);
+    let v = r.json(false);
+    assert_eq!(
+        (&v["davy"]["traces_hot"], &v["davy"]["traces_cold"]),
+        (&json!(1_050_000_000), &json!(0))
+    );
+    assert_eq!(
+        v["basis"]["traces"],
+        json!({
+            "spans_per_day": 1_000_000,
+            "bytes_per_span": 150,
+            "own_days": 7,
+            "basis": "measured",
+            "growth_per_day": 150_000_000,
+            "longest_trace_days": 14,
+            "steady_state": 2_250_000_000_u64,
+        })
+    );
+}
+
+#[test]
+fn a_server_without_the_flag_names_no_trace_day_and_counts_them_fixed() {
+    let r = report(false);
+    let v = r.json(false);
+    assert_eq!(v["davy"].get("traces_hot"), None);
+    assert_eq!(v["davy"].get("traces_cold"), None);
+    assert_eq!(v["basis"].get("traces"), None);
+    let f = r.forecast.as_ref().unwrap();
+    assert_eq!(f.traces, None);
+    // The 1.05 GB of trace days stay as they are; with the flag they grow
+    // to 15 days of 150 MB, 2.25 GB.
+    let with = report(true).forecast.unwrap().steady_state;
+    assert_eq!(with - f.steady_state, 1_200 * MB);
+    // They are other files, as before trace days were named.
+    assert_eq!(v["davy"]["other"], json!(1_050_000_000));
+}
+
+/// The lines of `r` for a terminal that start with `label`.
+fn lines(r: &Report, label: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    r.text(&mut out).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with(label))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_terminal_shows_trace_days_and_their_basis_only_with_the_flag() {
+    assert_eq!(
+        lines(&report(true), "davy "),
+        ["davy      logs 0 B (today 0 B), traces 1.1 GB, sqlite 1.0 GB, uploads 0 B, other 0 B"]
+    );
+    assert_eq!(
+        lines(&report(true), "traces "),
+        [
+            "traces    1000000 spans a day at 150 B each, measured: bytes per span measured on 7 of 7 days here; 150.0 MB a day until 14 days of spans and today take 2.3 GB"
+        ]
+    );
+    assert_eq!(
+        lines(&report(false), "davy "),
+        ["davy      logs 0 B (today 0 B), sqlite 1.0 GB, uploads 0 B, other 1.1 GB"]
+    );
+    assert_eq!(lines(&report(false), "traces "), Vec::<String>::new());
+}

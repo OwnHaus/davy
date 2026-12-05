@@ -158,7 +158,7 @@ fn run(mut state: State, inbox: &LogInbox, mut gate: Option<Gate>, beat: &crate:
 /// files as recovery takes them. Without the gate the writer writes on, and
 /// a backup refuses the directory.
 fn gate(root: &Path) -> Option<Gate> {
-    match Gate::open(root) {
+    match Gate::open(root, crate::backup::pause::LOG_WRITER) {
         Ok(gate) => Some(gate),
         Err(e) => {
             report(LogLevel::Warn, "backup pause", Err(e), false);

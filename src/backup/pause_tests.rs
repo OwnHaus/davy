@@ -13,7 +13,7 @@ fn root() -> PathBuf {
 }
 
 fn enter(root: &Path) -> Result<Gate> {
-    let mut gate = Gate::open(root)?;
+    let mut gate = Gate::open(root, LOG_WRITER)?;
     gate.check()?;
     Ok(gate)
 }
@@ -73,7 +73,7 @@ impl Writer {
 #[test]
 fn without_a_writer_the_pause_starts_at_once_and_says_so() {
     let root = root();
-    let paused = Paused::take(&root).unwrap();
+    let paused = Paused::take(&root, LOG_WRITER).unwrap();
     assert!(!paused.writer());
     paused.end().unwrap();
 }
@@ -83,7 +83,7 @@ fn the_writer_turns_no_more_during_the_pause_and_goes_on_after_it() {
     let root = root();
     let writer = Writer::start(&root, WRITER_WAIT);
     writer.past(3);
-    let paused = Paused::take(&root).unwrap();
+    let paused = Paused::take(&root, LOG_WRITER).unwrap();
     assert!(paused.writer());
     let during = writer.turns();
     // A count of yields can take a minute on a loaded machine, longer than
@@ -102,19 +102,19 @@ fn the_writer_turns_no_more_during_the_pause_and_goes_on_after_it() {
 fn a_backup_killed_during_its_pause_lets_the_writer_go_on() {
     let root = root();
     let writer = Writer::start(&root, WRITER_WAIT);
-    let paused = Paused::take(&root).unwrap();
+    let paused = Paused::take(&root, LOG_WRITER).unwrap();
     let during = writer.turns();
     drop(paused);
     writer.past(during + 2);
     assert_eq!(writer.stop(), None);
-    Paused::take(&root).unwrap().end().unwrap();
+    Paused::take(&root, LOG_WRITER).unwrap().end().unwrap();
 }
 
 #[test]
 fn a_writer_that_stops_waiting_makes_that_backup_fail() {
     let root = root();
     let writer = Writer::start(&root, Duration::from_millis(20));
-    let paused = Paused::take(&root).unwrap();
+    let paused = Paused::take(&root, LOG_WRITER).unwrap();
     let during = writer.turns();
     writer.past(during + 2);
     let e = paused.end().unwrap_err();
@@ -141,13 +141,13 @@ fn a_backup_waits_for_a_writer_still_loose_from_the_last_one_to_hold_the_directo
     let root = root();
     let count = root.join(GATE).join(LOOSE);
     let writer = Writer::start(&root, Duration::from_millis(20));
-    let first = Paused::take(&root).unwrap();
+    let first = Paused::take(&root, LOG_WRITER).unwrap();
     while loose_count(&count).unwrap().is_multiple_of(2) {
         thread::yield_now();
     }
     let r = root.clone();
     let second = thread::spawn(move || {
-        let p = Paused::take(&r).unwrap();
+        let p = Paused::take(&r, LOG_WRITER).unwrap();
         assert!(p.writer());
         p.at
     });
@@ -170,7 +170,7 @@ fn a_writer_that_died_loose_leaves_an_even_count_to_the_next() {
 #[test]
 fn a_writer_that_starts_during_a_pause_waits_for_its_end() {
     let root = root();
-    let paused = Paused::take(&root).unwrap();
+    let paused = Paused::take(&root, LOG_WRITER).unwrap();
     let ended = Arc::new(AtomicBool::new(false));
     let seen = ended.clone();
     let r = root.clone();
@@ -187,12 +187,12 @@ fn a_writer_that_starts_during_a_pause_waits_for_its_end() {
 #[test]
 fn a_second_backup_waits_for_the_first() {
     let root = root();
-    let first = Paused::take(&root).unwrap();
+    let first = Paused::take(&root, LOG_WRITER).unwrap();
     let ended = Arc::new(AtomicBool::new(false));
     let seen = ended.clone();
     let r = root.clone();
     let second = thread::spawn(move || {
-        let p = Paused::take(&r).unwrap();
+        let p = Paused::take(&r, LOG_WRITER).unwrap();
         assert!(seen.load(Ordering::SeqCst));
         p.end().unwrap();
     });
@@ -224,7 +224,7 @@ fn a_writer_past_its_patience_writes_on_until_that_backup_ends() {
     let (end_tx, end_rx) = std::sync::mpsc::channel::<()>();
     let r = root.clone();
     let backup = thread::spawn(move || {
-        let paused = Paused::take(&r).unwrap();
+        let paused = Paused::take(&r, LOG_WRITER).unwrap();
         paused_tx.send(()).unwrap();
         end_rx.recv().unwrap();
         paused.end()
@@ -257,8 +257,8 @@ fn a_check_that_races_the_end_of_a_pause_holds_the_directory() {
     let mut rounds = 0_u64;
     while Instant::now() < until {
         rounds += 1;
-        let paused = Paused::take(&root).unwrap();
-        let mut gate = Gate::open(&root).unwrap();
+        let paused = Paused::take(&root, LOG_WRITER).unwrap();
+        let mut gate = Gate::open(&root, LOG_WRITER).unwrap();
         let go = Arc::new(std::sync::Barrier::new(2));
         let g = go.clone();
         let spin = rounds % 4096;

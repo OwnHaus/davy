@@ -16,18 +16,23 @@
 //! [`errors`]. Both run through [`fill`]. Days past `--hot-days` take
 //! their cold size, see [`tiers`].
 
+mod direct;
 mod errors;
 mod estimate;
 mod fill;
 mod growth;
 mod tiers;
+mod traces;
 
+pub use direct::Direct;
 pub use errors::{ErrorBasis, Errors, Lean, MIN_EVENTS, ProjectErrors, StoreDay};
 pub use fill::{Fill, HORIZON_DAYS};
 pub use growth::{Basis, Confidence, LOOK_BACK, Logs, RawDay, Spread, hours};
 pub use tiers::{PRIOR_PPM as COLD_PRIOR_PPM, Tiers};
+pub use traces::{MIN_SPANS, PRIOR_COLD, PRIOR_HOT, TraceDay, TraceInput, Traces};
 
 use crate::usage::footprint::Prior;
+use direct::{first_uncut, measured, median};
 use fill::Part;
 use jiff::{ToSpan as _, civil::Date};
 use rmcp::schemars::JsonSchema;
@@ -57,8 +62,9 @@ pub struct Input {
     pub hot_days: Option<u32>,
     /// What Davy's files take now.
     pub davy: u64,
-    /// What SQLite, uploads and other files take now. SQLite grows from
-    /// here by what `errors` add.
+    /// What SQLite, uploads, trace days and other files take now. SQLite
+    /// grows from here by what `errors` add, the trace days by what
+    /// `traces` add.
     pub fixed: u64,
     /// Used and total bytes of the filesystem.
     pub used: u64,
@@ -82,6 +88,9 @@ pub struct Input {
     pub errors: Vec<ProjectErrors>,
     /// How logs and events pack where the server has not measured it.
     pub prior: Prior,
+    /// What spans add, `None` on a server without `--unstable-traces`,
+    /// whose trace days are fixed.
+    pub traces: Option<TraceInput>,
 }
 
 /// One input changed, to see what it would do.
@@ -167,6 +176,8 @@ pub struct Forecast {
     /// What error events add to SQLite, `None` when no project received
     /// any.
     pub errors: Option<Errors>,
+    /// What spans add to the trace days, `None` without spans.
+    pub traces: Option<Traces>,
     /// The longest log retention of any project, which caps the growth.
     pub longest_days: u32,
     /// The shortest log retention of any project. Below `longest_days`,
@@ -293,6 +304,17 @@ impl Forecast {
     }
 }
 
+/// The growth of spans, and the parts that grow beside the logs for the
+/// bound and for the estimate: the errors' parts, then the spans'.
+fn parts(input: &Input, found: Option<&errors::Found>) -> (Option<Traces>, [Vec<Part>; 2]) {
+    let trace_input = input.traces.as_ref();
+    let traces = trace_input.and_then(|t| traces::traces(t, input.today, input.now));
+    let trace_part = traces.zip(trace_input).map(|(t, i)| t.part(i.now));
+    let with_spans = |errors: &[Part]| errors.iter().copied().chain(trace_part).collect();
+    let (bound, estimate) = found.map_or((&[][..], &[][..]), |f| (&f.bound, &f.estimate));
+    (traces, [with_spans(bound), with_spans(estimate)])
+}
+
 /// The forecast for a what-if that passed [`WhatIf::check`], or why there
 /// is none.
 pub fn forecast(input: &Input, what_if: &WhatIf) -> Result<Forecast, NoForecast> {
@@ -322,10 +344,9 @@ pub fn forecast(input: &Input, what_if: &WhatIf) -> Result<Forecast, NoForecast>
     };
     let headroom = input.total / 100 * HEADROOM_PERCENT;
     let limit = input.total.saturating_sub(headroom);
-    let none = Vec::new();
-    let (bound_errors, estimate_errors) = found
-        .as_ref()
-        .map_or((&none, &none), |f| (&f.bound, &f.estimate));
+    let (traces, [bound_errors, estimate_errors]) = parts(input, found.as_ref());
+    let (bound_errors, estimate_errors) = (&bound_errors, &estimate_errors);
+    let error_parts = found.as_ref().map_or(0, |f| f.bound.len());
     let freed = freed(input, longest);
     let tiers = Tiers::of(input);
     let run = |growth: u64, errors: &[Part]| {
@@ -353,12 +374,13 @@ pub fn forecast(input: &Input, what_if: &WhatIf) -> Result<Forecast, NoForecast>
     let by_project = split.as_ref().is_some_and(|s| s.by_project);
     let estimate = split.map(|s| estimate(input, s, estimate_errors, limit, b.days));
     let errors = found.as_ref().map(|f| Errors {
-        share_ppm: share_ppm(&b.parts, b.days, b.left),
+        share_ppm: share_ppm(&b.parts, error_parts, b.days, b.left),
         ..f.errors
     });
     Ok(Forecast {
         growth,
         errors,
+        traces,
         longest_days: longest,
         shortest_days: after.iter().map(|(_, n)| *n).min().unwrap_or(longest),
         steady_state: b.steady_state,
@@ -391,8 +413,8 @@ struct Bound {
 }
 
 /// The bound at `growth` of logs that hold `logs` once retention
-/// balances, with the errors' parts `errors`, once a what-if's shorter
-/// retention deleted the closed days that take `freed`. Retention of N
+/// balances, with the parts of errors and then spans `errors`, once a
+/// what-if's shorter retention deleted the closed days that take `freed`. Retention of N
 /// days deletes a day once it is more than N days old, so the disk holds
 /// N closed days and today, see [`Tiers::steady`].
 fn bound(input: &Input, growth: u64, logs: u64, freed: u64, errors: &[Part], limit: u64) -> Bound {
@@ -437,15 +459,15 @@ fn freed(input: &Input, longest: u32) -> u64 {
         .fold(0, |sum, (_, bytes)| sum.saturating_add(*bytes))
 }
 
-/// What the error parts, all of `parts` but the first, add, in parts per
+/// What the `errors` parts after the first of `parts` add, in parts per
 /// million, rounded up, each part at most its room: until day `days`, of
-/// what all parts add by then. Where the disk never fills, within
+/// what all parts add by then, spans included. Where the disk never fills, within
 /// [`HORIZON_DAYS`], of `left`, the room to the limit, as logs that hold
 /// their retention add nothing and would make any errors all of it.
-fn share_ppm(parts: &[Part], days: Option<u64>, left: u64) -> u64 {
+fn share_ppm(parts: &[Part], errors: usize, days: Option<u64>, left: u64) -> u64 {
     let t = days.unwrap_or(HORIZON_DAYS);
     let add = |p: &Part| u128::from(p.growth.saturating_mul(t).min(p.room));
-    let errors: u128 = parts.iter().skip(1).map(add).sum();
+    let errors: u128 = parts.iter().skip(1).take(errors).map(add).sum();
     let all = days.map_or(u128::from(left), |_| parts.iter().map(add).sum());
     u64::try_from((errors * 1_000_000).div_ceil(all.max(1))).unwrap_or(u64::MAX)
 }
@@ -571,72 +593,6 @@ fn log_growth(
         (None, None) => Err(NoForecast::History(format!(
             "nothing grows yet: Davy counted no raw log bytes in the last 30 days, the disk holds no closed log day since {first}, and no project received error events in the last 7 days"
         ))),
-    }
-}
-
-/// The first day no retention has cut: within the `shortest` retention of
-/// any project.
-fn first_uncut(input: &Input, shortest: u32) -> Date {
-    input
-        .today
-        .checked_sub(i64::from(shortest).days())
-        .unwrap_or(Date::MIN)
-}
-
-/// What the disk sizes of the closed days measured.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Direct {
-    /// Their median size.
-    pub growth: u64,
-    /// How many closed days the median is of.
-    pub days: usize,
-    /// The oldest of them.
-    pub oldest: Date,
-}
-
-/// The median size of the newest closed days, at most [`DAYS`], that no
-/// retention has cut yet: those within the `shortest` retention of any
-/// project. An older day lost the logs of the projects that keep fewer
-/// days, and would make the growth look smaller than it is.
-fn measured(input: &Input, shortest: u32) -> Result<Direct, NoForecast> {
-    let first = first_uncut(input, shortest);
-    let days: Vec<&(Date, u64)> = input
-        .closed
-        .iter()
-        .rev()
-        .filter(|(day, _)| *day >= first && *day < input.today)
-        .take(DAYS)
-        .collect();
-    let sizes: Vec<u64> = days.iter().map(|(_, bytes)| *bytes).collect();
-    // With 1 day of retention, yesterday is the only day not cut, and
-    // with 1 hot day the only one not cold.
-    let hot = input.hot_days.map_or(shortest, |h| h.min(shortest));
-    let need = if hot >= 2 { 2 } else { 1 };
-    match (median(&sizes), days.last()) {
-        (Some(m), Some((oldest, _))) if sizes.len() >= need => Ok(Direct {
-            growth: m,
-            days: sizes.len(),
-            oldest: *oldest,
-        }),
-        _ => Err(NoForecast::History(format!(
-            "closed log days since {first}, the first day no retention has cut: the disk has {}, a forecast needs {need}",
-            sizes.len()
-        ))),
-    }
-}
-
-/// The middle value, or the mean of the two middle ones.
-fn median(sizes: &[u64]) -> Option<u64> {
-    let mut sorted = sizes.to_vec();
-    sorted.sort_unstable();
-    let mid = sorted.len() / 2;
-    match sorted.len() {
-        0 => None,
-        n if n % 2 == 1 => Some(sorted[mid]),
-        _ => {
-            let sum = u128::from(sorted[mid - 1]) + u128::from(sorted[mid]);
-            u64::try_from(sum / 2).ok()
-        }
     }
 }
 

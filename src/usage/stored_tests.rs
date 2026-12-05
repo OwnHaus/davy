@@ -217,6 +217,46 @@ fn a_row_whose_logs_are_kept_is_not_pruned_after_400_days() {
 }
 
 #[test]
+fn trace_days_are_read_per_day_and_pruned_after_400_days_once_cut() {
+    let c = memory();
+    let flush = rows(vec![
+        row("2025-10-19", 1, 3, 30),
+        row("2025-10-19", 2, 4, 40),
+        row("2025-10-20", 1, 5, 50),
+        row("2026-11-22", 2, 6, 60),
+    ]);
+    write_traces(&c, &flush).unwrap();
+    // Project 2 still has spans on its first day.
+    c.execute(
+        "UPDATE trace_days SET cut=1 WHERE day<'2026-01-01' AND project_id=1",
+        [],
+    )
+    .unwrap();
+    let read = |from| -> Vec<(String, u64, bool)> {
+        let days = trace_days(&c, day(from)).unwrap();
+        days.into_iter()
+            .map(|d| (d.day.to_string(), d.spans, d.cut))
+            .collect()
+    };
+    assert_eq!(
+        read("2025-10-20"),
+        [
+            ("2025-10-20".into(), 5, true),
+            ("2026-11-22".into(), 6, false)
+        ]
+    );
+    prune(&c, NOV_23).unwrap();
+    assert_eq!(
+        read("2025-01-01"),
+        [
+            ("2025-10-19".into(), 4, false),
+            ("2025-10-20".into(), 5, true),
+            ("2026-11-22".into(), 6, false),
+        ]
+    );
+}
+
+#[test]
 fn the_sweep_deletes_at_most_10000_old_log_days_at_a_time() {
     let c = memory();
     let last = day("2025-10-19");

@@ -469,6 +469,7 @@ fn a_project_created_while_a_report_reads_is_in_none_of_it() {
 /// retention, full in `days_left`.
 fn forecast_report(kept: (u32, u32), days_left: Option<u64>) -> Report {
     Report {
+        traces: false,
         since: day("2026-11-24"),
         days: 1.0,
         // 2 TB used of 5 TB, under the limit of total minus headroom.
@@ -478,6 +479,7 @@ fn forecast_report(kept: (u32, u32), days_left: Option<u64>) -> Report {
             ..disk::Disk::default()
         }),
         forecast: Ok(forecast::Forecast {
+            traces: None,
             growth: 10_000_000_000,
             shortest_days: kept.0,
             longest_days: kept.1,

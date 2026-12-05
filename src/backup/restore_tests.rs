@@ -93,7 +93,7 @@ fn replace_moves_what_the_directory_held_aside() {
 fn a_directory_a_server_runs_on_is_refused_even_with_replace() {
     let bytes = backup(&source());
     let into = scratch("restore");
-    let _writer = pause::Gate::open(&crate::logs::dir(&into)).unwrap();
+    let _writer = pause::Gate::open(&crate::logs::dir(&into), pause::LOG_WRITER).unwrap();
     assert_eq!(
         error(restore(bytes.as_slice(), &into, true)),
         format!(

@@ -74,6 +74,20 @@ impl Report {
                 human(e.growth)
             )?;
         }
+        if let Some(t) = f.traces {
+            writeln!(
+                out,
+                "{:<9} {} spans a day at {} B each, {}: bytes per span measured on {} of 7 days here; {} a day until {} days of spans and today take {}",
+                "traces",
+                t.spans_per_day,
+                t.bytes_per_span,
+                t.basis.name(),
+                t.own_days,
+                human(t.growth),
+                t.longest_days,
+                human(t.steady_state)
+            )?;
+        }
         let earliest = if f.worst_case() {
             " at the earliest"
         } else {
@@ -113,9 +127,15 @@ impl Report {
             0 => String::new(),
             b => format!(", cold {}", human(b)),
         };
+        // Without `--unstable-traces` the trace days are counted as other.
+        let traces = match (d.traces_hot(), d.trace_cold) {
+            (0, 0) => String::new(),
+            (hot, 0) => format!(", traces {}", human(hot)),
+            (hot, cold) => format!(", traces {} (cold {})", human(hot), human(cold)),
+        };
         writeln!(
             out,
-            "{:<9} logs {} (today {}{cold}), sqlite {}, uploads {}, other {}",
+            "{:<9} logs {} (today {}{cold}){traces}, sqlite {}, uploads {}, other {}",
             "davy",
             human(d.logs()),
             human(d.today),

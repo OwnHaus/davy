@@ -25,7 +25,8 @@ pub struct Linked {
     pub skipped: Vec<String>,
 }
 
-/// Links the log directory `root` into `into`. Entries whose name starts
+/// Links the log directory `root` into `into`, or the trace directory,
+/// whose day indexes and dot entries are the same. Entries whose name starts
 /// with a dot are left out at every level: the gate and the staging
 /// directories, `.trash`, a cold segment being written (`.N.tmp`), and
 /// Tantivy's lock files, all of which recovery removes or ignores.

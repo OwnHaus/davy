@@ -27,6 +27,7 @@ fn logs_server() -> Input {
         .map(|i| first.checked_add(i.days()).unwrap())
         .collect();
     Input {
+        traces: None,
         today: day("2026-11-24"),
         closed: days.iter().zip(sizes).map(|(d, s)| (*d, s * MB)).collect(),
         davy: 9 * GB,
@@ -70,6 +71,7 @@ fn logs_server() -> Input {
 
 fn report_of(input: &Input, today: u64) -> Report {
     Report {
+        traces: false,
         since: day("2026-11-17"),
         days: 7.5,
         disk: Ok(Disk {

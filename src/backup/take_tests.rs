@@ -16,7 +16,7 @@ use std::{
     thread,
 };
 
-fn record(project_id: i64, at: i64, n: u64) -> LogRecord {
+pub(super) fn record(project_id: i64, at: i64, n: u64) -> LogRecord {
     LogRecord {
         project_id,
         timestamp: at,
@@ -33,7 +33,7 @@ fn record(project_id: i64, at: i64, n: u64) -> LogRecord {
 }
 
 /// The numbers of the logs in the log directory `root`.
-fn logged(root: &Path) -> BTreeSet<u64> {
+pub(super) fn logged(root: &Path) -> BTreeSet<u64> {
     let q = LogQuery {
         project: None,
         since: 0,
@@ -65,7 +65,7 @@ fn projects(data: &Path) -> BTreeSet<u64> {
 
 /// Whether `set` is `0..n` for some n: what the source held at one moment,
 /// since each was written in order.
-fn a_moment(set: &BTreeSet<u64>) -> bool {
+pub(super) fn a_moment(set: &BTreeSet<u64>) -> bool {
     set.iter().copied().eq(0..set.len() as u64)
 }
 
@@ -113,7 +113,7 @@ impl Ingest {
 }
 
 /// A source with a project for its logs.
-fn source() -> (PathBuf, i64) {
+pub(super) fn source() -> (PathBuf, i64) {
     let data = scratch("backup-src");
     let c = store::open(&data).unwrap();
     let (id, _) = store::create_project(&c, "shop").unwrap();
@@ -131,7 +131,7 @@ fn staging(root: &Path) -> Vec<String> {
 }
 
 /// Waits until the log directory `root` holds `n` logs or more.
-fn wait_for_logs(root: &Path, n: usize) {
+pub(super) fn wait_for_logs(root: &Path, n: usize) {
     while logged(root).len() < n {
         thread::yield_now();
     }

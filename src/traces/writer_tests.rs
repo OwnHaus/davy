@@ -93,14 +93,16 @@ fn spans_that_fail_on_the_disk_make_the_writer_failing_until_a_commit_lands() {
     let root = scratch("trace-beat");
     let writer = TraceWriter::start_on(root.clone(), roomy).unwrap();
     // A file where the trace directory was: no day can be made in it.
-    std::fs::remove_dir(&root).unwrap();
+    // The directory, which holds the backup gate, waits beside it.
+    let aside = root.with_extension("aside");
+    std::fs::rename(&root, &aside).unwrap();
     std::fs::write(&root, b"").unwrap();
     for _ in 0..FAILED_WRITES {
         writer.queue.push(one()).unwrap();
     }
     until("failing", || writer.beat.state() == State::Failing);
     std::fs::remove_file(&root).unwrap();
-    std::fs::create_dir(&root).unwrap();
+    std::fs::rename(&aside, &root).unwrap();
     writer.queue.push(one()).unwrap();
     until("healthy", || writer.beat.state().healthy());
     assert_eq!(ids(&root, date(2026, 12, 4)), [[1; 8]]);

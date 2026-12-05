@@ -175,19 +175,24 @@ pub fn sample(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Deletes the rows of `log_days` and `store_days` of days other than the
-/// [`KEEP_DAYS`] that end on the day of `at_ms`, at most [`PRUNE_ROWS`] of
-/// each, as [`super::prune`] does for `usage_daily`. A row of `log_days`
-/// goes only once it is cut: its logs may be kept longer than that.
+/// Deletes the rows of `log_days`, `trace_days` and `store_days` of days
+/// other than the [`KEEP_DAYS`] that end on the day of `at_ms`, at most
+/// [`PRUNE_ROWS`] of each, as [`super::prune`] does for `usage_daily`. A
+/// row of `log_days` or `trace_days` goes only once it is cut: its logs or
+/// spans may be kept longer than that.
 pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     let today = time::day_of(at_ms.saturating_mul(1_000_000));
     if let Ok(cutoff) = today.checked_sub(KEEP_DAYS.days()) {
         let cutoff = cutoff.to_string();
-        c.execute(
-            "DELETE FROM log_days WHERE (day, project_id) IN
-             (SELECT day, project_id FROM log_days WHERE day<=?1 AND cut=1 LIMIT ?2)",
-            (&cutoff, PRUNE_ROWS),
-        )?;
+        for days in [LOGS.days, TRACES.days] {
+            c.execute(
+                &format!(
+                    "DELETE FROM {days} WHERE (day, project_id) IN
+                     (SELECT day, project_id FROM {days} WHERE day<=?1 AND cut=1 LIMIT ?2)"
+                ),
+                (&cutoff, PRUNE_ROWS),
+            )?;
+        }
         c.execute(
             "DELETE FROM store_days WHERE day IN
              (SELECT day FROM store_days WHERE day<=?1 LIMIT ?2)",
@@ -255,6 +260,32 @@ pub fn since(c: &Connection, from: Date) -> Result<Vec<(Date, i64, u64, bool)>> 
             u64::try_from(bytes).unwrap_or(0),
             cut,
         ));
+    }
+    Ok(out)
+}
+
+/// The spans `trace_days` counted per index day from `from` on, all
+/// projects together, and whether retention cut a project on it, oldest
+/// first.
+pub fn trace_days(c: &Connection, from: Date) -> Result<Vec<super::forecast::TraceDay>> {
+    let mut q = c.prepare(
+        "SELECT day, SUM(spans), MAX(cut) FROM trace_days WHERE day>=?1 GROUP BY day ORDER BY day",
+    )?;
+    let rows = q.query_map([from.to_string()], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (day, spans, cut) = row?;
+        out.push(super::forecast::TraceDay {
+            day: day.parse()?,
+            spans: u64::try_from(spans).unwrap_or(0),
+            cut,
+        });
     }
     Ok(out)
 }

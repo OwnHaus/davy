@@ -1,6 +1,9 @@
-//! How a backup pauses the server's log writer, which runs in another
-//! process: with `flock` on three paths in the log directory, and a count
-//! in a fourth.
+//! How a backup pauses the server's log writer, and its trace writer,
+//! which run in another process: with `flock` on three paths in the log
+//! directory, and a count in a fourth. The trace directory has a gate of
+//! its own, the same four paths, which the trace writer uses as the log
+//! writer uses those of the log directory; a backup takes the log gate
+//! first. Below, the log writer and its directory stand for either.
 //!
 //! - The log directory itself: the writer holds it shared whenever it waits
 //!   for backups, and a backup takes it exclusive for its pause.
@@ -40,6 +43,10 @@ pub const RUN: &str = "run-";
 /// microseconds of making it.
 pub const NEW: &str = "new-";
 const RUNNING: &str = "running";
+/// The writer a gate of the log directory pauses, as messages name it.
+pub const LOG_WRITER: &str = "log writer";
+/// The writer a gate of the trace directory pauses.
+pub const TRACE_WRITER: &str = "trace writer";
 const LOOSE: &str = "loose";
 /// How long the log writer waits for a backup's pause to end before it
 /// writes again, until that backup ends. A pause took 0.4 to 2.5 s on a
@@ -67,13 +74,15 @@ pub struct Gate {
     loose: bool,
     /// [`WRITER_WAIT`], shorter in tests.
     patience: Duration,
+    /// [`LOG_WRITER`] or [`TRACE_WRITER`].
+    who: &'static str,
 }
 
 impl Gate {
-    /// Opens the locks in the log directory `root`. Call [`Gate::check`]
-    /// next, before the writer touches a file: it waits for a backup's
-    /// pause to end.
-    pub fn open(root: &Path) -> Result<Self> {
+    /// Opens the locks in the directory `root` of the writer `who`. Call
+    /// [`Gate::check`] next, before the writer touches a file: it waits for
+    /// a backup's pause to end.
+    pub fn open(root: &Path, who: &'static str) -> Result<Self> {
         let files = Files::open(root)?;
         sweep(&root.join(GATE));
         files
@@ -93,6 +102,7 @@ impl Gate {
             holding: false,
             loose: false,
             patience: WRITER_WAIT,
+            who,
         })
     }
 
@@ -154,14 +164,15 @@ impl Gate {
             }
             crate::self_report::log(
                 crate::logs::LogLevel::Error,
-                "log writer",
+                self.who,
                 format_args!("backup pause: cannot stop waiting: {e:#}"),
             );
             thread::sleep(self.patience);
         }
         self.loose = true;
         bail!(
-            "a backup held the log writer for {} ms: it writes on until that backup ends, and that backup fails",
+            "a backup held the {} for {} ms: it writes on until that backup ends, and that backup fails",
+            self.who,
             self.patience.as_millis()
         )
     }
@@ -176,14 +187,15 @@ pub struct Paused {
     /// [`LOOSE`] when the gate was taken.
     at: u64,
     writer: bool,
+    who: &'static str,
 }
 
 impl Paused {
-    /// Asks the log writer in `root` to pause and waits until it has, at
+    /// Asks the writer `who` in `root` to pause and waits until it has, at
     /// most [`BACKUP_WAIT`] for another backup, as long for a writer that
     /// stopped waiting for an earlier one, and as long again for the
     /// writer to pause. Without a writer it returns at once.
-    pub fn take(root: &Path) -> Result<Self> {
+    pub fn take(root: &Path, who: &'static str) -> Result<Self> {
         let files = Files::open(root)?;
         let count = root.join(GATE).join(LOOSE);
         let start = Instant::now();
@@ -201,7 +213,7 @@ impl Paused {
             files.gate.unlock()?;
             if start.elapsed() >= BACKUP_WAIT {
                 bail!(
-                    "the log writer still writes without waiting for backups, after an earlier one held it too long (waited {} s): try again",
+                    "the {who} still writes without waiting for backups, after an earlier one held it too long (waited {} s): try again",
                     BACKUP_WAIT.as_secs()
                 );
             }
@@ -211,7 +223,7 @@ impl Paused {
         };
         wait_for(
             || files.logs.try_lock(),
-            "the log writer did not pause: it may be stuck in a long commit, try again",
+            &format!("the {who} did not pause: it may be stuck in a long commit, try again"),
         )?;
         let writer = !try_lock(files.running.try_lock())?;
         Ok(Self {
@@ -220,11 +232,12 @@ impl Paused {
             count,
             at,
             writer,
+            who,
         })
     }
 
-    /// Whether a log writer of a Davy that pauses runs. Without one, an
-    /// older server could still be writing.
+    /// Whether a writer of a Davy that pauses runs. Without a log writer,
+    /// an older server could still be writing.
     pub fn writer(&self) -> bool {
         self.writer
     }
@@ -234,7 +247,8 @@ impl Paused {
     pub fn end(self) -> Result<()> {
         if loose_count(&self.count)? != self.at {
             bail!(
-                "the log writer stopped waiting and wrote during the backup's pause: take the backup again"
+                "the {} stopped waiting and wrote during the backup's pause: take the backup again",
+                self.who
             );
         }
         self.logs.unlock()?;

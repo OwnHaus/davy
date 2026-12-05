@@ -25,6 +25,7 @@ fn server() -> Input {
     let hot = ["2026-11-21", "2026-11-22", "2026-11-23"];
     let cold = ["2026-11-18", "2026-11-19", "2026-11-20"];
     Input {
+        traces: None,
         today: day("2026-11-24"),
         closed: hot.iter().map(|d| (day(d), 6 * GB)).collect(),
         cold: cold

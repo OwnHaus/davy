@@ -35,6 +35,7 @@ pub(super) fn days(first: &str, values: &[(u64, Option<u64>)]) -> Vec<(Date, u64
 pub(super) fn server(since: &str, now: &str, days: &[(Date, u64, Option<u64>)]) -> Input {
     let now = at(now);
     Input {
+        traces: None,
         today: time::day_of(now),
         closed: days
             .iter()

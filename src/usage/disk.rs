@@ -11,7 +11,7 @@ mod walk;
 pub use shared::Shared;
 
 use super::forecast::NoForecast;
-use crate::{logs, store};
+use crate::{logs, store, traces};
 use anyhow::{Context as _, Result};
 use jiff::civil::Date;
 use std::{ffi::OsStr, path::Path, time::Duration};
@@ -75,6 +75,13 @@ pub struct Disk {
     pub cold: Vec<(Date, u64)>,
     /// Today's log day, and any after it.
     pub today: u64,
+    /// Each closed trace day's index, oldest first.
+    pub trace_closed: Vec<(Date, u64)>,
+    /// Today's trace day, and any after it.
+    pub trace_today: u64,
+    /// The cold span files under `traces/cold`, which step 11 of "Traces"
+    /// in docs/design.md writes.
+    pub trace_cold: u64,
     /// The database with its WAL and shared memory files.
     pub sqlite: u64,
     /// Source maps and upload chunks.
@@ -105,11 +112,32 @@ impl Disk {
             .iter()
             .fold(0, |sum, (_, b)| sum.saturating_add(*b))
     }
+    /// What the trace day indexes take.
+    pub fn traces_hot(&self) -> u64 {
+        self.trace_closed
+            .iter()
+            .fold(self.trace_today, |sum, (_, b)| sum.saturating_add(*b))
+    }
+    /// What spans take, hot and cold.
+    pub fn traces(&self) -> u64 {
+        self.traces_hot().saturating_add(self.trace_cold)
+    }
     /// What Davy's files take.
     pub fn davy(&self) -> u64 {
-        self.logs().saturating_add(self.fixed())
+        self.logs()
+            .saturating_add(self.traces())
+            .saturating_add(self.fixed())
     }
-    /// What is not logs.
+    /// This walk with the trace days counted as other files, as a server
+    /// without `--unstable-traces` names no trace day.
+    #[must_use]
+    pub fn traces_as_other(mut self) -> Self {
+        self.other = self.other.saturating_add(self.traces());
+        self.trace_closed.clear();
+        (self.trace_today, self.trace_cold) = (0, 0);
+        self
+    }
+    /// What is neither logs nor spans.
     pub fn fixed(&self) -> u64 {
         self.sqlite
             .saturating_add(self.uploads)
@@ -172,6 +200,9 @@ pub(crate) fn measure_within(data: &Path, today: Date, limits: Limits) -> Result
         if name == logs::DIR {
             return measure_logs(walk, &root, today, &mut disk);
         }
+        if name == traces::store::DIR && Walk::is_dir(&root, name) {
+            return measure_traces(walk, &root, today, &mut disk);
+        }
         let bytes = walk.size(&root, name)?;
         let total = if sqlite.iter().any(|s| name == s.as_str()) {
             &mut disk.sqlite
@@ -185,6 +216,7 @@ pub(crate) fn measure_within(data: &Path, today: Date, limits: Limits) -> Result
     })?;
     disk.closed.sort_unstable();
     disk.cold.sort_unstable();
+    disk.trace_closed.sort_unstable();
     disk.gaps = walk.gaps;
     Ok(disk)
 }
@@ -228,6 +260,40 @@ fn measure_logs(walk: &mut Walk, root: &Opened, today: Date, disk: &mut Disk) ->
     })?;
     disk.logs_gap |= walk.gaps.skipped_count != before;
     Ok(())
+}
+
+/// Sorts the entries of `traces` in `root` as [`measure_logs`] does those
+/// of `logs`: closed days, today's and later, and `cold`, which holds the
+/// cold span files. The rest, such as the backup gate and the directory
+/// of the trace retention lock, is other. A directory left out of the
+/// walk is named in its gaps; it holds no forecast back, as the trace
+/// part of the forecast rests on counted spans.
+fn measure_traces(walk: &mut Walk, root: &Opened, today: Date, disk: &mut Disk) -> Result<()> {
+    let Some(dir) = walk.open(root, OsStr::new(traces::store::DIR))? else {
+        return Ok(());
+    };
+    walk.each(&dir, |walk, name| {
+        let bytes = walk.size(&dir, name)?;
+        let is_dir = Walk::is_dir(&dir, name);
+        if name == logs::store::cold::DIR && is_dir {
+            disk.trace_cold = disk.trace_cold.saturating_add(bytes);
+            return Ok(());
+        }
+        let day = name
+            .to_str()
+            .and_then(logs::store::parse_day)
+            .filter(|_| is_dir);
+        let total = match day {
+            Some(day) if day < today => {
+                disk.trace_closed.push((day, bytes));
+                return Ok(());
+            }
+            Some(_) => &mut disk.trace_today,
+            None => &mut disk.other,
+        };
+        *total = total.saturating_add(bytes);
+        Ok(())
+    })
 }
 
 /// Adds each day directory in `cold` under `logs` to the cold days, and

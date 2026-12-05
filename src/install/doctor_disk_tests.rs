@@ -27,6 +27,7 @@ fn full_in(days: Option<u64>) -> Forecast {
         today.checked_add(jiff::Span::new().days(n)).unwrap()
     });
     Forecast {
+        traces: None,
         growth: GIB,
         longest_days: 30,
         shortest_days: 30,

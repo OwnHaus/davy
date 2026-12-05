@@ -42,6 +42,9 @@ pub struct Report {
     pub default_log_days: Option<u32>,
     /// When the report was made, which today's limits are of.
     pub now: i64,
+    /// Whether the server takes spans, `--unstable-traces`: the report
+    /// names trace days and their forecast only then.
+    pub traces: bool,
     /// Requests refused today while busy before their key was read, so
     /// under no project.
     pub busy_no_project: u64,
@@ -100,6 +103,8 @@ pub struct Prepared {
     now: i64,
     store: Vec<forecast::StoreDay>,
     errors: Vec<forecast::ProjectErrors>,
+    /// What the trace part of the forecast reads, see [`reads::traces`].
+    traces: Option<(Vec<forecast::TraceDay>, u32)>,
 }
 
 /// When the window `since` names starts, in nanoseconds, 7 days back
@@ -164,9 +169,10 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
         .chain(req.what_if.logs_days)
         .max()
         .unwrap_or(0);
-    let raw = raw_days(c, today, &kept, longest)?;
+    let raw = reads::raw_days(c, today, &kept, longest)?;
     let back = |days: i64| today.checked_sub(jiff::Span::new().days(days));
-    let errors = errors(c, back(7)?, &kept)?;
+    let errors = reads::errors(c, back(7)?, &kept)?;
+    let traces = reads::traces(c, today, &kept, req.defaults.traces)?;
     // Midnight UTC of the first day.
     let start = since.div_euclid(time::DAY_NS) * time::DAY_NS;
     Ok(Prepared {
@@ -186,69 +192,17 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
         // The sample before the first day of the window starts its pair.
         store: super::stored::store_days(c, back(forecast::LOOK_BACK + 1)?)?,
         errors,
+        traces,
     })
-}
-
-/// What each project received and keeps of errors, error events received
-/// from `from` on.
-fn errors(
-    c: &Connection,
-    from: Date,
-    kept: &[(i64, retention::Retention)],
-) -> Result<Vec<forecast::ProjectErrors>> {
-    let daily = super::errors_since(c, from)?;
-    let stored = super::stored::events(c)?;
-    Ok(kept
-        .iter()
-        .filter_map(|(id, k)| {
-            let rows: Vec<_> = daily.iter().filter(|d| d.project == *id).collect();
-            let row = rows.first()?;
-            Some(forecast::ProjectErrors {
-                slug: k.project.clone(),
-                created: row.created,
-                first: row.first,
-                daily: rows.iter().map(|d| (d.day, d.count)).collect(),
-                stored: stored.get(id).copied().unwrap_or(0),
-                days: k.errors.days.get(),
-            })
-        })
-        .collect())
-}
-
-/// Raw bytes per index day of every project, from [`forecast::LOOK_BACK`]
-/// days or `longest` days before `today` on, the more, oldest first.
-fn raw_days(
-    c: &Connection,
-    today: Date,
-    kept: &[(i64, retention::Retention)],
-    longest: u32,
-) -> Result<Vec<forecast::RawDay>> {
-    let back = forecast::LOOK_BACK.max(i64::from(longest));
-    let from = jiff::Span::new()
-        .try_days(back)
-        .ok()
-        .and_then(|span| today.checked_sub(span).ok())
-        .unwrap_or(Date::MIN);
-    let mut out: Vec<forecast::RawDay> = Vec::new();
-    for (day, id, bytes, cut) in super::stored::since(c, from)? {
-        let Some((_, k)) = kept.iter().find(|(i, _)| *i == id) else {
-            continue;
-        };
-        let row = (k.project.clone(), bytes, cut);
-        match out.last_mut() {
-            Some(last) if last.day == day => last.projects.push(row),
-            _ => out.push(forecast::RawDay {
-                day,
-                projects: vec![row],
-            }),
-        }
-    }
-    Ok(out)
 }
 
 impl Prepared {
     /// The report with `disk`, what the walk measured or why it failed.
     pub fn finish(self, disk: Result<Disk, String>) -> Report {
+        let disk = disk.map(|d| match self.traces {
+            Some(_) => d,
+            None => d.traces_as_other(),
+        });
         let forecast = match &disk {
             Err(e) => Err(NoForecast::Failed(format!(
                 "the disk was not measured: {e}"
@@ -272,6 +226,7 @@ impl Prepared {
             projects: self.projects,
             default_log_days,
             now: self.now,
+            traces: self.traces.is_some(),
             busy_no_project: self.busy_no_project,
         }
     }
@@ -291,7 +246,8 @@ impl Prepared {
             cold: disk.cold.clone(),
             hot_days: self.hot_days,
             davy: disk.davy(),
-            fixed: disk.fixed(),
+            // Without spans counted the trace days stay as they are.
+            fixed: disk.fixed().saturating_add(disk.traces()),
             used: disk.used(),
             total: disk.total,
             projects: theirs.projects,
@@ -302,6 +258,15 @@ impl Prepared {
             store: self.store.clone(),
             errors: self.errors.clone(),
             prior: super::footprint::PRIOR,
+            traces: self
+                .traces
+                .clone()
+                .map(|(days, longest)| forecast::TraceInput {
+                    days,
+                    closed: disk.trace_closed.clone(),
+                    now: disk.traces(),
+                    longest_days: longest,
+                }),
         }
     }
 }
@@ -431,6 +396,10 @@ impl Report {
                     "uploads": size(d.uploads),
                     "other": size(d.other),
                 });
+                if self.traces {
+                    out["davy"]["traces_hot"] = size(d.traces_hot());
+                    out["davy"]["traces_cold"] = size(d.trace_cold);
+                }
             }
             Err(e) => out["disk_error"] = json!(e),
         }
@@ -474,7 +443,7 @@ impl Report {
         };
         let date = |d: Option<Date>| d.map(|d| d.to_string());
         let partial = self.partial();
-        json!({
+        let mut basis = json!({
             "confidence": f.confidence(partial).map(Confidence::name),
             "full_on_range": f.full_on_range.map(date),
             "logs": {
@@ -508,7 +477,19 @@ impl Report {
                 "estimate_growth_per_day": size(e.estimate_growth),
             })),
             "why": f.explain(partial),
-        })
+        });
+        if self.traces {
+            basis["traces"] = json!(f.traces.map(|t| json!({
+                "spans_per_day": t.spans_per_day,
+                "bytes_per_span": t.bytes_per_span,
+                "own_days": t.own_days,
+                "basis": t.basis.name(),
+                "growth_per_day": size(t.growth),
+                "longest_trace_days": t.longest_days,
+                "steady_state": size(t.steady_state),
+            })));
+        }
+        basis
     }
 
     fn logs(&self) -> Option<(&Forecast, &forecast::Logs)> {
@@ -663,6 +644,7 @@ fn rate(f: &Forecast) -> String {
     format!("{up_to}{}", human(f.growth))
 }
 
+mod reads;
 mod text;
 
 /// What grows a day: the logs, and the errors where projects receive
@@ -690,3 +672,7 @@ mod forecast_tests;
 #[cfg(test)]
 #[path = "report_own_tests.rs"]
 mod own_tests;
+
+#[cfg(test)]
+#[path = "report_traces_tests.rs"]
+mod traces_tests;

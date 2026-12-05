@@ -56,6 +56,7 @@ pub(super) fn server() -> Input {
         ],
     });
     Input {
+        traces: None,
         today,
         closed,
         davy: 84 * GB,

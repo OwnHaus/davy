@@ -58,6 +58,30 @@ fn a_cold_day_counts_its_segments_and_the_rest_counts_as_other() {
     fs::remove_dir_all(&data).unwrap();
 }
 
+#[test]
+fn trace_days_count_hot_and_cold_apart_from_logs_and_their_locks_as_other() {
+    let data = scratch("usage-disk-traces");
+    file(&data, "traces/2026-11-23/a", 100_000);
+    file(&data, "traces/2026-11-24/a", 50_000);
+    file(&data, "traces/2026-11-25/a", 10_000);
+    file(&data, "traces/cold/2026-11-01/1/1.dsc", 30_000);
+    file(&data, "traces/.backup", 0);
+    fs::create_dir_all(data.join("traces/.retention")).unwrap();
+    file(&data, "logs/2026-11-23/a", 70_000);
+    let disk = measure(&data, day("2026-11-24")).unwrap();
+    let near = |got: u64, want: u64| got >= want && got < want + 40_000;
+    let days: Vec<Date> = disk.trace_closed.iter().map(|(d, _)| *d).collect();
+    assert_eq!(days, [day("2026-11-23")], "{disk:?}");
+    assert!(near(disk.trace_closed[0].1, 100_000), "{disk:?}");
+    assert!(near(disk.trace_today, 60_000), "{disk:?}");
+    assert!(near(disk.trace_cold, 30_000), "{disk:?}");
+    assert!(near(disk.traces(), 190_000), "{disk:?}");
+    assert!(near(disk.logs(), 70_000), "{disk:?}");
+    assert!(disk.other < 40_000, "{disk:?}");
+    assert_eq!(disk.davy(), disk.logs() + disk.traces() + disk.fixed());
+    fs::remove_dir_all(&data).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_logs_link_to_another_directory_is_not_walked() {

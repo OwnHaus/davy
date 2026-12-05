@@ -9,6 +9,7 @@ use super::{
     floor::{self, CHECK_EVERY, Floor, MIN_FLOOR, Volume},
 };
 use crate::{
+    backup::pause::{Gate, TRACE_WRITER},
     logs::{
         LogLevel,
         store::{LogDays, RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY},
@@ -124,6 +125,9 @@ impl TraceWriter {
             check_floor(&floor, volume, &root);
         }
         let (queue, inbox) = TraceQueue::bounded(QUEUE_SPANS, QUEUE_BYTES, floor.clone());
+        // Entered before the thread starts, as the log writer's, so a
+        // backup that follows the start finds this writer.
+        let gate = gate(&root)?;
         let state = State::new(root);
         let days = state.days.clone();
         let retention = retention.map(|mut r| {
@@ -135,7 +139,7 @@ impl TraceWriter {
         let thread = thread::spawn(move || {
             let _gone = shared.guard();
             let floor = volume.map(|v| (&floor, v));
-            run(state, &inbox, floor, retention, &shared);
+            run(state, &inbox, floor, retention, gate, &shared);
         });
         Ok(Self {
             queue,
@@ -173,16 +177,39 @@ impl Schedule {
     }
 }
 
+/// The backup gate of the trace directory `root` and the directory of the
+/// trace retention lock, when `root` is there: a writer that takes no
+/// spans makes neither, as it has no span to write or cut. A gate that
+/// cannot be opened is reported and the writer writes on without it, as
+/// the log writer does; a backup then fails on the trace directory.
+fn gate(root: &std::path::Path) -> Result<Option<Gate>> {
+    if !root.is_dir() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(super::lock_dir(root))?;
+    Ok(match Gate::open(root, TRACE_WRITER) {
+        Ok(gate) => Some(gate),
+        Err(e) => {
+            report(LogLevel::Warn, "backup pause", Err(e));
+            None
+        }
+    })
+}
+
 /// The writer's loop, on its own thread: until the queue closes it reads
 /// the free space when it takes spans, runs retention when it has one,
-/// takes batches and commits.
+/// takes batches and commits, and waits for backups between turns.
 fn run(
     mut state: State,
     inbox: &SpanInbox,
     floor: Option<(&Floor, Volume)>,
     mut retention: Option<Retention>,
+    mut gate: Option<Gate>,
     beat: &crate::beat::Beat,
 ) {
+    if let Some(gate) = &mut gate {
+        report(LogLevel::Warn, "backup pause", gate.check());
+    }
     let mut next_commit = Instant::now() + COMMIT_EVERY;
     let mut next_floor = Instant::now() + CHECK_EVERY;
     let mut schedule = Schedule {
@@ -226,6 +253,9 @@ fn run(
             commit(&mut state, beat);
             report(LogLevel::Warn, "close idle", state.close_idle());
             next_commit = now + COMMIT_EVERY;
+        }
+        if let Some(gate) = &mut gate {
+            report(LogLevel::Warn, "backup pause", gate.check());
         }
     }
     report(LogLevel::Error, "shutdown", state.close_all());

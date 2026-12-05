@@ -506,7 +506,7 @@ fn trace_writer(
     let retention = crate::traces::store::Retention::new(
         options.trace_retention_days,
         move || crate::retention::trace_days(&projects),
-        lock.with_dir(&root),
+        lock.with_dir(&crate::traces::store::lock_dir(&root)),
     );
     TraceWriter::start(root, options.traces, retention)
 }

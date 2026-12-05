@@ -49,6 +49,7 @@ fn blended() -> Logs {
 
 fn report(logs: Option<Logs>, range: [Option<Date>; 2]) -> Report {
     Report {
+        traces: false,
         since: day("2026-11-24"),
         days: 1.0,
         disk: Ok(Disk {
@@ -57,6 +58,7 @@ fn report(logs: Option<Logs>, range: [Option<Date>; 2]) -> Report {
             ..Disk::default()
         }),
         forecast: Ok(Forecast {
+            traces: None,
             growth: 873_772_000,
             longest_days: 30,
             shortest_days: 30,
@@ -415,7 +417,7 @@ fn raw_days_reach_30_days_back() {
     let now = at("2026-11-24T12:00:00Z");
     let kept = retention::all_by_id(&c, retention::Defaults::default(), now / 1_000_000).unwrap();
     assert_eq!(
-        raw_days(&c, day("2026-11-24"), &kept, 30).unwrap(),
+        reads::raw_days(&c, day("2026-11-24"), &kept, 30).unwrap(),
         [forecast::RawDay {
             day: day("2026-10-25"),
             projects: vec![("api".to_owned(), GB, false)],

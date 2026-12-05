@@ -9,7 +9,7 @@ use crate::{
     traces::{
         Span,
         store::{
-            read_trace,
+            lock_dir, read_trace,
             tests::{MIDNIGHT, TRACE, span},
         },
     },
@@ -30,10 +30,10 @@ const BUDGET: Duration = Duration::from_secs(60);
 /// which the test may change, for a writer on a root of its own.
 fn retention(name: &str, days: u32, own: &[(u64, u32)]) -> (Retention, State, Settings) {
     let root = scratch(name);
-    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(lock_dir(&root)).unwrap();
     let settings = Settings(Arc::new(Mutex::new(own.iter().copied().collect())));
     let read = settings.clone();
-    let lock = TraceLock::default().with_dir(&root);
+    let lock = TraceLock::default().with_dir(&lock_dir(&root));
     let r = Retention::new(days, move || Ok(read.0.lock().unwrap().clone()), lock);
     (r, State::new(root), settings)
 }
@@ -161,7 +161,7 @@ fn a_clean_pass_vouches_for_yesterday_while_spans_come_in_and_for_today_without(
 fn a_missing_trace_directory_holds_no_day_and_is_not_made() {
     let root = scratch("trace-retention-missing");
     let read = || Ok(HashMap::from([(3, 0)]));
-    let mut r = Retention::new(30, read, TraceLock::default().with_dir(&root));
+    let mut r = Retention::new(30, read, TraceLock::default().with_dir(&lock_dir(&root)));
     r.ingest = false;
     let mut state = State::new(root.clone());
     r.pass(&mut state, NOON, BUDGET).unwrap();
@@ -175,7 +175,7 @@ fn settings_that_cannot_be_read_stop_the_pass_before_it_deletes() {
     let root = scratch("trace-retention-unread");
     std::fs::create_dir_all(&root).unwrap();
     let read = || Err(anyhow::anyhow!("database is locked"));
-    let mut r = Retention::new(1, read, TraceLock::default().with_dir(&root));
+    let mut r = Retention::new(1, read, TraceLock::default().with_dir(&lock_dir(&root)));
     let mut state = State::new(root.clone());
     state.add(vec![of(1, 1, MIDNIGHT - 5 * DAY_NS)]).unwrap();
     state.close_all().unwrap();

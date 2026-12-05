@@ -1,7 +1,7 @@
 //! `davy backup`: the database as of the pause, copied with SQLite's backup,
-//! the log directory and the crash reports as of the pause, linked, and the
-//! other files of the data directory as they are, all written as one
-//! archive.
+//! the log and trace directories and the crash reports as of the pause,
+//! linked, and the other files of the data directory as they are, all
+//! written as one archive.
 
 use super::{
     RECORD,
@@ -30,7 +30,7 @@ pub struct Taken {
     pub files: usize,
     /// The bytes of the files, before compression.
     pub bytes: u64,
-    /// How long the log writer was paused.
+    /// How long the log writer, and the trace writer with it, was paused.
     pub pause: Duration,
     /// Entries left out because they are neither files nor directories,
     /// such as symbolic links.
@@ -54,13 +54,17 @@ pub const LEFT_OUT: [&str; 7] = [
     archive::LOST_FOUND,
 ];
 
+/// The directories of the data directory linked during the pause, not
+/// walked as they are.
+const STAGED: [&str; 3] = [crate::logs::DIR, crate::traces::store::DIR, crash::DIR];
+
 /// Where a backup stands, for tests that act at a given point.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Step {
-    /// The log writer is paused; the snapshot is not open yet.
+    /// The log and trace writers are paused; the snapshot is not open yet.
     Paused,
-    /// The snapshot is open and the log writer paused; the logs are not
-    /// linked yet.
+    /// The snapshot is open and the writers paused; the logs and spans are
+    /// not linked yet.
     InPause,
     /// The pause is over; the snapshot is not copied yet.
     AfterPause,
@@ -102,7 +106,7 @@ pub(super) fn take_with<W: Write>(
         long: Vec::new(),
     };
     list.walk(data, Path::new(""), false, true)?;
-    for staged in [crate::logs::DIR, crash::DIR] {
+    for staged in STAGED {
         list.walk(&run.dir.join(staged), Path::new(staged), true, false)?;
     }
     let (files, bytes) = list.sizes()?;
@@ -144,11 +148,13 @@ struct Moment {
 }
 
 /// The pause: the database's snapshot, and the links of the crash reports
-/// and of the log directory, taken while the log writer writes nothing.
-/// The crash reports go first: one recorded and deleted after their links
-/// is in the snapshot. See docs/design.md.
+/// and of the log and trace directories, taken while the log and trace
+/// writers write nothing. The log writer is paused first, always, then the
+/// trace writer when there is a trace directory. The crash reports go
+/// first: one recorded and deleted after their links is in the snapshot.
+/// See docs/design.md.
 fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Result<Moment> {
-    let pause = Paused::take(root)?;
+    let pause = Paused::take(root, pause::LOG_WRITER)?;
     if !pause.writer() && store::in_use(data)? {
         bail!(
             "another process has {} open, and no log writer of this Davy runs on it. A Davy server older than {} cannot pause for a backup: stop it and run davy backup again. A davy command holds the database while it runs: run davy backup again when it ends",
@@ -156,6 +162,10 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
             env!("CARGO_PKG_VERSION")
         );
     }
+    let traces = crate::traces::store::dir(data);
+    let trace_pause = (traces.is_dir())
+        .then(|| Paused::take(&traces, pause::TRACE_WRITER))
+        .transpose()?;
     let start = Instant::now();
     at(Step::Paused);
     let mut linked =
@@ -166,7 +176,16 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
     let logs = link::logs(root, &run.join(crate::logs::DIR)).context("linking the logs")?;
     linked.files += logs.files;
     linked.skipped.extend(logs.skipped);
+    if trace_pause.is_some() {
+        let into = run.join(crate::traces::store::DIR);
+        let spans = link::logs(&traces, &into).context("linking the spans")?;
+        linked.files += spans.files;
+        linked.skipped.extend(spans.skipped);
+    }
     let pause_took = start.elapsed();
+    if let Some(trace_pause) = trace_pause {
+        trace_pause.end()?;
+    }
     pause.end()?;
     Ok(Moment {
         snapshot,
@@ -239,8 +258,7 @@ struct List {
 impl List {
     /// Adds the files under `dir`, `rel` being its path relative to the
     /// data directory. At the top of the data directory it leaves out the
-    /// log directory and the crash reports, linked during the pause, and
-    /// [`LEFT_OUT`].
+    /// [`STAGED`] directories, linked during the pause, and [`LEFT_OUT`].
     fn walk(&mut self, dir: &Path, rel: &Path, staged: bool, top: bool) -> Result<()> {
         if staged && !dir.exists() && dir.parent().is_some_and(Path::is_dir) {
             // No crash report waited, or the directory was removed, which
@@ -248,8 +266,7 @@ impl List {
             return Ok(());
         }
         for (name, path, kind) in link::entries(dir)? {
-            let skip = [crate::logs::DIR, crash::DIR].contains(&name.as_str())
-                || LEFT_OUT.contains(&name.as_str());
+            let skip = STAGED.contains(&name.as_str()) || LEFT_OUT.contains(&name.as_str());
             if top && skip {
                 continue;
             }
@@ -358,3 +375,7 @@ impl Drop for Run {
 #[cfg(test)]
 #[path = "take_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "take_traces_tests.rs"]
+mod traces_tests;

@@ -45,6 +45,8 @@ pub struct Args {
     /// server refuses, this host's own addresses included.
     #[arg(long, value_enum, default_value_t = crate::net::Reach::Any)]
     pub reach: crate::net::Reach,
+    #[command(flatten)]
+    pub traces: crate::traces::flags::Flags,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -103,6 +105,7 @@ impl Args {
             logs: retention::Days::new(self.log_retention_days).map_err(anyhow::Error::msg)?,
             max_errors: self.max_error_retention_days,
             hot_days: self.hot_days,
+            traces: self.traces.days()?,
             ..retention::Defaults::default()
         })
     }
@@ -172,6 +175,9 @@ pub async fn checks(
     checks.push(logs(&crate::logs::dir(data)));
     let today = crate::time::day_of(crate::time::now_ns());
     checks.push(cold::cold(data, &d, today));
+    if defaults.traces.is_some() {
+        checks.push(traces::traces(data, &d, today));
+    }
     let (dir, shown) = (data.to_path_buf(), d.clone());
     match tokio::task::spawn_blocking(move || store::store(&dir, &shown)).await {
         Ok(check) => checks.extend(check),
@@ -673,6 +679,9 @@ mod reach;
 
 #[path = "doctor_token.rs"]
 mod token;
+
+#[path = "doctor_traces.rs"]
+mod traces;
 
 #[cfg(test)]
 #[path = "doctor_tests.rs"]

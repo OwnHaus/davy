@@ -19,6 +19,7 @@ pub(super) fn day(s: &str) -> Date {
 pub(super) fn errors_only() -> Input {
     let first = day("2026-11-17");
     Input {
+        traces: None,
         today: day("2026-11-24"),
         closed: Vec::new(),
         davy: 3 * GB,
@@ -90,6 +91,7 @@ fn errors_on_the_benchmark_give_a_medium_forecast() {
     assert_eq!(
         f,
         Forecast {
+            traces: None,
             growth: 0,
             tiers: Tiers {
                 hot_days: None,

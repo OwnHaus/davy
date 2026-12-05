@@ -58,7 +58,7 @@ fn main() -> Result<()> {
         size(&day)?
     )?;
     let read = || Ok(HashMap::from([(1, 1)]));
-    let lock = TraceLock::default().with_dir(&root);
+    let lock = TraceLock::default().with_dir(&davy::traces::store::lock_dir(&root));
     let retention = Retention::new(30, read, lock);
     let start = Instant::now();
     let writer = TraceWriter::start(root, false, retention)?;
