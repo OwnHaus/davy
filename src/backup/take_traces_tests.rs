@@ -271,18 +271,21 @@ fn a_backup_refuses_a_server_whose_trace_writer_has_no_gate() {
 
 #[test]
 fn a_trace_directory_the_server_may_not_write_is_copied_as_before_traces() {
+    // Root writes a directory of mode 0o555.
+    if crate::test_support::as_root() {
+        return;
+    }
     let (data, _) = source();
     let logs = crate::logs::dir(&data);
     let traces = crate::traces::store::dir(&data);
     fs::create_dir_all(traces.join("2026-11-30")).unwrap();
     fs::write(traces.join("2026-11-30").join("meta.json"), "{}").unwrap();
-    let mode = |m| fs::set_permissions(&traces, std::os::unix::fs::PermissionsExt::from_mode(m));
-    mode(0o555).unwrap();
+    let mode = crate::test_support::Mode::set(&traces, 0o555, 0o755);
     let log_writer = LogWriter::start(logs, 30, no_overrides()).unwrap();
     let taken = take(&data, Vec::new());
     drop(log_writer.queue);
     log_writer.thread.join().unwrap();
-    mode(0o755).unwrap();
+    drop(mode);
     let (backup, _) = taken.unwrap();
     let into = scratch("backup-traces-read-only");
     super::super::restore::restore(backup.as_slice(), &into, false).unwrap();

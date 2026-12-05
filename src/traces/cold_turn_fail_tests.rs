@@ -11,7 +11,6 @@ use crate::{logs::store::cold::layout, retention::TraceLock, time::now_ns};
 use jiff::civil::Date;
 use std::{
     collections::HashMap,
-    os::unix::fs::PermissionsExt as _,
     path::Path,
     time::{Duration, Instant},
 };
@@ -141,6 +140,10 @@ fn a_failed_recovery_is_tried_on_each_tick_and_no_day_turns_cold_before() {
 
 #[test]
 fn a_day_that_fails_recovery_does_not_hold_back_the_others() {
+    // Root reads a seal of mode 0.
+    if crate::test_support::as_root() {
+        return;
+    }
     let (root, mut state, mut r, bad) = ten_days_back("span-cold-recover-one-bad");
     let good = bad.yesterday().unwrap();
     state.add(vec![nth(good, 1)]).unwrap();
@@ -150,7 +153,7 @@ fn a_day_that_fails_recovery_does_not_hold_back_the_others() {
     state.turn_cold(good, &mut r).unwrap();
     drop(state);
     let seal = hot(&root, bad).join("cold-seal");
-    std::fs::set_permissions(&seal, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mode = crate::test_support::Mode::set(&seal, 0o000, 0o600);
 
     let mut state = State::new(root.clone());
     state.recover_cold(&r.lock).unwrap();
@@ -160,7 +163,7 @@ fn a_day_that_fails_recovery_does_not_hold_back_the_others() {
     assert!(!state.cold.failed.contains(&good));
     assert!(!hot(&root, good).exists());
     assert_eq!(layout::segments(&root, good).unwrap(), [1]);
-    std::fs::set_permissions(&seal, std::fs::Permissions::from_mode(0o600)).unwrap();
+    drop(mode);
 }
 
 #[test]
