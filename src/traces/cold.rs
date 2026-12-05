@@ -12,7 +12,14 @@ mod convert;
 mod file;
 #[path = "cold_format.rs"]
 pub(crate) mod format;
+#[path = "cold_read.rs"]
+pub(super) mod read;
+#[path = "cold_retention.rs"]
+mod retention;
+#[path = "cold_turn.rs"]
+mod turn;
 pub(crate) use file::SpanFile;
+pub(super) use turn::Cold;
 
 #[doc(hidden)]
 #[path = "cold_bench.rs"]

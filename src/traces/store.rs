@@ -4,7 +4,11 @@
 
 use super::{AttrValue, Span, SpanKind, SpanStatus, hex};
 use crate::{
-    logs::store::{LogDays, open_day},
+    logs::store::{
+        LogDays,
+        cold::parts::{Parts, retrying},
+        open_day,
+    },
     pipeline::{Pipeline, by_day},
     time::day_of,
 };
@@ -38,10 +42,6 @@ mod retention;
 pub use retention::Retention;
 
 #[path = "cold.rs"]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "days turn cold from the next commit of step 11")
-)]
 pub mod cold;
 
 /// The directory under the data directory the trace indexes live in.
@@ -205,6 +205,8 @@ pub(super) struct State {
     written: HashSet<Date>,
     /// What the commits stored and retention cut, for `trace_days`.
     days: LogDays,
+    /// The days turning cold and what a crash left of them.
+    cold: cold::Cold,
 }
 
 impl State {
@@ -219,6 +221,7 @@ impl State {
             idle_close: IDLE_CLOSE,
             written: HashSet::new(),
             days: LogDays::new(crate::time::now_ms()),
+            cold: cold::Cold::new(),
         }
     }
 
@@ -249,6 +252,9 @@ impl State {
     fn writer(&mut self, day: Date) -> Result<&mut OpenDay> {
         if !self.open.contains_key(&day) {
             self.room(day)?;
+            // A span for a day turning cold keeps it hot, and one for a day
+            // a failure left half cold goes into a new hot day.
+            self.unseal(day)?;
             let index = open_day(&self.root, day, schema().0)?;
             let writer = index.writer_with_num_threads(1, WRITER_HEAP)?;
             let open = OpenDay {
@@ -422,15 +428,32 @@ pub struct StoredSpan {
     pub attributes: Map<String, Value>,
 }
 
-/// The spans of `trace` in `project` the index of `day` under `root`
-/// holds, by end and then span id. None of them when the day has no index.
-/// It collects every match: the query step bounds what it reads.
+/// The spans of `trace` in `project` that `day` under `root` holds, hot
+/// and cold, by end and then span id. None of them when the day has
+/// neither. It collects every match: the query step bounds what it reads.
 pub fn read_trace(
     root: &Path,
     day: Date,
     project: i64,
     trace: [u8; 16],
 ) -> Result<Vec<StoredSpan>> {
+    retrying(|| {
+        let parts = Parts::of(root, day)?;
+        let mut spans = if parts.hot {
+            hot_trace(root, day, project, trace)?
+        } else {
+            Vec::new()
+        };
+        let (cold, _) = cold::read::trace(root, &parts, project.cast_unsigned(), &trace)?;
+        spans.extend(cold);
+        parts.unchanged(root)?;
+        spans.sort_by_key(|s| (s.end, s.span_id));
+        Ok(spans)
+    })
+}
+
+/// The spans of `trace` in `project` the hot index of `day` holds.
+fn hot_trace(root: &Path, day: Date, project: i64, trace: [u8; 16]) -> Result<Vec<StoredSpan>> {
     let dir = root.join(day.to_string());
     if !dir.join("meta.json").exists() {
         return Ok(Vec::new());
@@ -447,13 +470,11 @@ pub fn read_trace(
         term(Term::from_field_text(f.trace_id, &hex(&trace))),
         term(Term::from_field_u64(f.project, project.cast_unsigned())),
     ]);
-    let mut spans = searcher
+    searcher
         .search(&query, &DocSetCollector)?
         .into_iter()
         .map(|at| stored(&searcher, &f, at))
-        .collect::<Result<Vec<_>>>()?;
-    spans.sort_by_key(|s| (s.end, s.span_id));
-    Ok(spans)
+        .collect()
 }
 
 fn stored(searcher: &Searcher, f: &Fields, at: DocAddress) -> Result<StoredSpan> {

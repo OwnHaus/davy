@@ -333,7 +333,7 @@ fn a_server_without_spans_forgets_a_removed_project() {
         trace_retention_days: crate::retention::Days::new(30).unwrap(),
         span_quota_default: None,
     };
-    let trace_writer = trace_writer(&s.root, &options, s.writer.traces.clone()).unwrap();
+    let trace_writer = trace_writer(&s.root, &options, None, s.writer.traces.clone()).unwrap();
     let days = crate::usage::IndexDays {
         logs: logs::store::LogDays::default(),
         traces: trace_writer.days.clone(),

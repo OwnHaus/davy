@@ -402,7 +402,8 @@ pub async fn serve(
     let writer = store::Writer::start_with(store::open(data)?, 1024, issues);
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
-    let trace_writer = trace_writer(data, &options, writer.traces.clone())?;
+    let hot_days = retention.hot_days.get();
+    let trace_writer = trace_writer(data, &options, hot_days, writer.traces.clone())?;
     // Spans come in under `--unstable-traces` only.
     let ingest = options.traces.then_some(&trace_writer);
     let app = app(data, &writer, &log_writer, ingest)?;
@@ -491,11 +492,13 @@ fn app(
 }
 
 /// The trace writer of `data`, which reads the projects' trace retention
-/// under `lock`. It takes spans under `--unstable-traces` only; without
-/// the flag it cuts the spans a server stored with it.
+/// under `lock`. It takes spans under `--unstable-traces` only, and then
+/// turns days older than `hot_days` cold; without the flag it cuts the
+/// spans a server stored with it, hot or cold.
 fn trace_writer(
     data: &std::path::Path,
     options: &Options,
+    hot_days: Option<u32>,
     lock: crate::retention::TraceLock,
 ) -> anyhow::Result<TraceWriter> {
     let root = crate::traces::store::dir(data);
@@ -504,7 +507,8 @@ fn trace_writer(
         options.trace_retention_days.get(),
         move || crate::retention::trace_days(&projects),
         lock.with_dir(&crate::traces::store::lock_dir(&root)),
-    );
+    )
+    .with_hot_days(hot_days);
     TraceWriter::start(root, options.traces, retention)
 }
 

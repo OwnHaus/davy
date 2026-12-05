@@ -19,6 +19,7 @@
 use super::{State, WRITER_HEAP};
 use crate::{
     logs::store::{
+        cold::{cold_days, layout},
         day_dirs::{self, Entry, Stray, real_dir},
         log_days::Mark,
         parse_day,
@@ -46,10 +47,12 @@ type Read = Box<dyn FnMut() -> Result<HashMap<u64, u32>> + Send>;
 pub struct Retention {
     policy: Policy,
     read: Read,
-    lock: TraceLock,
+    pub(super) lock: TraceLock,
     /// Whether the writer takes spans, so one may still land today or
-    /// tomorrow.
+    /// tomorrow. Only then do days turn cold.
     pub(super) ingest: bool,
+    /// Days younger than this stay hot. `None` keeps every day hot.
+    pub(super) hot_days: Option<u32>,
     /// The cut each day was last swept with, until a span is written to it.
     swept: HashMap<Date, Cut>,
     /// The cut each day was last marked with by this server.
@@ -84,6 +87,7 @@ impl Retention {
             read: Box::new(read),
             lock,
             ingest: true,
+            hot_days: None,
             swept: HashMap::new(),
             marked: HashMap::new(),
             strays: HashSet::new(),
@@ -91,7 +95,16 @@ impl Retention {
         }
     }
 
-    fn refresh(&mut self) -> Result<()> {
+    /// Turns days older than `hot_days` cold, none when it is `None`,
+    /// when the writer takes spans. See "Cold span files" in
+    /// docs/design.md.
+    #[must_use]
+    pub fn with_hot_days(mut self, hot_days: Option<u32>) -> Self {
+        self.hot_days = hot_days;
+        self
+    }
+
+    pub(super) fn refresh(&mut self) -> Result<()> {
         let projects = (self.read)().context("reading the retention settings")?;
         self.policy = self.policy.with_projects(projects);
         Ok(())
@@ -122,6 +135,7 @@ impl Retention {
         self.swept.retain(|day, _| found.contains(day));
         self.marked.retain(|day, _| found.contains(day));
         let ahead = found.last().is_some_and(|d| *d >= day_of(now));
+        clean &= state.cold_retention(self, now)?;
         for day in found {
             match self.sweep_day(state, day, now)? {
                 Ok(wrote) => {
@@ -182,6 +196,14 @@ impl Retention {
                 }
             }
         }
+        // A cold day keeps its spans in the cold directory.
+        match cold_days(&state.root) {
+            Ok(days) => present.extend(days),
+            Err(e) => {
+                unread = true;
+                report_entry(&e);
+            }
+        }
         // As for logs: a directory that holds no day marks nothing, since
         // a restore that brought SQLite back first looks the same.
         present.extend(found.iter().copied());
@@ -195,8 +217,19 @@ impl Retention {
         found
     }
 
+    /// What retention deletes from `day` at `now`, by the settings it
+    /// read last.
+    pub(super) fn cut(&self, day: Date, now: i64) -> Cut {
+        self.policy.cut(day, now)
+    }
+
+    /// The cut `day` was last swept with, until a span is written to it.
+    pub(super) fn swept(&self, day: Date) -> Option<&Cut> {
+        self.swept.get(&day)
+    }
+
     /// Whether `cut` would delete from `day` what was not deleted before.
-    fn needs(&self, day: Date, cut: &Cut) -> bool {
+    pub(super) fn needs(&self, day: Date, cut: &Cut) -> bool {
         match cut {
             Cut::Only(gone) if gone.is_empty() => false,
             _ => self.swept.get(&day) != Some(cut),
@@ -242,7 +275,7 @@ impl Retention {
                 index,
                 writer,
                 reader,
-            }) => match self.compact(state, day, &index, *writer, &reader) {
+            }) => match self.compact(state, day, &cut, &index, *writer, &reader) {
                 Err(e) => return Ok(Err(e)),
                 Ok(false) => return Ok(Ok(true)),
                 Ok(true) => true,
@@ -256,8 +289,13 @@ impl Retention {
     /// deletes the whole day when `cut` keeps nothing. A day with nothing
     /// left to mark that still holds deleted spans is handed on to merge.
     fn delete(&mut self, state: &mut State, day: Date, cut: &Cut) -> Result<Deleted> {
+        // A hot day a failure left half cold goes, unmarked: its spans are
+        // in a segment, which the cold pass cuts.
+        if state.unseal(day)? {
+            return Ok(Deleted::Day);
+        }
         if matches!(cut, Cut::AllBut(kept) if kept.is_empty()) {
-            self.trash(state, day)?;
+            self.trash(state, day, cut)?;
             return Ok(Deleted::Day);
         }
         let dir = state.root.join(day.to_string());
@@ -297,6 +335,7 @@ impl Retention {
         &mut self,
         state: &mut State,
         day: Date,
+        cut: &Cut,
         index: &Index,
         mut writer: IndexWriter,
         reader: &IndexReader,
@@ -315,16 +354,25 @@ impl Retention {
         if reader.searcher().num_docs() > 0 {
             return Ok(true);
         }
-        self.trash(state, day).map(|()| false)
+        self.trash(state, day, cut).map(|()| false)
     }
 
-    /// Deletes the whole of `day`: renamed into `.trash` first, so a read
-    /// sees all of it or none, and its counts marked gone.
-    fn trash(&mut self, state: &mut State, day: Date) -> Result<()> {
+    /// Deletes the whole of hot `day`: renamed into `.trash` first, so a
+    /// read sees all of it or none, and its counts marked gone. When
+    /// segments hold more of the day, only what the cut took is gone, and
+    /// marked once; a day whose segments cannot be listed is taken to have
+    /// some.
+    fn trash(&mut self, state: &mut State, day: Date, cut: &Cut) -> Result<()> {
         state.close(day)?;
         self.swept.remove(&day);
         let target = day_dirs::to_trash(&state.root, day)?;
-        state.days.mark(Mark::AllBut(day, Vec::new()));
+        let cold = !layout::segments(&state.root, day).is_ok_and(|s| s.is_empty());
+        if !cold {
+            state.days.mark(Mark::AllBut(day, Vec::new()));
+        } else if self.marked.get(&day) != Some(cut) {
+            state.days.mark(Mark::of(day, cut));
+            self.marked.insert(day, cut.clone());
+        }
         std::fs::remove_dir_all(&target)?;
         Ok(())
     }

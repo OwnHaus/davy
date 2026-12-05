@@ -294,11 +294,21 @@ fn run(
         if now >= next_commit {
             commit(&mut state, beat);
             report(LogLevel::Warn, "close idle", state.close_idle());
+            if let Some(retention) = &mut retention {
+                report(
+                    LogLevel::Warn,
+                    "cold tier",
+                    state.cold_tick(retention, now_ns()),
+                );
+            }
             next_commit = now + COMMIT_EVERY;
         }
         if let Some(gate) = &mut gate {
             report(LogLevel::Warn, "backup pause", gate.check());
         }
+    }
+    if let Some(retention) = &mut retention {
+        report(LogLevel::Warn, "cold tier", state.stop_cold(retention));
     }
     report(LogLevel::Error, "shutdown", state.close_all());
 }
