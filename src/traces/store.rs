@@ -353,13 +353,6 @@ impl State {
         Ok(())
     }
 
-    /// What `day` stored and did not commit is lost with it.
-    fn lost(&mut self, day: Date) {
-        if let Some(open) = self.open.get_mut(&day) {
-            open.pending.clear();
-        }
-    }
-
     pub(super) fn close_idle(&mut self) -> Result<()> {
         let idle: Vec<_> = self
             .open

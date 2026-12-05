@@ -105,6 +105,29 @@ fn spans_of_today_alone_are_scaled_to_a_day_at_the_bytes_of_the_benchmark() {
 }
 
 #[test]
+fn a_late_span_of_days_ago_does_not_pull_down_the_first_week() {
+    let span = |day, spans| TraceDay {
+        day,
+        spans,
+        cut: false,
+    };
+    let noon = midnight() + 12 * 3_600 * 1_000_000_000;
+    // Counting began today; one span ended 6 days ago.
+    let late = vec![span(day("2026-11-18"), 1), span(today(), 2_000_000)];
+    let t = traces(&input(late, Vec::new()), today(), noon).unwrap();
+    assert_eq!(t.spans_per_day, 4_000_000);
+    // Spans a client clock dates tomorrow count as today's.
+    let ahead = vec![span(day("2026-11-25"), 1_000)];
+    let t = traces(&input(ahead, Vec::new()), today(), noon).unwrap();
+    assert_eq!(t.spans_per_day, 2_000);
+    // A whole week counted is its mean, whatever today holds.
+    let mut week = counted(&[1_000_000; 7]);
+    week.push(span(today(), 2_000_000));
+    let t = traces(&input(week, Vec::new()), today(), noon).unwrap();
+    assert_eq!(t.spans_per_day, 1_000_000);
+}
+
+#[test]
 fn no_span_counted_or_on_the_disk_is_no_trace_part() {
     assert_eq!(
         traces(&input(Vec::new(), Vec::new()), today(), midnight()),

@@ -263,6 +263,9 @@ impl Retention {
         let dir = state.root.join(day.to_string());
         // The pass saw a real directory, but it may have been swapped since.
         anyhow::ensure!(real_dir(&dir)?, "{} is gone", dir.display());
+        // Opened without the schema check ingest makes, so days of any
+        // release are cut: a later schema change must keep the name and
+        // type of the `project` field, or old days stop being cut.
         let index = Index::open_in_dir(&dir)?;
         let reader: IndexReader = index
             .reader_builder()
@@ -319,7 +322,6 @@ impl Retention {
     /// sees all of it or none, and its counts marked gone.
     fn trash(&mut self, state: &mut State, day: Date) -> Result<()> {
         state.close(day)?;
-        state.lost(day);
         self.swept.remove(&day);
         let target = day_dirs::to_trash(&state.root, day)?;
         state.days.mark(Mark::AllBut(day, Vec::new()));

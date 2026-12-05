@@ -453,15 +453,21 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
                         .with_dir(dir)
                         .waiting(retention::CLI_WAIT)
                 };
-                let trace_dir = davy::traces::store::lock_dir(&davy::traces::store::dir(&data));
+                let spans = davy::traces::store::dir(&data);
+                let trace_dir = davy::traces::store::lock_dir(&spans);
                 let data_lock = lock(&data);
                 let _held = data_lock.hold_all()?;
-                // Only the trace writer takes the trace retention lock.
-                // It makes the directory once spans are stored, so without
-                // it no cut runs by the setting this replaces.
+                // Only the trace writer takes the trace retention lock, and
+                // only on a trace directory: without one no cut runs by the
+                // setting this replaces. One a 0.5.x server or a restore
+                // left has no lock directory yet, made here as the writer
+                // makes it.
                 let trace_lock = lock(&trace_dir);
-                let _traces = (traces.is_some() && trace_dir.is_dir())
-                    .then(|| trace_lock.hold_all())
+                let _traces = (traces.is_some() && spans.is_dir())
+                    .then(|| {
+                        std::fs::create_dir_all(&trace_dir)?;
+                        trace_lock.hold_all()
+                    })
                     .transpose()?;
                 let what = ledger::describe::retention(&change);
                 let entry = ledger::Entry::of(ledger::Who::Cli, "set_retention", what);

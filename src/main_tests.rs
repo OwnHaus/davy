@@ -429,6 +429,13 @@ fn project_retention_prints_and_changes_a_projects_own_settings() {
     assert_eq!(run(&[]).unwrap(), traced("14"));
     assert_eq!(run(&["--traces", "default"]).unwrap(), traced("null"));
     assert_eq!(run(&[]).unwrap(), shown("7", "null"));
+    // Without a trace directory no lock directory is made. One a 0.5.x
+    // server or a restore left gets it, so the change waits for a writer.
+    let spans = davy::traces::store::dir(&data);
+    assert!(!spans.exists());
+    std::fs::create_dir_all(&spans).unwrap();
+    assert_eq!(run(&["--traces", "default"]).unwrap(), traced("null"));
+    assert!(davy::traces::store::lock_dir(&spans).is_dir());
     let args = [
         "davy",
         "project",

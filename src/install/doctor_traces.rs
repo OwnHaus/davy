@@ -20,7 +20,7 @@ pub(super) fn traces(data: &Path, d: &str, today: Date) -> Check {
     let days = match std::fs::read_dir(&root) {
         Ok(entries) => entries
             .flatten()
-            .filter(|e| e.path().is_dir())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .filter(|e| e.file_name().to_str().and_then(parse_day).is_some())
             .count(),
         Err(e) => return unreadable(&format!("{}: {e}", root.display()), d),

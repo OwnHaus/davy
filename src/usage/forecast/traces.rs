@@ -89,6 +89,10 @@ pub fn traces(input: &TraceInput, today: Date, now_ns: i64) -> Option<Traces> {
         })
         .take(DAYS)
         .collect();
+    // The day counting began can also hold spans a 0.5.x server stored
+    // uncounted, and then measures too many bytes a span. Only that one
+    // day can, and the blend with the prior below damps it, so it is
+    // kept: a fresh install's first day measures as well as any.
     let own_days = own.len();
     let days = u64::try_from(DAYS).unwrap_or(7);
     let mine = u64::try_from(own_days).unwrap_or(0);
@@ -113,8 +117,12 @@ pub fn traces(input: &TraceInput, today: Date, now_ns: i64) -> Option<Traces> {
 }
 
 /// The mean spans a day over the closed days of the last [`DAYS`], from
-/// the first day counted on. Before a whole day has closed since, today's
-/// spans so far scaled to a day, from the first hour on.
+/// the first day counted on. In the first [`DAYS`] days, the larger of that
+/// and today's spans so far scaled to a day, from the first hour on: rows
+/// are keyed by the day a span ended, so one late span can date the first
+/// day counted days before counting began, and a first day counted from
+/// its last hour is averaged as a whole one. Spans dated after today, by a
+/// client clock within the late window, count as today's.
 fn spans_per_day(days: &[TraceDay], today: Date, now_ns: i64) -> u64 {
     let Some(first) = days.first().map(|d| d.day) else {
         return 0;
@@ -128,19 +136,20 @@ fn spans_per_day(days: &[TraceDay], today: Date, now_ns: i64) -> u64 {
         .filter(|d| d.day >= from && d.day < today)
         .map(|d| d.spans)
         .sum();
-    let n = (today - from).get_days();
-    if n > 0 {
-        return closed / u64::try_from(n).unwrap_or(1);
+    let n = u64::try_from((today - from).get_days()).unwrap_or(0);
+    let mean = closed.checked_div(n).unwrap_or(0);
+    if first <= week {
+        return mean;
     }
     let today_spans: u64 = days
         .iter()
-        .filter(|d| d.day == today)
+        .filter(|d| d.day >= today)
         .map(|d| d.spans)
         .sum();
     let since_midnight = now_ns.rem_euclid(DAY_NS).max(DAY_NS / 24);
     let scaled = u128::from(today_spans) * u128::from(DAY_NS.unsigned_abs())
         / u128::from(since_midnight.unsigned_abs());
-    u64::try_from(scaled).unwrap_or(u64::MAX)
+    mean.max(u64::try_from(scaled).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
