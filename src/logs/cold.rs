@@ -41,7 +41,7 @@ mod group;
 #[path = "cold_note.rs"]
 mod note;
 pub(super) use group::group;
-pub use layout::DIR;
+pub use layout::{DIR, Kind};
 
 /// Whether `name`, in a cold day directory, is a finished segment: not
 /// one being written, `.N.tmp`, nor anything else.

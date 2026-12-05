@@ -152,9 +152,9 @@ pub(in crate::logs::store) fn open(
     store: impl FnOnce() -> Store,
     deadline: Instant,
 ) -> Result<ColdFile<Seg>> {
-    if !layout::is_stub(path) {
+    if !layout::is_stub(layout::Kind::Logs, path) {
         match ColdFile::open_as(path, Seg::Local) {
-            Err(e) if missing(&e) => path.set_extension(layout::STUB),
+            Err(e) if missing(&e) => path.set_extension(layout::Kind::Logs.stub()),
             opened => return opened,
         };
     }

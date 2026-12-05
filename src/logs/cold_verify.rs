@@ -6,6 +6,7 @@
 //! one a search reports and skips. A file in the object store is checked
 //! through its stub, which holds its head, footer and trailer; its blocks
 //! are not fetched.
+use crate::logs::store::cold::Kind;
 
 use super::{file::ColdFile, layout, source, stub::Stub};
 use anyhow::Result;
@@ -59,10 +60,11 @@ pub fn verify(root: &Path) -> Result<Verified> {
     for day in layout::days(root)? {
         let mut bytes = 0;
         for seq in layout::segments(root, day)? {
-            for (project, path) in layout::files(&layout::segment_dir(root, day, seq))? {
+            for (project, path) in layout::files(Kind::Logs, &layout::segment_dir(root, day, seq))?
+            {
                 found.files += 1;
                 bytes += std::fs::symlink_metadata(&path).map_or(0, |m| m.len());
-                let checked = if layout::is_stub(&path) {
+                let checked = if layout::is_stub(Kind::Logs, &path) {
                     check_stub(&path, (day, seq, project), &mut found)
                 } else {
                     check(&path, (day, project), &mut found)

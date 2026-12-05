@@ -1,5 +1,6 @@
 //! The uploader and the store marker: a server that lost it, one that
 //! stops, and the end of an upload.
+use crate::logs::store::cold::Kind;
 
 use super::{
     super::{layout, marker, marker::Lease, remote, stub::Stub, turn::tests::ten_days_back},
@@ -129,7 +130,12 @@ fn a_write_the_store_failed_keeps_the_marker_for_two_minutes_whatever_pass_follo
     // send after it deleted; a nudge starts the next pass at once, and
     // that one deletes it.
     state.tombstones(day, 1, &[1]).unwrap();
-    std::fs::remove_file(layout::stub(&layout::segment_dir(&dir, day, 1), 1)).unwrap();
+    std::fs::remove_file(layout::stub(
+        Kind::Logs,
+        &layout::segment_dir(&dir, day, 1),
+        1,
+    ))
+    .unwrap();
     fake.faults().fail_next = 1;
     up.pass().unwrap();
     assert_eq!(objects(&fake).len(), 2, "not deleted");
@@ -283,8 +289,9 @@ fn a_check_that_keeps_failing_ends_once_the_lease_is_late_and_is_not_called_lost
     up.pass().unwrap();
     state.turn_cold(day).unwrap();
     let seq = layout::segments(&dir, day).unwrap()[0];
-    let (_, path) = layout::local_files(&layout::segment_dir(&dir, day, seq)).unwrap()[0].clone();
-    let stub = Stub::of(&path).unwrap();
+    let (_, path) =
+        layout::local_files(Kind::Logs, &layout::segment_dir(&dir, day, seq)).unwrap()[0].clone();
+    let stub = Stub::of(&path, Kind::Logs).unwrap();
     // The store answers nothing for 10 minutes after the upload: neither
     // the renewal nor the check, and another server may soon take over.
     LATE.store(10 * 60, Ordering::SeqCst);

@@ -1,5 +1,6 @@
 //! The same logs stored hot and cold read the same: the hits, in order,
 //! and the counts, for every query of a corpus.
+use crate::logs::store::cold::Kind;
 
 use crate::logs::{
     LogLevel, LogRecord, LogSource, patterns,
@@ -247,8 +248,16 @@ fn the_same_logs_hot_and_in_the_object_store_match_every_query_the_same() {
     state.settle_uploads().unwrap();
     for day in corpus_days() {
         let seg = super::layout::segment_dir(&remote, day, 1);
-        assert_eq!(super::layout::local_files(&seg).unwrap().len(), 0, "{day}");
-        assert_eq!(super::layout::stubs(&seg).unwrap().len(), 3, "{day}");
+        assert_eq!(
+            super::layout::local_files(Kind::Logs, &seg).unwrap().len(),
+            0,
+            "{day}"
+        );
+        assert_eq!(
+            super::layout::stubs(Kind::Logs, &seg).unwrap().len(),
+            3,
+            "{day}"
+        );
     }
     let objects = fake.objects().len();
     assert_eq!(
@@ -453,7 +462,7 @@ fn a_scan_past_its_budget_returns_what_it_found_and_what_it_did_not_read() {
 fn a_corrupt_block_or_file_is_left_out_and_counted() {
     let (dir, mut state, day) = cold_and_hot("cold-corrupt");
     let seg = super::layout::segment_dir(&dir, day, 1);
-    let one = super::layout::file(&seg, 1);
+    let one = super::layout::file(Kind::Logs, &seg, 1);
     let mut bytes = std::fs::read(&one).unwrap();
     bytes[40] ^= 0xff;
     std::fs::write(&one, &bytes).unwrap();
@@ -475,7 +484,7 @@ fn a_corrupt_block_or_file_is_left_out_and_counted() {
     assert_eq!(counts.counts.iter().sum::<u64>(), 3, "logs 10, 20 and 40");
     assert_eq!(counts.cold.unwrap().corrupt_blocks, 1);
 
-    let two = super::layout::file(&seg, 2);
+    let two = super::layout::file(Kind::Logs, &seg, 2);
     let len = std::fs::metadata(&two).unwrap().len();
     std::fs::OpenOptions::new()
         .write(true)
@@ -556,7 +565,11 @@ fn a_file_copied_from_another_day_is_left_out_and_counted() {
     state.turn_cold(other).unwrap();
     let from = super::layout::segment_dir(&dir, day, 1);
     let to = super::layout::segment_dir(&dir, other, 1);
-    std::fs::copy(super::layout::file(&from, 1), super::layout::file(&to, 1)).unwrap();
+    std::fs::copy(
+        super::layout::file(Kind::Logs, &from, 1),
+        super::layout::file(Kind::Logs, &to, 1),
+    )
+    .unwrap();
     let found = search_for(&dir, &everything(1000), Duration::MAX).unwrap();
     assert_eq!(
         found.hits.len(),
@@ -575,8 +588,8 @@ fn a_file_copied_from_another_day_is_left_out_and_counted() {
 fn a_file_under_another_projects_name_is_left_out_and_counted() {
     let (dir, mut state, day) = cold_and_hot("cold-other-project");
     let segment = super::layout::segment_dir(&dir, day, 1);
-    let to = super::layout::file(&segment, 9);
-    std::fs::copy(super::layout::file(&segment, 1), &to).unwrap();
+    let to = super::layout::file(Kind::Logs, &segment, 9);
+    std::fs::copy(super::layout::file(Kind::Logs, &segment, 1), &to).unwrap();
     let found = search_for(&dir, &everything(1000), Duration::MAX).unwrap();
     assert_eq!(found.hits.len(), 50, "the copy is left out");
     let cold = found.cold.unwrap();

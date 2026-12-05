@@ -1,4 +1,5 @@
 use super::super::layout;
+use crate::logs::store::cold::Kind;
 use crate::logs::{
     LogLevel, LogRecord, LogSource,
     store::log_days::Mark,
@@ -243,8 +244,9 @@ fn a_cut_takes_both_of_a_file_a_crash_left_local_and_remote() {
     let day = cold_day(&mut state, 10);
     let seg = layout::segment_dir(&dir, day, 1);
     // A crash between steps 6 and 7 of an upload leaves both.
-    let stub = super::super::stub::Stub::of(&layout::file(&seg, 2)).unwrap();
-    std::fs::write(layout::stub(&seg, 2), stub.encode()).unwrap();
+    let stub =
+        super::super::stub::Stub::of(&layout::file(Kind::Logs, &seg, 2), Kind::Logs).unwrap();
+    std::fs::write(layout::stub(Kind::Logs, &seg, 2), stub.encode()).unwrap();
 
     settings.lock().unwrap().insert(2, 5);
     state.retention(now_ns(), PASS).unwrap();

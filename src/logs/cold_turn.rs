@@ -26,6 +26,7 @@
 //! seal names a segment that exists, it finishes step 4 first, so the log
 //! goes into a new hot day that readers see. Step 4 needs no lock: it
 //! deletes only a copy.
+use crate::logs::store::cold::Kind;
 
 use super::super::tally;
 use super::{
@@ -571,7 +572,7 @@ fn segment(
     }
     remove_dir(temp)?;
     std::fs::create_dir(temp)?;
-    let name = |project| layout::file(temp, project);
+    let name = |project| layout::file(Kind::Logs, temp, project);
     let stopped = || stop.load(Ordering::Relaxed);
     convert::day(hot, day, seq, SETTINGS, &name, &stopped)?;
     let (projects, _aside) = tally::file::projects(hot)?;

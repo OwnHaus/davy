@@ -1,4 +1,5 @@
-//! Where the cold tier lies in the log root.
+//! Where the cold tier lies in the log root, and in the trace root, whose
+//! span files are laid out the same way as `.dsc` and `.dsr`.
 //!
 //! ```text
 //! logs/cold/YYYY-MM-DD/N/              segment N of the day, from 1 up
@@ -33,59 +34,94 @@ use std::{
 /// The directory of the cold tier in the log root.
 pub const DIR: &str = "cold";
 /// The file in a hot day that names the segment it is turning into.
-pub(in crate::logs::store) const SEAL: &str = "cold-seal";
-/// The extension of a cold file.
-pub(in crate::logs::store) const EXT: &str = "dlc";
-/// The extension of the stub of a cold file in the object store.
-pub(in crate::logs::store) const STUB: &str = "dlr";
+pub(crate) const SEAL: &str = "cold-seal";
 
-pub(in crate::logs::store) fn cold_root(root: &Path) -> PathBuf {
+/// What a cold root holds: log files or span files. The two share the
+/// layout, the stubs and the uploads; only the names of the files differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// `<project>.dlc`, see `format`, and its stub `<project>.dlr`.
+    Logs,
+    /// `<project>.dsc`, see `traces::store::cold::format`, and its stub
+    /// `<project>.dsr`.
+    Spans,
+}
+
+impl Kind {
+    /// The extension of a cold file.
+    pub(crate) const fn ext(self) -> &'static str {
+        match self {
+            Self::Logs => "dlc",
+            Self::Spans => "dsc",
+        }
+    }
+
+    /// The extension of the stub of a cold file in the object store.
+    pub(crate) const fn stub(self) -> &'static str {
+        match self {
+            Self::Logs => "dlr",
+            Self::Spans => "dsr",
+        }
+    }
+
+    /// The writer that owns a root of this kind, as its warnings name it.
+    pub(crate) const fn writer(self) -> &'static str {
+        match self {
+            Self::Logs => "log writer",
+            Self::Spans => "trace writer",
+        }
+    }
+}
+
+pub(crate) fn cold_root(root: &Path) -> PathBuf {
     root.join(DIR)
 }
 
-pub(in crate::logs::store) fn day_dir(root: &Path, day: Date) -> PathBuf {
+pub(crate) fn day_dir(root: &Path, day: Date) -> PathBuf {
     cold_root(root).join(day.to_string())
 }
 
-pub(in crate::logs::store) fn segment_dir(root: &Path, day: Date, seq: u32) -> PathBuf {
+pub(crate) fn segment_dir(root: &Path, day: Date, seq: u32) -> PathBuf {
     day_dir(root, day).join(seq.to_string())
 }
 
-pub(in crate::logs::store) fn temp_dir(root: &Path, day: Date, seq: u32) -> PathBuf {
+pub(crate) fn temp_dir(root: &Path, day: Date, seq: u32) -> PathBuf {
     day_dir(root, day).join(format!(".{seq}.tmp"))
 }
 
 /// The path of `project`'s cold file in the segment at `dir`.
-pub(in crate::logs::store) fn file(dir: &Path, project: u64) -> PathBuf {
-    dir.join(format!("{project}.{EXT}"))
+pub(crate) fn file(kind: Kind, dir: &Path, project: u64) -> PathBuf {
+    dir.join(format!("{project}.{}", kind.ext()))
 }
 
 /// The number a segment directory is named by: decimal, from 1, written
 /// one way only.
-pub(super) fn seq_of(name: &str) -> Option<u32> {
+pub(crate) fn seq_of(name: &str) -> Option<u32> {
     let n: u32 = name.parse().ok()?;
     (n > 0 && n.to_string() == name).then_some(n)
 }
 
 /// The number of a segment being written, from its name `.N.tmp`.
-pub(in crate::logs::store) fn temp_of(name: &str) -> Option<u32> {
+pub(crate) fn temp_of(name: &str) -> Option<u32> {
     seq_of(name.strip_prefix('.')?.strip_suffix(".tmp")?)
 }
 
 /// The path of the stub of `project`'s cold file in the segment at `dir`.
-pub(in crate::logs::store) fn stub(dir: &Path, project: u64) -> PathBuf {
-    dir.join(format!("{project}.{STUB}"))
+pub(crate) fn stub(kind: Kind, dir: &Path, project: u64) -> PathBuf {
+    dir.join(format!("{project}.{}", kind.stub()))
 }
 
-/// The project of a cold file or a stub, from its name `<project>.dlc` or
-/// `<project>.dlr`, and whether it is a stub.
-pub(in crate::logs::store) fn project_of(name: &str) -> Option<(u64, bool)> {
+/// The project of a cold file or a stub of `kind`, from its name
+/// `<project>.dlc` or `<project>.dlr` for logs, and whether it is a stub.
+pub(crate) fn project_of(kind: Kind, name: &str) -> Option<(u64, bool)> {
     let (stem, ext) = name.split_once('.')?;
     let p: u64 = stem.parse().ok()?;
-    let remote = match ext {
-        EXT => false,
-        STUB => true,
-        _ => return None,
+    let remote = if ext == kind.ext() {
+        false
+    } else if ext == kind.stub() {
+        true
+    } else {
+        return None;
     };
     (p.to_string() == stem).then_some((p, remote))
 }
@@ -111,7 +147,7 @@ fn entries(dir: &Path) -> Result<Vec<(String, std::fs::FileType)>> {
 }
 
 /// The days that have a cold directory, oldest first.
-pub(in crate::logs::store) fn days(root: &Path) -> Result<Vec<Date>> {
+pub(crate) fn days(root: &Path) -> Result<Vec<Date>> {
     let mut days: Vec<Date> = entries(&cold_root(root))?
         .into_iter()
         .filter(|(_, t)| t.is_dir())
@@ -122,7 +158,7 @@ pub(in crate::logs::store) fn days(root: &Path) -> Result<Vec<Date>> {
 }
 
 /// The segments of `day`, lowest first.
-pub(in crate::logs::store) fn segments(root: &Path, day: Date) -> Result<Vec<u32>> {
+pub(crate) fn segments(root: &Path, day: Date) -> Result<Vec<u32>> {
     let mut seqs: Vec<u32> = entries(&day_dir(root, day))?
         .into_iter()
         .filter(|(_, t)| t.is_dir())
@@ -133,7 +169,7 @@ pub(in crate::logs::store) fn segments(root: &Path, day: Date) -> Result<Vec<u32
 }
 
 /// The segments of `day` being written, by number.
-pub(in crate::logs::store) fn temps(root: &Path, day: Date) -> Result<Vec<u32>> {
+pub(crate) fn temps(root: &Path, day: Date) -> Result<Vec<u32>> {
     Ok(entries(&day_dir(root, day))?
         .into_iter()
         .filter(|(_, t)| t.is_dir())
@@ -144,11 +180,11 @@ pub(in crate::logs::store) fn temps(root: &Path, day: Date) -> Result<Vec<u32>> 
 /// The cold files of the segment at `dir`, by project: the local file
 /// where there is one, its stub otherwise. Between steps 6 and 7 of an
 /// upload a project has both, and the two hold the same logs.
-pub(in crate::logs::store) fn files(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
+pub(crate) fn files(kind: Kind, dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
     let mut files: Vec<(u64, bool, PathBuf)> = entries(dir)?
         .into_iter()
         .filter(|(_, t)| t.is_file())
-        .filter_map(|(name, _)| project_of(&name).map(|(p, r)| (p, r, dir.join(name))))
+        .filter_map(|(name, _)| project_of(kind, &name).map(|(p, r)| (p, r, dir.join(name))))
         .collect();
     files.sort_unstable();
     files.dedup_by_key(|(p, _, _)| *p);
@@ -157,20 +193,20 @@ pub(in crate::logs::store) fn files(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
 
 /// The local cold files of the segment at `dir`, by project, also those
 /// that have a stub.
-pub(in crate::logs::store) fn local_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
-    of_kind(dir, false)
+pub(crate) fn local_files(kind: Kind, dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    of_kind(kind, dir, false)
 }
 
 /// The stubs of the segment at `dir`, by project.
-pub(in crate::logs::store) fn stubs(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
-    of_kind(dir, true)
+pub(crate) fn stubs(kind: Kind, dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    of_kind(kind, dir, true)
 }
 
-fn of_kind(dir: &Path, remote: bool) -> Result<Vec<(u64, PathBuf)>> {
+fn of_kind(kind: Kind, dir: &Path, remote: bool) -> Result<Vec<(u64, PathBuf)>> {
     let mut files: Vec<(u64, PathBuf)> = entries(dir)?
         .into_iter()
         .filter(|(_, t)| t.is_file())
-        .filter_map(|(name, _)| match project_of(&name) {
+        .filter_map(|(name, _)| match project_of(kind, &name) {
             Some((p, r)) if r == remote => Some((p, dir.join(name))),
             _ => None,
         })
@@ -180,30 +216,31 @@ fn of_kind(dir: &Path, remote: bool) -> Result<Vec<(u64, PathBuf)>> {
 }
 
 /// The stubs a crash left half written in the segment at `dir`.
-pub(in crate::logs::store) fn stub_temps(dir: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn stub_temps(kind: Kind, dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries(dir)?
         .into_iter()
         .filter(|(name, _)| {
             let stub = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp"));
-            stub.and_then(project_of).is_some_and(|(_, r)| r)
+            stub.and_then(|n| project_of(kind, n))
+                .is_some_and(|(_, r)| r)
         })
         .map(|(name, _)| dir.join(name))
         .collect())
 }
 
 /// Where the tombstones of cut files wait for their objects' delete.
-pub(in crate::logs::store) fn deletes_dir(root: &Path) -> PathBuf {
+pub(crate) fn deletes_dir(root: &Path) -> PathBuf {
     cold_root(root).join("deletes")
 }
 
 /// The tombstone name of `project`'s file in segment `seq` of `day`.
-pub(in crate::logs::store) fn tombstone(day: Date, seq: u32, project: u64) -> String {
+pub(crate) fn tombstone(day: Date, seq: u32, project: u64) -> String {
     format!("{day}.{seq}.{project}")
 }
 
 /// The file a tombstone names, from its name; only a name
 /// [`tombstone`] writes.
-pub(in crate::logs::store) fn tombstone_of(name: &str) -> Option<(Date, u32, u64)> {
+pub(crate) fn tombstone_of(name: &str) -> Option<(Date, u32, u64)> {
     let mut parts = name.splitn(3, '.');
     let day = parse_day(parts.next()?)?;
     let seq = seq_of(parts.next()?)?;
@@ -212,10 +249,10 @@ pub(in crate::logs::store) fn tombstone_of(name: &str) -> Option<(Date, u32, u64
 }
 
 /// A tombstone's name and the day, segment and project of its file.
-pub(in crate::logs::store) type Tombstone = (String, (Date, u32, u64));
+pub(crate) type Tombstone = (String, (Date, u32, u64));
 
 /// The tombstones in `root`, by name, and the file each names.
-pub(in crate::logs::store) fn tombstones(root: &Path) -> Result<Vec<Tombstone>> {
+pub(crate) fn tombstones(root: &Path) -> Result<Vec<Tombstone>> {
     let mut out: Vec<_> = entries(&deletes_dir(root))?
         .into_iter()
         .filter(|(_, t)| t.is_file())
@@ -225,15 +262,15 @@ pub(in crate::logs::store) fn tombstones(root: &Path) -> Result<Vec<Tombstone>> 
     Ok(out)
 }
 
-/// Whether `path` is a stub, by its name.
-pub(in crate::logs::store) fn is_stub(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == STUB)
+/// Whether `path` is a stub of `kind`, by its name.
+pub(crate) fn is_stub(kind: Kind, path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == kind.stub())
 }
 
 /// Writes `bytes` as `name` in `dir` durably: as `.name.tmp` first,
 /// synced, renamed into place and the directory synced. A crash leaves
 /// the old file or the new one, and perhaps the `.tmp`.
-pub(in crate::logs::store) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let aside = dir.join(format!(".{name}.tmp"));
     remove_file(&aside)?;
     let mut f = File::options()
@@ -251,7 +288,7 @@ pub(in crate::logs::store) fn write_atomic(dir: &Path, name: &str, bytes: &[u8])
 /// The segment the hot day at `hot` is sealed for, if it is. A seal that
 /// cannot be read as one is none: only a crash while it was written leaves
 /// one, and the start after it removes it.
-pub(in crate::logs::store) fn seal(hot: &Path) -> Result<Option<u32>> {
+pub(crate) fn seal(hot: &Path) -> Result<Option<u32>> {
     let opened = File::options()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
@@ -268,7 +305,7 @@ pub(in crate::logs::store) fn seal(hot: &Path) -> Result<Option<u32>> {
 
 /// Seals the hot day at `hot` for segment `seq`, durably: written aside,
 /// synced and renamed into place.
-pub(in crate::logs::store) fn write_seal(hot: &Path, seq: u32) -> Result<()> {
+pub(crate) fn write_seal(hot: &Path, seq: u32) -> Result<()> {
     let aside = hot.join(format!(".{SEAL}.tmp"));
     remove_file(&aside)?;
     let mut f = File::options()
@@ -283,12 +320,12 @@ pub(in crate::logs::store) fn write_seal(hot: &Path, seq: u32) -> Result<()> {
 }
 
 /// Removes the seal of the hot day at `hot`, if it has one.
-pub(in crate::logs::store) fn remove_seal(hot: &Path) -> Result<()> {
+pub(crate) fn remove_seal(hot: &Path) -> Result<()> {
     remove_file(&hot.join(SEAL))
 }
 
 /// Removes the file at `path` if there is one.
-pub(in crate::logs::store) fn remove_file(path: &Path) -> Result<()> {
+pub(crate) fn remove_file(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -298,7 +335,7 @@ pub(in crate::logs::store) fn remove_file(path: &Path) -> Result<()> {
 
 /// Makes the entries of `dir` durable: a rename into it survives a crash
 /// once this returns.
-pub(in crate::logs::store) fn sync_dir(dir: &Path) -> Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)
         .and_then(|d| d.sync_all())
         .with_context(|| format!("syncing {}", dir.display()))

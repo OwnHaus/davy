@@ -336,7 +336,8 @@ impl Uploader {
         let _held = self.lock.hold();
         let seg = layout::segment_dir(&self.root, day, seq);
         let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
-        let back = there(&layout::file(&seg, project)) || there(&layout::stub(&seg, project));
+        let back = there(&layout::file(self.remote.kind, &seg, project))
+            || there(&layout::stub(self.remote.kind, &seg, project));
         #[cfg(test)]
         if let Some(window) = &mut self.window {
             window(&self.lock);
@@ -359,13 +360,13 @@ impl Uploader {
         for day in layout::days(&self.root)? {
             for seq in layout::segments(&self.root, day)? {
                 let seg = layout::segment_dir(&self.root, day, seq);
-                for (project, path) in layout::local_files(&seg)? {
+                for (project, path) in layout::local_files(self.remote.kind, &seg)? {
                     if self.stopped() {
                         return Ok(());
                     }
                     let skip = self.handed.contains(&path)
                         || self.skipped.contains(&path)
-                        || layout::stub(&seg, project).exists();
+                        || layout::stub(self.remote.kind, &seg, project).exists();
                     if !skip {
                         self.upload((day, seq, project), &path)?;
                     }
@@ -378,7 +379,7 @@ impl Uploader {
     /// Step 5 for one file. A file that cannot be read as a cold file, or
     /// is too big for one PUT, stays local with a warning.
     fn upload(&mut self, (day, seq, project): (Date, u32, u64), path: &Path) -> Result<()> {
-        let stub = match Stub::of(path) {
+        let stub = match Stub::of(path, self.remote.kind) {
             Ok(stub) if stub.size <= MAX_PUT => stub,
             Ok(stub) => {
                 let e = anyhow::anyhow!("{} bytes, over the 5 GiB of one PUT", stub.size);

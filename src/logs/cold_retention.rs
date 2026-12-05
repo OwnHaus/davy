@@ -11,6 +11,7 @@
 //!
 //! A search that listed a file retention removes before it opens it finds
 //! it gone and starts over; one that opened it reads what it held.
+use crate::logs::store::cold::Kind;
 
 use super::{
     super::{State, retention::Cut, tally},
@@ -84,7 +85,7 @@ impl State {
         if !matches!(cut, Cut::AllBut(kept) if kept.is_empty()) {
             for seq in layout::segments(&self.root, day)? {
                 let seg = layout::segment_dir(&self.root, day, seq);
-                let (gone, kept): (Vec<_>, Vec<_>) = layout::files(&seg)?
+                let (gone, kept): (Vec<_>, Vec<_>) = layout::files(Kind::Logs, &seg)?
                     .into_iter()
                     .partition(|(project, _)| cuts(cut, *project));
                 left += kept.len();
@@ -92,8 +93,8 @@ impl State {
                 self.tombstones(day, seq, &projects)?;
                 // Both of a file a crash left local and remote go.
                 for project in projects {
-                    layout::remove_file(&layout::file(&seg, project))?;
-                    layout::remove_file(&layout::stub(&seg, project))?;
+                    layout::remove_file(&layout::file(Kind::Logs, &seg, project))?;
+                    layout::remove_file(&layout::stub(Kind::Logs, &seg, project))?;
                 }
                 tally::file::remove(&seg, cut)?;
                 layout::sync_dir(&seg)?;

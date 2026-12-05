@@ -136,7 +136,11 @@ fn probes_a_crash_left_hide_no_probe_and_a_failed_one_is_deleted() {
     let fake = Fake::start();
     let data = with_store("doctor-store-left", &fake);
     let root = crate::logs::dir(&data);
-    let id = remote::of(&root).unwrap().unwrap().store_id.clone();
+    let id = remote::of(&root, crate::logs::store::cold::Kind::Logs)
+        .unwrap()
+        .unwrap()
+        .store_id
+        .clone();
     // As many probes as a list reads, pages of 1,000, each sorted before
     // a new one.
     let left = crate::cold_store::client::MAX_PAGES * 1000;

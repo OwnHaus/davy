@@ -2,7 +2,8 @@
 //! `<project>.dlr` where the `.dlc` was: the object's size, the file's
 //! head and its tail from the dictionary on, so the footer stays on the
 //! local disk and opening a remote file costs no request. See "Object
-//! storage" in docs/design.md.
+//! storage" in docs/design.md. A cold span file's stub, `<project>.dsr`,
+//! is the same with the span file's head and its tail from the footer on.
 //!
 //! ```text
 //! "DAVYSTUB"  version u32  size u64  tail_at u64  head [12]
@@ -11,12 +12,14 @@
 //!
 //! Little-endian. The checksum is 64 bits of BLAKE3 of all before it. The
 //! tail is the object's bytes from `tail_at` to its end, capped at the
-//! largest dictionary, footer and trailer the format allows.
+//! largest dictionary, footer and trailer the format of the head allows.
 
 use super::{
     file::ColdFile,
     format::{HEAD, HEAD_LEN, MAX_DICT, MAX_FOOTER, TRAILER, TRAILER_LEN, check_head, checksum},
+    layout::Kind,
 };
+use crate::traces::store::cold::{SpanFile, format as span};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
@@ -29,27 +32,54 @@ const MAGIC: [u8; 8] = *b"DAVYSTUB";
 const VERSION: u32 = 1;
 /// The bytes before the tail.
 const FIXED: usize = 8 + 4 + 8 + 8 + HEAD_LEN + 4;
-/// The longest tail: the largest dictionary, footer and trailer.
+/// The longest tail of a log file: the largest dictionary, footer and
+/// trailer.
 const MAX_TAIL: u64 = MAX_DICT as u64 + MAX_FOOTER + TRAILER;
-/// The longest stub.
-const MAX_STUB: u64 = FIXED as u64 + MAX_TAIL + 8;
+/// The longest tail of a span file: the largest footer and the trailer.
+const MAX_SPAN_TAIL: u64 = span::MAX_FOOTER + span::TRAILER;
+/// The longest stub, of either.
+const MAX_STUB: u64 = FIXED as u64 + max(MAX_TAIL, MAX_SPAN_TAIL) + 8;
+
+const fn max(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+/// The longest tail of a file whose head is `head`, `None` for a head of
+/// neither format.
+fn max_tail(head: &[u8]) -> Option<u64> {
+    if check_head(head).is_ok() {
+        Some(MAX_TAIL)
+    } else if span::check_head(head).is_ok() {
+        Some(MAX_SPAN_TAIL)
+    } else {
+        None
+    }
+}
 
 /// What a reader of a remote cold file needs before its first block.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::logs::store) struct Stub {
+pub(crate) struct Stub {
     /// The size of the object, the cold file it holds.
-    pub(in crate::logs::store) size: u64,
+    pub(crate) size: u64,
     /// Where the tail starts in the object.
-    pub(in crate::logs::store) tail_at: u64,
-    pub(in crate::logs::store) head: [u8; HEAD_LEN],
-    pub(in crate::logs::store) tail: Vec<u8>,
+    pub(crate) tail_at: u64,
+    pub(crate) head: [u8; HEAD_LEN],
+    pub(crate) tail: Vec<u8>,
 }
 
 impl Stub {
-    /// The stub of the local cold file at `path`, whose footer is read and
-    /// checked first.
-    pub(in crate::logs::store) fn of(path: &Path) -> Result<Self> {
-        let cold = ColdFile::open(path)?;
+    /// The stub of the local cold file of `kind` at `path`, whose footer
+    /// is read and checked first.
+    pub(crate) fn of(path: &Path, kind: Kind) -> Result<Self> {
+        // Both formats end in a trailer of the same size whose last four
+        // bytes are the footer's length.
+        let dict = match kind {
+            Kind::Logs => Some(ColdFile::open(path)?.footer.dict),
+            Kind::Spans => {
+                SpanFile::open(path)?;
+                None
+            }
+        };
         let file = open(path)?;
         let size = file.metadata()?.len();
         let mut trailer = [0; TRAILER_LEN];
@@ -61,15 +91,15 @@ impl Stub {
             trailer[15],
         ]));
         let footer_at = size - TRAILER - footer_len;
-        let (dict_at, dict_len) = cold.footer.dict;
-        let tail_at = if dict_len == 0 {
-            footer_at
-        } else {
-            ensure!(
-                dict_at + u64::from(dict_len) == footer_at,
-                "the dictionary does not end where the footer starts"
-            );
-            dict_at
+        let tail_at = match dict {
+            Some((dict_at, dict_len)) if dict_len > 0 => {
+                ensure!(
+                    dict_at + u64::from(dict_len) == footer_at,
+                    "the dictionary does not end where the footer starts"
+                );
+                dict_at
+            }
+            _ => footer_at,
         };
         let mut head = [0; HEAD_LEN];
         file.read_exact_at(&mut head, 0)?;
@@ -95,14 +125,13 @@ impl Stub {
             .checked_sub(TRAILER_LEN)
             .and_then(|at| self.tail.get(at + 12..at + 16))
             .map(|b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-        (TRAILER..=MAX_TAIL).contains(&tail)
+        max_tail(&self.head).is_some_and(|max| (TRAILER..=max).contains(&tail))
             && footer.is_some_and(|f| tail >= TRAILER + f)
             && self.tail_at >= HEAD
             && self.tail_at.checked_add(tail) == Some(self.size)
-            && check_head(&self.head).is_ok()
     }
 
-    pub(in crate::logs::store) fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(FIXED + self.tail.len() + 8);
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
@@ -118,7 +147,7 @@ impl Stub {
 
     /// Reads a stub, checked whole: its checksum, its version, and fields
     /// that agree with each other. Allocates at most the bytes given.
-    pub(in crate::logs::store) fn decode(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() >= FIXED + 8, "a stub of {} bytes", bytes.len());
         let (body, sum) = bytes.split_at(bytes.len() - 8);
         ensure!(
@@ -151,7 +180,7 @@ impl Stub {
 
     /// Reads the stub at `path`. Only a regular file is read, and no more
     /// than the largest stub.
-    pub(in crate::logs::store) fn read(path: &Path) -> Result<Self> {
+    pub(crate) fn read(path: &Path) -> Result<Self> {
         let file = open(path)?;
         let len = file.metadata()?.len();
         ensure!(len <= MAX_STUB, "a stub of {len} bytes");
@@ -162,7 +191,7 @@ impl Stub {
 
     /// The bytes of the object from `at` when the stub holds them all: the
     /// head or the tail.
-    pub(in crate::logs::store) fn bytes(&self, at: u64, len: usize) -> Option<&[u8]> {
+    pub(crate) fn bytes(&self, at: u64, len: usize) -> Option<&[u8]> {
         let end = at.checked_add(len as u64)?;
         if end <= HEAD {
             return self

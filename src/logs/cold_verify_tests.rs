@@ -1,4 +1,5 @@
 use super::{super::layout, Verified, cold_day, verify};
+use crate::logs::store::cold::Kind;
 use crate::logs::{LogLevel, LogRecord, LogSource};
 use crate::test_support::scratch;
 use crate::time::{DAY_NS, day_of, midnight, now_ns};
@@ -74,8 +75,8 @@ fn a_file_under_another_projects_name_is_named() {
     let logs = (0..40).map(|i| record(1 + i % 2, midnight(day) + i));
     cold_day(&dir, logs.collect()).unwrap();
     let seg = layout::segment_dir(&dir, day, 1);
-    let nine = layout::file(&seg, 9);
-    std::fs::copy(layout::file(&seg, 1), &nine).unwrap();
+    let nine = layout::file(Kind::Logs, &seg, 9);
+    std::fs::copy(layout::file(Kind::Logs, &seg, 1), &nine).unwrap();
     let found = verify(&dir).unwrap();
     assert_eq!((found.files, found.blocks, found.bad_count), (3, 2, 1));
     assert_eq!(

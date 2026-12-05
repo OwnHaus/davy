@@ -63,7 +63,7 @@ fn write(dir: &Path, n: i64, block_bytes: usize) -> PathBuf {
 
 /// The file at `path` moved to `fake`, its stub beside where it was.
 fn upload(fake: &Fake, r: &Remote, path: &Path) -> PathBuf {
-    let stub = Stub::of(path).unwrap();
+    let stub = Stub::of(path, crate::logs::store::cold::Kind::Logs).unwrap();
     let key = r.object(DAY, 1, 3);
     fake.put(&format!("bucket/{key}"), std::fs::read(path).unwrap());
     let at = path.with_extension("dlr");

@@ -10,6 +10,7 @@ use super::{
     },
     recover_segment, settle,
 };
+use crate::logs::store::cold::Kind;
 use crate::test_support::scratch;
 use std::{
     path::{Path, PathBuf},
@@ -66,7 +67,7 @@ fn names(dir: &Path) -> Vec<String> {
 #[test]
 fn a_file_is_swapped_for_its_stub_only_when_it_is_the_file_sent() {
     let dir = scratch("cold-settle");
-    let sent = Stub::of(&write(&dir, 100)).unwrap();
+    let sent = Stub::of(&write(&dir, 100), Kind::Logs).unwrap();
     // The path now names another file, as a conversion run again writes.
     let path = write(&dir, 200);
     let done = Uploaded {
@@ -74,7 +75,7 @@ fn a_file_is_swapped_for_its_stub_only_when_it_is_the_file_sent() {
         stub: sent.encode(),
         held: Held::ago(Duration::ZERO),
     };
-    let e = settle(&done, None).unwrap_err();
+    let e = settle(Kind::Logs, &done, None).unwrap_err();
     assert!(
         format!("{e:#}").contains("changed since its upload"),
         "{e:#}"
@@ -83,10 +84,10 @@ fn a_file_is_swapped_for_its_stub_only_when_it_is_the_file_sent() {
 
     let done = Uploaded {
         path,
-        stub: Stub::of(&dir.join("3.dlc")).unwrap().encode(),
+        stub: Stub::of(&dir.join("3.dlc"), Kind::Logs).unwrap().encode(),
         held: Held::ago(Duration::ZERO),
     };
-    settle(&done, None).unwrap();
+    settle(Kind::Logs, &done, None).unwrap();
     assert_eq!(names(&dir), ["3.dlr"]);
     assert_eq!(Stub::read(&dir.join("3.dlr")).unwrap().encode(), done.stub);
     std::fs::remove_dir_all(dir).unwrap();
@@ -96,7 +97,7 @@ fn a_file_is_swapped_for_its_stub_only_when_it_is_the_file_sent() {
 fn a_file_is_not_settled_once_the_marker_is_due_for_renewal() {
     let dir = scratch("cold-settle-held");
     let path = write(&dir, 100);
-    let stub = Stub::of(&path).unwrap().encode();
+    let stub = Stub::of(&path, Kind::Logs).unwrap().encode();
     // Renewed 5 minutes ago by the wall clock, as after a suspend between
     // the upload and the settle: the marker may be lost by now.
     let done = Uploaded {
@@ -104,7 +105,7 @@ fn a_file_is_not_settled_once_the_marker_is_due_for_renewal() {
         stub: stub.clone(),
         held: Held::ago(Duration::from_mins(5)),
     };
-    let e = settle(&done, None).unwrap_err();
+    let e = settle(Kind::Logs, &done, None).unwrap_err();
     assert!(format!("{e:#}").contains("last renewed 300 s ago"), "{e:#}");
     assert_eq!(names(&dir), ["3.dlc"], "the file stays, with no stub");
     let done = Uploaded {
@@ -112,7 +113,7 @@ fn a_file_is_not_settled_once_the_marker_is_due_for_renewal() {
         stub,
         held: Held::ago(Duration::from_mins(4)),
     };
-    settle(&done, None).unwrap();
+    settle(Kind::Logs, &done, None).unwrap();
     assert_eq!(names(&dir), ["3.dlr"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -121,37 +122,39 @@ fn a_file_is_not_settled_once_the_marker_is_due_for_renewal() {
 fn recovery_keeps_the_side_that_holds_the_file() {
     let dir = scratch("cold-settle-recover");
     let local = write(&dir, 100);
-    let stub = layout::stub(&dir, 3);
-    let mine = Stub::of(&local).unwrap().encode();
+    let stub = layout::stub(Kind::Logs, &dir, 3);
+    let mine = Stub::of(&local, Kind::Logs).unwrap().encode();
 
     // A stub half written beside the file goes; the file stays.
     std::fs::write(dir.join(".3.dlr.tmp"), &mine[..10]).unwrap();
-    recover_segment(&dir).unwrap();
+    recover_segment(Kind::Logs, &dir).unwrap();
     assert_eq!(names(&dir), ["3.dlc"]);
 
     // A stub that does not decode goes.
     let mut broken = mine.clone();
     broken[20] ^= 1;
     std::fs::write(&stub, &broken).unwrap();
-    recover_segment(&dir).unwrap();
+    recover_segment(Kind::Logs, &dir).unwrap();
     assert_eq!(names(&dir), ["3.dlc"]);
 
     // A stub that decodes but is another file's goes: the file is sent
     // again.
-    let other = Stub::of(&write(&dir.join("other"), 200)).unwrap().encode();
+    let other = Stub::of(&write(&dir.join("other"), 200), Kind::Logs)
+        .unwrap()
+        .encode();
     std::fs::write(&stub, &other).unwrap();
-    recover_segment(&dir).unwrap();
+    recover_segment(Kind::Logs, &dir).unwrap();
     assert_eq!(names(&dir), ["3.dlc", "other"]);
 
     // The file's own stub stays, and the file goes.
     std::fs::write(&stub, &mine).unwrap();
-    recover_segment(&dir).unwrap();
+    recover_segment(Kind::Logs, &dir).unwrap();
     assert_eq!(names(&dir), ["3.dlr", "other"]);
 
     // A file that does not read beside a whole stub goes: the object was
     // checked against the file before the stub was written.
     std::fs::write(&local, b"not a cold file").unwrap();
-    recover_segment(&dir).unwrap();
+    recover_segment(Kind::Logs, &dir).unwrap();
     assert_eq!(names(&dir), ["3.dlr", "other"]);
     std::fs::remove_dir_all(dir).unwrap();
 }

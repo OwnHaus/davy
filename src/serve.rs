@@ -295,7 +295,11 @@ fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Resu
     let client = cold_store::Client::new(config, key)?;
     remote::register(
         &root,
-        std::sync::Arc::new(remote::Remote { client, store_id }),
+        std::sync::Arc::new(remote::Remote {
+            client,
+            kind: crate::logs::store::cold::Kind::Logs,
+            store_id,
+        }),
     );
     Ok(())
 }

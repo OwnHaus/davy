@@ -32,7 +32,7 @@ fn log_writer(
     let projects = store::open(data)?;
     let overrides = Overrides::new(move || crate::retention::log_days(&projects), lock);
     let root = logs::dir(data);
-    let remote = logs::store::cold::remote::of(&root)?;
+    let remote = logs::store::cold::remote::of(&root, logs::store::cold::Kind::Logs)?;
     LogWriter::start_with(
         root,
         retention.logs.get(),

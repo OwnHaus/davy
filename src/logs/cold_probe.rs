@@ -2,6 +2,7 @@
 //! read, list and delete under the store's prefix, who holds its marker,
 //! and what waits on the disk for the uploader. See "Usage, doctor,
 //! backup and restore" under "Object storage" in docs/design.md.
+use crate::logs::store::cold::Kind;
 
 use super::{layout, marker, remote::Remote};
 use crate::cold_store::{
@@ -33,7 +34,7 @@ pub struct Waiting {
 /// The store of the log root `root`, as `davy logs` would find it, or
 /// `None` when the data directory has none.
 pub fn store(root: &Path) -> Result<Option<Arc<Remote>>> {
-    super::remote::of(root)
+    super::remote::of(root, Kind::Logs)
 }
 
 /// Writes, reads, lists and deletes a probe under `PREFIX/STORE_ID/doctor/`,
@@ -91,8 +92,8 @@ pub fn waiting(root: &Path, now: SystemTime) -> Result<Waiting> {
     for day in layout::days(root)? {
         for seq in layout::segments(root, day)? {
             let dir = layout::segment_dir(root, day, seq);
-            for (project, path) in layout::local_files(&dir)? {
-                if layout::stub(&dir, project).exists() {
+            for (project, path) in layout::local_files(Kind::Logs, &dir)? {
+                if layout::stub(Kind::Logs, &dir, project).exists() {
                     continue;
                 }
                 found.files += 1;

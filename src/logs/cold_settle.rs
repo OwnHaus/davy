@@ -15,11 +15,12 @@
 
 use super::super::State;
 use super::{
-    layout,
+    layout::{self, Kind},
     stub::Stub,
-    turn::{Step, report},
+    turn::Step,
     upload::{Link, Uploaded},
 };
+use crate::retention::Lock;
 use anyhow::{Context, Result, ensure};
 use jiff::civil::Date;
 use std::path::Path;
@@ -38,41 +39,16 @@ impl State {
     /// Steps 6 and 7 for each file the uploader checked. Called on each
     /// commit tick; a lock that cannot be had leaves them for the next.
     pub(in crate::logs::store) fn settle_uploads(&mut self) -> Result<()> {
-        let Some(link) = &mut self.cold.upload else {
-            return Ok(());
-        };
-        link.waiting.extend(link.done.try_iter());
-        if link.waiting.is_empty() {
-            return Ok(());
-        }
-        let lock = self.overrides.lock.clone();
-        let _held = lock.hold_all().context("taking the retention lock")?;
         let crash = self.cold.crash;
-        let Some(link) = &mut self.cold.upload else {
-            return Ok(());
-        };
-        for done in std::mem::take(&mut link.waiting) {
-            if let Err(e) = settle(&done, crash) {
-                report_file(&done.path, &e);
-                link.failed(done.path);
-            }
+        match &mut self.cold.upload {
+            Some(link) => settle_link(link, Kind::Logs, &self.overrides.lock, crash),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// What a crash left between steps 6 and 7: a file both local and
-    /// remote keeps its stub when it reads whole, and its local file
-    /// otherwise. Stubs half written are removed. Called under the lock.
+    /// What a crash left between steps 6 and 7, see [`recover_uploads`].
     pub(in crate::logs::store) fn recover_uploads(&self) -> Result<()> {
-        for day in layout::days(&self.root)? {
-            for seq in layout::segments(&self.root, day)? {
-                let seg = layout::segment_dir(&self.root, day, seq);
-                if let Err(e) = recover_segment(&seg) {
-                    report(day, &e.context(format!("recovering segment {seq}")));
-                }
-            }
-        }
-        Ok(())
+        recover_uploads(&self.root, Kind::Logs)
     }
 
     /// Writes a tombstone for each of `projects` in segment `seq` of
@@ -84,33 +60,93 @@ impl State {
         seq: u32,
         projects: &[u64],
     ) -> Result<()> {
-        if self.cold.remote.is_none() || projects.is_empty() {
+        if self.cold.remote.is_none() {
             return Ok(());
         }
-        let dir = layout::deletes_dir(&self.root);
-        std::fs::create_dir_all(&dir)?;
-        for project in projects {
-            let path = dir.join(layout::tombstone(day, seq, *project));
-            std::fs::File::create(&path)
-                .and_then(|f| f.sync_all())
-                .with_context(|| format!("writing {}", path.display()))?;
-        }
-        layout::sync_dir(&dir)
+        tombstones(&self.root, day, seq, projects)
     }
 
     /// The tombstones of every file of `day`, before the day goes whole.
     pub(in crate::logs::store) fn tombstone_day(&self, day: Date) -> Result<()> {
-        for seq in layout::segments(&self.root, day)? {
-            let seg = layout::segment_dir(&self.root, day, seq);
-            let projects: Vec<u64> = layout::files(&seg)?.into_iter().map(|(p, _)| p).collect();
-            self.tombstones(day, seq, &projects)?;
+        if self.cold.remote.is_none() {
+            return Ok(());
         }
-        Ok(())
+        tombstone_day(&self.root, Kind::Logs, day)
     }
 }
 
+/// Steps 6 and 7 for each file of `kind` the uploader of `link` checked,
+/// under `lock`. A lock that cannot be had leaves them for the next call.
+pub(crate) fn settle_link(
+    link: &mut Link,
+    kind: Kind,
+    lock: &Lock,
+    crash: Option<Step>,
+) -> Result<()> {
+    link.waiting.extend(link.done.try_iter());
+    if link.waiting.is_empty() {
+        return Ok(());
+    }
+    let _held = lock.hold_all().context("taking the retention lock")?;
+    for done in std::mem::take(&mut link.waiting) {
+        if let Err(e) = settle(kind, &done, crash) {
+            report_file(kind, &done.path, &e);
+            link.failed(done.path);
+        }
+    }
+    Ok(())
+}
+
+/// What a crash left between steps 6 and 7 in the cold root of `root`: a
+/// file both local and remote keeps its stub when it reads whole, and its
+/// local file otherwise. Stubs half written are removed. Called under the
+/// lock.
+pub(crate) fn recover_uploads(root: &Path, kind: Kind) -> Result<()> {
+    for day in layout::days(root)? {
+        for seq in layout::segments(root, day)? {
+            let seg = layout::segment_dir(root, day, seq);
+            if let Err(e) = recover_segment(kind, &seg) {
+                let e = e.context(format!("recovering segment {seq}"));
+                crate::self_report::warn(kind.writer(), format_args!("cold tier, {day}: {e:#}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes a tombstone for each of `projects` in segment `seq` of `day` of
+/// the cold root of `root`, before their files go. Called under the lock,
+/// only when the root has a store.
+pub(crate) fn tombstones(root: &Path, day: Date, seq: u32, projects: &[u64]) -> Result<()> {
+    if projects.is_empty() {
+        return Ok(());
+    }
+    let dir = layout::deletes_dir(root);
+    std::fs::create_dir_all(&dir)?;
+    for project in projects {
+        let path = dir.join(layout::tombstone(day, seq, *project));
+        std::fs::File::create(&path)
+            .and_then(|f| f.sync_all())
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    layout::sync_dir(&dir)
+}
+
+/// The tombstones of every file of `day`, before the day goes whole.
+pub(crate) fn tombstone_day(root: &Path, kind: Kind, day: Date) -> Result<()> {
+    for seq in layout::segments(root, day)? {
+        let seg = layout::segment_dir(root, day, seq);
+        let projects: Vec<u64> = layout::files(kind, &seg)?
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        tombstones(root, day, seq, &projects)?;
+    }
+    Ok(())
+}
+
 /// Steps 6 and 7 for `done`, unless retention cut its file first.
-fn settle(done: &Uploaded, crash: Option<Step>) -> Result<()> {
+fn settle(kind: Kind, done: &Uploaded, crash: Option<Step>) -> Result<()> {
     if crash == Some(Step::Uploaded) {
         return Ok(());
     }
@@ -120,7 +156,7 @@ fn settle(done: &Uploaded, crash: Option<Step>) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let Some((project, false)) = layout::project_of(name) else {
+    let Some((project, false)) = layout::project_of(kind, name) else {
         anyhow::bail!("not a cold file");
     };
     match std::fs::symlink_metadata(path) {
@@ -138,10 +174,10 @@ fn settle(done: &Uploaded, crash: Option<Step>) -> Result<()> {
     );
     // The file must be the one sent: the path alone may name another.
     ensure!(
-        Stub::of(path)?.encode() == done.stub,
+        Stub::of(path, kind)?.encode() == done.stub,
         "the file changed since its upload, it is sent again"
     );
-    let stub = format!("{project}.{}", layout::STUB);
+    let stub = format!("{project}.{}", kind.stub());
     layout::write_atomic(dir, &stub, &done.stub)?;
     if crash == Some(Step::Stubbed) {
         return Ok(());
@@ -150,18 +186,18 @@ fn settle(done: &Uploaded, crash: Option<Step>) -> Result<()> {
     layout::sync_dir(dir)
 }
 
-fn recover_segment(seg: &Path) -> Result<()> {
+fn recover_segment(kind: Kind, seg: &Path) -> Result<()> {
     let mut changed = false;
-    for temp in layout::stub_temps(seg)? {
+    for temp in layout::stub_temps(kind, seg)? {
         layout::remove_file(&temp)?;
         changed = true;
     }
-    for (project, stub) in layout::stubs(seg)? {
-        let local = layout::file(seg, project);
+    for (project, stub) in layout::stubs(kind, seg)? {
+        let local = layout::file(kind, seg, project);
         if std::fs::symlink_metadata(&local).is_err() {
             continue;
         }
-        layout::remove_file(&recover_pair(&local, &stub))?;
+        layout::remove_file(&recover_pair(kind, &local, &stub))?;
         changed = true;
     }
     if changed {
@@ -175,19 +211,19 @@ fn recover_segment(seg: &Path) -> Result<()> {
 /// stub was written only after its object was checked against the file;
 /// the stub when it does not read or is another file's, so the file is
 /// sent again.
-fn recover_pair(local: &Path, stub: &Path) -> std::path::PathBuf {
+fn recover_pair(kind: Kind, local: &Path, stub: &Path) -> std::path::PathBuf {
     let Ok(remote) = Stub::read(stub) else {
         return stub.to_path_buf();
     };
-    match Stub::of(local) {
+    match Stub::of(local, kind) {
         Ok(here) if here != remote => stub.to_path_buf(),
         _ => local.to_path_buf(),
     }
 }
 
-fn report_file(path: &Path, e: &anyhow::Error) {
+fn report_file(kind: Kind, path: &Path, e: &anyhow::Error) {
     crate::self_report::warn(
-        "log writer",
+        kind.writer(),
         format_args!("cold store, {}: {e:#}", path.display()),
     );
 }

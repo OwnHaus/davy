@@ -11,7 +11,8 @@ mod convert;
 #[path = "cold_file.rs"]
 mod file;
 #[path = "cold_format.rs"]
-mod format;
+pub(crate) mod format;
+pub(crate) use file::SpanFile;
 
 #[doc(hidden)]
 #[path = "cold_bench.rs"]

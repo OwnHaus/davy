@@ -301,7 +301,7 @@ impl<'q> Scan<'q> {
             .unwrap_or_else(|| started + Duration::from_hours(24));
         for seq in &parts.segments {
             let dir = layout::segment_dir(root, parts.day, *seq);
-            for (project, mut path) in layout::files(&dir)? {
+            for (project, mut path) in layout::files(layout::Kind::Logs, &dir)? {
                 if self.q.project.is_some_and(|p| p.cast_unsigned() != project) {
                     continue;
                 }
@@ -344,7 +344,7 @@ impl<'q> Scan<'q> {
     /// The store of `root`, looked up once a pass.
     fn store_of(&mut self, root: &Path) -> Store {
         self.store
-            .get_or_insert_with(|| match super::remote::of(root) {
+            .get_or_insert_with(|| match super::remote::of(root, layout::Kind::Logs) {
                 Ok(Some(r)) => Ok(r),
                 Ok(None) => Err(format!(
                     "a cold file is in the object store, but {} names no store",

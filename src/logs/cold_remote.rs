@@ -7,7 +7,7 @@
 //! or `davy doctor`, finds the record when it first meets a stub and
 //! builds a client from it and the key, read as the server reads it.
 
-use super::layout;
+use super::layout::{self, Kind};
 use crate::cold_store::{Client, Config, Style};
 use anyhow::{Context, Result, bail, ensure};
 use jiff::civil::Date;
@@ -25,6 +25,8 @@ pub const RECORD: &str = "remote.json";
 /// A store and the id of this Davy's objects in it.
 pub struct Remote {
     pub client: Client,
+    /// What the root's cold files hold, which names their objects.
+    pub kind: Kind,
     /// 16 hex digits, made when the record is first written.
     pub store_id: String,
 }
@@ -36,7 +38,7 @@ impl Remote {
         self.client.key(&format!(
             "{}/{day}/{seq}/{project}.{}",
             self.store_id,
-            layout::EXT
+            self.kind.ext()
         ))
     }
 
@@ -173,8 +175,8 @@ pub fn register(root: &Path, remote: Arc<Remote>) {
 
 /// The store of the log root `root`: the one registered, or else the one
 /// its record names, with the key from the environment or the data
-/// directory. `None` when it has no record.
-pub fn of(root: &Path) -> Result<Option<Arc<Remote>>> {
+/// directory. `None` when it has no record. Its files are of `kind`.
+pub fn of(root: &Path, kind: Kind) -> Result<Option<Arc<Remote>>> {
     let all = REMOTES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -196,6 +198,7 @@ pub fn of(root: &Path) -> Result<Option<Arc<Remote>>> {
     };
     let remote = Arc::new(Remote {
         client: Client::new(record.config()?, key)?,
+        kind,
         store_id: record.store_id,
     });
     register(root, remote.clone());
@@ -208,6 +211,7 @@ pub(in crate::logs::store) fn fake(fake: &crate::cold_store::fake::Fake) -> Arc<
     let config = fake.config("bucket", "davy/logs");
     Arc::new(Remote {
         client: Client::new(config, crate::cold_store::fake::Fake::key()).unwrap(),
+        kind: Kind::Logs,
         store_id: "5eed5eed5eed5eed".into(),
     })
 }

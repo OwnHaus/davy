@@ -56,7 +56,7 @@ fn a_stub_holds_the_head_and_the_tail_of_its_file() {
     for (name, dict) in [("plain", None), ("dict", Some(dict))] {
         let path = write(&dir.join(name), dict.clone());
         let bytes = std::fs::read(&path).unwrap();
-        let stub = Stub::of(&path).unwrap();
+        let stub = Stub::of(&path, crate::logs::store::cold::Kind::Logs).unwrap();
         assert_eq!(stub.size, bytes.len() as u64, "{name}");
         assert_eq!(stub.head, bytes[..12], "{name}");
         assert_eq!(
@@ -91,7 +91,7 @@ fn a_stub_holds_the_head_and_the_tail_of_its_file() {
 #[test]
 fn a_stub_that_was_changed_or_cut_is_refused() {
     let dir = scratch("cold-stub-bad");
-    let stub = Stub::of(&write(&dir, None)).unwrap();
+    let stub = Stub::of(&write(&dir, None), crate::logs::store::cold::Kind::Logs).unwrap();
     let good = stub.encode();
     for at in [0, 9, 13, 21, 30, 44, good.len() / 2, good.len() - 1] {
         let mut bad = good.clone();
@@ -143,7 +143,9 @@ fn the_fuzz_hook_opens_a_stub_with_or_without_its_checksum() {
     let dir = scratch("cold-stub-fuzz");
     let path = write(&dir, None);
     let blocks = ColdFile::open(&path).unwrap().footer.blocks.len();
-    let good = Stub::of(&path).unwrap().encode();
+    let good = Stub::of(&path, crate::logs::store::cold::Kind::Logs)
+        .unwrap()
+        .encode();
     let body = &good[..good.len() - 8];
     let hook = super::super::bench::stub;
     assert_eq!(hook(body).unwrap(), (blocks, 0), "sealed by the hook");
