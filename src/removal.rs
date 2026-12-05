@@ -400,7 +400,7 @@ const UNSENT_BEFORE: &str =
 #[path = "removal/gate_tests.rs"]
 mod gate_tests;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 #[cfg(test)]
 #[path = "removal_tests.rs"]
 mod tests;

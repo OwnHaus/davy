@@ -288,6 +288,27 @@ fn the_maximum_error_retention_holds_a_longer_setting_and_default() {
 }
 
 #[test]
+fn a_trace_retention_of_0_is_refused_with_and_without_unstable_traces() {
+    #[derive(clap::Parser)]
+    struct Serve {
+        #[command(flatten)]
+        args: Args,
+    }
+    let refused = |extra: &[&str]| {
+        let base = ["serve", "--data", "/nowhere", "--trace-retention-days"];
+        let parsed = <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra)).unwrap();
+        let options = options(&parsed.args, vec![]).map(|_| ()).unwrap_err();
+        let defaults = retention_defaults(&parsed.args).map(|_| ()).unwrap_err();
+        [options.to_string(), defaults.to_string()]
+    };
+    let zero = "--trace-retention-days: retention is 1 to 36500 days, not 0";
+    assert_eq!(refused(&["0"]), [zero, zero]);
+    assert_eq!(refused(&["0", "--unstable-traces"]), [zero, zero]);
+    let huge = "--trace-retention-days: retention is 1 to 36500 days, not 36501";
+    assert_eq!(refused(&["36501"]), [huge, huge]);
+}
+
+#[test]
 fn reach_defaults_to_any_and_public_reaches_the_tasks() {
     #[derive(clap::Parser)]
     struct Serve {
@@ -297,7 +318,7 @@ fn reach_defaults_to_any_and_public_reaches_the_tasks() {
     let reach = |extra: &[&str]| {
         let base = ["serve", "--data", "/nowhere"];
         <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra))
-            .map(|parsed| options(&parsed.args, vec![]).reach)
+            .map(|parsed| options(&parsed.args, vec![]).unwrap().reach)
     };
     assert_eq!(reach(&[]).unwrap(), crate::net::Reach::Any);
     assert_eq!(reach(&["--reach", "any"]).unwrap(), crate::net::Reach::Any);
@@ -320,7 +341,7 @@ fn options_carry_the_flags() {
     flags.confirm_email_recipients = true;
     flags.max_new_issues_per_hour = 7;
     flags.reach = crate::net::Reach::Public;
-    let options = options(&flags, vec![]);
+    let options = options(&flags, vec![]).unwrap();
     assert_eq!(
         (
             options.self_report,

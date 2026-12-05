@@ -374,7 +374,7 @@ pub struct Options {
     /// The days a project keeps its spans without a setting of its own,
     /// see `--trace-retention-days`. Spans a server stored under
     /// `--unstable-traces` expire by it without the flag too.
-    pub trace_retention_days: u32,
+    pub trace_retention_days: crate::retention::Days,
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
@@ -466,10 +466,7 @@ pub async fn serve(
         reporter.stop().await;
     }
     flusher.stop().await?;
-    let traces = trace_writer.days.clone();
-    let traces_stopped = stop_traces(trace_writer);
-    shut_down(log_writer, traces, &usage, writer).await?;
-    traces_stopped?;
+    shut_down(log_writer, trace_writer, &usage, writer).await?;
     result?;
     Ok(())
 }
@@ -504,40 +501,35 @@ fn trace_writer(
     let root = crate::traces::store::dir(data);
     let projects = store::open(data)?;
     let retention = crate::traces::store::Retention::new(
-        options.trace_retention_days,
+        options.trace_retention_days.get(),
         move || crate::retention::trace_days(&projects),
         lock.with_dir(&crate::traces::store::lock_dir(&root)),
     );
     TraceWriter::start(root, options.traces, retention)
 }
 
-/// Stops the trace writer once the server and its routes are gone, which
-/// held the other ends of its queue.
-fn stop_traces(writer: TraceWriter) -> anyhow::Result<()> {
-    drop(writer.queue);
-    join([("trace writer", writer.thread)])
-}
-
-/// Stops the log writer, then the writer, once the tasks and the server
-/// are stopped. The counts go out before the log writer stops, as its stop
-/// commits, settles and waits for merges and can take longer than a
-/// supervisor waits before a kill. They go out once more after it, with
-/// the log writer's last counts and cut marks. The trace writer stopped
-/// before, so `traces` holds its last ones.
+/// Stops the log and trace writers, then the writer, once the tasks and
+/// the server are stopped, which held the other ends of their queues. The
+/// counts go out before the log and trace writers stop, as their stops
+/// commit, settle and wait for merges and can take longer than a
+/// supervisor waits before a kill. They go out once more after them, with
+/// their last counts and cut marks.
 async fn shut_down(
     log_writer: LogWriter,
-    traces: logs::store::LogDays,
+    trace_writer: TraceWriter,
     usage: &crate::usage::Counter,
     writer: store::Writer,
 ) -> anyhow::Result<()> {
     let log_days = crate::usage::IndexDays {
         logs: log_writer.log_days,
-        traces,
+        traces: trace_writer.days,
     };
     if let Err(e) = crate::usage::flush(usage, &log_days, &writer.sender).await {
         crate::usage::warn_held(usage, "the counts since the last flush were not stored", &e);
     }
     drop(log_writer.queue);
+    drop(trace_writer.queue);
+    let traces_stopped = join([("trace writer", trace_writer.thread)]);
     let logs_stopped = join([("log writer", log_writer.thread)]);
     if let Err(e) = crate::usage::flush(usage, &log_days, &writer.sender).await {
         crate::usage::warn_held(usage, "the log writer's last counts were not stored", &e);
@@ -545,6 +537,7 @@ async fn shut_down(
     drop(writer.sender);
     drop(writer.ui);
     join([("writer", writer.thread)])?;
+    traces_stopped?;
     logs_stopped
 }
 

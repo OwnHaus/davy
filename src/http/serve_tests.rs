@@ -24,24 +24,33 @@ fn number(c: &Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-/// The join of the log writer blocks a worker, so the test reads SQLite on
-/// another one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn counts_are_stored_before_the_log_writer_stops_and_its_own_after() {
-    let data = scratch("serve-shut-down");
+/// Stops a server whose log writer, or trace writer when `!logs`, keeps
+/// running until the usage counts are stored, as a slow stop does, and
+/// checks the counts went out once while it ran. The join of a writer
+/// blocks a worker, so the test reads SQLite on another one.
+async fn counts_are_stored_while_a_writer_stops(name: &str, logs: bool) {
+    let data = scratch(name);
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
     let writer = store::Writer::start(store::open(&data).unwrap(), 16);
     let log_writer = LogWriter::start(logs::dir(&data), 30, logs::store::no_overrides()).unwrap();
+    let trace_writer = TraceWriter::start_on(
+        crate::traces::store::dir(&data),
+        crate::traces::store::floor::roomy,
+    )
+    .unwrap();
     let now = crate::time::now_ns();
     assert!(log_writer.queue.push(vec![record(1, now)]).is_ok());
-    // While this is held the log writer keeps running, as a slow stop does.
-    let held = log_writer.queue.clone();
+    let held: Box<dyn Send> = if logs {
+        Box::new(log_writer.queue.clone())
+    } else {
+        Box::new(trace_writer.queue.clone())
+    };
     let usage = Counter::default();
     usage.add(1, Signal::Logs, Count::new(1, 16));
     let stopping = tokio::spawn({
         let usage = usage.clone();
-        async move { shut_down(log_writer, logs::store::LogDays::default(), &usage, writer).await }
+        async move { shut_down(log_writer, trace_writer, &usage, writer).await }
     });
     tokio::time::timeout(Duration::from_secs(30), async {
         while number(&c, "SELECT count(*) FROM usage_daily") == 0 {
@@ -49,7 +58,7 @@ async fn counts_are_stored_before_the_log_writer_stops_and_its_own_after() {
         }
     })
     .await
-    .expect("the counts are stored while the log writer still runs");
+    .expect("the counts are stored while the writer still runs");
     assert!(!stopping.is_finished());
     drop(held);
     stopping.await.unwrap().unwrap();
@@ -68,6 +77,16 @@ async fn counts_are_stored_before_the_log_writer_stops_and_its_own_after() {
     );
     drop(c);
     std::fs::remove_dir_all(&data).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn counts_are_stored_before_the_log_writer_stops_and_its_own_after() {
+    counts_are_stored_while_a_writer_stops("serve-shut-down", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn counts_are_stored_before_the_trace_writer_stops() {
+    counts_are_stored_while_a_writer_stops("serve-shut-down-traces", false).await;
 }
 
 /// Posts a `tools/call` of `tool` to `/mcp` and returns the text of its
@@ -289,4 +308,61 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
     });
     stopped.await.unwrap();
     std::fs::remove_dir_all(&data).unwrap();
+}
+
+/// A server without `--unstable-traces` on a data directory that never held
+/// spans, as every install before traces: its trace writer's first pass
+/// lets a removed project be forgotten once the log writer's has too.
+#[test]
+fn a_server_without_spans_forgets_a_removed_project() {
+    let s = crate::removal::testing::Server::new("serve-forgets-without-spans");
+    s.remove("shop", true, None).unwrap();
+    // Removed two days ago, so a pass of today vouches it has no span.
+    s.c.execute(
+        "UPDATE removed_projects SET removed_at=removed_at-2*86400000",
+        [],
+    )
+    .unwrap();
+    let options = Options {
+        self_report: false,
+        new_issues_per_hour: 100,
+        confirm_email_recipients: false,
+        trusted_proxies: super::super::client::TrustedProxies::new(Vec::new()),
+        reach: net::Reach::Any,
+        traces: false,
+        trace_retention_days: crate::retention::Days::new(30).unwrap(),
+        span_quota_default: None,
+    };
+    let trace_writer = trace_writer(&s.root, &options, s.writer.traces.clone()).unwrap();
+    let days = crate::usage::IndexDays {
+        logs: logs::store::LogDays::default(),
+        traces: trace_writer.days.clone(),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (cut, usage) = (
+        "SELECT traces_cut FROM removed_projects",
+        Counter::default(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // The flusher stores what the writer's pass marked once it has run.
+    while s.number(cut) == 0 {
+        assert!(std::time::Instant::now() < deadline, "no trace pass");
+        let flushed = crate::usage::flush(&usage, &days, &s.writer.sender);
+        assert!(runtime.block_on(flushed).is_ok());
+        std::thread::yield_now();
+    }
+    drop(trace_writer.queue);
+    trace_writer.thread.join().unwrap();
+    assert!(!crate::traces::store::dir(&s.root).exists());
+    let today = crate::time::day_of(crate::time::now_ns());
+    crate::removal::testing::log_pass(&s.c, today);
+    s.sweep();
+    let (shown, _) = s.remove("shop", true, None).unwrap();
+    assert_eq!(
+        shown,
+        serde_json::json!({"id": 1, "project": "shop", "state": "removed"})
+    );
 }

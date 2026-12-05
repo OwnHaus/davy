@@ -191,20 +191,24 @@ pub fn env(data: &Path, var: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -
     }
 }
 
+/// `n` days of the flag `--flag`, or why it is refused.
+fn days(flag: &str, n: u32) -> anyhow::Result<retention::Days> {
+    retention::Days::new(n).map_err(|e| anyhow::anyhow!("--{flag}: {e}"))
+}
+
 /// The retention every project without a setting of its own keeps, and
-/// the most days any keeps its errors.
+/// the most days any keeps its errors. `--trace-retention-days` is checked
+/// without `--unstable-traces` too, as the trace writer cuts spans an
+/// earlier run stored by it either way: a 0 is refused, not taken as a
+/// cut of every span.
 fn retention_defaults(args: &Args) -> anyhow::Result<retention::Defaults> {
-    let days =
-        |flag: &str, n| retention::Days::new(n).map_err(|e| anyhow::anyhow!("--{flag}: {e}"));
+    let traces = days("trace-retention-days", args.trace_retention_days)?;
     Ok(retention::Defaults {
         logs: days("log-retention-days", args.log_retention_days)?,
         errors: days("error-retention-days", args.error_retention_days)?,
         max_errors: args.max_error_retention_days,
         hot_days: args.hot_days,
-        traces: args
-            .unstable_traces
-            .then(|| days("trace-retention-days", args.trace_retention_days))
-            .transpose()?,
+        traces: args.unstable_traces.then_some(traces),
     })
 }
 
@@ -244,25 +248,25 @@ pub async fn run(args: Args, inherited: Option<std::net::TcpListener>) -> anyhow
         &settings.public_url,
         retention,
         secrets,
-        options(&args, settings.trusted_proxies),
+        options(&args, settings.trusted_proxies)?,
     )
     .await
 }
 
 /// How the server runs, from the flags and the proxies `resolve` settled.
-fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
-    http::Options {
+fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> anyhow::Result<http::Options> {
+    Ok(http::Options {
         self_report: !args.no_self_report,
         new_issues_per_hour: args.max_new_issues_per_hour,
         confirm_email_recipients: args.confirm_email_recipients,
         trusted_proxies: http::client::TrustedProxies::new(trusted_proxies),
         reach: args.reach,
         traces: args.unstable_traces,
-        trace_retention_days: args.trace_retention_days,
+        trace_retention_days: days("trace-retention-days", args.trace_retention_days)?,
         span_quota_default: args
             .span_quota_default
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
-    }
+    })
 }
 
 /// Settles the cold store of the flags and registers it for the log

@@ -19,7 +19,7 @@ use crate::{
     time::now_ns,
     traces::Batch,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use std::{
     path::PathBuf,
     sync::mpsc,
@@ -125,9 +125,17 @@ impl TraceWriter {
             check_floor(&floor, volume, &root);
         }
         let (queue, inbox) = TraceQueue::bounded(QUEUE_SPANS, QUEUE_BYTES, floor.clone());
+        let retention = match lock_dir(&root) {
+            Ok(()) => retention,
+            Err(e) if volume.is_some() => return Err(e),
+            Err(e) => {
+                report(LogLevel::Warn, "retention", Err(e));
+                None
+            }
+        };
         // Entered before the thread starts, as the log writer's, so a
         // backup that follows the start finds this writer.
-        let gate = gate(&root)?;
+        let gate = gate(&root);
         let state = State::new(root);
         let days = state.days.clone();
         let retention = retention.map(|mut r| {
@@ -138,6 +146,7 @@ impl TraceWriter {
         let shared = beat.clone();
         let thread = thread::spawn(move || {
             let _gone = shared.guard();
+            let _told = Told;
             let floor = volume.map(|v| (&floor, v));
             run(state, &inbox, floor, retention, gate, &shared);
         });
@@ -177,23 +186,56 @@ impl Schedule {
     }
 }
 
-/// The backup gate of the trace directory `root` and the directory of the
-/// trace retention lock, when `root` is there: a writer that takes no
-/// spans makes neither, as it has no span to write or cut. A gate that
-/// cannot be opened is reported and the writer writes on without it, as
-/// the log writer does; a backup then fails on the trace directory.
-fn gate(root: &std::path::Path) -> Result<Option<Gate>> {
+/// Makes the directory of the trace retention lock in the trace directory
+/// `root`, when `root` is there: a writer that takes no spans makes no
+/// `root`, as it has no span to write or cut. A writer that takes none runs
+/// without retention when it cannot, so a server without
+/// `--unstable-traces` starts on a trace directory it may not write, as
+/// one before traces did.
+fn lock_dir(root: &std::path::Path) -> Result<()> {
     if !root.is_dir() {
-        return Ok(None);
+        return Ok(());
     }
-    std::fs::create_dir_all(super::lock_dir(root))?;
-    Ok(match Gate::open(root, TRACE_WRITER) {
+    let dir = super::lock_dir(root);
+    std::fs::create_dir_all(&dir).with_context(|| {
+        format!(
+            "making {}: spans are not cut and removed projects are not forgotten until the trace writer can make it, at the next start",
+            dir.display()
+        )
+    })
+}
+
+/// The backup gate of the trace directory `root`, when `root` is there. A
+/// gate that cannot be opened is reported and the writer writes on without
+/// it, as the log writer does: a backup then refuses the server, as its
+/// spans could change while they are linked.
+fn gate(root: &std::path::Path) -> Option<Gate> {
+    if !root.is_dir() {
+        return None;
+    }
+    match Gate::open(root, TRACE_WRITER) {
         Ok(gate) => Some(gate),
         Err(e) => {
             report(LogLevel::Warn, "backup pause", Err(e));
             None
         }
-    })
+    }
+}
+
+/// Says so when the trace writer's thread ends in a panic. Without
+/// `--unstable-traces` `/healthz` does not watch it, and only its passes
+/// let a removed project be forgotten.
+struct Told;
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self_report::error(
+                "trace writer",
+                "stopped by a panic: spans are not cut and removed projects are not forgotten until davy serve restarts",
+            );
+        }
+    }
 }
 
 /// The writer's loop, on its own thread: until the queue closes it reads

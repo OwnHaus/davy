@@ -12,9 +12,14 @@ use crate::{
         },
     },
 };
+use crate::{
+    retention::TraceLock,
+    traces::store::{Retention, lock_dir},
+};
 use anyhow::{Result, bail};
 use jiff::civil::date;
 use std::{
+    collections::HashMap,
     path::Path,
     time::{Duration, Instant},
 };
@@ -106,6 +111,23 @@ fn spans_that_fail_on_the_disk_make_the_writer_failing_until_a_commit_lands() {
     writer.queue.push(one()).unwrap();
     until("healthy", || writer.beat.state().healthy());
     assert_eq!(ids(&root, date(2026, 12, 4)), [[1; 8]]);
+    drop(writer.queue);
+    writer.thread.join().unwrap();
+}
+
+#[test]
+fn a_writer_without_spans_starts_where_it_cannot_make_the_retention_lock() {
+    let root = scratch("trace-no-lock-dir");
+    std::fs::create_dir_all(&root).unwrap();
+    // A file where the lock's directory goes, as on a trace directory the
+    // server may not write.
+    std::fs::write(lock_dir(&root), b"").unwrap();
+    let retention = || {
+        let lock = TraceLock::default().with_dir(&lock_dir(&root));
+        Retention::new(30, || Ok(HashMap::new()), lock)
+    };
+    assert!(TraceWriter::start(root.clone(), true, retention()).is_err());
+    let writer = TraceWriter::start(root.clone(), false, retention()).unwrap();
     drop(writer.queue);
     writer.thread.join().unwrap();
 }
