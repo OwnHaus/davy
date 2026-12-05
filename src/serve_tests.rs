@@ -197,6 +197,11 @@ fn no_self_report_installs_no_panic_hook() {
 /// `davy serve` on `data`, listening on an address another socket holds,
 /// so a server that gets past its checks fails at once instead of serving.
 fn serve_on(data: &Path, flags: bool) -> String {
+    serve_with(data, flags, |_| {})
+}
+
+/// [`serve_on`] with the flags `more` sets.
+fn serve_with(data: &Path, flags: bool, more: impl FnOnce(&mut Args)) -> String {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let listen = taken.local_addr().unwrap().to_string();
     let mut a = if flags {
@@ -205,6 +210,7 @@ fn serve_on(data: &Path, flags: bool) -> String {
         args(data, None, None)
     };
     a.no_self_report = true;
+    more(&mut a);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let e = rt.block_on(run(a, None)).unwrap_err();
     format!("{e:#}")
@@ -405,5 +411,52 @@ fn the_cold_store_takes_the_span_files_under_their_own_prefix_only_with_unstable
     assert_eq!(
         key,
         format!("davy/traces/{}/2026-12-01/1/7.dsc", record.store_id)
+    );
+}
+
+/// A server without `--unstable-traces` starts on a trace directory it may
+/// not enter, as 0.5.2 did, which never looked into it: it gets as far as
+/// the listen address another socket holds. With the flag it refuses.
+#[test]
+fn a_server_without_the_flag_starts_on_a_trace_directory_it_may_not_enter() {
+    if crate::test_support::as_root() {
+        return;
+    }
+    let data = dir();
+    let traces = crate::traces::store::dir(&data);
+    std::fs::create_dir(&traces).unwrap();
+    let _mode = crate::test_support::Mode::set(&traces, 0o000, 0o700);
+    let started = serve_on(&data, true);
+    assert!(started.starts_with("Address already in use"), "{started}");
+    let store = |a: &mut Args| {
+        a.cold_store = Some("s3://bucket/davy".into());
+        a.cold_store_endpoint = Some("https://s3.example.com".into());
+        a.cold_store_region = Some("eu-1".into());
+    };
+    std::fs::write(data.join(crate::cold_store::KEY_FILE), "id:secret").unwrap();
+    let started = serve_with(&data, true, store);
+    assert!(started.starts_with("Address already in use"), "{started}");
+    let refused = serve_with(&data, true, |a| a.unstable_traces = true);
+    assert_eq!(
+        refused,
+        format!(
+            "reading {}/cold/remote.json: Permission denied (os error 13)",
+            traces.display()
+        )
+    );
+}
+
+/// The same for a file where the trace directory would be.
+#[test]
+fn a_server_without_the_flag_starts_on_a_file_in_place_of_the_trace_directory() {
+    let data = dir();
+    let traces = crate::traces::store::dir(&data);
+    std::fs::write(&traces, "not a directory").unwrap();
+    let started = serve_on(&data, true);
+    assert!(started.starts_with("Address already in use"), "{started}");
+    let refused = serve_with(&data, true, |a| a.unstable_traces = true);
+    assert!(
+        refused.starts_with(&format!("reading {}/cold/remote.json: ", traces.display())),
+        "{refused}"
     );
 }

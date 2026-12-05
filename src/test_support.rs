@@ -33,6 +33,40 @@ fn sweep(root: &Path, age: std::time::Duration) {
     }
 }
 
+/// Whether this process runs as root, whom a file mode does not stop: a
+/// test of a path Davy may not enter has nothing to test then.
+pub fn as_root() -> bool {
+    nix::unistd::geteuid().is_root()
+}
+
+/// The mode of a path set for a test and put back when dropped, so a test
+/// that fails leaves nothing the scratch sweep cannot remove.
+pub struct Mode {
+    path: PathBuf,
+    back: u32,
+}
+
+impl Mode {
+    /// Sets the mode of `path` to `mode`, and to `back` when dropped.
+    pub fn set(path: &Path, mode: u32, back: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        Self {
+            path: path.to_owned(),
+            back,
+        }
+    }
+}
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        // One that cannot be put back leaves a scratch folder behind.
+        let back = std::fs::Permissions::from_mode(self.back);
+        drop(std::fs::set_permissions(&self.path, back));
+    }
+}
+
 pub fn fixture(path: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))

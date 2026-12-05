@@ -509,8 +509,22 @@ fn trace_writer(
         lock.with_dir(&crate::traces::store::lock_dir(&root)),
     )
     .with_hot_days(hot_days);
-    let remote = logs::store::cold::remote::of(&root, logs::store::cold::Kind::Spans)?;
+    let remote = trace_remote(&root, options.traces)?;
     TraceWriter::start(root, options.traces, retention, remote)
+}
+
+/// The object store of the trace directory `root`. Without
+/// `--unstable-traces` one the server may not enter, or a file in its
+/// place, has none, as `davy serve` warned when it read the record.
+fn trace_remote(
+    root: &std::path::Path,
+    unstable_traces: bool,
+) -> anyhow::Result<Option<Arc<logs::store::cold::remote::Remote>>> {
+    use logs::store::cold::{Kind, remote};
+    match remote::Record::read(root) {
+        Err(e) if !unstable_traces && remote::unreachable(&e) => Ok(None),
+        read => read.and_then(|_| remote::of(root, Kind::Spans)),
+    }
 }
 
 /// Stops the log and trace writers, then the writer, once the tasks and

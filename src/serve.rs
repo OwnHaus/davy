@@ -282,10 +282,11 @@ fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Resu
     // Cold span files go to the store only with `--unstable-traces`; a
     // record from a server that once took spans keeps its stubs readable
     // and their objects deleted when retention cuts them.
-    let spans = args.unstable_traces || remote::Record::read(&traces)?.is_some();
+    let record = trace_record(&traces, args.unstable_traces)?;
+    let spans = args.unstable_traces || record.is_some();
     let Some(store) = &args.cold_store else {
         remote::refuse_without(&root)?;
-        return remote::refuse_without(&traces);
+        return remote::refuse(&traces, record.as_ref());
     };
     let config = cold_store::Config::new(
         store,
@@ -310,6 +311,29 @@ fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Resu
         remote::register(&root, std::sync::Arc::new(remote));
     }
     Ok(())
+}
+
+/// The record of the trace directory `traces`. Without `--unstable-traces`
+/// a trace directory the server may not enter, or a file in its place,
+/// holds none and is warned of: a server before traces never looked into
+/// it, and started.
+fn trace_record(
+    traces: &Path,
+    unstable_traces: bool,
+) -> anyhow::Result<Option<crate::logs::store::cold::remote::Record>> {
+    use crate::logs::store::cold::remote;
+    match remote::Record::read(traces) {
+        Err(e) if !unstable_traces && remote::unreachable(&e) => {
+            crate::self_report::warn(
+                "trace writer",
+                format_args!(
+                    "cold store, {e:#}: started without the cold store of the spans, so a cut leaves their objects in it"
+                ),
+            );
+            Ok(None)
+        }
+        read => read,
+    }
 }
 
 #[cfg(test)]

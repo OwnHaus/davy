@@ -169,7 +169,13 @@ pub fn settle(root: &Path, config: &Config) -> Result<String> {
 /// Fails when `root` has a record but the server was started without a
 /// store: its stubs would point nowhere.
 pub fn refuse_without(root: &Path) -> Result<()> {
-    if let Some(old) = Record::read(root)? {
+    refuse(root, Record::read(root)?.as_ref())
+}
+
+/// Fails when `record`, read from `root`, is there, for a server started
+/// without a store.
+pub fn refuse(root: &Path, record: Option<&Record>) -> Result<()> {
+    if let Some(old) = record {
         let store = old
             .config()
             .map_or_else(|_| old.bucket.clone(), |c| c.store());
@@ -179,6 +185,19 @@ pub fn refuse_without(root: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether `e`, from [`Record::read`], says the root may not be entered or
+/// is not a directory, rather than that its record is broken.
+pub fn unreachable(e: &anyhow::Error) -> bool {
+    e.root_cause()
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory
+            )
+        })
 }
 
 static REMOTES: Mutex<Vec<(PathBuf, Arc<Remote>)>> = Mutex::new(Vec::new());
