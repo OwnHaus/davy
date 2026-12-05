@@ -20,8 +20,10 @@ fn a_directory_without_spans_says_so() {
 fn the_check_counts_the_days_their_size_and_the_running_writer() {
     let data = scratch("doctor-traces");
     let root = crate::traces::store::dir(&data);
-    // Whole blocks, as the disk walk counts what files take.
-    for (path, bytes) in [("2026-12-04/a", 8_192), ("2026-12-05/a", 4_096)] {
+    // Whole blocks, as the disk walk counts what files take. Files of
+    // megabytes keep the shown size the same where a directory takes a
+    // block of its own, as on ext4, and where it takes none, as on APFS.
+    for (path, bytes) in [("2026-12-04/a", 8 << 20), ("2026-12-05/a", 4 << 20)] {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, vec![0; bytes]).unwrap();
@@ -30,7 +32,7 @@ fn the_check_counts_the_days_their_size_and_the_running_writer() {
         traces(&data, D, day("2026-12-05")),
         ok(
             "traces",
-            "2 days of spans take 12.3 KB; no trace writer runs on them"
+            "2 days of spans take 12.6 MB; no trace writer runs on them"
         )
     );
     let _writer = pause::Gate::open(&root, pause::TRACE_WRITER).unwrap();
@@ -39,7 +41,7 @@ fn the_check_counts_the_days_their_size_and_the_running_writer() {
         traces(&data, D, day("2026-12-05")),
         ok(
             "traces",
-            "1 day of spans takes 8.2 KB; a trace writer runs on them"
+            "1 day of spans takes 8.4 MB; a trace writer runs on them"
         )
     );
 }
