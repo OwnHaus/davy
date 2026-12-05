@@ -30,7 +30,8 @@ pub struct Taken {
     pub files: usize,
     /// The bytes of the files, before compression.
     pub bytes: u64,
-    /// How long the log writer, and the trace writer with it, was paused.
+    /// How long the writers were paused, from the first one paused: the
+    /// trace writer when there is a trace directory, else the log writer.
     pub pause: Duration,
     /// Entries left out because they are neither files nor directories,
     /// such as symbolic links.
@@ -149,11 +150,17 @@ struct Moment {
 
 /// The pause: the database's snapshot, and the links of the crash reports
 /// and of the log and trace directories, taken while the log and trace
-/// writers write nothing. The log writer is paused first, always, then the
-/// trace writer when there is a trace directory. The crash reports go
-/// first: one recorded and deleted after their links is in the snapshot.
-/// See docs/design.md.
+/// writers write nothing. The trace writer is paused first, when there is a
+/// trace directory, then the log writer, always in that order: one turn of
+/// the trace writer can hold a merge of many seconds, and log ingest must
+/// not wait paused through it. The crash reports go first: one recorded
+/// and deleted after their links is in the snapshot. See docs/design.md.
 fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Result<Moment> {
+    let traces = crate::traces::store::dir(data);
+    let trace_pause = (traces.is_dir())
+        .then(|| Paused::take(&traces, pause::TRACE_WRITER))
+        .transpose()?;
+    let start = Instant::now();
     let pause = Paused::take(root, pause::LOG_WRITER)?;
     if !pause.writer() && store::in_use(data)? {
         bail!(
@@ -162,11 +169,13 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
             env!("CARGO_PKG_VERSION")
         );
     }
-    let traces = crate::traces::store::dir(data);
-    let trace_pause = (traces.is_dir())
-        .then(|| Paused::take(&traces, pause::TRACE_WRITER))
-        .transpose()?;
-    let start = Instant::now();
+    if pause.writer() && trace_pause.as_ref().is_some_and(|t| !t.writer()) {
+        bail!(
+            "the server running on {} has no trace writer that pauses for backups, so its spans could change while they are linked: its backup gate could not be opened, which its log reports as \"backup pause\", or the server is older than {}. Restart davy serve and run davy backup again",
+            data.display(),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
     at(Step::Paused);
     let mut linked =
         link::all(&crash::dir(data), &run.join(crash::DIR)).context("linking the crash reports")?;
@@ -183,10 +192,10 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
         linked.skipped.extend(spans.skipped);
     }
     let pause_took = start.elapsed();
+    pause.end()?;
     if let Some(trace_pause) = trace_pause {
         trace_pause.end()?;
     }
-    pause.end()?;
     Ok(Moment {
         snapshot,
         linked,

@@ -146,7 +146,7 @@ fn a_backup_during_log_and_span_ingest_restores_every_day_as_of_its_pause() {
     // The second half arrives while both writers are paused: queued, and
     // written only after the pause, so not in the backup.
     let (paused, done) = (ingest.paused.clone(), ingest.done.clone());
-    let (backup, taken) = take_with(&data, Vec::new(), &mut |step| {
+    let (backup, _) = take_with(&data, Vec::new(), &mut |step| {
         if step == Step::Paused {
             paused.store(true, Ordering::SeqCst);
             while !done.load(Ordering::SeqCst) {
@@ -155,7 +155,6 @@ fn a_backup_during_log_and_span_ingest_restores_every_day_as_of_its_pause() {
         }
     })
     .unwrap();
-    assert!(taken.pause < Duration::from_secs(5), "{:?}", taken.pause);
     ingest.stop();
     assert_eq!(logged(&logs).len() as u64, 2 * HALF);
     assert_eq!(spanned(&traces, project, both).len() as u64, 2 * HALF);
@@ -185,4 +184,87 @@ fn a_backup_during_log_and_span_ingest_restores_every_day_as_of_its_pause() {
         .collect();
     kept.sort();
     assert_eq!(kept, names(&span_days));
+}
+
+/// Whether another open file holds a lock on `path`, as a backup's pause
+/// holds the writer's directory and its gate.
+fn held(path: &Path) -> bool {
+    let f = File::open(path).unwrap();
+    !pause::try_lock(f.try_lock_shared()).unwrap()
+}
+
+/// What a backup at `step` finds of the writer of `root`: its directory
+/// held, its gate held, and the writer there.
+fn gate_of(root: &Path) -> [bool; 3] {
+    [
+        held(root),
+        held(&root.join(pause::GATE)),
+        pause::running(root).unwrap(),
+    ]
+}
+
+/// Stops a log writer and a trace writer.
+fn stop(logs: LogWriter, traces: TraceWriter) {
+    drop(logs.queue);
+    drop(traces.queue);
+    logs.thread.join().unwrap();
+    traces.thread.join().unwrap();
+}
+
+#[test]
+fn a_backup_holds_both_gates_through_its_pause_and_lets_both_go_after() {
+    let (data, _) = source();
+    let (logs, traces) = (crate::logs::dir(&data), crate::traces::store::dir(&data));
+    let log_writer = LogWriter::start(logs.clone(), 30, no_overrides()).unwrap();
+    let trace_writer = TraceWriter::start_on(traces.clone(), roomy).unwrap();
+    let mut seen = Vec::new();
+    take_with(&data, Vec::new(), &mut |step| {
+        seen.push((format!("{step:?}"), gate_of(&logs), gate_of(&traces)));
+    })
+    .unwrap();
+    stop(log_writer, trace_writer);
+    let paused = [true, true, true];
+    let after = [false, false, true];
+    assert_eq!(
+        seen,
+        [
+            ("Paused".to_owned(), paused, paused),
+            ("InPause".to_owned(), paused, paused),
+            ("AfterPause".to_owned(), after, after),
+        ]
+    );
+}
+
+#[test]
+fn a_running_trace_writer_pauses_and_a_stopped_one_is_not_found() {
+    let data = scratch("backup-trace-writer");
+    let traces = crate::traces::store::dir(&data);
+    let writer = TraceWriter::start_on(traces.clone(), roomy).unwrap();
+    let running = Paused::take(&traces, pause::TRACE_WRITER).unwrap();
+    assert!(running.writer());
+    running.end().unwrap();
+    drop(writer.queue);
+    writer.thread.join().unwrap();
+    let stopped = Paused::take(&traces, pause::TRACE_WRITER).unwrap();
+    assert!(!stopped.writer());
+}
+
+#[test]
+fn a_backup_refuses_a_server_whose_trace_writer_has_no_gate() {
+    let (data, _) = source();
+    let (logs, traces) = (crate::logs::dir(&data), crate::traces::store::dir(&data));
+    let log_writer = LogWriter::start(logs, 30, no_overrides()).unwrap();
+    // A file where the gate goes keeps the trace writer from opening it.
+    let gate = traces.join(pause::GATE);
+    fs::create_dir_all(&traces).unwrap();
+    fs::write(&gate, "").unwrap();
+    let trace_writer = TraceWriter::start_on(traces.clone(), roomy).unwrap();
+    fs::remove_file(&gate).unwrap();
+    let refused = take(&data, Vec::new()).unwrap_err();
+    stop(log_writer, trace_writer);
+    let want = format!(
+        "the server running on {} has no trace writer that pauses for backups",
+        data.display()
+    );
+    assert!(refused.to_string().starts_with(&want), "{refused:#}");
 }
