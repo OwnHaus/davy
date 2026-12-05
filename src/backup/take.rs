@@ -107,6 +107,10 @@ pub(super) fn take_with<W: Write>(
         long: Vec::new(),
     };
     list.walk(data, Path::new(""), false, true)?;
+    if moment.spans_as_files {
+        let traces = crate::traces::store::DIR;
+        list.walk(&data.join(traces), Path::new(traces), false, false)?;
+    }
     for staged in STAGED {
         list.walk(&run.dir.join(staged), Path::new(staged), true, false)?;
     }
@@ -146,6 +150,9 @@ struct Moment {
     linked: Linked,
     pause: Duration,
     at_ms: i64,
+    /// Whether the trace directory is copied as the other files of the
+    /// data directory are, not linked during the pause: see [`trace_pause`].
+    spans_as_files: bool,
 }
 
 /// The pause: the database's snapshot, and the links of the crash reports
@@ -157,9 +164,12 @@ struct Moment {
 /// and deleted after their links is in the snapshot. See docs/design.md.
 fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Result<Moment> {
     let traces = crate::traces::store::dir(data);
-    let trace_pause = (traces.is_dir())
-        .then(|| Paused::take(&traces, pause::TRACE_WRITER))
-        .transpose()?;
+    let trace_pause = if traces.is_dir() {
+        trace_pause(&traces)?
+    } else {
+        None
+    };
+    let spans_as_files = traces.is_dir() && trace_pause.is_none();
     let start = Instant::now();
     let pause = Paused::take(root, pause::LOG_WRITER)?;
     if !pause.writer() && store::in_use(data)? {
@@ -201,7 +211,33 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
         linked,
         pause: pause_took,
         at_ms,
+        spans_as_files,
     })
+}
+
+/// The pause of the trace writer of the trace directory `traces`. None
+/// when no trace writer with a gate runs there and the gate cannot be made,
+/// as `traces` may not be written: a server without `--unstable-traces`
+/// starts on such a directory and leaves its files as they are, so they
+/// are copied as the other files of the data directory, as before traces.
+fn trace_pause(traces: &Path) -> Result<Option<Paused>> {
+    match Paused::take(traces, pause::TRACE_WRITER) {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if not_writable(&e) && !pause::running(traces)? => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `e` is a directory that may not be written.
+fn not_writable(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<io::Error>())
+        .any(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            )
+        })
 }
 
 /// A read transaction on the database, opened during the pause. SQLite's
