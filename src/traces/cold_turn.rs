@@ -24,7 +24,10 @@ use crate::{
         RETENTION_EVERY, RETENTION_RETRY,
         cold::{
             Kind, layout,
+            remote::Remote,
+            settle::recover_uploads,
             turn::{Pause, Step, remove_dir, write_segment},
+            upload::Link,
         },
         day_dirs,
         retention::Cut,
@@ -62,6 +65,10 @@ pub(in crate::traces::store) struct Cold {
     pub(in crate::traces::store) crash: Option<Step>,
     /// Where to hold the next conversion, for a test.
     pub(in crate::traces::store) pause: Option<Pause>,
+    /// The object store of the trace root, when it has one.
+    pub(in crate::traces::store) remote: Option<Arc<Remote>>,
+    /// The uploader, while the writer takes spans and there is a store.
+    pub(in crate::traces::store) upload: Option<Link>,
 }
 
 struct Job {
@@ -90,6 +97,8 @@ impl Cold {
             next_scan: Instant::now(),
             crash: None,
             pause: None,
+            remote: None,
+            upload: None,
         }
     }
 
@@ -136,6 +145,7 @@ impl State {
                 }
             }
         }
+        recover_uploads(&self.root, Kind::Spans)?;
         for day in layout::days(&self.root)? {
             for seq in layout::temps(&self.root, day)? {
                 if let Err(e) = remove_dir(&layout::temp_dir(&self.root, day, seq)) {
@@ -196,6 +206,7 @@ impl State {
         if !retention.ingest {
             return Ok(());
         }
+        self.settle_uploads(&retention.lock)?;
         if self
             .cold
             .job
@@ -332,6 +343,7 @@ impl State {
         };
         let ended = self.join(job, retention);
         let pause = if ended.is_ok() {
+            self.nudge();
             Duration::ZERO
         } else {
             RETENTION_EVERY

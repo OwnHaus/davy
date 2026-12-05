@@ -37,7 +37,7 @@ impl State {
     ) -> Result<bool> {
         let days = layout::days(&self.root)?;
         self.cold.swept.retain(|day, _| days.contains(day));
-        let mut clean = true;
+        let (mut cut_any, mut clean) = (false, true);
         for day in days {
             if !self.cold_needs(day, &retention.cut(day, now)) {
                 continue;
@@ -53,7 +53,9 @@ impl State {
             if !self.cold_needs(day, &cut) {
                 continue;
             }
-            match self.cut_cold(day, &cut) {
+            let left = self.cut_cold(day, &cut);
+            cut_any |= left.is_ok();
+            match left {
                 Ok(Left::Files) => {
                     self.days.mark(Mark::of(day, &cut));
                     self.cold.swept.insert(day, cut);
@@ -66,6 +68,11 @@ impl State {
                 }
             }
             drop(held);
+        }
+        // The objects of what was cut go now, not at the uploader's next
+        // minute.
+        if cut_any {
+            self.nudge();
         }
         Ok(clean)
     }
@@ -91,7 +98,10 @@ impl State {
                     .into_iter()
                     .partition(|(project, _)| cut.takes(*project));
                 left += kept.len();
-                for (project, _) in gone {
+                let projects: Vec<u64> = gone.iter().map(|(p, _)| *p).collect();
+                self.tombstones(day, seq, &projects)?;
+                // Both of a file a crash left local and remote go.
+                for project in projects {
                     layout::remove_file(&layout::file(Kind::Spans, &seg, project))?;
                     layout::remove_file(&layout::stub(Kind::Spans, &seg, project))?;
                 }
@@ -101,6 +111,7 @@ impl State {
         if left > 0 {
             return Ok(Left::Files);
         }
+        self.tombstone_day(day)?;
         let target = day_dirs::dir_to_trash(&self.root, &dir, day)?;
         self.cold.swept.remove(&day);
         // Reads no longer see the day's segments. A hot directory that late

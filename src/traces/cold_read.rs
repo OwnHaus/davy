@@ -1,7 +1,8 @@
 //! Reads of the cold span files of a day: a trace through the blooms, and
 //! a scan of the blocks a header lets through. Which segments a read takes
 //! beside the hot index is `Parts`, as for logs, so no span is read twice
-//! or missed while a day turns cold or retention cuts it.
+//! or missed while a day turns cold or retention cuts it. A file in the
+//! object store is read behind its stub, by range, as a cold log file is.
 
 use super::{
     block::Columns,
@@ -9,12 +10,38 @@ use super::{
     format::{BlockKind, ERROR, Header, SEGMENT},
 };
 use crate::{
-    logs::store::cold::{Kind, layout, parts::Parts},
+    logs::store::cold::{
+        BUDGET, Kind, layout,
+        parts::Parts,
+        source::{self, Seg, missing},
+    },
     traces::store::StoredSpan,
 };
 use anyhow::Result;
 use jiff::civil::Date;
-use std::path::Path;
+use std::{path::Path, time::Instant};
+
+/// Opens `project`'s file in segment `seq` of `day`, local or behind its
+/// stub, checked to be that file; the store's requests end by `deadline`.
+/// `None` when the project has no file there.
+fn open(
+    root: &Path,
+    (day, seq, project): (Date, u32, u64),
+    deadline: Instant,
+) -> Result<Option<SpanFile<Seg>>> {
+    let seg = layout::segment_dir(root, day, seq);
+    let mut path = layout::file(Kind::Spans, &seg, project);
+    let store = || source::store(root, Kind::Spans);
+    let at = (day, seq, project);
+    match source::open_with(&mut path, Kind::Spans, at, store, deadline, SpanFile::read) {
+        Ok(file) => {
+            file.belongs(day, project)?;
+            Ok(Some(file))
+        }
+        Err(e) if missing(&e) => Ok(None),
+        Err(e) => Err(e.context(format!("reading {}", path.display()))),
+    }
+}
 
 /// The spans of `trace` in `project` the cold files of `parts` hold, and
 /// how many blocks were read for them.
@@ -25,13 +52,11 @@ pub(in crate::traces::store) fn trace(
     trace: &[u8; 16],
 ) -> Result<(Vec<StoredSpan>, usize)> {
     let (mut spans, mut read) = (Vec::new(), 0);
-    for dir in parts.segment_dirs(root) {
-        let path = layout::file(Kind::Spans, &dir, project);
-        if !path.exists() {
+    let deadline = Instant::now() + BUDGET;
+    for seq in parts.segments.iter().rev() {
+        let Some(mut file) = open(root, (parts.day, *seq, project), deadline)? else {
             continue;
-        }
-        let mut file = SpanFile::open(&path)?;
-        file.belongs(parts.day, project)?;
+        };
         let (found, blocks) = file.trace(trace)?;
         spans.extend(found);
         read += blocks;
@@ -72,11 +97,13 @@ pub(crate) fn scan(
     mut visit: impl FnMut(u64, &Columns),
 ) -> Result<usize> {
     let parts = Parts::of(root, day)?;
-    let mut read = 0;
-    for dir in parts.segment_dirs(root) {
-        for (project, path) in layout::local_files(Kind::Spans, &dir)? {
-            let mut file = SpanFile::open(&path)?;
-            file.belongs(day, project)?;
+    let (mut read, deadline) = (0, Instant::now() + BUDGET);
+    for seq in parts.segments.iter().rev() {
+        let seg = layout::segment_dir(root, day, *seq);
+        for (project, _) in layout::files(Kind::Spans, &seg)? {
+            let Some(mut file) = open(root, (day, *seq, project), deadline)? else {
+                continue;
+            };
             for i in 0..file.footer.blocks.len() {
                 if which.wants(&file.footer.blocks[i].header) {
                     read += 1;

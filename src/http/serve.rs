@@ -509,7 +509,8 @@ fn trace_writer(
         lock.with_dir(&crate::traces::store::lock_dir(&root)),
     )
     .with_hot_days(hot_days);
-    TraceWriter::start(root, options.traces, retention)
+    let remote = logs::store::cold::remote::of(&root, logs::store::cold::Kind::Spans)?;
+    TraceWriter::start(root, options.traces, retention, remote)
 }
 
 /// Stops the log and trace writers, then the writer, once the tasks and

@@ -352,3 +352,58 @@ fn options_carry_the_flags() {
         (false, true, 7, crate::net::Reach::Public)
     );
 }
+
+#[test]
+fn the_cold_store_takes_the_span_files_under_their_own_prefix_only_with_unstable_traces() {
+    use crate::logs::store::cold::remote::Record;
+    let data = dir();
+    let env = |k: &str| (k == crate::cold_store::KEY_VAR).then(|| "id:secret".to_owned());
+    let mut flags = args(&data, None, None);
+    flags.cold_store = Some("s3://bucket/davy".into());
+    flags.cold_store_endpoint = Some("https://s3.example.com".into());
+    flags.cold_store_region = Some("eu-1".into());
+    let (logs, traces) = (crate::logs::dir(&data), crate::traces::store::dir(&data));
+
+    cold_store(&flags, env).unwrap();
+    assert_eq!(Record::read(&logs).unwrap().unwrap().prefix, "davy");
+    assert!(!traces.exists(), "no trace directory without the flag");
+
+    flags.unstable_traces = true;
+    cold_store(&flags, env).unwrap();
+    let record = Record::read(&traces).unwrap().unwrap();
+    assert_eq!(
+        (record.bucket.as_str(), record.prefix.as_str()),
+        ("bucket", "davy")
+    );
+    assert_ne!(
+        record.store_id,
+        Record::read(&logs).unwrap().unwrap().store_id
+    );
+
+    // A record stays in use without the flag, and needs its store.
+    flags.unstable_traces = false;
+    cold_store(&flags, env).unwrap();
+    flags.cold_store = None;
+    let refused = format!("{:#}", cold_store(&flags, env).unwrap_err());
+    assert!(
+        refused.starts_with("the cold files of this data directory are in s3://bucket/davy "),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(crate::logs::store::cold::layout::cold_root(&logs)).unwrap();
+    let refused = format!("{:#}", cold_store(&flags, env).unwrap_err());
+    assert!(
+        refused.starts_with("the cold files of this data directory are in s3://bucket/davy (see "),
+        "{refused}"
+    );
+    assert!(refused.contains("traces/cold/remote.json"), "{refused}");
+    let spans =
+        crate::logs::store::cold::remote::of(&traces, crate::logs::store::cold::Kind::Spans);
+    let key = spans
+        .unwrap()
+        .unwrap()
+        .object(jiff::civil::date(2026, 12, 1), 1, 7);
+    assert_eq!(
+        key,
+        format!("davy/traces/{}/2026-12-01/1/7.dsc", record.store_id)
+    );
+}

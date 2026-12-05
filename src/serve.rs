@@ -273,10 +273,19 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> anyhow::Result<ht
 /// writer, or refuses a data directory whose cold files are in a store
 /// the flags do not name.
 fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
-    use crate::{cold_store, logs::store::cold::remote};
+    use crate::{
+        cold_store,
+        logs::store::cold::{Kind, remote},
+    };
     let root = crate::logs::dir(&args.data);
+    let traces = crate::traces::store::dir(&args.data);
+    // Cold span files go to the store only with `--unstable-traces`; a
+    // record from a server that once took spans keeps its stubs readable
+    // and their objects deleted when retention cuts them.
+    let spans = args.unstable_traces || remote::Record::read(&traces)?.is_some();
     let Some(store) = &args.cold_store else {
-        return remote::refuse_without(&root);
+        remote::refuse_without(&root)?;
+        return remote::refuse_without(&traces);
     };
     let config = cold_store::Config::new(
         store,
@@ -291,16 +300,15 @@ fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Resu
             args.data.join(cold_store::KEY_FILE).display()
         );
     };
-    let store_id = remote::settle(&root, &config)?;
-    let client = cold_store::Client::new(config, key)?;
-    remote::register(
-        &root,
-        std::sync::Arc::new(remote::Remote {
-            client,
-            kind: crate::logs::store::cold::Kind::Logs,
-            store_id,
-        }),
-    );
+    let mut roots = vec![(root, Kind::Logs)];
+    if spans {
+        roots.push((traces, Kind::Spans));
+    }
+    for (root, kind) in roots {
+        let store_id = remote::settle(&root, &config)?;
+        let remote = remote::Remote::new(config.clone(), key.clone(), kind, store_id)?;
+        remote::register(&root, std::sync::Arc::new(remote));
+    }
     Ok(())
 }
 

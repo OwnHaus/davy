@@ -12,7 +12,9 @@ use crate::{
     backup::pause::{Gate, TRACE_WRITER},
     logs::{
         LogLevel,
-        store::{LogDays, RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY},
+        store::{
+            LogDays, RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY, cold::remote::Remote,
+        },
     },
     queue::{Inbox, Queue, QueueError},
     self_report,
@@ -22,7 +24,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use std::{
     path::PathBuf,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -102,21 +104,32 @@ impl TraceWriter {
     /// of a data directory ([`super::dir`]), which cuts spans by
     /// `retention`. It takes spans only when `ingest`: otherwise it neither
     /// makes `root` nor reads the free space, and a `root` that is not
-    /// there holds no span.
-    pub fn start(root: PathBuf, ingest: bool, retention: Retention) -> Result<Self> {
+    /// there holds no span. Cold files go to `remote` when there is one,
+    /// and their objects are deleted there when retention cuts them.
+    pub fn start(
+        root: PathBuf,
+        ingest: bool,
+        retention: Retention,
+        remote: Option<Arc<Remote>>,
+    ) -> Result<Self> {
         let volume = ingest.then_some(floor::statvfs as Volume);
-        Self::spawn(root, volume, Some(retention))
+        Self::spawn(root, volume, Some(retention), remote)
     }
 
     /// A writer that takes spans and reads the free space with `volume`,
     /// with no retention.
     pub fn start_on(root: PathBuf, volume: Volume) -> Result<Self> {
-        Self::spawn(root, Some(volume), None)
+        Self::spawn(root, Some(volume), None, None)
     }
 
     /// A writer that takes spans when it has a `volume` to read, and runs
     /// `retention` when there is one.
-    fn spawn(root: PathBuf, volume: Option<Volume>, retention: Option<Retention>) -> Result<Self> {
+    fn spawn(
+        root: PathBuf,
+        volume: Option<Volume>,
+        retention: Option<Retention>,
+        remote: Option<Arc<Remote>>,
+    ) -> Result<Self> {
         let floor = Floor::default();
         if let Some(volume) = volume {
             std::fs::create_dir_all(&root)?;
@@ -136,7 +149,8 @@ impl TraceWriter {
         // Entered before the thread starts, as the log writer's, so a
         // backup that follows the start finds this writer.
         let gate = gate(&root);
-        let state = State::new(root);
+        let mut state = State::new(root);
+        state.cold.remote = remote;
         let days = state.days.clone();
         let retention = retention.map(|mut r| {
             r.ingest = volume.is_some();
@@ -252,6 +266,18 @@ fn run(
     if let Some(gate) = &mut gate {
         report(LogLevel::Warn, "backup pause", gate.check());
     }
+    if let Some(retention) = retention.as_ref().filter(|r| r.ingest) {
+        report(
+            LogLevel::Warn,
+            "cold tier",
+            state.recover_cold(&retention.lock),
+        );
+        report(
+            LogLevel::Warn,
+            "cold store",
+            state.start_uploads(&retention.lock),
+        );
+    }
     let mut next_commit = Instant::now() + COMMIT_EVERY;
     let mut next_floor = Instant::now() + CHECK_EVERY;
     let mut schedule = Schedule {
@@ -310,6 +336,7 @@ fn run(
     if let Some(retention) = &mut retention {
         report(LogLevel::Warn, "cold tier", state.stop_cold(retention));
     }
+    state.stop_uploads();
     report(LogLevel::Error, "shutdown", state.close_all());
 }
 

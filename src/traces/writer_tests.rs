@@ -126,8 +126,8 @@ fn a_writer_without_spans_starts_where_it_cannot_make_the_retention_lock() {
         let lock = TraceLock::default().with_dir(&lock_dir(&root));
         Retention::new(30, || Ok(HashMap::new()), lock)
     };
-    assert!(TraceWriter::start(root.clone(), true, retention()).is_err());
-    let writer = TraceWriter::start(root.clone(), false, retention()).unwrap();
+    assert!(TraceWriter::start(root.clone(), true, retention(), None).is_err());
+    let writer = TraceWriter::start(root.clone(), false, retention(), None).unwrap();
     drop(writer.queue);
     writer.thread.join().unwrap();
 }

@@ -204,7 +204,7 @@ impl Uploader {
     /// Lets the marker go, unless a write the store did not answer failed
     /// in the last 2 min, as the upload the stop cancelled: one that lands
     /// late could land after the next start took the marker.
-    pub(in crate::logs::store) fn end(&mut self) {
+    pub(crate) fn end(&mut self) {
         if self.unanswered.is_some_and(|at| at.elapsed() < LANDS) {
             self_report::info(
                 "cold store",

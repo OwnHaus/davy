@@ -292,7 +292,7 @@ async fn answer(state: &Shared, req: HttpRequest) -> Response {
     }
     let upload = std::path::Path::new(&path)
         .extension()
-        .is_some_and(|e| e == "dlc");
+        .is_some_and(|e| e == "dlc" || e == "dsc");
     if parts.method == Method::PUT && upload && hang(state).await {
         return error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown");
     }

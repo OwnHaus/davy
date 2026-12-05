@@ -8,7 +8,7 @@
 //! builds a client from it and the key, read as the server reads it.
 
 use super::layout::{self, Kind};
-use crate::cold_store::{Client, Config, Style};
+use crate::cold_store::{Client, Config, Key, Style};
 use anyhow::{Context, Result, bail, ensure};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,25 @@ pub struct Remote {
 }
 
 impl Remote {
+    /// The store of `config` for the cold files of `kind`, signed with
+    /// `key`. Span files go under a prefix of their own, `traces` below the
+    /// store's, so their marker, and the uploader that holds it, are apart
+    /// from the log files'. The record keeps the store's prefix.
+    pub fn new(mut config: Config, key: Key, kind: Kind, store_id: String) -> Result<Self> {
+        if kind == Kind::Spans {
+            config.prefix = if config.prefix.is_empty() {
+                "traces".to_owned()
+            } else {
+                format!("{}/traces", config.prefix)
+            };
+        }
+        Ok(Self {
+            client: Client::new(config, key)?,
+            kind,
+            store_id,
+        })
+    }
+
     /// The key of `project`'s file in segment `seq` of `day`. It follows
     /// from the path alone, so a stub cannot point anywhere else.
     pub fn object(&self, day: Date, seq: u32, project: u64) -> String {
@@ -196,11 +215,7 @@ pub fn of(root: &Path, kind: Kind) -> Result<Option<Arc<Remote>>> {
             data.join(crate::cold_store::KEY_FILE).display()
         );
     };
-    let remote = Arc::new(Remote {
-        client: Client::new(record.config()?, key)?,
-        kind,
-        store_id: record.store_id,
-    });
+    let remote = Arc::new(Remote::new(record.config()?, key, kind, record.store_id)?);
     register(root, remote.clone());
     Ok(Some(remote))
 }
@@ -208,12 +223,20 @@ pub fn of(root: &Path, kind: Kind) -> Result<Option<Arc<Remote>>> {
 /// A store on `fake` under `davy/logs`, with the store id `5eed…`.
 #[cfg(test)]
 pub(in crate::logs::store) fn fake(fake: &crate::cold_store::fake::Fake) -> Arc<Remote> {
-    let config = fake.config("bucket", "davy/logs");
-    Arc::new(Remote {
-        client: Client::new(config, crate::cold_store::fake::Fake::key()).unwrap(),
-        kind: Kind::Logs,
-        store_id: "5eed5eed5eed5eed".into(),
-    })
+    fake_of(fake, "davy/logs", Kind::Logs)
+}
+
+/// A store on `fake` under `prefix` for the files of `kind`, with the
+/// store id `5eed…`.
+#[cfg(test)]
+pub(crate) fn fake_of(
+    fake: &crate::cold_store::fake::Fake,
+    prefix: &str,
+    kind: Kind,
+) -> Arc<Remote> {
+    let config = fake.config("bucket", prefix);
+    let key = crate::cold_store::fake::Fake::key();
+    Arc::new(Remote::new(config, key, kind, "5eed5eed5eed5eed".into()).unwrap())
 }
 
 #[cfg(test)]

@@ -16,6 +16,8 @@ pub(crate) mod format;
 pub(super) mod read;
 #[path = "cold_retention.rs"]
 mod retention;
+#[path = "cold_settle.rs"]
+mod settle;
 #[path = "cold_turn.rs"]
 mod turn;
 pub(crate) use file::SpanFile;
