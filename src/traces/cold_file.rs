@@ -312,23 +312,28 @@ impl<S: Source> SpanFile<S> {
     /// The spans of trace `id` in the file, and how many blocks were read
     /// for them: only those whose bloom lets the id through.
     pub(crate) fn trace(&mut self, id: &[u8; 16]) -> Result<(Vec<StoredSpan>, usize)> {
-        let project = self.footer.meta.project;
         let mut spans = Vec::new();
         let mut read = 0;
         for i in 0..self.footer.blocks.len() {
-            if !bloom::may_hold(&self.footer.blocks[i].bloom, id) {
+            if !self.may_hold(i, id) {
                 continue;
             }
             read += 1;
-            spans.extend(self.trace_in(i, id, project)?);
+            spans.extend(self.trace_in(i, id)?);
         }
         Ok((spans, read))
+    }
+
+    /// Whether block `i` may hold a span of trace `id`, by its bloom.
+    pub(crate) fn may_hold(&self, i: usize, id: &[u8; 16]) -> bool {
+        bloom::may_hold(&self.footer.blocks[i].bloom, id)
     }
 
     /// The spans of trace `id` in block `i`, checked whole. The attributes
     /// frame is decompressed only when a row is of the trace, as the bloom
     /// lets other blocks through, and only those rows are parsed.
-    fn trace_in(&mut self, i: usize, id: &[u8; 16], project: u64) -> Result<Vec<StoredSpan>> {
+    pub(crate) fn trace_in(&mut self, i: usize, id: &[u8; 16]) -> Result<Vec<StoredSpan>> {
+        let project = self.footer.meta.project;
         let bytes = self.checked(i)?;
         let h = self.footer.blocks[i].header;
         let at = h.attributes_at();

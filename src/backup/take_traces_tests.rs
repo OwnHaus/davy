@@ -12,7 +12,7 @@ use crate::{
     time::DAY_NS,
     traces::{
         Batch, Span, SpanKind, SpanSource, SpanStatus,
-        store::{TraceWriter, floor::roomy, read_trace},
+        store::{TraceWriter, floor::roomy},
     },
 };
 use jiff::civil::Date;
@@ -23,6 +23,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+};
+use tantivy::{
+    TantivyDocument,
+    collector::DocSetCollector,
+    query::TermQuery,
+    schema::{IndexRecordOption, Value as _},
 };
 
 const TRACE: [u8; 16] = [7; 16];
@@ -52,13 +58,34 @@ fn span(project_id: i64, n: u64, end: i64) -> Span {
     }
 }
 
-/// The numbers of the spans of the test trace in the trace directory
-/// `root` on `days`.
+/// The numbers of the spans of `project` in the trace directory `root`
+/// on `days`, every one of them: a trace lookup answers at most 500 and
+/// the slowest of the rest, and the test trace has 10,000.
 fn spanned(root: &Path, project: i64, days: [Date; 2]) -> BTreeSet<u64> {
-    days.iter()
-        .flat_map(|day| read_trace(root, *day, project, TRACE).unwrap())
-        .map(|s| u64::from_be_bytes(s.span_id) - 1)
-        .collect()
+    let mut all = BTreeSet::new();
+    for day in days {
+        let dir = root.join(day.to_string());
+        if !dir.join("meta.json").exists() {
+            continue;
+        }
+        let index = tantivy::Index::open_in_dir(&dir).unwrap();
+        let schema = index.schema();
+        let field = |name| schema.get_field(name).unwrap();
+        let term = tantivy::Term::from_field_u64(field("project"), project.cast_unsigned());
+        let query = TermQuery::new(term, IndexRecordOption::Basic);
+        let searcher = index.reader().unwrap().searcher();
+        for at in searcher.search(&query, &DocSetCollector).unwrap() {
+            let doc: TantivyDocument = searcher.doc(at).unwrap();
+            let id = doc.get_first(field("span_id")).and_then(|v| v.as_str());
+            let id = crate::traces::span_id(id.unwrap()).unwrap();
+            assert_eq!(
+                doc.get_first(field("trace_id")).and_then(|v| v.as_str()),
+                Some("07".repeat(16).as_str())
+            );
+            all.insert(u64::from_be_bytes(id) - 1);
+        }
+    }
+    all
 }
 
 /// The number of documents in each day index under `root`, opened as a

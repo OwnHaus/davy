@@ -230,7 +230,7 @@ pub(crate) fn missing(e: &anyhow::Error) -> bool {
 }
 
 /// The kind of the store's failure behind `e`, if one is.
-pub(in crate::logs::store) fn store_kind(e: &anyhow::Error) -> Option<Kind> {
+pub(crate) fn store_kind(e: &anyhow::Error) -> Option<Kind> {
     e.chain()
         .find_map(|c| c.downcast_ref::<StoreError>())
         .map(StoreError::kind)

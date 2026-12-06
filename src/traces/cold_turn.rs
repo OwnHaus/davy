@@ -501,7 +501,7 @@ pub(in crate::traces::store) fn report(day: Date, e: &anyhow::Error) {
 
 #[cfg(test)]
 #[path = "cold_turn_tests.rs"]
-pub(super) mod tests;
+pub(in crate::traces::store) mod tests;
 
 #[cfg(test)]
 #[path = "cold_turn_fail_tests.rs"]

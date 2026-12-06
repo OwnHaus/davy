@@ -4,11 +4,7 @@
 
 use super::{AttrValue, Span, SpanKind, SpanStatus, hex};
 use crate::{
-    logs::store::{
-        LogDays,
-        cold::parts::{Parts, retrying},
-        open_day,
-    },
+    logs::store::{LogDays, open_day},
     pipeline::{Pipeline, by_day},
     time::day_of,
 };
@@ -21,13 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tantivy::{
-    DocAddress, Index, IndexWriter, ReloadPolicy, Searcher, TantivyDocument, Term,
-    collector::DocSetCollector,
-    query::{BooleanQuery, Query, TermQuery},
-    schema::{
-        FAST, Field, INDEXED, IndexRecordOption, OwnedValue, STORED, STRING, Schema, TEXT,
-        Value as _,
-    },
+    DocAddress, IndexWriter, Searcher, TantivyDocument,
+    schema::{FAST, Field, INDEXED, OwnedValue, STORED, STRING, Schema, TEXT, Value as _},
 };
 
 #[path = "writer.rs"]
@@ -43,6 +34,9 @@ pub use retention::Retention;
 
 #[path = "cold.rs"]
 pub mod cold;
+
+#[path = "query.rs"]
+pub mod query;
 
 /// The directory under the data directory the trace indexes live in.
 pub const DIR: &str = "traces";
@@ -429,52 +423,18 @@ pub struct StoredSpan {
 }
 
 /// The spans of `trace` in `project` that `day` under `root` holds, hot
-/// and cold, by end and then span id. None of them when the day has
-/// neither. It collects every match: the query step bounds what it reads.
+/// and cold, by end and then span id: at most the 500 that started first
+/// and the 520 slowest, as a lookup keeps them (see [`query`]). None of
+/// them when the day has neither.
 pub fn read_trace(
     root: &Path,
     day: Date,
     project: i64,
     trace: [u8; 16],
 ) -> Result<Vec<StoredSpan>> {
-    retrying(|| {
-        let parts = Parts::of(root, day)?;
-        let mut spans = if parts.hot {
-            hot_trace(root, day, project, trace)?
-        } else {
-            Vec::new()
-        };
-        let (cold, _) = cold::read::trace(root, &parts, project.cast_unsigned(), &trace)?;
-        spans.extend(cold);
-        parts.unchanged(root)?;
-        spans.sort_by_key(|s| (s.end, s.span_id));
-        Ok(spans)
-    })
-}
-
-/// The spans of `trace` in `project` the hot index of `day` holds.
-fn hot_trace(root: &Path, day: Date, project: i64, trace: [u8; 16]) -> Result<Vec<StoredSpan>> {
-    let dir = root.join(day.to_string());
-    if !dir.join("meta.json").exists() {
-        return Ok(Vec::new());
-    }
-    let index = Index::open_in_dir(&dir).with_context(|| format!("open {}", dir.display()))?;
-    let searcher = index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()
-        .map(|r: tantivy::IndexReader| r.searcher())?;
-    let f = schema().1;
-    let term = |t| Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>;
-    let query = BooleanQuery::intersection(vec![
-        term(Term::from_field_text(f.trace_id, &hex(&trace))),
-        term(Term::from_field_u64(f.project, project.cast_unsigned())),
-    ]);
-    searcher
-        .search(&query, &DocSetCollector)?
-        .into_iter()
-        .map(|at| stored(&searcher, &f, at))
-        .collect()
+    let mut spans = query::kept(root, day, project, trace)?;
+    spans.sort_by_key(|s| (s.end, s.span_id));
+    Ok(spans)
 }
 
 fn stored(searcher: &Searcher, f: &Fields, at: DocAddress) -> Result<StoredSpan> {

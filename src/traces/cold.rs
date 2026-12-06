@@ -19,7 +19,7 @@ mod retention;
 #[path = "cold_settle.rs"]
 mod settle;
 #[path = "cold_turn.rs"]
-mod turn;
+pub(super) mod turn;
 pub(crate) use file::SpanFile;
 pub(super) use turn::Cold;
 
