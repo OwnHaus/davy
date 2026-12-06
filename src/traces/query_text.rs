@@ -444,6 +444,8 @@ fn hints(ast: &UserInputAst) -> (Hints, bool) {
 fn hint(h: &mut Hints, leaf: &UserInputLeaf) -> bool {
     let code = |v: &str| v.parse::<u64>().ok();
     match leaf {
+        // Every span: no hint, and nothing for the index to decide.
+        UserInputLeaf::All => true,
         UserInputLeaf::Literal(l) if !l.prefix => {
             let Some(n) = code(&l.phrase) else {
                 return false;
@@ -469,7 +471,11 @@ fn hint(h: &mut Hints, leaf: &UserInputLeaf) -> bool {
             };
             let high = match upper {
                 UserInputBound::Inclusive(v) => code(v),
-                UserInputBound::Exclusive(v) => code(v).map(|n| n.saturating_sub(1)),
+                // Below zero matches nothing, hot or cold.
+                UserInputBound::Exclusive(v) => match code(v) {
+                    Some(0) => return narrow(h, (u64::MAX, 0)),
+                    n => n.map(|n| n.saturating_sub(1)),
+                },
                 UserInputBound::Unbounded => Some(u64::MAX),
             };
             low.zip(high).is_some_and(|r| narrow(h, r))

@@ -286,3 +286,33 @@ fn a_day_hot_and_cold_at_once_is_searched_in_both() {
     );
     state.close_all().unwrap();
 }
+
+#[test]
+fn a_bound_below_zero_finds_no_span_hot_or_cold() {
+    let root = scratch("span-search-below-zero");
+    let day = day_of(now_ns() - 10 * DAY_NS);
+    let mut state = State::new(root.clone());
+    let instant = |i| Span {
+        duration: 0,
+        ..nth(day, i)
+    };
+    state.add((0..30).map(instant).collect()).unwrap();
+    state.commit().unwrap();
+    let mut r = retention(&root);
+    let found = || {
+        ["duration:<0", "dur:{* TO 0}", "duration:0", "*"].map(|t| {
+            search_for(
+                &root,
+                &query(Some(t), Order::Newest, 50),
+                Duration::from_secs(3_600),
+            )
+            .unwrap()
+            .spans
+            .len()
+        })
+    };
+    assert_eq!(found(), [0, 0, 30, 30]);
+    state.turn_cold(day, &mut r).unwrap();
+    assert_eq!(found(), [0, 0, 30, 30]);
+    state.close_all().unwrap();
+}

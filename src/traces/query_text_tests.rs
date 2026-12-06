@@ -98,3 +98,15 @@ fn terms_side_by_side_or_negated_give_no_hints() {
         (Hints::default(), true, true)
     );
 }
+
+#[test]
+fn a_bound_below_zero_hints_an_empty_range_and_a_star_no_query() {
+    let none = Hints {
+        duration: (u64::MAX, 0),
+        ..Hints::default()
+    };
+    assert_eq!(hints_of("duration:<0"), (none, true));
+    assert_eq!(hints_of("dur:{* TO 0}"), (none, true));
+    assert_eq!(hints_of("*"), (Hints::default(), true));
+    assert_eq!(hints_of("* AND checkout"), (Hints::default(), false));
+}
