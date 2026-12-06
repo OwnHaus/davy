@@ -90,18 +90,35 @@ impl<T: Clone> Keeper<T> {
 
     /// Every span kept, once each, with its start and duration.
     pub(super) fn items(self) -> Vec<(i64, u64, T)> {
+        self.marked()
+            .into_iter()
+            .map(|(start, duration, v, _)| (start, duration, v))
+            .collect()
+    }
+
+    /// As [`Keeper::items`], each with whether it is among the first.
+    pub(super) fn marked(self) -> Vec<(i64, u64, T, bool)> {
         let early: HashSet<u64> = self.early.keys().map(|(_, seq)| *seq).collect();
         let mut out: Vec<_> = self
             .early
             .into_iter()
-            .map(|((start, _), (duration, v))| (start, duration, v))
+            .map(|((start, _), (duration, v))| (start, duration, v, true))
             .collect();
         for ((duration, Reverse((start, seq))), v) in self.slow {
             if !early.contains(&seq) {
-                out.push((start, duration, v));
+                out.push((start, duration, v, false));
             }
         }
         out
+    }
+
+    /// Applies `f` to every span kept as one of the slowest. The first
+    /// keep a copy of their own, which [`Keeper::items`] and
+    /// [`Keeper::split`] answer, and a span not among the first never
+    /// becomes one: it has [`EARLY`] spans before it, which a merge offers
+    /// first.
+    pub(super) fn lean(&mut self, f: impl Fn(&mut T)) {
+        self.slow.values_mut().for_each(f);
     }
 
     /// The first spans by start, and the slowest `rest` of the others,

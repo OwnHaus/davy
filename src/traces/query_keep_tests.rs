@@ -56,3 +56,25 @@ fn equal_durations_keep_the_earliest_whatever_the_order_offered() {
     assert_eq!(up, (500..520).collect::<Vec<u32>>());
     assert_eq!(down, up);
 }
+
+#[test]
+fn a_lean_keeper_keeps_the_first_whole_whatever_is_merged_after() {
+    let (mut a, mut b) = (Keeper::default(), Keeper::default());
+    for (start, duration, i) in spans().rev() {
+        // `b` takes every span, latest start first, so its first are
+        // pushed out as earlier ones come.
+        for k in if i % 3 == 0 {
+            vec![&mut a, &mut b]
+        } else {
+            vec![&mut b]
+        } {
+            k.push(start, duration, (i, true));
+            k.lean(|v| v.1 = false);
+        }
+    }
+    a.merge(b);
+    a.lean(|v| v.1 = false);
+    for (_, _, (i, whole), first) in a.marked() {
+        assert_eq!(whole, first, "span {i}");
+    }
+}

@@ -10,6 +10,7 @@ use super::{
     },
     ColdScan, Trace, TraceQuery, bounds,
     cold::blocks_left,
+    deadline::checks_left,
     search_tests::upload,
     trace, trace_for,
 };
@@ -29,7 +30,10 @@ fn lookup(root: &Path, at: Option<i64>) -> Trace {
         project: None,
         at,
     };
-    trace(root, &q).unwrap()
+    // An hour for each tier, so a loaded machine cuts no read short: the
+    // budgets have tests of their own.
+    let hour = Duration::from_secs(3_600);
+    trace_for(root, &q, hour, hour).unwrap()
 }
 
 /// The first byte of the span id of each span found.
@@ -119,7 +123,8 @@ fn day_lookup(root: &Path, day: jiff::civil::Date, project: Option<i64>) -> Trac
         project,
         at: Some(bounds(day).0),
     };
-    trace(root, &q).unwrap()
+    let hour = Duration::from_secs(3_600);
+    trace_for(root, &q, hour, hour).unwrap()
 }
 
 #[test]
@@ -255,6 +260,27 @@ fn every_span_that_ends_after_unscanned_to_is_in_the_answer() {
                 t.unscanned_to
             );
         }
+    }
+    state.close_all().unwrap();
+}
+
+#[test]
+fn a_hot_read_out_of_time_cuts_the_lookup_at_the_end_of_its_day() {
+    let (root, mut state, days) = four_days("span-lookup-hot-cut");
+    let q = TraceQuery {
+        trace: trace_zero(),
+        project: None,
+        at: None,
+    };
+    let long = Duration::from_secs(3_600);
+    // The newest day is cold. One look at the deadline per hot index of
+    // one segment: none cuts at the hot day before it, one lets that day
+    // and the cold one before it go and cuts at the oldest.
+    for (looks, total, cut) in [(0, 10, days[1]), (1, 30, days[3])] {
+        let checks = checks_left(looks);
+        let t = trace_for(&root, &q, long, long).unwrap();
+        drop(checks);
+        assert_eq!((t.total, t.unscanned_to), (total, Some(bounds(cut).1)));
     }
     state.close_all().unwrap();
 }

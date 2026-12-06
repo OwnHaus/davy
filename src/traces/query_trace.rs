@@ -14,6 +14,7 @@ use super::{
     BUDGET, ColdScan, bounds,
     cold::{Pass, Read},
     days,
+    deadline::{Deadline, each},
     keep::{EARLY, Keeper},
     searcher, start,
 };
@@ -30,10 +31,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tantivy::{
-    DocAddress, DocId, Score, SegmentOrdinal, SegmentReader, Term,
-    collector::{Collector, SegmentCollector},
-    columnar::Column,
-    query::{BooleanQuery, Query, TermQuery},
+    DocAddress, Term,
+    query::{BooleanQuery, EnableScoring, Query, TermQuery},
     schema::IndexRecordOption,
 };
 
@@ -106,11 +105,9 @@ pub fn trace_for(root: &Path, q: &TraceQuery, hot: Duration, cold: Duration) -> 
     let pass = lookup.pass.into_inner();
     let left_out = pass.left_out();
     let total = lookup.keeper.total();
-    let (mut spans, mut slowest) = lookup.keeper.split(SLOWEST);
+    // The slowest come without attributes: the lookup kept them lean.
+    let (mut spans, slowest) = lookup.keeper.split(SLOWEST);
     spans.sort_by_key(|s| (start(s.end, s.duration), s.span_id));
-    for s in &mut slowest {
-        s.attributes.clear();
-    }
     Ok(Trace {
         spans,
         total,
@@ -137,8 +134,15 @@ pub(in crate::traces::store) fn kept(
         project: Some(project),
         at: None,
     };
-    let pass = RefCell::new(Pass::new("trace lookup", Instant::now(), BUDGET, i64::MAX));
-    let keeper = read_day(root, &q, &pass, day)?;
+    let began = Instant::now();
+    let pass = RefCell::new(Pass::new("trace lookup", began, BUDGET, i64::MAX));
+    let read = How {
+        deadline: Deadline::new(began, Duration::MAX),
+        lean: false,
+    };
+    let Some(keeper) = read_day(root, &q, &pass, day, read)? else {
+        bail!("the hot index of {day} was not read whole");
+    };
     let pass = pass.into_inner();
     // A store that is down fails the read rather than miss its spans.
     if let Some(at) = pass.unscanned_to() {
@@ -252,40 +256,72 @@ impl Lookup<'_> {
             self.stopped = Some(bounds(day).1);
             return Ok(false);
         }
-        let found = read_day(self.root, self.q, &self.pass, day)?;
+        let read = How {
+            deadline: Deadline::new(self.began, self.hot),
+            lean: true,
+        };
+        // A hot index read out of time leaves the day and the older ones.
+        let Some(found) = read_day(self.root, self.q, &self.pass, day, read)? else {
+            self.stopped = Some(bounds(day).1);
+            return Ok(false);
+        };
         let held = found.total() > 0;
         self.keeper.merge(found);
+        self.keeper.lean(lean);
         Ok(held)
     }
 }
 
+/// How a day is read: until when its hot index may be, and whether the
+/// slowest spans that did not start first keep their attributes.
+#[derive(Clone, Copy)]
+struct How {
+    deadline: Deadline,
+    lean: bool,
+}
+
+/// Drops what a span answered among the slowest does not show.
+fn lean(s: &mut StoredSpan) {
+    s.attributes.clear();
+}
+
 /// What `day` holds of the trace `q` asks for, hot and cold, read again
-/// when the day changed under the read.
+/// when the day changed under the read. None when the hot index was read
+/// out of time, and then the cold files are not read.
 fn read_day(
     root: &Path,
     q: &TraceQuery,
     pass: &RefCell<Pass>,
     day: Date,
-) -> Result<Keeper<StoredSpan>> {
+    how: How,
+) -> Result<Option<Keeper<StoredSpan>>> {
     let saved = pass.borrow().info.clone();
     retrying(|| {
         pass.borrow_mut().info = saved.clone();
         let parts = Parts::of(root, day)?;
         let mut keeper = Keeper::default();
-        if parts.hot {
-            hot(root, day, q, &mut keeper)?;
+        if parts.hot && !hot(root, day, q, how, &mut keeper)? {
+            return Ok(None);
         }
-        cold(root, &parts, q, &mut pass.borrow_mut(), &mut keeper)?;
+        cold(root, &parts, q, how, &mut pass.borrow_mut(), &mut keeper)?;
         parts.unchanged(root)?;
-        Ok(keeper)
+        Ok(Some(keeper))
     })
 }
 
 /// Adds what the hot index of `day` holds of the trace to `keeper`,
-/// reading the stored documents of the spans kept only.
-fn hot(root: &Path, day: Date, q: &TraceQuery, keeper: &mut Keeper<StoredSpan>) -> Result<()> {
+/// reading the stored documents of the spans kept only. The matches are
+/// kept by their fast fields, so a trace of a million spans holds only
+/// their addresses. Whether it read the index before the deadline.
+fn hot(
+    root: &Path,
+    day: Date,
+    q: &TraceQuery,
+    how: How,
+    keeper: &mut Keeper<StoredSpan>,
+) -> Result<bool> {
     let Some(searcher) = searcher(root, day)? else {
-        return Ok(());
+        return Ok(true);
     };
     let f = schema().1;
     let term = |t| Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>;
@@ -293,15 +329,43 @@ fn hot(root: &Path, day: Date, q: &TraceQuery, keeper: &mut Keeper<StoredSpan>) 
     if let Some(p) = q.project {
         must.push(term(Term::from_field_u64(f.project, p.cast_unsigned())));
     }
-    let found = searcher.search(&BooleanQuery::intersection(must), &Collect)?;
+    let query = BooleanQuery::intersection(must);
+    let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
+    let mut found = Keeper::default();
+    for (ord, seg) in searcher.segment_readers().iter().enumerate() {
+        let fast = seg.fast_fields();
+        let (end, dur) = (fast.i64("end")?, fast.u64("dur")?);
+        let segment = u32::try_from(ord)?;
+        let whole = each(seg, weight.as_ref(), how.deadline, |doc| {
+            let (end, duration) = (end.first(doc).unwrap_or(0), dur.first(doc).unwrap_or(0));
+            found.push(
+                start(end, duration),
+                duration,
+                DocAddress::new(segment, doc),
+            );
+            Ok(())
+        })?;
+        if !whole {
+            return Ok(false);
+        }
+    }
     let total = found.total();
     let items = found
-        .items()
+        .marked()
         .into_iter()
-        .map(|(start, duration, at)| Ok((start, duration, stored(&searcher, &f, at)?)))
+        .map(|(start, duration, at, first)| {
+            let mut s = stored(&searcher, &f, at)?;
+            if how.lean && !first {
+                lean(&mut s);
+            }
+            Ok((start, duration, s))
+        })
         .collect::<Result<_>>()?;
     keeper.merge_items(total, items);
-    Ok(())
+    if how.lean {
+        keeper.lean(lean);
+    }
+    Ok(true)
 }
 
 /// Adds what the cold files of `parts` hold of the trace to `keeper`: the
@@ -310,6 +374,7 @@ fn cold(
     root: &Path,
     parts: &Parts,
     q: &TraceQuery,
+    how: How,
     pass: &mut Pass,
     keeper: &mut Keeper<StoredSpan>,
 ) -> Result<()> {
@@ -328,65 +393,11 @@ fn cold(
                 for s in spans {
                     keeper.push(start(s.end, s.duration), s.duration, s);
                 }
+                if how.lean {
+                    keeper.lean(lean);
+                }
             }
         }
     }
     Ok(())
-}
-
-/// Keeps the first and slowest matches of a day index by their fast
-/// fields, so a trace of a million spans holds only their addresses.
-struct Collect;
-
-struct SegmentCollect {
-    segment: SegmentOrdinal,
-    end: Column<i64>,
-    dur: Column<u64>,
-    keeper: Keeper<DocAddress>,
-}
-
-impl Collector for Collect {
-    type Fruit = Keeper<DocAddress>;
-    type Child = SegmentCollect;
-
-    fn for_segment(
-        &self,
-        segment: SegmentOrdinal,
-        reader: &SegmentReader,
-    ) -> tantivy::Result<SegmentCollect> {
-        let fast = reader.fast_fields();
-        Ok(SegmentCollect {
-            segment,
-            end: fast.i64("end")?,
-            dur: fast.u64("dur")?,
-            keeper: Keeper::default(),
-        })
-    }
-
-    fn requires_scoring(&self) -> bool {
-        false
-    }
-
-    fn merge_fruits(&self, fruits: Vec<Keeper<DocAddress>>) -> tantivy::Result<Self::Fruit> {
-        let mut all = Keeper::default();
-        for f in fruits {
-            all.merge(f);
-        }
-        Ok(all)
-    }
-}
-
-impl SegmentCollector for SegmentCollect {
-    type Fruit = Keeper<DocAddress>;
-
-    fn collect(&mut self, doc: DocId, _: Score) {
-        let end = self.end.first(doc).unwrap_or(0);
-        let duration = self.dur.first(doc).unwrap_or(0);
-        let at = DocAddress::new(self.segment, doc);
-        self.keeper.push(start(end, duration), duration, at);
-    }
-
-    fn harvest(self) -> Keeper<DocAddress> {
-        self.keeper
-    }
 }
