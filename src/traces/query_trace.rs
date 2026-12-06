@@ -70,6 +70,10 @@ pub struct Trace {
     /// the day of this nanosecond, so spans of the trace up to here may be
     /// missing.
     pub unscanned_to: Option<i64>,
+    /// The cold files and blocks that may hold spans of the trace but
+    /// failed a check or whose object is gone, left out: when not zero,
+    /// spans of the trace may be missing whatever `unscanned_to` says.
+    pub left_out: u64,
 }
 
 /// The trace `q` asks for under the trace directory `root`, within
@@ -97,6 +101,7 @@ pub fn trace_for(root: &Path, q: &TraceQuery, hot: Duration, cold: Duration) -> 
     lookup.run(&all)?;
     let pass = lookup.pass.into_inner();
     let unscanned_to = lookup.stopped.max(pass.unscanned_to());
+    let left_out = pass.left_out();
     let total = lookup.keeper.total();
     let (mut spans, mut slowest) = lookup.keeper.split(SLOWEST);
     spans.sort_by_key(|s| (start(s.end, s.duration), s.span_id));
@@ -109,12 +114,15 @@ pub fn trace_for(root: &Path, q: &TraceQuery, hot: Duration, cold: Duration) -> 
         slowest,
         cold: pass.finish(),
         unscanned_to,
+        left_out,
     })
 }
 
 /// The spans of `trace` in `project` that `day` under `root` holds, hot
 /// and cold, at most the 500 that started first and the 520 slowest, with
-/// no budget but the store's.
+/// no budget but the store's. It fails rather than answer a trace with
+/// spans missing: when the store failed or a cold file or block that may
+/// hold the trace failed a check.
 pub(in crate::traces::store) fn kept(
     root: &Path,
     day: Date,
@@ -128,9 +136,18 @@ pub(in crate::traces::store) fn kept(
     };
     let pass = RefCell::new(Pass::new("trace lookup", Instant::now(), BUDGET, i64::MAX));
     let keeper = read_day(root, &q, &pass, day)?;
+    let pass = pass.into_inner();
     // A store that is down fails the read rather than miss its spans.
-    if let Some(at) = pass.borrow().unscanned_to() {
+    if let Some(at) = pass.unscanned_to() {
         bail!("the cold files of {day} were read only past {at}: the store failed or was slow");
+    }
+    // As does a file or block that failed a check, named in the warning.
+    let left_out = pass.left_out();
+    if left_out > 0 {
+        bail!(
+            "a cold span file or block of {day} that may hold the trace failed a check or is \
+             gone ({left_out} in all), so spans of it may be missing: see davy doctor"
+        );
     }
     Ok(keeper.items().into_iter().map(|(_, _, s)| s).collect())
 }

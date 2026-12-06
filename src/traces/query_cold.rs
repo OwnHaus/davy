@@ -81,6 +81,12 @@ impl Pass {
         self.info.unscanned_to_ns
     }
 
+    /// The files and blocks the pass left out: those that failed a check
+    /// and those whose object is gone.
+    pub(super) fn left_out(&self) -> u64 {
+        self.info.corrupt_files + self.info.corrupt_blocks
+    }
+
     /// What the pass read, none if it opened no cold file.
     pub(super) fn finish(mut self) -> Option<ColdScan> {
         let started = self.started?;

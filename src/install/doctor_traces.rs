@@ -90,7 +90,7 @@ fn checked(summary: String, v: &Verified) -> Check {
         NAME,
         Status::Warn,
         format!(
-            "{summary}; {cold}, {} failed the check, and a read that reaches one fails: {}{more}",
+            "{summary}; {cold}, {} failed the check, and a trace read that reaches one says spans may be missing: {}{more}",
             plural(v.bad_count, "file or block", "files or blocks"),
             v.bad.join("; "),
         ),

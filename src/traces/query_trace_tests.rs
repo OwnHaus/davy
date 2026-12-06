@@ -151,7 +151,7 @@ fn a_trace_reads_the_same_from_hot_cold_and_uploaded_days() {
 }
 
 #[test]
-fn a_corrupt_block_is_left_out_and_counted() {
+fn a_corrupt_block_is_left_out_and_counted_and_fails_a_day_read() {
     let (root, mut state, mut r, day) = ten_days_back("span-query-corrupt");
     state.turn_cold(day, &mut r).unwrap();
     let path = layout::file(Kind::Spans, &layout::segment_dir(&root, day, 1), 1);
@@ -172,7 +172,12 @@ fn a_corrupt_block_is_left_out_and_counted() {
     assert_eq!(ids(&t), [1]);
     let scan = t.cold.unwrap();
     assert_eq!((scan.corrupt_blocks, scan.corrupt_rows), (1, 4));
-    assert_eq!(t.unscanned_to, None);
+    assert_eq!((t.unscanned_to, t.left_out), (None, 1));
+    let e = read_trace(&root, day, 1, trace_zero()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("failed a check or is gone (1 in all)"),
+        "{e:#}"
+    );
     state.close_all().unwrap();
 }
 

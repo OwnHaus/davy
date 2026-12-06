@@ -93,7 +93,7 @@ fn the_check_reads_every_cold_block_and_warns_on_a_file_that_fails() {
             "traces",
             Status::Warn,
             format!(
-                "1 day of spans takes 0 B hot and {} cold; no trace writer runs on them; 3 cold blocks in 2 files, 1 file or block failed the check, and a read that reaches one fails: {}: a cold span file of 22 bytes",
+                "1 day of spans takes 0 B hot and {} cold; no trace writer runs on them; 3 cold blocks in 2 files, 1 file or block failed the check, and a trace read that reaches one says spans may be missing: {}: a cold span file of 22 bytes",
                 taken(&data),
                 file.display()
             ),
