@@ -27,7 +27,7 @@ use tantivy::{
     collector::DocSetCollector,
     directory::RamDirectory,
     query::{Occur, Query, QueryParser, QueryParserError},
-    query_grammar::{UserInputAst, UserInputBound, UserInputLeaf},
+    query_grammar::{Delimiter, UserInputAst, UserInputBound, UserInputLeaf},
     schema::{OwnedValue, Schema},
 };
 
@@ -71,9 +71,22 @@ pub(super) struct Matcher {
 impl Matcher {
     /// What `text` matches; everything when there is none.
     pub(super) fn new(text: Option<&str>) -> Result<Self> {
+        Self::all(text.as_slice())
+    }
+
+    /// What matches every one of `parts`; everything when there is none.
+    /// Each part is read and limited on its own, so joining a query to the
+    /// filters of a call costs it no group of its own and it cannot close
+    /// one.
+    pub(super) fn all<S: AsRef<str>>(parts: &[S]) -> Result<Self> {
         let (day, fields) = schema();
         let unstored = unstored(&day)?;
-        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        let parts: Vec<&str> = parts
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        if parts.is_empty() {
             return Ok(Self {
                 query: None,
                 hints: Hints::default(),
@@ -82,13 +95,15 @@ impl Matcher {
                 unstored,
                 fields,
             });
+        }
+        let mut asts = parts.iter().map(|t| read(t)).collect::<Result<Vec<_>>>()?;
+        let ast = if asts.len() == 1 {
+            asts.remove(0)
+        } else {
+            UserInputAst::Clause(asts.into_iter().map(|a| (Some(Occur::Must), a)).collect())
         };
+        let text = parts.join(" AND ");
         let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
-        let ast = grammar(text).map_err(|e| match e {
-            QueryParserError::SyntaxError(_) => invalid(&"a syntax error"),
-            e => invalid(&e),
-        })?;
-        let ast = rewrite(ast).map_err(|e| invalid(&e))?;
         let (hints, whole) = hints(&ast);
         let index = Index::create_in_ram(day);
         let words = vec![fields.name, fields.service, fields.op, fields.attributes];
@@ -295,12 +310,9 @@ fn field_of(leaf: &UserInputLeaf) -> Option<&str> {
     }
 }
 
-fn rewrite_leaf(leaf: UserInputLeaf) -> Result<UserInputLeaf, String> {
-    if let Some(raw) = field_of(&leaf).filter(|f| RAW.contains(f)) {
-        return Err(format!(
-            "{raw} is not a field of the span query: use duration:>200ms for a duration, the project, since and until arguments for those, and get_trace for a trace by id"
-        ));
-    }
+fn rewrite_leaf(mut leaf: UserInputLeaf) -> Result<UserInputLeaf, String> {
+    refuse(&leaf)?;
+    escape_key(&mut leaf);
     Ok(match leaf {
         UserInputLeaf::Literal(mut l) => {
             if let Some(field) = l.field_name.as_deref().and_then(Coded::of) {
@@ -344,6 +356,69 @@ fn rewrite_leaf(leaf: UserInputLeaf) -> Result<UserInputLeaf, String> {
         },
         other => other,
     })
+}
+
+/// Why `leaf` is not part of the span query, if it is not: a raw field,
+/// a `*` on a field that holds whole values, or an attribute's `*`.
+fn refuse(leaf: &UserInputLeaf) -> Result<(), String> {
+    let Some(field) = field_of(leaf) else {
+        return Ok(());
+    };
+    if RAW.contains(&field) {
+        return Err(format!(
+            "{field} is not a field of the span query: use duration:>200ms for a duration, the project, since and until arguments for those, and get_trace for a trace by id"
+        ));
+    }
+    match leaf {
+        // A bare word with a * is one term with the *, which no whole
+        // value has; a quoted one with a * after it is a phrase prefix,
+        // which a field of whole values cannot run.
+        UserInputLeaf::Literal(l)
+            if ["name", "service", "op"].contains(&field)
+                && (l.prefix || (l.delimiter == Delimiter::None && l.phrase.contains('*'))) =>
+        {
+            Err(format!(
+                "{field} matches the whole value, exact case, so it takes no *: write the value out, such as name:\"POST /checkout\""
+            ))
+        }
+        UserInputLeaf::Exists { .. } if field.split('.').next() == Some("attributes") => Err(
+            "an attribute takes no :*, span_stats with by: attributes.<key> counts the spans without the key as missing"
+                .to_owned(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Escapes the dots of an attribute's key in the field `leaf` names.
+/// Span attributes are one flat map, so `attributes.http.route` names the
+/// key `http.route`, which the index, without `expand_dots`, reads as
+/// `attributes.http\.route`. A dot already escaped stays as it is.
+fn escape_key(leaf: &mut UserInputLeaf) {
+    let field = match leaf {
+        UserInputLeaf::Literal(l) => l.field_name.as_mut(),
+        UserInputLeaf::Range { field, .. }
+        | UserInputLeaf::Set { field, .. }
+        | UserInputLeaf::Regex { field, .. } => field.as_mut(),
+        UserInputLeaf::Exists { field } => Some(field),
+        UserInputLeaf::All => None,
+    };
+    let Some(field) = field else {
+        return;
+    };
+    let Some(key) = field.strip_prefix("attributes.") else {
+        return;
+    };
+    let mut out = String::with_capacity(field.len() + 8);
+    out.push_str("attributes.");
+    let mut escaping = false;
+    for c in key.chars() {
+        if c == '.' && !escaping {
+            out.push('\\');
+        }
+        escaping = c == '\\' && !escaping;
+        out.push(c);
+    }
+    *field = out;
 }
 
 /// A field whose values a query names and the index stores as numbers.
@@ -522,6 +597,17 @@ fn set<T: PartialEq>(slot: &mut Option<T>, v: T) -> bool {
 fn narrow(h: &mut Hints, (low, high): (u64, u64)) -> bool {
     h.duration = (h.duration.0.max(low), h.duration.1.min(high));
     true
+}
+
+/// `text` read by the grammar, its fields rewritten to those the day
+/// index stores.
+fn read(text: &str) -> Result<UserInputAst> {
+    let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
+    let ast = grammar(text).map_err(|e| match e {
+        QueryParserError::SyntaxError(_) => invalid(&"a syntax error"),
+        e => invalid(&e),
+    })?;
+    rewrite(ast).map_err(|e| invalid(&e))
 }
 
 /// Why `text` is not a span query, if it is not.

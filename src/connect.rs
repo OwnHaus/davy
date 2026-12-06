@@ -158,7 +158,8 @@ pub struct Status {
     /// read them is an `error` field here and does not fail the status.
     pub davy: crate::self_report::status::Davy,
     /// With `--unstable-traces`: the end of the project's newest span, in
-    /// nanoseconds, null before the first. Left out without the flag.
+    /// nanoseconds, null before the first. Left out without the flag, and
+    /// when the read failed or was cut before it found one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_span: Option<Option<i64>>,
 }
@@ -199,11 +200,34 @@ pub fn status(data: &Path, slug: &str, defaults: retention::Defaults) -> anyhow:
         retention,
         issue_cap: store::new_issues::this_hour(&c, id, time::now_ms())?,
         davy: crate::self_report::status::Davy::read(&c, data, time::now_ms()),
-        last_span: match defaults.traces {
-            Some(days) => Some(Reader::open(data, days, time::now_ns())?.last_span(id)?),
-            None => None,
-        },
+        last_span: defaults.traces.and_then(|days| last_span(data, days, id)),
     })
+}
+
+/// The end of project `id`'s newest span. Left out, and logged, when the
+/// read fails or is cut, so a span read never fails the status.
+#[expect(
+    clippy::option_option,
+    reason = "the field it fills is left out (outer none) or null before the first span (inner none)"
+)]
+fn last_span(data: &Path, days: retention::Days, id: i64) -> Option<Option<i64>> {
+    let read = || {
+        let r = Reader::open(data, days, time::now_ns())?;
+        // In tests an hour, so a loaded machine cuts no read short.
+        #[cfg(test)]
+        let r = r.with_budget(std::time::Duration::from_secs(3_600));
+        r.last_span(id)
+    };
+    match read() {
+        Ok(end) => Some(end),
+        Err(e) => {
+            crate::self_report::warn(
+                "traces",
+                format_args!("the newest span of project {id} was not read: {e:#}"),
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]

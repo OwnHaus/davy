@@ -237,7 +237,7 @@ async fn search_spans_filters_orders_and_stays_in_its_project() {
     let long = s
         .refused("search_spans", json!({"query": "a".repeat(1_001)}))
         .await;
-    assert_eq!(long, "query has at most 1000 characters");
+    assert_eq!(long, "the query has at most 1000 characters");
     let raw = s
         .refused("search_spans", json!({"query": "project:2"}))
         .await;
@@ -287,11 +287,92 @@ async fn a_project_being_removed_is_refused_and_never_answered() {
 async fn issue_context_gives_the_trace_only_with_the_flag() {
     let on = server("mcp-issue-trace-on", true);
     let ctx = on.ok("issue_context", json!({"issue_id": 1})).await;
-    // The reads are under a 1 s budget, so only what no cut changes.
-    assert_eq!(ctx["trace"]["trace_id"], hex(&CHECKOUT), "{ctx}");
-    assert!(ctx["trace"]["spans"].is_u64(), "{ctx}");
+    assert_eq!(
+        ctx["trace"],
+        json!({
+            "trace_id": hex(&CHECKOUT),
+            "root": {"name": "POST /checkout", "service": "api", "duration_ms": 1_840.0, "status": "error"},
+            "spans": 4,
+            "error_span": {"id": hex(&SELECT), "name": "SELECT orders", "duration_ms": 1_500.0},
+            "path": ["POST /checkout", "OrderService.place", "SELECT orders"],
+            "slowest": [
+                {"name": "POST /checkout", "duration_ms": 1_840.0},
+                {"name": "OrderService.place", "duration_ms": 1_600.0},
+                {"name": "SELECT orders", "duration_ms": 1_500.0},
+                {"name": "GET /stock", "duration_ms": 30.0},
+            ],
+            "more": "get_trace",
+        })
+    );
     let off = server("mcp-issue-trace-off", false);
     let ctx = off.ok("issue_context", json!({"issue_id": 1})).await;
     assert!(ctx.get("trace").is_none(), "{ctx}");
     assert_eq!(ctx["issue"]["project"], "api");
+}
+
+#[test]
+fn a_span_query_nested_or_long_past_the_limit_is_refused() {
+    use crate::test_support::{block_on_serve_stack, nested};
+    block_on_serve_stack(|| async {
+        let s = server("mcp-span-depth", true);
+        let deep = "the query has at most 64 opening parentheses and NOTs together";
+        let long = "the query has at most 1000 characters";
+        for tool in ["search_spans", "span_stats"] {
+            for (depth, error) in [(65, deep), (400, deep), (2_000, long)] {
+                let query = json!({"query": nested(depth, "checkout")});
+                assert_eq!(s.refused(tool, query).await, error, "{tool} {depth}");
+            }
+            // Joined to the filters, the query at the limit still runs.
+            let at_limit = json!({"query": nested(64, "checkout"), "service": "api"});
+            s.ok(tool, at_limit).await;
+        }
+    });
+}
+
+#[tokio::test]
+async fn an_attribute_with_dots_in_its_key_is_found_and_grouped() {
+    let s = server("mcp-span-dotted", true);
+    let since = time::rfc3339(s.end - HOUR_NS);
+    for query in [
+        r#"attributes.http.route:"/checkout""#,
+        r#"attributes.http\.route:"/checkout""#,
+    ] {
+        let found = s
+            .ok("search_spans", json!({"query": query, "since": since}))
+            .await;
+        assert_eq!(ids(&found["spans"]), [hex(&ROOT)], "{query}");
+    }
+    for by in ["attributes.http.route", r"attributes.http\.route"] {
+        let all = json!({"since": since, "segment": false, "by": by, "sort": "count"});
+        let st = s.ok("span_stats", all).await;
+        assert_eq!(st["groups"][0]["value"], "/checkout", "{by} {st}");
+        assert_eq!(st["groups"][0]["count"], 1, "{by} {st}");
+    }
+    // The query is one term beside service, whatever its OR.
+    let either = json!({"query": r#"name:"GET /stock" OR name:"POST /checkout""#,
+                        "service": "web", "since": since});
+    let found = s.ok("search_spans", either).await;
+    assert_eq!(ids(&found["spans"]), [hex(&REMOTE), hex(&LONE)]);
+    let star = s
+        .refused("search_spans", json!({"query": "name:POST*"}))
+        .await;
+    assert_eq!(
+        star,
+        r#"invalid query "name:POST*": name matches the whole value, exact case, so it takes no *: write the value out, such as name:"POST /checkout""#
+    );
+}
+
+#[tokio::test]
+async fn get_trace_leaves_out_an_error_span_that_is_no_span_id() {
+    let s = server("mcp-trace-odd-span", true);
+    fixture::event(&s.data, s.end, 2, &json!(42));
+    fixture::event(&s.data, s.end, 3, &json!("not-hex-at-all!!"));
+    let t = s.ok("get_trace", json!({"trace_id": hex(&CHECKOUT)})).await;
+    let spans: Vec<&Value> = t["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["span"])
+        .collect();
+    assert_eq!(spans, [&json!(hex(&SELECT)), &Value::Null, &Value::Null]);
 }

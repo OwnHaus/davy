@@ -53,7 +53,7 @@ pub struct Traces {
     /// Only the spans of this service.
     #[arg(long)]
     pub service: Option<String>,
-    /// Only spans with this word or phrase in their name.
+    /// Only spans with exactly this name, case and all.
     #[arg(long, conflicts_with = "stats")]
     pub name: Option<String>,
     /// Only spans of this status: error, ok or unset.
@@ -217,7 +217,7 @@ fn print_tree(out: &mut impl Write, t: &TraceView) -> Result<()> {
         )?;
     }
     for e in &t.errors {
-        let span = e.span.as_deref().unwrap_or("-");
+        let span = safe(e.span.as_deref().unwrap_or("-"));
         let title = safe(&e.title);
         writeln!(out, "error {} issue {} span {span}: {title}", e.at, e.issue)?;
     }

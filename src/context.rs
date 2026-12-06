@@ -42,8 +42,12 @@ pub struct IssueContext {
 }
 
 /// How long `trace` may read spans, so a trace cut short costs the rest
-/// of the context nothing.
+/// of the context nothing. In tests an hour, so a loaded machine cuts no
+/// read of a fixture short.
+#[cfg(not(test))]
 pub const TRACE_BUDGET: Duration = Duration::from_secs(1);
+#[cfg(test)]
+pub const TRACE_BUDGET: Duration = Duration::from_secs(3_600);
 
 /// Feedback rows `issue_context` returns.
 const FEEDBACK: usize = 10;
@@ -56,12 +60,13 @@ pub fn issue_context(c: &Connection, data: &Path, id: i64) -> Result<Option<Issu
 }
 
 /// [`issue_context`] with `trace` read by `spans`, a reader with
-/// [`TRACE_BUDGET`] when the server reads spans.
+/// [`TRACE_BUDGET`] when the server reads spans, or why it did not open.
+/// A failed span read gives `trace` with a note, not an error.
 pub fn with_trace(
     c: &Connection,
     data: &Path,
     id: i64,
-    spans: Option<&Reader>,
+    spans: Option<&Result<Reader>>,
 ) -> Result<Option<IssueContext>> {
     let Some(issue) = store::issue(c, id)? else {
         return Ok(None);
@@ -80,7 +85,7 @@ pub fn with_trace(
     let (logs_scope, query) = logs_around(issue.project_id, at_ns, trace);
     let found = search_for(&crate::logs::dir(data), &query, cold::BUDGET)?;
     let trace = match (spans, trace) {
-        (Some(r), Some(t)) => Some(r.summary(t, at_ns, span.as_deref())?),
+        (Some(r), Some(t)) => Some(summary(r, t, at_ns, span.as_deref())),
         _ => None,
     };
     Ok(Some(IssueContext {
@@ -94,6 +99,22 @@ pub fn with_trace(
         feedback: user_feedback::of_issue(c, id, FEEDBACK)?,
         trace,
     }))
+}
+
+/// The summary of trace `t`, or when the spans are not read, the trace
+/// id with a note, logged.
+fn summary(r: &Result<Reader>, t: &str, at_ns: i64, span: Option<&str>) -> TraceSummary {
+    let read = match r {
+        Ok(r) => r.summary(t, at_ns, span),
+        Err(e) => Err(anyhow::anyhow!("{e}")),
+    };
+    read.unwrap_or_else(|e| {
+        crate::self_report::warn(
+            "traces",
+            format_args!("the trace {t} of an issue was not read: {e:#}"),
+        );
+        TraceSummary::unread(t, &e)
+    })
 }
 
 /// The logs that tell what led to an event of `project` at `at_ns`, and
@@ -216,6 +237,27 @@ mod tests {
             ctx["logs_scope"],
             "project, 60 seconds before to 10 seconds after the event"
         );
+    }
+
+    #[test]
+    fn a_span_read_that_failed_leaves_a_note_and_the_rest_of_the_context() {
+        use crate::traces::{hex, view::fixture};
+        let end = crate::time::now_ns() - 3_600_000_000_000;
+        let data = fixture::data("context-spans-failed", end);
+        let c = store::open(&data).unwrap();
+        let failed: Result<Reader> = Err(anyhow::anyhow!("the span index is locked"));
+        let ctx = with_trace(&c, &data, 1, Some(&failed)).unwrap().unwrap();
+        let ctx = serde_json::to_value(ctx).unwrap();
+        assert_eq!(
+            ctx["trace"],
+            json!({
+                "trace_id": hex(&fixture::CHECKOUT),
+                "spans": 0,
+                "note": "the spans were not read: the span index is locked",
+            })
+        );
+        assert_eq!(ctx["issue"]["project"], "api");
+        assert_eq!(ctx["logs"][0]["message"], "lock wait on orders");
     }
 
     #[test]

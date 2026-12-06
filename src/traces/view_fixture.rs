@@ -21,6 +21,9 @@ pub const PLACE: [u8; 8] = [2; 8];
 pub const SELECT: [u8; 8] = [3; 8];
 pub const REMOTE: [u8; 8] = [4; 8];
 pub const LONE: [u8; 8] = [5; 8];
+/// A trace with an error event and a log line but no span, as from an app
+/// that sends no spans.
+pub const UNSPANNED: [u8; 16] = [0x0e; 16];
 const MS: i64 = 1_000_000;
 
 /// A span of the fixture: `name` of `project` ending at `end` after
@@ -114,7 +117,13 @@ pub fn data(name: &str, end: i64) -> PathBuf {
         "contexts": {"trace": {"trace_id": super::super::hex(&CHECKOUT), "span_id": super::super::hex(&SELECT)}},
     });
     db::insert(&c, 1, &ErrorEvent::parse(raw).unwrap()).unwrap();
-    let writer = LogWriter::start(logs::dir(&data), 30, logs::store::no_overrides()).unwrap();
+    log(&data, end, CHECKOUT, Some(SELECT), "lock wait on orders");
+    data
+}
+
+/// Stores a warning of project 1 at `end - 200 ms` with `trace` and `span`.
+fn log(data: &Path, end: i64, trace: [u8; 16], span: Option<[u8; 8]>, message: &str) {
+    let writer = LogWriter::start(logs::dir(data), 30, logs::store::no_overrides()).unwrap();
     let line = LogRecord {
         project_id: 1,
         timestamp: end - 200 * MS,
@@ -122,16 +131,29 @@ pub fn data(name: &str, end: i64) -> PathBuf {
         source: LogSource::Logtail,
         level: LogLevel::Warn,
         level_unknown: false,
-        message: "lock wait on orders".into(),
+        message: message.into(),
         service: Some("api".into()),
-        trace_id: Some(super::super::hex(&CHECKOUT)),
-        span_id: Some(super::super::hex(&SELECT)),
+        trace_id: Some(super::super::hex(&trace)),
+        span_id: span.map(|s| super::super::hex(&s)),
         attributes: serde_json::Map::new(),
     };
     assert!(writer.queue.push(vec![line]).is_ok());
     drop(writer.queue);
     writer.thread.join().unwrap();
-    data
+}
+
+/// Adds the [`UNSPANNED`] trace: an error event at `end`, in whole
+/// seconds as events are, and a log line 200 ms before it.
+pub fn unspanned(data: &Path, end: i64) {
+    let c = db::open(data).unwrap();
+    let raw = json!({
+        "event_id": format!("{:032x}", 0xe0),
+        "message": "payment refused",
+        "timestamp": end / 1_000_000_000,
+        "contexts": {"trace": {"trace_id": super::super::hex(&UNSPANNED)}},
+    });
+    db::insert(&c, 1, &ErrorEvent::parse(raw).unwrap()).unwrap();
+    log(data, end, UNSPANNED, None, "card declined");
 }
 
 /// Stores `spans` under `data` as the trace writer does.
@@ -154,4 +176,20 @@ pub fn remove(data: &Path, id: i64, slug: &str) {
         rusqlite::params![id, slug],
     )
     .unwrap();
+}
+
+/// Adds an error event of the checkout at `end` whose
+/// `contexts.trace.span_id` is `span_id`, as an SDK may send it. The
+/// message names `n` in a word, as grouping reads a number as any number
+/// and would put the events in one issue.
+pub fn event(data: &Path, end: i64, n: u32, span_id: &serde_json::Value) {
+    const WORDS: [&str; 6] = ["zero", "one", "two", "three", "four", "five"];
+    let c = db::open(data).unwrap();
+    let raw = json!({
+        "event_id": format!("{n:032x}"),
+        "message": format!("odd span id {}", WORDS[n as usize]),
+        "timestamp": end / 1_000_000_000,
+        "contexts": {"trace": {"trace_id": super::super::hex(&CHECKOUT), "span_id": span_id}},
+    });
+    db::insert(&c, 1, &ErrorEvent::parse(raw).unwrap()).unwrap();
 }

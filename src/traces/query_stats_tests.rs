@@ -25,7 +25,7 @@ fn query(text: Option<&str>, by: By, sort: Sort, top: usize) -> StatsQuery {
         project: None,
         since: 0,
         until: i64::MAX,
-        text: text.map(str::to_owned),
+        text: text.map(str::to_owned).into_iter().collect(),
         by,
         sort,
         top,
@@ -267,6 +267,11 @@ fn a_wrong_top_or_group_fails_before_any_read() {
     );
     assert_eq!(
         By::parse("attributes.http.route"),
+        Ok(By::Attribute("http.route".into()))
+    );
+    // The spelling of the span query, escaped, names the same key.
+    assert_eq!(
+        By::parse(r"attributes.http\.route"),
         Ok(By::Attribute("http.route".into()))
     );
     assert_eq!(

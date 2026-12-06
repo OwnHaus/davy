@@ -13,7 +13,7 @@ use super::{
     },
 };
 use crate::{
-    logs::store::{aggregate::MAX_TOP, cold::ColdNote},
+    logs::store::{aggregate::MAX_TOP, check_limits, cold::ColdNote},
     query as sql,
     retention::{self, Days},
     store, time,
@@ -43,6 +43,9 @@ pub use trace::{Error, SpanView, TraceView, Truncated};
 /// Characters a query, a service or a name filter has at most, as the
 /// log search takes them.
 pub const MAX_QUERY: usize = 1_000;
+/// How long `project_status` may read for the newest span, as long as
+/// `issue_context` reads a trace.
+pub const LAST_SPAN_BUDGET: Duration = Duration::from_secs(1);
 /// Spans a search answers when the call names no limit.
 pub const DEFAULT_LIMIT: usize = 50;
 /// Groups span stats list when the call names no top.
@@ -135,19 +138,27 @@ impl Reader {
     }
 
     /// The end of the newest span `project` keeps, in nanoseconds, none
-    /// before the first.
+    /// before the first. Read for [`LAST_SPAN_BUDGET`] at most, newest
+    /// day first; a read cut before it found one is an error, not none.
     pub fn last_span(&self, project: i64) -> Result<Option<i64>> {
         let q = query::SpanQuery {
             project: Some(project),
             since: self.kept.since(Some(project)),
             until: self.now.saturating_add(super::MAX_AHEAD),
-            text: None,
+            text: Vec::new(),
             order: query::Order::Newest,
             limit: 1,
             kept: self.kept.clone(),
         };
-        let found = query::search_for(&self.root(), &q, self.budget(query::BUDGET))?;
-        Ok(found.spans.first().map(|s| s.end))
+        let found = query::search_for(&self.root(), &q, self.budget(LAST_SPAN_BUDGET))?;
+        match (found.spans.first(), found.unscanned_to) {
+            (Some(s), _) => Ok(Some(s.end)),
+            (None, Some(to)) => bail!(
+                "the read was cut at {} before it found a span",
+                time::rfc3339(to)
+            ),
+            (None, None) => Ok(None),
+        }
     }
 }
 
@@ -191,24 +202,19 @@ pub struct Filter<'a> {
 }
 
 impl Filter<'_> {
-    /// The span query of the filters, none when there is none. Each value
-    /// is quoted, so a value cannot add a term of its own.
-    pub fn text(&self) -> Result<Option<String>> {
+    /// The span queries of the filters, all of which a span matches, none
+    /// when there is none. The query is checked under the log search's
+    /// limits and kept on its own, so joining it to the filters neither
+    /// nests it deeper nor lets it close a group; each other value is
+    /// quoted, so it cannot add a term of its own.
+    pub fn text(&self) -> Result<Vec<String>> {
         let mut terms = Vec::new();
-        for (what, v) in [
-            ("query", self.query),
-            ("service", self.service),
-            ("name", self.name),
-            ("status", self.status),
-        ] {
-            if let Some(v) = v
-                && v.chars().count() > MAX_QUERY
-            {
-                bail!("{what} has at most {MAX_QUERY} characters");
+        if let Some(q) = self.query {
+            check_limits(q).map_err(anyhow::Error::msg)?;
+            if !q.trim().is_empty() {
+                query::check(q)?;
+                terms.push(q.to_owned());
             }
-        }
-        if let Some(q) = self.query.filter(|q| !q.trim().is_empty()) {
-            terms.push(format!("({q})"));
         }
         for (field, v) in [
             ("service", self.service),
@@ -216,24 +222,42 @@ impl Filter<'_> {
             ("status", self.status),
         ] {
             if let Some(v) = v {
-                terms.push(format!("{field}:{}", quoted(v)));
+                if v.chars().count() > MAX_QUERY {
+                    bail!("{field} has at most {MAX_QUERY} characters");
+                }
+                let term = format!("{field}:{}", quoted(v));
+                query::check(&term)?;
+                terms.push(term);
             }
         }
         if let Some(ms) = self.min_duration_ms {
-            if !ms.is_finite() || ms < 0.0 {
-                bail!("min_duration_ms is a number of milliseconds of 0 or more, not {ms}");
-            }
-            terms.push(format!("duration:>={ms}ms"));
+            terms.push(format!("duration:>={}ms", min_duration(ms)?));
         }
         if let Some(s) = self.segment {
             terms.push(format!("segment:{s}"));
         }
-        let text = (!terms.is_empty()).then(|| terms.join(" AND "));
-        if let Some(t) = &text {
-            query::check(t)?;
-        }
-        Ok(text)
+        Ok(terms)
     }
+}
+
+/// The longest `min_duration_ms` taken: a year.
+const MAX_MIN_DURATION_MS: f64 = 365.0 * 86_400_000.0;
+
+/// `ms` as the query writes it, checked to lie in 0 to a year.
+fn min_duration(ms: f64) -> Result<f64> {
+    if !(0.0..=MAX_MIN_DURATION_MS).contains(&ms) {
+        // Far out of range in short, not three hundred digits.
+        let shown = if ms.abs() < 1e12 {
+            ms.to_string()
+        } else {
+            format!("{ms:e}")
+        };
+        bail!(
+            "min_duration_ms is a number of milliseconds from 0 to {MAX_MIN_DURATION_MS} (a year), not {shown}"
+        );
+    }
+    // -0 is 0, which the query reads.
+    Ok(ms.abs())
 }
 
 /// `v` as one quoted value of the query language.

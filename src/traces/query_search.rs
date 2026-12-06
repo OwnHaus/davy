@@ -57,8 +57,10 @@ pub struct SpanQuery {
     /// The window over the spans' ends, in nanoseconds, both included.
     pub since: i64,
     pub until: i64,
-    /// A query in the span language, see [`check`](super::check).
-    pub text: Option<String>,
+    /// Queries in the span language, see [`check`](super::check): a
+    /// span matches every one. Each is read on its own, so one cannot
+    /// close the group of another.
+    pub text: Vec<String>,
     pub order: Order,
     /// At most [`MAX_LIMIT`]; more is read as that.
     pub limit: usize,
@@ -91,7 +93,7 @@ pub fn search(root: &Path, q: &SpanQuery) -> Result<Spans> {
 
 /// As [`search`], with a cold budget of `budget`.
 pub fn search_for(root: &Path, q: &SpanQuery, budget: Duration) -> Result<Spans> {
-    let m = Matcher::new(q.text.as_deref())?;
+    let m = Matcher::all(&q.text)?;
     let q = &SpanQuery {
         limit: q.limit.min(MAX_LIMIT),
         ..q.clone()

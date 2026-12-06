@@ -148,3 +148,62 @@ fn fields_the_call_takes_as_arguments_are_refused_in_the_text() {
     }
     check("duration:>200ms AND attributes.project:x").unwrap();
 }
+
+/// The field of the first leaf of `text` once rewritten.
+fn field_after(text: &str) -> String {
+    use super::{field_of, grammar, rewrite};
+    use tantivy::query_grammar::UserInputAst;
+    fn first(ast: &UserInputAst) -> String {
+        match ast {
+            UserInputAst::Leaf(l) => field_of(l).unwrap_or_default().to_owned(),
+            UserInputAst::Clause(group) => first(&group[0].1),
+            UserInputAst::Boost(inner, _) => first(inner),
+        }
+    }
+    first(&rewrite(grammar(text).unwrap()).unwrap())
+}
+
+#[test]
+fn an_attribute_key_has_its_dots_escaped_once() {
+    assert_eq!(
+        field_after(r#"attributes.http.route:"/cart""#),
+        r"attributes.http\.route"
+    );
+    assert_eq!(
+        field_after(r"attributes.http\.route:cart"),
+        r"attributes.http\.route"
+    );
+    assert_eq!(
+        field_after("attributes.http.response.status_code:[500 TO 599]"),
+        r"attributes.http\.response\.status_code"
+    );
+    assert_eq!(
+        field_after("attributes.db.system: IN [postgresql mysql]"),
+        r"attributes.db\.system"
+    );
+    assert_eq!(field_after("attributes.user:alice"), "attributes.user");
+    assert_eq!(field_after("name:checkout"), "name");
+}
+
+#[test]
+fn a_star_on_a_whole_value_or_an_attribute_is_refused_with_a_reason() {
+    let e = |t| format!("{:#}", check(t).unwrap_err());
+    assert_eq!(
+        e("name:POST*"),
+        r#"invalid query "name:POST*": name matches the whole value, exact case, so it takes no *: write the value out, such as name:"POST /checkout""#
+    );
+    assert_eq!(
+        e(r#"service:"ap"*"#),
+        r#"invalid query "service:\"ap\"*": service matches the whole value, exact case, so it takes no *: write the value out, such as name:"POST /checkout""#
+    );
+    assert_eq!(
+        e("op:db*"),
+        r#"invalid query "op:db*": op matches the whole value, exact case, so it takes no *: write the value out, such as name:"POST /checkout""#
+    );
+    assert_eq!(
+        e("attributes.http.route:*"),
+        r#"invalid query "attributes.http.route:*": an attribute takes no :*, span_stats with by: attributes.<key> counts the spans without the key as missing"#
+    );
+    check("attributes.user:ali*").unwrap();
+    check(r#"name:"POST /checkout""#).unwrap();
+}

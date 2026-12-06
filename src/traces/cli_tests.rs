@@ -194,3 +194,54 @@ fn a_min_duration_takes_a_unit_or_milliseconds() {
     assert!(duration_ms("2d").is_err());
     assert!(duration_ms("ms").is_err());
 }
+
+#[test]
+fn a_query_past_the_limits_is_refused_as_the_log_search_refuses_it() {
+    use crate::test_support::{nested, on_serve_stack};
+    let (data, end) = data("cli-traces-limits");
+    on_serve_stack(|| {
+        let r = reader(&data, end + HOUR_NS);
+        let refused = |query: String, stats: bool| {
+            let mut extra = vec![query];
+            if stats {
+                extra.push("--stats".into());
+            }
+            let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+            let parsed = Many::try_parse_from(args(&data, &extra)).unwrap();
+            let e = show_traces(&mut Vec::new(), &mut Vec::new(), &r, &parsed.traces);
+            format!("{:#}", e.unwrap_err())
+        };
+        for stats in [false, true] {
+            assert_eq!(
+                refused("a".repeat(1_001), stats),
+                "the query has at most 1000 characters"
+            );
+            assert_eq!(
+                refused(nested(65, "checkout"), stats),
+                "the query has at most 64 opening parentheses and NOTs together"
+            );
+        }
+    });
+}
+
+#[test]
+fn an_error_with_a_span_id_that_is_none_prints_a_dash() {
+    let (data, end) = data("cli-trace-odd-span");
+    fixture::event(&data, end, 2, &serde_json::json!(42));
+    fixture::event(&data, end, 3, &serde_json::json!("\u{1b}[31mred"));
+    let r = reader(&data, end + HOUR_NS);
+    let (out, _) = one(&r, &data, &[&hex(&CHECKOUT)]);
+    let spans: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("error "))
+        .map(|l| l.split_once(" span ").unwrap().1)
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            format!("{}: deadlock in SELECT orders", hex(&SELECT)),
+            "-: odd span id two".to_owned(),
+            "-: odd span id three".to_owned(),
+        ]
+    );
+}

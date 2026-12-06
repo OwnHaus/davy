@@ -228,7 +228,7 @@ fn the_filters_are_capped_quoted_and_free_of_raw_fields() {
         query: Some(&long),
         ..Filter::default()
     });
-    assert_eq!(err, Err("query has at most 1000 characters".to_owned()));
+    assert_eq!(err, Err("the query has at most 1000 characters".to_owned()));
     let err = text(Filter {
         service: Some(&long),
         ..Filter::default()
@@ -243,10 +243,12 @@ fn the_filters_are_capped_quoted_and_free_of_raw_fields() {
     });
     assert_eq!(
         quoted,
-        Ok(Some(
-            "(status:error) AND name:\"a\\\" OR project:2\" AND duration:>=2.5ms AND segment:false"
-                .to_owned()
-        ))
+        Ok(vec![
+            "status:error".to_owned(),
+            r#"name:"a\" OR project:2""#.to_owned(),
+            "duration:>=2.5ms".to_owned(),
+            "segment:false".to_owned(),
+        ])
     );
     for raw in ["dur:>5", "trace_id:abc", "project:2"] {
         let err = text(Filter {
@@ -255,19 +257,79 @@ fn the_filters_are_capped_quoted_and_free_of_raw_fields() {
         });
         assert!(err.is_err(), "{raw}");
     }
-    assert!(
+    let min = |ms| {
         text(Filter {
-            min_duration_ms: Some(-1.0),
+            min_duration_ms: Some(ms),
             ..Filter::default()
         })
-        .is_err()
-    );
-    assert_eq!(text(Filter::default()), Ok(None));
+    };
+    let refused = |shown: &str| {
+        Err(format!(
+            "min_duration_ms is a number of milliseconds from 0 to 31536000000 (a year), not {shown}"
+        ))
+    };
+    assert_eq!(min(-1.0), refused("-1"));
+    assert_eq!(min(1e300), refused("1e300"));
+    assert_eq!(min(f64::NAN), refused("NaN"));
+    assert_eq!(min(-0.0), Ok(vec!["duration:>=0ms".to_owned()]));
+    assert_eq!(text(Filter::default()), Ok(vec![]));
+    let blank = text(Filter {
+        query: Some("  "),
+        ..Filter::default()
+    });
+    assert_eq!(blank, Ok(vec![]));
     assert_eq!(
         (limit(None), limit(Some(0)), limit(Some(9_999))),
         (50, 1, 500)
     );
     assert_eq!((top(None), top(Some(0)), top(Some(9_999))), (20, 1, 100));
+}
+
+#[test]
+fn a_query_cannot_close_the_group_it_is_put_in() {
+    let text = |f: Filter<'_>| f.text().map_err(|e| format!("{e:#}"));
+    let err = text(Filter {
+        query: Some(r#"a) OR (name:"GET /stock""#),
+        service: Some("api"),
+        ..Filter::default()
+    });
+    assert_eq!(
+        err,
+        Err(r#"invalid query "a) OR (name:\"GET /stock\"": a syntax error"#.to_owned())
+    );
+}
+
+#[test]
+fn a_query_nested_past_the_limit_is_refused_as_the_log_search_refuses_it() {
+    use crate::test_support::{nested, on_serve_stack};
+    on_serve_stack(|| {
+        let text = |q: &str| {
+            Filter {
+                query: Some(q),
+                service: Some("a (b)"),
+                segment: Some(true),
+                ..Filter::default()
+            }
+            .text()
+            .map_err(|e| format!("{e:#}"))
+        };
+        // Kept apart from the filters, the query nests no deeper for them.
+        let deepest = nested(64, "name:checkout");
+        assert_eq!(
+            text(&deepest),
+            Ok(vec![
+                deepest.clone(),
+                r#"service:"a (b)""#.to_owned(),
+                "segment:true".to_owned()
+            ])
+        );
+        for depth in [65, 400] {
+            assert_eq!(
+                text(&nested(depth, "name:checkout")),
+                Err("the query has at most 64 opening parentheses and NOTs together".to_owned())
+            );
+        }
+    });
 }
 
 #[test]
@@ -322,4 +384,23 @@ fn a_summary_names_the_root_the_failed_span_its_path_and_the_slowest() {
     let r = reader(&data, 30, end + HOUR_NS);
     let s = r.summary(&hex(&CHECKOUT), end, None).unwrap();
     assert_eq!((s.spans, s.slowest.len()), (3, 3));
+}
+
+#[test]
+fn last_span_cut_before_it_found_one_is_an_error_not_none() {
+    let end = end();
+    let data = fixture::data("view-last-span-cut", end);
+    let r = Reader::open(&data, Days::new(30).unwrap(), end + HOUR_NS)
+        .unwrap()
+        .with_budget(Duration::ZERO);
+    // Out of time before the first batch: cut at the end of the newest
+    // day, the one the root ends in.
+    let day_ends = (end.div_euclid(DAY_NS) + 1) * DAY_NS - 1;
+    assert_eq!(
+        format!("{:#}", r.last_span(1).unwrap_err()),
+        format!(
+            "the read was cut at {} before it found a span",
+            time::rfc3339(day_ends)
+        )
+    );
 }

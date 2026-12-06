@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, types::Value};
 use serde::Serialize;
 use std::{collections::HashMap, time::Duration};
 
@@ -52,6 +52,11 @@ pub struct TraceView {
     /// out: spans may be missing anywhere.
     #[serde(skip_serializing_if = "is_zero")]
     pub left_out: u64,
+    /// The window the logs were read from, in nanoseconds, both included;
+    /// none when nothing gave the trace a time. The trace page links its
+    /// log search to it; the tools leave it out.
+    #[serde(skip)]
+    pub logs_range: Option<(i64, i64)>,
 }
 
 #[expect(
@@ -124,8 +129,11 @@ impl Reader {
             (Some(f), Some(l)) => Some((f, l)),
             _ => errors_around(&errors).or_else(|| at.map(|a| (a, a))),
         };
-        let (logs, logs_cold) = match around {
-            Some((from, to)) => self.logs(trace, project, (from, to))?,
+        // From an hour before the trace to an hour after it.
+        let logs_range =
+            around.map(|(from, to)| (from.saturating_sub(HOUR_NS), to.saturating_add(HOUR_NS)));
+        let (logs, logs_cold) = match logs_range {
+            Some(range) => self.logs(trace, project, range)?,
             None => (Vec::new(), None),
         };
         let t0 = first.unwrap_or(0);
@@ -149,6 +157,7 @@ impl Reader {
             logs_cold,
             read: Read::of(found.cold.as_ref(), found.unscanned_to),
             left_out: found.left_out,
+            logs_range,
         })
     }
 
@@ -169,19 +178,7 @@ impl Reader {
             .spans
             .iter()
             .find(|s| s.span_id == wanted)
-            .ok_or_else(|| {
-                Missing(format!(
-                    "no span {} among the {} spans of trace {} answered with attributes{}",
-                    hex(&wanted),
-                    found.spans.len(),
-                    hex(&trace),
-                    if found.total > found.spans.len() as u64 {
-                        ": a span past them is named in truncated.slowest without its attributes"
-                    } else {
-                        ""
-                    }
-                ))
-            })?;
+            .ok_or_else(|| Missing(not_found(wanted, trace, &found)))?;
         let attributes = (!s.attributes.is_empty()).then(|| s.attributes.clone());
         Ok(SpanView {
             trace_id: hex(&trace),
@@ -249,16 +246,21 @@ impl Reader {
     }
 
     /// The error events of the trace, oldest first, none of a project
-    /// being removed.
+    /// being removed. The inner query picks them, so only those few
+    /// payloads are read; the span each names is kept only when it is a
+    /// span id, as the sender may put anything there.
     fn errors(&self, trace: [u8; 16], project: Option<i64>) -> Result<Vec<Error>> {
         let mut q = self.c.prepare(
             "SELECT e.event_id, e.issue_id, i.title, e.timestamp, e.project_id,
                     json_extract(payload_json(e.payload), '$.contexts.trace.span_id')
-             FROM events e JOIN issues i ON i.id = e.issue_id
-             WHERE e.trace_id=?1
-             AND e.project_id NOT IN (SELECT id FROM removed_projects)
-             AND (?2 IS NULL OR e.project_id=?2)
-             ORDER BY e.timestamp, e.id LIMIT ?3",
+             FROM (SELECT id FROM events
+                   WHERE trace_id=?1
+                   AND project_id NOT IN (SELECT id FROM removed_projects)
+                   AND (?2 IS NULL OR project_id=?2)
+                   ORDER BY timestamp, id LIMIT ?3) picked
+             JOIN events e ON e.id = picked.id
+             JOIN issues i ON i.id = e.issue_id
+             ORDER BY e.timestamp, e.id",
         )?;
         let rows = q.query_map(params![hex(&trace), project, ERRORS], |r| {
             Ok((
@@ -267,7 +269,7 @@ impl Reader {
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get::<_, i64>(4)?,
-                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Value>(5)?,
             ))
         })?;
         let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
@@ -278,15 +280,17 @@ impl Reader {
                 id,
                 issue,
                 title,
-                span,
+                span: match span {
+                    Value::Text(t) => crate::traces::span_id(&t).map(|s| hex(&s)),
+                    _ => None,
+                },
                 at: time::rfc3339_ms(at),
                 project: multi.then(|| self.slug(p)),
             })
             .collect())
     }
 
-    /// The logs with the trace id from an hour before `from` to an hour
-    /// after `to`, oldest first.
+    /// The logs with the trace id from `from` to `to`, oldest first.
     fn logs(
         &self,
         trace: [u8; 16],
@@ -295,8 +299,8 @@ impl Reader {
     ) -> Result<(Vec<LogHit>, Option<ColdNote>)> {
         let q = LogQuery {
             project,
-            since: from.saturating_sub(HOUR_NS),
-            until: to.saturating_add(HOUR_NS),
+            since: from,
+            until: to,
             min_level: None,
             text: Some(format!("trace_id:{}", hex(&trace))),
             pattern: None,
@@ -314,6 +318,36 @@ pub(super) fn start(s: &StoredSpan) -> i64 {
 
 fn ms_between(from: i64, to: i64) -> f64 {
     super::ms(to.saturating_sub(from).max(0).cast_unsigned())
+}
+
+/// Why span `wanted` of `trace` is not among those `found` answered with
+/// attributes: past the cap, or in a part of the trace not read.
+fn not_found(wanted: [u8; 8], trace: [u8; 16], found: &query::Trace) -> String {
+    let past = if found.total > found.spans.len() as u64 {
+        ": a span past them is named in truncated.slowest without its attributes"
+    } else {
+        ""
+    };
+    let cut = found.unscanned_to.map_or_else(String::new, |to| {
+        format!(
+            "; the read was cut at {}, so it may be in the part not read",
+            time::rfc3339(to)
+        )
+    });
+    let left_out = if found.left_out > 0 {
+        format!(
+            "; {} cold files or blocks that may hold it were left out",
+            found.left_out
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "no span {} among the {} spans of trace {} answered with attributes{past}{cut}{left_out}",
+        hex(&wanted),
+        found.spans.len(),
+        hex(&trace),
+    )
 }
 
 fn errors_around(errors: &[Error]) -> Option<(i64, i64)> {
@@ -363,4 +397,35 @@ fn tree(spans: &[StoredSpan], place: &dyn Fn(&StoredSpan) -> Shown) -> Vec<Shown
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{not_found, query};
+
+    fn found(total: u64, unscanned_to: Option<i64>, left_out: u64) -> query::Trace {
+        query::Trace {
+            spans: Vec::new(),
+            total,
+            slowest: Vec::new(),
+            cold: None,
+            unscanned_to,
+            left_out,
+        }
+    }
+
+    #[test]
+    fn a_span_not_found_says_what_may_hide_it() {
+        let (wanted, trace) = ([7; 8], [0x4b; 16]);
+        let plain = "no span 0707070707070707 among the 0 spans of trace 4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b answered with attributes";
+        assert_eq!(not_found(wanted, trace, &found(0, None, 0)), plain);
+        assert_eq!(
+            not_found(wanted, trace, &found(3, Some(1_795_164_121_000_000_000), 2)),
+            format!(
+                "{plain}: a span past them is named in truncated.slowest without its attributes; \
+                 the read was cut at 2026-11-20T08:42:01Z, so it may be in the part not read; \
+                 2 cold files or blocks that may hold it were left out"
+            )
+        );
+    }
 }

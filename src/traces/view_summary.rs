@@ -36,6 +36,28 @@ pub struct TraceSummary {
     pub read: Read,
     #[serde(skip_serializing_if = "is_zero")]
     pub left_out: u64,
+    /// Why no span was read, when the read failed: the rest of the
+    /// context stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl TraceSummary {
+    /// The summary of trace `id` whose spans were not read, for `why`.
+    pub fn unread(id: &str, why: &anyhow::Error) -> Self {
+        Self {
+            trace_id: id.to_owned(),
+            root: None,
+            spans: 0,
+            error_span: None,
+            path: Vec::new(),
+            slowest: Vec::new(),
+            more: None,
+            read: Read::default(),
+            left_out: 0,
+            note: Some(format!("the spans were not read: {why}")),
+        }
+    }
 }
 
 #[expect(
@@ -89,6 +111,7 @@ impl Reader {
             more: None,
             read: Read::of(found.cold.as_ref(), found.unscanned_to),
             left_out: found.left_out,
+            note: None,
         };
         let by_id: HashMap<[u8; 8], &StoredSpan> =
             found.spans.iter().map(|s| (s.span_id, s)).collect();

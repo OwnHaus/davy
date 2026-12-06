@@ -157,3 +157,26 @@ fn project_status_returns_only_the_requested_projects_latest_log() {
     assert_eq!(result.event_count, 0);
     assert_eq!(result.issue_count, 0);
 }
+
+#[test]
+fn project_status_leaves_out_last_span_when_the_span_read_fails() {
+    let data = crate::test_support::scratch("connect-status-spans");
+    let c = store::open(&data).unwrap();
+    store::create_project(&c, "api").unwrap();
+    let defaults = retention::Defaults {
+        traces: Some(retention::Days::new(30).unwrap()),
+        ..retention::Defaults::default()
+    };
+    let none = status(&data, "api", defaults).unwrap();
+    assert_eq!(none.last_span, Some(None));
+    // A file where the span store's directory should be: every read fails.
+    std::fs::write(crate::traces::store::dir(&data), b"not a directory").unwrap();
+    let failed = status(&data, "api", defaults).unwrap();
+    assert_eq!(failed.last_span, None);
+    assert!(
+        serde_json::to_value(&failed)
+            .unwrap()
+            .get("last_span")
+            .is_none()
+    );
+}

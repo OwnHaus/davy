@@ -40,6 +40,13 @@ fn rich(day: jiff::civil::Date, i: u8) -> Span {
         ("user".into(), AttrValue::Str(user.into())),
         ("at".into(), AttrValue::Str("2026-12-01T10:00:00Z".into())),
     ];
+    let route = if i.is_multiple_of(4) {
+        "/cart"
+    } else {
+        "/orders"
+    };
+    s.attributes
+        .push(("http.route".into(), AttrValue::Str(route.into())));
     s
 }
 
@@ -58,7 +65,7 @@ fn query(text: Option<&str>, order: Order, limit: usize) -> SpanQuery {
         project: None,
         since: 0,
         until: i64::MAX,
-        text: text.map(str::to_owned),
+        text: text.map(str::to_owned).into_iter().collect(),
         order,
         limit,
         kept: Kept::default(),
@@ -89,6 +96,8 @@ fn answers(root: &Path) -> Vec<Vec<u8>> {
         query(Some("status:error AND duration:<5ms"), Order::Slowest, 10),
         query(Some("queue.process AND duration:<5ms"), Order::Slowest, 10),
         query(Some("alice"), Order::Newest, 10),
+        query(Some(r#"attributes.http.route:"/cart""#), Order::Newest, 10),
+        query(Some(r"attributes.http\.route:orders"), Order::Newest, 3),
     ];
     // An hour for each, so a loaded machine cuts no tier short: the
     // budget has tests of its own.
@@ -127,6 +136,9 @@ fn a_search_finds_the_same_in_hot_cold_and_uploaded_days() {
         // A bare word matches a whole name, service or op, and an
         // attribute only by its path.
         vec![],
+        // A dotted key, as OpenTelemetry names them, escaped or not.
+        vec![29, 25, 21, 17, 13, 9, 5, 1],
+        vec![30, 28, 27],
     ];
     assert_eq!(answers(&root), want);
     state.turn_cold(day, &mut r).unwrap();

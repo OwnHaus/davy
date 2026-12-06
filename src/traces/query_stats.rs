@@ -49,7 +49,7 @@ impl By {
             "service" => Self::Service,
             "op" => Self::Op,
             "project" => Self::Project,
-            _ => match s.strip_prefix("attributes.") {
+            _ => match s.strip_prefix("attributes.").map(|p| p.replace("\\.", ".")) {
                 Some(path) if path.split('.').all(|p| !p.is_empty()) => {
                     let parts = path.split('.').count();
                     if parts > MAX_PATH_PARTS || path.len() > MAX_PATH_BYTES {
@@ -58,7 +58,7 @@ impl By {
                             path.len()
                         ));
                     }
-                    Self::Attribute(path.to_owned())
+                    Self::Attribute(path)
                 }
                 _ => {
                     return Err(format!(
@@ -89,8 +89,10 @@ pub struct StatsQuery {
     /// The window over the spans' ends, in nanoseconds, both included.
     pub since: i64,
     pub until: i64,
-    /// A query in the span language, see [`check`](super::check).
-    pub text: Option<String>,
+    /// Queries in the span language, see [`check`](super::check): a
+    /// span matches every one. Each is read on its own, so one cannot
+    /// close the group of another.
+    pub text: Vec<String>,
     pub by: By,
     pub sort: Sort,
     /// How many groups to list, 1 to [`MAX_TOP`].
@@ -165,7 +167,7 @@ pub(super) fn capped_at(
         "top is 1 to {MAX_TOP}, not {}",
         q.top
     );
-    let m = Matcher::new(q.text.as_deref())?;
+    let m = Matcher::all(&q.text)?;
     let began = Instant::now();
     retrying(|| once(root, q, &m, (began, budget), cap))
 }
