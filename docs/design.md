@@ -923,7 +923,7 @@ The routes, all behind the session:
 
 | Route | Answer |
 |---|---|
-| `GET /ui/api/me` | `Me`, the person logged in |
+| `GET /ui/api/me` | `Me`, the person logged in, with `traces: true` under `--unstable-traces` |
 | `GET /ui/api/projects` | `Project[]`, by slug, each with its newest 50 releases |
 | `GET /ui/api/issues?sort&project&status&environment&release&q&cursor` | `IssuePage`, 50 issues with the hourly counts of the last 24 hours |
 | `POST /ui/api/issues/status` | `StatusChange` in, `204` out |
@@ -933,6 +933,8 @@ The routes, all behind the session:
 | `GET /ui/api/issues/{id}/logs?event` | `Logs` around that event, as `issue_context` finds them |
 | `GET /ui/api/logs?q&from&to&project&level&before&after` | `LogPage`, 100 logs newest first and the cursor of the page before |
 | `GET /ui/api/logs/histogram?q&from&to&project&level` | `LogHistogram`, the matches counted in at most 200 round buckets |
+| `GET /ui/api/traces/{trace_id}?at&project` | `TracePage`, under `--unstable-traces` only, see "Web UI" under "Traces" |
+| `GET /ui/api/traces/{trace_id}/spans/{span_id}?at&project` | `SpanPage`, one span with every attribute, under `--unstable-traces` only |
 | `GET /ui/api/usage?view&project&since&top` | what `davy usage --json` prints, see [The usage page](#the-usage-page) |
 | `GET /ui/api/usage/days?project&since` | `UsageDays`, each project's counts per UTC day, see [The usage page](#the-usage-page) |
 | `GET /ui/api/tokens` | `AgentToken[]`, every agent token by name, revoked ones too, never a secret or hash |
@@ -3168,6 +3170,8 @@ Three tools, all of level `read` in the `access::need` table, so a read token se
 ### Web UI
 
 - One page, `/traces/{trace_id}`: a waterfall of the spans, a bar per span on one time axis, indented by depth, error spans in the error colour, a click opens the span's attributes in a side panel. The errors and logs of the trace below it.
+- The page is there only with `--unstable-traces`. Without the flag `GET /ui/api/me` answers `{"email": ...}` as 0.5.2 does, the trace routes answer `404` `no such route` as every unknown `/ui/api/` route does, and the UI is that of 0.5.2. With it `Me` gains `traces: true`, which tells the page to link trace ids.
+- `GET /ui/api/traces/{trace_id}?at&project` answers `TracePage`: what `get_trace` answers, from the same `traces::view` call, with its logs as the log page's `LogLine`s, `logs_from` and `logs_to`, the range in nanoseconds the logs were read from, for the link to the log page, and `logs_cut`, the log page's `ColdCut`. `GET /ui/api/traces/{trace_id}/spans/{span_id}?at&project` answers `SpanPage`, the span with `project`, `end` and every attribute. Ids that are no ids and an `at` that is no time answer `400`; an unknown project, one being removed and a span not among the 500 answered `404`. A trace found nowhere answers `200` with no spans and `total` 0, as `get_trace` does. Each read holds one of the 8 places of the log search, so a ninth at once answers `429`.
 - Linked from an event's trace id on the issue page and from a log line's trace id, each with its time as the `at` hint.
 - No span search page and no stats page in this milestone. Agents are the main users; the CLI and the tools cover search and stats, and a search page needs filter design that waits for real use.
 

@@ -1,7 +1,7 @@
 //! A trace by id, as `get_trace` answers it: the tree of its spans, its
 //! error events and its logs.
 
-use super::{Read, Reader, Shown, span_id, trace_id};
+use super::{Missing, Read, Reader, Shown, span_id, trace_id};
 use crate::{
     logs::{
         self,
@@ -13,7 +13,7 @@ use crate::{
         store::{StoredSpan, query},
     },
 };
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use rusqlite::params;
 use serde::Serialize;
 use std::{collections::HashMap, time::Duration};
@@ -63,6 +63,7 @@ fn is_zero(n: &u64) -> bool {
 }
 
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Truncated {
     pub spans: u64,
     pub slowest: Vec<Shown>,
@@ -70,6 +71,7 @@ pub struct Truncated {
 
 /// An error event of the trace.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TraceError"))]
 pub struct Error {
     /// The event id.
     pub id: String,
@@ -77,9 +79,11 @@ pub struct Error {
     pub title: String,
     /// The span it happened in, when the event names one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub span: Option<String>,
     pub at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub project: Option<String>,
 }
 
@@ -166,7 +170,7 @@ impl Reader {
             .iter()
             .find(|s| s.span_id == wanted)
             .ok_or_else(|| {
-                anyhow!(
+                Missing(format!(
                     "no span {} among the {} spans of trace {} answered with attributes{}",
                     hex(&wanted),
                     found.spans.len(),
@@ -176,7 +180,7 @@ impl Reader {
                     } else {
                         ""
                     }
-                )
+                ))
             })?;
         let attributes = (!s.attributes.is_empty()).then(|| s.attributes.clone());
         Ok(SpanView {

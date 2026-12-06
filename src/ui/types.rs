@@ -11,6 +11,7 @@ use super::{
     logs::{ColdCut, LogHistogram, LogPage},
     monitors::{Check, Hour, Incident, MonitorDetail, MonitorKind, MonitorPage, MonitorRow},
     oidc::SignInOptions,
+    traces::{SpanPage, TracePage},
 };
 use crate::{
     access::Level,
@@ -24,6 +25,7 @@ use crate::{
     retention::{Change, Kept, Retention, ServerDefault, Setting},
     store::{IssueDetail, ReleaseCount},
     tokens,
+    traces::view::{Error as TraceError, Shown, Truncated},
     usage::days::{Counts, OtherDays, ProjectDays, ProjectStored, UsageDays},
 };
 use ts_rs::{Config, TS};
@@ -109,6 +111,11 @@ fn file() -> String {
         decl::<Outcome>(&c),
         decl::<Row>(&c),
         decl::<LedgerPage>(&c),
+        decl::<Shown>(&c),
+        decl::<Truncated>(&c),
+        decl::<TraceError>(&c),
+        decl::<TracePage>(&c),
+        decl::<SpanPage>(&c),
     ];
     format!("{HEADER}{}", decls.concat())
 }

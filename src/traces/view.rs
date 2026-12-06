@@ -97,8 +97,13 @@ impl Reader {
     /// a project being removed are refused, so no call reads the spans of
     /// a project whose data is going.
     pub fn project(&self, slug: Option<&str>) -> Result<Option<i64>> {
-        slug.map(|s| store::live_project(&self.c, s)?.map_err(anyhow::Error::msg))
+        slug.map(|s| store::live_project(&self.c, s)?.map_err(|e| anyhow::Error::from(Missing(e))))
             .transpose()
+    }
+
+    /// Every project's slug by id.
+    pub fn slugs(&self) -> &HashMap<i64, String> {
+        &self.slugs
     }
 
     /// The window from `since` (default 24h) to `until` (default now), the
@@ -236,6 +241,20 @@ fn quoted(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// What a call names that is not there: an unknown project, one being
+/// removed, a span the trace did not answer. The trace page answers it
+/// with `404`; the tools and the CLI give its words.
+#[derive(Debug)]
+pub struct Missing(pub String);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
+
 /// The ids of a trace and a span from hex, in either case.
 pub fn trace_id(text: &str) -> Result<[u8; 16]> {
     super::trace_id(text.trim())
@@ -250,38 +269,54 @@ pub fn span_id(text: &str) -> Result<[u8; 8]> {
 /// A span as the tools give it. Durations are in milliseconds with three
 /// decimals.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SpanRow"))]
 pub struct Shown {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub parent: Option<String>,
     /// In a trace: how many ancestors it has among the spans answered.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub depth: Option<usize>,
     /// In a search: the trace it is part of.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub trace_id: Option<String>,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub op: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub service: Option<String>,
     /// The project's slug: always in a search, in a trace only when it
     /// holds spans of more than one project.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub project: Option<String>,
     /// In a trace: from the start of its first span.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub start_ms: Option<f64>,
     /// In a search: when it ended, RFC 3339.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub end: Option<String>,
     pub duration_ms: f64,
+    #[cfg_attr(test, ts(type = r#""unset" | "ok" | "error""#))]
     pub status: &'static str,
+    #[cfg_attr(
+        test,
+        ts(type = r#""unspecified" | "internal" | "server" | "client" | "producer" | "consumer""#)
+    )]
     pub kind: &'static str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub segment: bool,
     /// On segments and failed spans, or on every span asked for by id.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub attributes: Option<Map<String, Value>>,
 }
 

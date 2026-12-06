@@ -40,6 +40,12 @@ const LINK_GONE: &str = "this link was used or is older than 24 hours, ask for a
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Me {
     pub email: String,
+    /// Whether the server runs with `--unstable-traces`, so the page
+    /// links trace ids to the trace page. Left out without it, so the
+    /// answer stays that of 0.5.2.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub traces: bool,
 }
 
 /// Who logged in, and the page under `/ui/` to go to.
@@ -255,7 +261,13 @@ async fn welcome(State(local): State<Arc<Local>>, body: Body) -> Result<Response
     let email = session
         .map(|s| s.person.email.to_string())
         .unwrap_or_default();
-    signed_in(&secret, &Me { email })
+    signed_in(
+        &secret,
+        &Me {
+            email,
+            traces: false,
+        },
+    )
 }
 
 /// The session the request came with. The session check ran first.

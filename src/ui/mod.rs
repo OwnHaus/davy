@@ -15,6 +15,7 @@ mod retention;
 pub mod session;
 #[cfg(test)]
 mod tests;
+mod traces;
 #[cfg(test)]
 mod types;
 mod usage;
@@ -98,14 +99,19 @@ fn protected(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
 ) -> Router {
+    let traces = retention.traces.is_some();
     Router::new()
-        .route("/ui/api/me", get(me))
+        .route(
+            "/ui/api/me",
+            get(move |person: Extension<Person>| async move { me(person, traces) }),
+        )
         .merge(retention::routes(Arc::clone(&reads), retention))
         .merge(monitors::routes(Arc::clone(&reads)))
         .merge(alerts::routes(Arc::clone(&reads)))
         .merge(agents::routes(Arc::clone(&reads)))
         .merge(connect::routes(Arc::clone(&reads), public_url))
         .merge(usage::routes(Arc::clone(&reads), retention))
+        .merge(traces::routes(Arc::clone(&reads), retention))
         .merge(issues::routes(reads))
         .route(
             "/ui/api/{*rest}",
@@ -144,9 +150,11 @@ pub(crate) const PROTECTED: &[(&str, &str)] = &[
     ("GET", "/ui/api/nowhere"),
 ];
 
-async fn me(Extension(person): Extension<Person>) -> Result<Response, Refusal> {
+/// Who is logged in, and whether the server shows traces.
+fn me(Extension(person): Extension<Person>, traces: bool) -> Result<Response, Refusal> {
     json(&account::Me {
         email: person.email.as_str().to_owned(),
+        traces,
     })
 }
 

@@ -80,11 +80,21 @@ fn ui_with(hash_wait: Duration) -> Ui {
 /// [`ui_with`] whose people sign in through `sso` too.
 fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
     let data = crate::test_support::scratch("ui");
-    let db = store::open(&data).unwrap();
-    let writer = store::Writer::start(store::open(&data).unwrap(), 1);
+    build_on(&data, hash_wait, sso, crate::retention::Defaults::default())
+}
+
+/// [`build`] on the data directory `data`, with the server's `retention`.
+fn build_on(
+    data: &std::path::Path,
+    hash_wait: Duration,
+    sso: Option<crate::oidc::Provider>,
+    retention: crate::retention::Defaults,
+) -> Ui {
+    let db = store::open(data).unwrap();
+    let writer = store::Writer::start(store::open(data).unwrap(), 1);
     let ingest = Budget::new(32 << 20);
     let clock = Clock(Arc::new(Mutex::new(Instant::now())));
-    let mut local = Local::new(store::open(&data).unwrap(), writer.ui.clone())
+    let mut local = Local::new(store::open(data).unwrap(), writer.ui.clone())
         .with_sso(sso)
         .unwrap();
     let now = Arc::clone(&clock.0);
@@ -93,7 +103,7 @@ fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
     let local = Arc::new(local);
     let app = App {
         budget: ingest.clone(),
-        keys: Arc::new(Keys::new(store::open(&data).unwrap())),
+        keys: Arc::new(Keys::new(store::open(data).unwrap())),
         sender: writer.sender.clone(),
         logs: LogQueue::bounded(1, 1 << 20).0,
         sourcemaps: Arc::new(crate::sourcemaps::Store::open(std::path::Path::new(
@@ -104,8 +114,8 @@ fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
     };
     let public_url = url::Url::parse("https://davy.example/").unwrap();
     let reads = super::issues::Reads::new(
-        store::open(&data).unwrap(),
-        data.clone(),
+        store::open(data).unwrap(),
+        data.to_owned(),
         ingest.clone(),
         writer.ui.clone(),
     );
@@ -114,7 +124,7 @@ fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
         Arc::clone(&local),
         Arc::clone(&reads),
         &public_url,
-        crate::retention::Defaults::default(),
+        retention,
     );
     Ui {
         app: crate::http::router(app, routes),
@@ -604,7 +614,7 @@ async fn every_ui_response_carries_the_headers_and_allows_no_origin() {
 async fn ui_pages_fall_back_to_the_app_and_asset_misses_are_404() {
     let s = ui();
     let index = assets::FILES.iter().find(|(n, _)| *n == "index.html");
-    for uri in ["/ui/", "/ui/issues/5", "/ui/welcome"] {
+    for uri in ["/ui/", "/ui/issues/5", "/ui/welcome", "/ui/traces/4b4b"] {
         let r = s
             .send(request("GET", uri, &[]).body(Body::empty()).unwrap())
             .await;
@@ -656,3 +666,6 @@ mod usage;
 
 #[path = "oidc_tests.rs"]
 mod oidc;
+
+#[path = "traces_tests.rs"]
+mod traces;

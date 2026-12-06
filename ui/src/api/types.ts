@@ -1,7 +1,13 @@
 // Made from the Rust types by `DAVY_WRITE_TYPES=1 cargo test ui::types`.
 // Do not edit.
 
-export type Me = { email: string, };
+export type Me = { email: string, 
+/**
+ * Whether the server runs with `--unstable-traces`, so the page
+ * links trace ids to the trace page. Left out without it, so the
+ * answer stays that of 0.5.2.
+ */
+traces?: boolean, };
 
 export type Login = { email: string, password: string, next?: string, };
 
@@ -548,3 +554,89 @@ actors: Array<string>,
  * The `before` of the next, older page, when there is one.
  */
 next_before: number | null, };
+
+export type SpanRow = { id: string, parent?: string, 
+/**
+ * In a trace: how many ancestors it has among the spans answered.
+ */
+depth?: number, 
+/**
+ * In a search: the trace it is part of.
+ */
+trace_id?: string, name: string, op?: string, service?: string, 
+/**
+ * The project's slug: always in a search, in a trace only when it
+ * holds spans of more than one project.
+ */
+project?: string, 
+/**
+ * In a trace: from the start of its first span.
+ */
+start_ms?: number, 
+/**
+ * In a search: when it ended, RFC 3339.
+ */
+end?: string, duration_ms: number, status: "unset" | "ok" | "error", kind: "unspecified" | "internal" | "server" | "client" | "producer" | "consumer", segment?: boolean, 
+/**
+ * On segments and failed spans, or on every span asked for by id.
+ */
+attributes?: { [key in string]: JsonValue }, };
+
+export type Truncated = { spans: number, slowest: Array<SpanRow>, };
+
+export type TraceError = { 
+/**
+ * The event id.
+ */
+id: string, issue: number, title: string, 
+/**
+ * The span it happened in, when the event names one.
+ */
+span?: string, at: string, project?: string, };
+
+export type TracePage = { trace_id: string, 
+/**
+ * When its first span started, RFC 3339; none when no span was found.
+ */
+start: string | null, 
+/**
+ * The tree, depth first, at most 500 spans: those that started first.
+ */
+spans: Array<SpanRow>, 
+/**
+ * Spans of the trace read.
+ */
+total: number, 
+/**
+ * When `total` is past the spans answered: the slowest of the rest.
+ */
+truncated: Truncated | null, 
+/**
+ * Up to 20 error events of the trace, oldest first.
+ */
+errors: Array<TraceError>, 
+/**
+ * Up to 100 logs with the trace id, oldest first.
+ */
+logs: Array<LogLine>, 
+/**
+ * The range the logs were read from, in nanoseconds, for the link to
+ * the log page; none when no span was found.
+ */
+logs_from: string | null, logs_to: string | null, 
+/**
+ * What the read of the logs left out of cold days.
+ */
+logs_cut: ColdCut | null, 
+/**
+ * When a budget ran out or the store failed: spans that end up to
+ * here may be missing, RFC 3339.
+ */
+unscanned_to: string | null, 
+/**
+ * Cold files or blocks that may hold spans of the trace and were left
+ * out: spans may be missing anywhere.
+ */
+left_out: number, };
+
+export type SpanPage = { trace_id: string, span: SpanRow, unscanned_to: string | null, left_out: number, };
