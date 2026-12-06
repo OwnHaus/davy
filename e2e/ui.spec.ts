@@ -84,6 +84,8 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(frame.locator(".fnm")).toHaveText("capture");
     await expect(frame.locator(".loc")).toContainText("e2e/send.mjs:5:");
     await expect(frame.locator(".ln.hit")).toContainText("throw new Type('SDK test failure')");
+    // Without --unstable-traces the event's trace id stays plain text.
+    await expect(page.locator(".tlink")).toHaveCount(0);
     await noAxeViolations(page, "issue");
     await scheme(page, "dark");
     await noAxeViolations(page, "issue, dark");
@@ -99,6 +101,13 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(page).toHaveURL(`${URL}/ui/issues`);
     await expect(page.locator("tr.row")).toHaveCount(listed - 1);
     await expect(row).toHaveCount(0);
+  });
+
+  await test.step("without --unstable-traces there is no trace page", async () => {
+    await page.goto(`${URL}/ui/traces/${"4b".repeat(16)}`);
+    await expect(page.getByRole("heading", { name: "There is no such page" })).toBeVisible();
+    await page.goto(`${URL}/ui/issues`);
+    await expect(page.locator("tr.row")).toHaveCount(listed - 1);
   });
 
   await test.step("after logging out a wrong password is refused and the right one signs in", async () => {

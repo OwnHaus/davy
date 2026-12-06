@@ -651,6 +651,28 @@ PY
 kill "$PID"; wait "$PID" || true; PID=''
 kill "$PROVIDER"; wait "$PROVIDER" || true; PROVIDER=''
 echo 'sign-in: a provider signs a new person of example.com in with passwords off, the account shows, logout ends the session, a forged callback is refused, and davy doctor finds the key'
+# The trace page, on a server with --unstable-traces: a checkout trace over
+# two projects, its logs and its error event, read in a browser.
+TR="$SCRATCH/traces"
+"$BIN" setup --data "$TR" --public-url "$URL" --listen "127.0.0.1:$PORT" >/dev/null
+WEB_DSN=$("$BIN" project create web --data "$TR" --public-url "$URL")
+API_DSN=$("$BIN" project create api --data "$TR" --public-url "$URL")
+"$BIN" serve --data "$TR" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-traces >"$SCRATCH/traces.log" 2>&1 &
+PID=$!
+for i in {1..100}; do
+  if curl -s -o /dev/null "$URL/"; then break; fi
+  sleep 0.1
+done
+TRACE=$(node "$ROOT/e2e/send-trace.mjs" "$WEB_DSN" "$API_DSN")
+# Spans, logs and the event are each written on their writer's next commit.
+traced() { "$BIN" sql --data "$TR" "SELECT count(*) FROM events WHERE trace_id = '$TRACE'" | tail -n 1; }
+for i in {1..50}; do
+  [ "$(traced)" = 1 ] && [ "$("$BIN" logs --data "$TR" --project api --since 1h "trace_id:$TRACE" | wc -l | tr -d ' ')" -ge 2 ] && break
+  sleep 0.2
+done
+(cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$TR" DAVY_TRACE="$TRACE" pnpm exec playwright test traces.spec.ts --reporter=line --output "$SCRATCH/playwright-traces") || { cat "$SCRATCH/traces.log"; exit 1; }
+kill "$PID"; wait "$PID" || true; PID=''
+echo 'traces: verified the waterfall of 10 spans over two projects, the error marked in words, the span panel and its attributes, j, k and Esc, the links to and from the error and the logs, and axe in both schemes'
 # The cold tier: logs for a day three days back, searched hot, then the
 # server restarts with --hot-days 1 and the same searches read it cold.
 COLD="$SCRATCH/cold"
