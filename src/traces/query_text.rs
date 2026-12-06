@@ -16,7 +16,7 @@ use super::super::{
 };
 use crate::logs::store::{
     cold::query::{fold, required, unstored},
-    text_query::parse_ast,
+    text_query::{grammar, parse_ast},
 };
 use anyhow::{Result, anyhow};
 use memchr::memmem::Finder;
@@ -26,8 +26,8 @@ use tantivy::{
     DocAddress, Index, SingleSegmentIndexWriter, TantivyDocument,
     collector::DocSetCollector,
     directory::RamDirectory,
-    query::{Occur, Query, QueryParser},
-    query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf},
+    query::{Occur, Query, QueryParser, QueryParserError},
+    query_grammar::{UserInputAst, UserInputBound, UserInputLeaf},
     schema::{OwnedValue, Schema},
 };
 
@@ -84,8 +84,10 @@ impl Matcher {
             });
         };
         let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
-        let ast = query_grammar::parse_query(text)
-            .map_err(|query_grammar::Error| invalid(&"a syntax error"))?;
+        let ast = grammar(text).map_err(|e| match e {
+            QueryParserError::SyntaxError(_) => invalid(&"a syntax error"),
+            e => invalid(&e),
+        })?;
         let ast = rewrite(ast).map_err(|e| invalid(&e))?;
         let (hints, whole) = hints(&ast);
         let index = Index::create_in_ram(day);

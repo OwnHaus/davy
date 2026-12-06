@@ -29,8 +29,6 @@ use std::{collections::HashMap, sync::Arc};
 
 /// Logs on a page.
 pub const PAGE: usize = 100;
-/// Characters a search query has at most.
-pub const MAX_QUERY: usize = 1000;
 /// Logs at one nanosecond a cursor may step over. The store passes over
 /// them without reading them, but still ranks them for each page. Past this
 /// many the next page starts a nanosecond earlier, so paging never stops.
@@ -90,10 +88,7 @@ fn filter(q: &Query) -> Result<(LogQuery, Option<String>), Refusal> {
     let min_level = q.get("level").map(LogLevel::named).transpose();
     let text = q.owned("q");
     if let Some(text) = &text {
-        if text.chars().count() > MAX_QUERY {
-            let why = format!("the query has at most {MAX_QUERY} characters");
-            return Err(Refusal::bad(why));
-        }
+        log_store::check_limits(text).map_err(Refusal::bad)?;
         log_store::check_text(text).map_err(Refusal::bad)?;
     }
     let query = LogQuery {

@@ -133,6 +133,41 @@ pub async fn away_from_midnight() {
     }
 }
 
+/// The stack of a thread that runs a blocking task in `davy serve`, as
+/// tokio gives it by default.
+pub const SERVE_STACK: usize = 2 << 20;
+
+/// `f` run on a thread with the stack of [`SERVE_STACK`], so a test whose
+/// work recursed as deep as it once could aborts instead of passing.
+pub fn on_serve_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(SERVE_STACK)
+            .spawn_scoped(s, f)
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
+/// The future `f` makes, run to its end by a runtime whose threads all
+/// have the stack of [`SERVE_STACK`].
+pub fn block_on_serve_stack<F: Future<Output = ()>>(f: impl FnOnce() -> F + Send) {
+    on_serve_stack(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .thread_stack_size(SERVE_STACK)
+            .build()
+            .unwrap()
+            .block_on(f());
+    });
+}
+
+/// `inner` inside `depth` pairs of parentheses.
+pub fn nested(depth: usize, inner: &str) -> String {
+    format!("{}{inner}{}", "(".repeat(depth), ")".repeat(depth))
+}
+
 #[test]
 fn sweep_removes_old_test_folders_and_nothing_else() {
     let root = scratch("sweep");

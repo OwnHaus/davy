@@ -594,3 +594,27 @@ fn a_retention_entry_puts_the_slug_last_and_says_one_day() {
 
 #[path = "savings_drop_tests.rs"]
 mod drop_tests;
+
+#[test]
+fn a_stored_search_nested_past_the_limit_finds_nothing_and_the_rest_still_count() {
+    use crate::test_support::{nested, on_serve_stack};
+    let deep = [nested(499, "payment"), nested(2_000, "payment")];
+    on_serve_stack(|| {
+        let c = memory();
+        let mut at = NOON_MS;
+        let mut next = |text: &str| {
+            at += 1_000;
+            add(&c, at, &search(Some(1), DAY_NS, Some(text))(0)).unwrap();
+            at
+        };
+        let payment = next("payment");
+        let at_limit = next(&nested(64, "cache"));
+        // Searches stored before the limit, newer than the rest: one the
+        // web UI or an MCP tool would take at its length, and a longer one.
+        for text in &deep {
+            next(text);
+        }
+        let found = queried::last_queried(&c, Some(1), &targets()).unwrap();
+        assert_eq!(found, [None, Some(payment), Some(at_limit)]);
+    });
+}

@@ -443,3 +443,37 @@ fn a_cold_scan_read_whole_tells_the_page_nothing() {
         })
     );
 }
+
+#[test]
+fn a_log_search_nested_past_the_limit_is_refused_and_one_at_it_runs() {
+    use crate::test_support::{block_on_serve_stack, nested};
+    block_on_serve_stack(|| async {
+        let (s, cookie) = shop();
+        write(&s, vec![log(AT, LogLevel::Error, "payment declined")]);
+        let window = format!("from={}&to={}", AT - 1, AT + 1);
+        for route in ["/ui/api/logs", "/ui/api/logs/histogram"] {
+            let q = escaped(&nested(64, "declined"));
+            let r = read(&s, &cookie, &format!("{route}?q={q}&{window}")).await;
+            assert_eq!(r.status, 200, "{route}: {}", r.body);
+            let cases = [
+                (
+                    499,
+                    "the query has at most 64 opening parentheses and NOTs together",
+                ),
+                (2_000, "the query has at most 1000 characters"),
+            ];
+            for (depth, error) in cases {
+                let q = escaped(&nested(depth, "a"));
+                let r = read(&s, &cookie, &format!("{route}?q={q}&{window}")).await;
+                assert_eq!(
+                    (r.status, &r.body),
+                    (400, &json!({ "error": error })),
+                    "{route} {depth}"
+                );
+            }
+        }
+        let q = escaped(&nested(64, "declined"));
+        let r = read(&s, &cookie, &format!("/ui/api/logs?q={q}&{window}")).await;
+        assert_eq!(messages(&r.body), ["payment declined"]);
+    });
+}

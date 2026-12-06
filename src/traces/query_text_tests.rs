@@ -110,3 +110,20 @@ fn a_bound_below_zero_hints_an_empty_range_and_a_star_no_query() {
     assert_eq!(hints_of("*"), (Hints::default(), true));
     assert_eq!(hints_of("* AND checkout"), (Hints::default(), false));
 }
+
+#[test]
+fn a_span_query_nested_past_the_limit_is_refused_before_the_grammar_reads_it() {
+    use crate::test_support::{nested, on_serve_stack};
+    on_serve_stack(|| {
+        assert!(check(&nested(64, "name:checkout")).is_ok());
+        for depth in [65, 499, 2_000] {
+            let text = nested(depth, "name:checkout");
+            assert_eq!(
+                format!("{:#}", check(&text).unwrap_err()),
+                format!(
+                    "invalid query {text:?}: Unsupported query: the query has at most 64 opening parentheses and NOTs together"
+                )
+            );
+        }
+    });
+}

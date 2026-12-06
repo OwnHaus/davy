@@ -17,6 +17,54 @@ use tantivy::{
 
 type Group = Vec<(Option<Occur>, UserInputAst)>;
 
+/// Characters the text of a log search from the web UI or an MCP tool has
+/// at most.
+pub const MAX_QUERY: usize = 1_000;
+
+/// Opening parentheses and `NOT`s a query holds at most. Each is a level
+/// of recursion in tantivy's grammar, in the passes over its tree here
+/// and in tantivy's query build, and a thread out of stack aborts the
+/// whole server: 300 nested groups did on a 2 MiB thread in a debug build,
+/// 1,800 in a release one. They count wherever they stand, in a phrase
+/// too. Counting only the open ones would need to read every phrase,
+/// regex and escape exactly as tantivy does, and a `)` read wrong would
+/// hide a level; the count of all of them bounds the depth whatever the
+/// reading.
+pub const MAX_NESTING: usize = 64;
+
+/// Why `text` is longer or nests deeper than a search from the web UI or
+/// an MCP tool takes, if it is.
+pub fn check_limits(text: &str) -> Result<(), String> {
+    if text.chars().count() > MAX_QUERY {
+        return Err(format!("the query has at most {MAX_QUERY} characters"));
+    }
+    check_nesting(text)
+}
+
+fn check_nesting(text: &str) -> Result<(), String> {
+    let groups = text.matches('(').count();
+    // The grammar reads `NOT` as an operator when whitespace follows it.
+    let nots = text
+        .match_indices("NOT")
+        .filter(|(at, _)| text[at + 3..].starts_with([' ', '\t', '\r', '\n']))
+        .count();
+    if groups + nots > MAX_NESTING {
+        return Err(format!(
+            "the query has at most {MAX_NESTING} opening parentheses and NOTs together"
+        ));
+    }
+    Ok(())
+}
+
+/// `text` read by tantivy's grammar, refused before that when it holds
+/// more than [`MAX_NESTING`] opening parentheses and `NOT`s. Every query
+/// text is parsed here, so a query stored before the limit fails here too.
+pub(crate) fn grammar(text: &str) -> Result<UserInputAst, QueryParserError> {
+    check_nesting(text).map_err(QueryParserError::UnsupportedQuery)?;
+    query_grammar::parse_query(text)
+        .map_err(|query_grammar::Error| QueryParserError::SyntaxError(text.to_owned()))
+}
+
 /// `text` as `parser` reads it, but with each group that only excludes
 /// matching everything else. Refused when a group still only excludes,
 /// because tantivy dropped its other terms as they hold no word, such as
@@ -25,9 +73,7 @@ pub(super) fn parse_text(
     parser: &QueryParser,
     text: &str,
 ) -> Result<Box<dyn Query>, QueryParserError> {
-    let ast = query_grammar::parse_query(text)
-        .map_err(|query_grammar::Error| QueryParserError::SyntaxError(text.to_owned()))?;
-    parse_ast(parser, ast)
+    parse_ast(parser, grammar(text)?)
 }
 
 /// As [`parse_text`], from a query already parsed by tantivy's grammar,

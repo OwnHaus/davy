@@ -623,3 +623,6 @@ mod cold_tests;
 
 #[path = "mcp_group_tests.rs"]
 mod group_tests;
+
+#[path = "mcp_query_depth_tests.rs"]
+mod query_depth_tests;

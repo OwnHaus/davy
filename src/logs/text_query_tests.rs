@@ -2,9 +2,11 @@
 //! matches what `a NOT b` matches, and a query of exclusions alone matches
 //! what the window holds but them.
 
-use super::{Examples, LogQuery, State, check_text, histogram_all, no_overrides, search_all};
+use super::{
+    Examples, LogQuery, State, check_limits, check_text, histogram_all, no_overrides, search_all,
+};
 use crate::logs::{LogLevel, LogRecord, LogSource};
-use crate::test_support::scratch;
+use crate::test_support::{nested, on_serve_stack, scratch};
 use crate::time::{DAY_NS, day_of, midnight, now_ns};
 use std::path::PathBuf;
 
@@ -130,4 +132,78 @@ fn pattern_examples_take_exclusions_as_a_search_does() {
     assert_eq!(examples.found("request AND NOT timed"), [1]);
     assert_eq!(examples.found("NOT timed"), [1, 2]);
     assert_eq!(examples.found("-cache -served"), [0]);
+}
+
+const TOO_DEEP: &str =
+    "Unsupported query: the query has at most 64 opening parentheses and NOTs together";
+
+#[test]
+fn a_query_nested_past_the_limit_is_refused_before_the_grammar_reads_it() {
+    on_serve_stack(|| {
+        let examples = Examples::new(["request timed out"]).unwrap();
+        for depth in [65, 499, 2_000] {
+            let text = nested(depth, "timed");
+            assert_eq!(check_text(&text), Err(TOO_DEEP.to_owned()), "{depth}");
+            assert_eq!(examples.found(&text), Vec::<usize>::new(), "{depth}");
+        }
+        let nots = format!("{}timed", "NOT ".repeat(2_000));
+        assert_eq!(check_text(&nots), Err(TOO_DEEP.to_owned()));
+        assert_eq!(examples.found(&nested(64, "timed")), [0]);
+    });
+}
+
+#[test]
+fn every_opening_parenthesis_and_not_counts_wherever_it_stands() {
+    let at_limit = format!("{}timed", "NOT ".repeat(64));
+    assert_eq!(check_text(&at_limit), Ok(()));
+    assert_eq!(
+        check_text(&format!("({at_limit})")),
+        Err(TOO_DEEP.to_owned())
+    );
+    // A parenthesis inside a phrase counts too: a count that skipped it
+    // would have to read phrases exactly as the grammar does.
+    let hidden = format!("{}timed{}", "( \")\" ".repeat(65), ")".repeat(65));
+    assert_eq!(check_text(&hidden), Err(TOO_DEEP.to_owned()));
+    assert_eq!(check_text(&"NOTE ".repeat(100)), Ok(()));
+    assert_eq!(
+        check_text(&format!("{}timed", "NOT\t".repeat(65))),
+        Err(TOO_DEEP.to_owned())
+    );
+}
+
+#[test]
+fn the_web_ui_and_mcp_limits_name_what_they_refuse() {
+    assert_eq!(check_limits(&"a".repeat(1_000)), Ok(()));
+    assert_eq!(
+        check_limits(&"a".repeat(1_001)),
+        Err("the query has at most 1000 characters".to_owned())
+    );
+    assert_eq!(check_limits(&"é".repeat(1_000)), Ok(()));
+    assert_eq!(
+        check_limits(&nested(65, "a")),
+        Err("the query has at most 64 opening parentheses and NOTs together".to_owned())
+    );
+}
+
+#[test]
+fn a_search_at_the_limit_finds_what_it_did_and_one_past_it_is_refused_hot_and_cold() {
+    for cold in [false, true] {
+        let (dir, mut state) = twelve(if cold { "deep-cold" } else { "deep-hot" }, cold);
+        on_serve_stack(|| {
+            let hits = search_all(&dir, &query(&nested(64, "timed"))).unwrap();
+            assert_eq!(hits.len(), 3, "cold={cold}");
+            for depth in [65, 499, 2_000] {
+                let text = nested(depth, "timed");
+                let e = search_all(&dir, &query(&text)).unwrap_err().to_string();
+                assert_eq!(
+                    e,
+                    format!("invalid query {text:?}: {TOO_DEEP}"),
+                    "cold={cold}"
+                );
+                assert!(histogram_all(&dir, &query(&text)).is_err(), "cold={cold}");
+            }
+        });
+        state.close_all().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

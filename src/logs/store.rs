@@ -599,6 +599,7 @@ pub fn check_text(text: &str) -> Result<(), String> {
 
 #[path = "text_query.rs"]
 pub(crate) mod text_query;
+pub use text_query::check_limits;
 use text_query::parse_text;
 
 #[path = "hit.rs"]

@@ -13,6 +13,7 @@ use crate::{
         self, LogLevel, patterns,
         store::{
             GroupedCounts, Grouping, LogCounts, LogQuery, MAX_PATTERN_ROWS, PatternQuery,
+            check_limits,
             cold::{self, ColdNote},
             group, histogram, search_for, top_patterns,
         },
@@ -69,7 +70,7 @@ Logs are not in SQL. Use search_logs. Its query is Tantivy syntax over these fie
 - message and every attribute value (full text, the default: a bare word such as timeout or r-3fa9c2d1 matches either)
 - attributes.<key> (full text in one attribute, e.g. attributes.provider:acme or attributes.req.id:r-3fa9c2d1)
 - service, trace_id, span_id (exact match, e.g. trace_id:4bf92f3577b34da6a3ce929d0e0e4736)
-Combine with AND, OR, NOT and parentheses; -word excludes as NOT word does. A query of exclusions alone, such as NOT service:noisy, matches every other log in the time range. Levels are trace, debug, info, warn, error, fatal.
+Combine with AND, OR, NOT and parentheses; -word excludes as NOT word does. A query of exclusions alone, such as NOT service:noisy, matches every other log in the time range. A query has at most 1000 characters, and at most 64 opening parentheses and NOTs together. Levels are trace, debug, info, warn, error, fatal.
 count_logs takes the same filters and returns counts per time bucket instead of the logs; with by (level, service, pattern, project or attributes.<path>) it also lists the values with the most logs.
 log_patterns lists the shapes of the lines with the most bytes; pass a row's id as pattern to search_logs or count_logs.";
 
@@ -206,6 +207,10 @@ impl LogFilter {
             .map_err(anyhow::Error::msg)?;
         let pattern = self.pattern.as_deref().map(patterns::parse);
         let pattern = pattern.transpose().map_err(anyhow::Error::msg)?;
+        // Before the search is recorded, so the savings view never reads it.
+        if let Some(text) = &self.query {
+            check_limits(text).map_err(anyhow::Error::msg)?;
+        }
         Ok(LogQuery {
             project,
             since: instant(self.since.as_deref(), "24h")?,
