@@ -10,7 +10,7 @@ use crate::{retention, time};
 use anyhow::{Result, anyhow};
 use jiff::civil::Date;
 use rusqlite::Connection;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// How far back `since` may reach.
@@ -56,11 +56,16 @@ pub struct Project {
     pub slug: String,
     pub logs_days: u32,
     pub errors_days: u32,
+    /// Days of spans kept, `None` without `--unstable-traces`.
+    pub traces_days: Option<u32>,
     pub counts: [Count; Signal::ALL.len()],
     /// Raw bytes of the logs stored on the index days of the window and
     /// tomorrow, as the pattern counters count them. Never subtracted from what the
     /// clients sent: the two count different bytes on different days.
     pub stored: Count,
+    /// Spans stored on the same days and their weight, from `trace_days`,
+    /// `None` without `--unstable-traces`.
+    pub spans_stored: Option<Count>,
     /// Error events of discarded issues counted and not stored, on the UTC
     /// days of the window, see src/discard.rs.
     pub discarded: u64,
@@ -143,6 +148,11 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
     let counted = super::between(c, from, today, filter)?;
     // A record may be indexed up to a day ahead, see `logs::store::State::settle`.
     let stored = super::stored::between(c, from, today.tomorrow()?, filter)?;
+    let spans_stored = req
+        .defaults
+        .traces
+        .map(|_| super::stored::spans_between(c, from, today.tomorrow()?, filter))
+        .transpose()?;
     let discarded = crate::discard::between(c, from, today, filter)?;
     let filtered = crate::drops::filtered_between(c, from, today, filter)?;
     let limits = crate::quota::status::all(c, now_ns)?;
@@ -154,8 +164,12 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
             slug: k.project.clone(),
             logs_days: k.logs.days.get(),
             errors_days: k.errors.days.get(),
+            traces_days: k.traces.as_ref().map(|t| t.days.get()),
             counts: Signal::ALL.map(|s| counted.get(&(*id, s)).copied().unwrap_or_default()),
             stored: stored.get(id).copied().unwrap_or_default(),
+            spans_stored: spans_stored
+                .as_ref()
+                .map(|s| s.get(id).copied().unwrap_or_default()),
             discarded: discarded.get(id).copied().unwrap_or_default(),
             filtered: filtered.get(id).copied().unwrap_or_default(),
             limits: limits.get(id).copied().unwrap_or_default(),
@@ -521,44 +535,6 @@ impl Report {
         })
     }
 
-    fn project(&self, p: &Project, size: &impl Fn(u64) -> Value) -> Value {
-        let count = |n: Count| {
-            json!({
-                "records": n.records,
-                "bytes": size(n.bytes),
-                "records_per_day": per_day(n.records, self.days),
-                "bytes_per_day": size(bytes_per_day(n.bytes, self.days)),
-            })
-        };
-        let signals: Map<String, Value> = Signal::ALL
-            .iter()
-            .zip(p.counts)
-            .map(|(s, n)| (s.name().to_owned(), count(n)))
-            .collect();
-        json!({
-            "project": p.slug,
-            "logs_days": p.logs_days,
-            "errors_days": p.errors_days,
-            "signals": signals,
-            "logs_stored": count(p.stored),
-            "logs_filtered": count(p.filtered),
-            "errors_discarded": p.discarded,
-            "limits": self.limits(p, size),
-        })
-    }
-
-    /// `p`'s limits as [`crate::quota::status::Status::json`] has them,
-    /// with log sizes through `size`.
-    fn limits(&self, p: &Project, size: &impl Fn(u64) -> Value) -> Value {
-        let mut out = p.limits.json(self.now);
-        for key in ["quota", "today"] {
-            if let Some(b) = out["logs"][key].as_u64() {
-                out["logs"][key] = size(b);
-            }
-        }
-        out
-    }
-
     /// When the disk fills, in a sentence, in a worst case why the day is
     /// the earliest, and on errors while logs are left out that it may be
     /// earlier.
@@ -644,6 +620,7 @@ fn rate(f: &Forecast) -> String {
     format!("{up_to}{}", human(f.growth))
 }
 
+mod projects;
 mod reads;
 mod text;
 

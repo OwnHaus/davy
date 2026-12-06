@@ -177,12 +177,16 @@ impl Report {
             "project", "signal", "records", "bytes", "records/day", "bytes/day"
         )?;
         for p in &self.projects {
-            let names = Signal::ALL
+            // Spans are named only with `--unstable-traces`.
+            let signals = Signal::ALL
                 .iter()
-                .map(|s| s.name())
-                .chain(["logs_stored", "logs_filtered"]);
-            let counts = p.counts.iter().chain([&p.stored, &p.filtered]);
-            for (name, n) in names.zip(counts) {
+                .zip(&p.counts)
+                .filter(|(s, _)| self.traces || **s != Signal::Spans)
+                .map(|(s, n)| (s.name(), n));
+            let rows = signals
+                .chain([("logs_stored", &p.stored), ("logs_filtered", &p.filtered)])
+                .chain(p.spans_stored.as_ref().map(|n| ("spans_stored", n)));
+            for (name, n) in rows {
                 writeln!(
                     out,
                     "{:<20} {name:<11} {:>10} {:>10} {:>12} {:>10}",
@@ -197,9 +201,13 @@ impl Report {
                 0 => String::new(),
                 n => format!(", discarded {n} error events received"),
             };
+            let traces = p
+                .traces_days
+                .map(|n| format!(", traces {n} days"))
+                .unwrap_or_default();
             writeln!(
                 out,
-                "{:<20} keeps logs {} days, errors {} days{discarded}",
+                "{:<20} keeps logs {} days, errors {} days{traces}{discarded}",
                 p.slug, p.logs_days, p.errors_days
             )?;
             if let Some(line) = limits(&p.limits) {

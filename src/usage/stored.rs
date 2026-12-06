@@ -210,11 +210,31 @@ pub fn between(
     to: Date,
     project: Option<i64>,
 ) -> Result<HashMap<i64, Count>> {
-    let mut q = c.prepare(
-        "SELECT project_id, SUM(records), SUM(bytes) FROM log_days
+    between_in(c, &LOGS, (from, to), project)
+}
+
+/// [`between`] for spans, from `trace_days`: spans and their weight.
+pub fn spans_between(
+    c: &Connection,
+    from: Date,
+    to: Date,
+    project: Option<i64>,
+) -> Result<HashMap<i64, Count>> {
+    between_in(c, &TRACES, (from, to), project)
+}
+
+fn between_in(
+    c: &Connection,
+    t: &Table,
+    (from, to): (Date, Date),
+    project: Option<i64>,
+) -> Result<HashMap<i64, Count>> {
+    let (days, records) = (t.days, t.records);
+    let mut q = c.prepare(&format!(
+        "SELECT project_id, SUM({records}), SUM(bytes) FROM {days}
          WHERE day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)
-         GROUP BY project_id",
-    )?;
+         GROUP BY project_id"
+    ))?;
     let rows = q.query_map((from.to_string(), to.to_string(), project), |r| {
         Ok((
             r.get::<_, i64>(0)?,

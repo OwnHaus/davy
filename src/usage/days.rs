@@ -101,7 +101,8 @@ pub struct ProjectStored {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Counts {
     /// Raw bytes of the logs stored on the UTC day of their index, a line
-    /// indexed for tomorrow on today, and the bytes of the errors,
+    /// indexed for tomorrow on today, the weight of the spans stored the
+    /// same way with `--unstable-traces`, and the bytes of the errors,
     /// sessions, feedback and check-ins accepted that day.
     pub stored: Vec<u64>,
     /// Records accepted, of every signal.
@@ -139,12 +140,13 @@ impl Counts {
 }
 
 /// Every project, or the one named `project`, per UTC day from the day of
-/// `since_ns` to the day of `now_ns`.
+/// `since_ns` to the day of `now_ns`. Spans count only with `traces`, on
+/// a server with `--unstable-traces`.
 pub fn days(
     c: &Connection,
     project: Option<&str>,
-    since_ns: i64,
-    now_ns: i64,
+    (since_ns, now_ns): (i64, i64),
+    traces: bool,
 ) -> Result<UsageDays> {
     let from = time::day_of(since_ns);
     let today = time::day_of(now_ns);
@@ -161,8 +163,11 @@ pub fn days(
     grid.days
         .insert(tomorrow.clone(), days.len().saturating_sub(1));
     let (first, last) = (from.to_string(), today.to_string());
-    stored_logs(c, &mut grid, &first, &tomorrow)?;
-    accepted(c, &mut grid, &first, &last)?;
+    stored(c, &mut grid, "log_days", (&first, &tomorrow))?;
+    if traces {
+        stored(c, &mut grid, "trace_days", (&first, &tomorrow))?;
+    }
+    accepted(c, &mut grid, (&first, &last), traces)?;
     lost(c, &mut grid, &first, &last)?;
     client_reports(
         c,
@@ -295,11 +300,12 @@ impl Grid {
     }
 }
 
-fn stored_logs(c: &Connection, grid: &mut Grid, first: &str, last: &str) -> Result<()> {
-    let mut q = c.prepare(
-        "SELECT day, project_id, bytes FROM log_days
-         WHERE day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)",
-    )?;
+/// The bytes the index days of `table`, `log_days` or `trace_days`, hold.
+fn stored(c: &Connection, grid: &mut Grid, table: &str, (first, last): (&str, &str)) -> Result<()> {
+    let mut q = c.prepare(&format!(
+        "SELECT day, project_id, bytes FROM {table}
+         WHERE day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)"
+    ))?;
     let mut rows = q.query((first, last, grid.only))?;
     while let Some(r) = rows.next()? {
         let day: String = r.get(0)?;
@@ -308,9 +314,15 @@ fn stored_logs(c: &Connection, grid: &mut Grid, first: &str, last: &str) -> Resu
     Ok(())
 }
 
-/// Records of every signal, and the bytes of all but logs, whose stored
-/// bytes `log_days` counts.
-fn accepted(c: &Connection, grid: &mut Grid, first: &str, last: &str) -> Result<()> {
+/// Records of every signal, and the bytes of all but logs and spans, whose
+/// stored bytes `log_days` and `trace_days` count. Spans only with
+/// `traces`.
+fn accepted(
+    c: &Connection,
+    grid: &mut Grid,
+    (first, last): (&str, &str),
+    traces: bool,
+) -> Result<()> {
     let mut q = c.prepare(
         "SELECT day, project_id, signal, records, bytes FROM usage_daily
          WHERE day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)",
@@ -318,8 +330,12 @@ fn accepted(c: &Connection, grid: &mut Grid, first: &str, last: &str) -> Result<
     let mut rows = q.query((first, last, grid.only))?;
     while let Some(r) = rows.next()? {
         let (day, id, signal): (String, i64, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let spans = signal == Signal::Spans.name();
+        if spans && !traces {
+            continue;
+        }
         grid.add(id, &day, r.get(3)?, |c| &mut c.accepted);
-        if signal != Signal::Logs.name() {
+        if signal != Signal::Logs.name() && !spans {
             grid.store(id, &day, r.get(4)?);
         }
     }

@@ -10,9 +10,13 @@ export type UsageProject = {
   project: string;
   logs_days: number;
   errors_days: number;
-  signals: Record<SignalName, Count>;
+  /** Only on a server that takes spans, as `spans_stored` and `signals.spans`. */
+  traces_days?: number;
+  signals: Record<SignalName, Count> & { spans?: Count };
   logs_stored: Count;
   logs_filtered: Count;
+  /** Spans stored and their weight in bytes, only on a server that takes spans. */
+  spans_stored?: Count;
   errors_discarded: number;
   limits: Limits;
 };

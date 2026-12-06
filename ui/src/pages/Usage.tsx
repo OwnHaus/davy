@@ -8,7 +8,7 @@ import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 import { get, query } from "../api/client";
 import type { UsageDays } from "../api/types";
-import type { Count, Limits, QuotaUse, Savings as SavingsData, UsageProject, UsageReport } from "../api/usage";
+import type { Count, Limits, QuotaUse, Savings as SavingsData, SignalName, UsageProject, UsageReport } from "../api/usage";
 import { bytes, plural, shown } from "../lib/text";
 import { Outcomes } from "../parts/Outcomes";
 import { Savings } from "../parts/Savings";
@@ -77,7 +77,7 @@ export function Usage() {
               {(r) => <DiskHeader r={r} />}
             </Loaded>
           </Part>
-          <Part id="u-stored" title="Stored per day" sub="logs as stored, other signals as received, UTC days">
+          <Part id="u-stored" title="Stored per day" sub={`${spans(report.data) ? "logs and spans" : "logs"} as stored, other signals as received, UTC days`}>
             <Loaded q={days} what="the days">
               {(d) => <Stored data={d} project={project} wide={search.days === "90"} onDays={(n) => go({ days: n })} />}
             </Loaded>
@@ -211,7 +211,14 @@ function Cell({ c, bytesOnly = false }: { c: Count; bytesOnly?: boolean }) {
   );
 }
 
-const SIGNAL_COLUMNS: [keyof UsageProject["signals"], string][] = [
+const ZERO: Count = { records: 0, bytes: 0, records_per_day: 0, bytes_per_day: 0 };
+
+/** Whether the server takes spans: only then does a project count them. */
+function spans(r: { projects: UsageProject[] } | undefined): boolean {
+  return r?.projects.some((p) => p.spans_stored) ?? false;
+}
+
+const SIGNAL_COLUMNS: [SignalName, string][] = [
   ["errors", "Errors"],
   ["logs", "Logs"],
   ["sessions", "Sessions"],
@@ -267,6 +274,7 @@ function QuotaCell({ limits }: { limits: Limits }) {
 function Projects({ projects, names }: { projects: UsageProject[]; names: string[] }) {
   if (projects.length === 0) return <p className="none">No projects yet.</p>;
   const quotas = projects.some((p) => p.limits.logs || p.limits.errors);
+  const traces = spans({ projects });
   return (
     <div className="tscroll" role="region" aria-labelledby="u-projects" tabIndex={0}>
       <table className="iss utable" id="uprojects">
@@ -280,7 +288,7 @@ function Projects({ projects, names }: { projects: UsageProject[]; names: string
                 {label}
               </th>
             ))}
-            {["Logs stored", "Logs filtered", "Errors discarded"].map((label) => (
+            {[...(traces ? ["Spans"] : []), "Logs stored", "Logs filtered", ...(traces ? ["Spans stored"] : []), "Errors discarded"].map((label) => (
               <th key={label} scope="col" className="r">
                 {label}
               </th>
@@ -304,13 +312,16 @@ function Projects({ projects, names }: { projects: UsageProject[]; names: string
               {SIGNAL_COLUMNS.map(([key]) => (
                 <Cell key={key} c={p.signals[key]} />
               ))}
+              {traces ? <Cell c={p.signals.spans ?? ZERO} /> : null}
               <Cell c={p.logs_stored} bytesOnly />
               <Cell c={p.logs_filtered} />
+              {traces ? <Cell c={p.spans_stored ?? ZERO} /> : null}
               <td className="r">{count(p.errors_discarded)}</td>
               {quotas ? <QuotaCell limits={p.limits} /> : null}
               <td className="r">
                 logs {keep(p.logs_days)}
                 <span className="usub">errors {keep(p.errors_days)}</span>
+                {p.traces_days === undefined ? null : <span className="usub">traces {keep(p.traces_days)}</span>}
               </td>
             </tr>
           ))}

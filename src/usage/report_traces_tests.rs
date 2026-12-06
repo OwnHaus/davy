@@ -19,8 +19,9 @@ fn at(s: &str) -> i64 {
     time::nanos(s.parse().unwrap()).unwrap()
 }
 
-/// shop keeps spans 14 days, received errors and stored 1,000,000 spans
-/// on each of the 7 days before 2026-11-24, 150 MB on disk each. With
+/// shop keeps spans 14 days, received errors, received 900,000 spans of
+/// 500 MB on 2026-11-23 and stored 1,000,000 spans of 400 MB of weight on
+/// each of the 7 days before 2026-11-24, 150 MB on disk each. With
 /// `traces` the server runs with `--unstable-traces`.
 fn report(traces: bool) -> Report {
     let mut c = Connection::open_in_memory().unwrap();
@@ -34,7 +35,8 @@ fn report(traces: bool) -> Report {
     c.execute_batch(
         "INSERT INTO usage_daily(day, project_id, signal, records, bytes) VALUES
          ('2026-11-22', 1, 'errors', 1000, 3000000),
-         ('2026-11-23', 1, 'errors', 1000, 3000000);
+         ('2026-11-23', 1, 'errors', 1000, 3000000),
+         ('2026-11-23', 1, 'spans', 900000, 500000000);
          INSERT INTO issues(id,project_id,grouping_version,fingerprint,title,level,status,first_seen,last_seen,event_count) VALUES
          (1,1,1,'a','A','error','unresolved',0,0,2000);",
     )
@@ -150,4 +152,69 @@ fn a_terminal_shows_trace_days_and_their_basis_only_with_the_flag() {
         ["davy      logs 0 B (today 0 B), sqlite 1.0 GB, uploads 0 B, other 1.1 GB"]
     );
     assert_eq!(lines(&report(false), "traces "), Vec::<String>::new());
+}
+
+#[test]
+fn a_server_that_takes_spans_counts_them_per_project_as_logs() {
+    let v = report(true).json(false);
+    let shop = &v["projects"][0];
+    // The window is 1.5 days, from 2026-11-23 to 12:00 the day after.
+    assert_eq!(
+        shop["signals"]["spans"],
+        json!({
+            "records": 900_000,
+            "bytes": 500_000_000,
+            "records_per_day": 600_000.0,
+            "bytes_per_day": 333_333_333,
+        })
+    );
+    assert_eq!(
+        shop["spans_stored"],
+        json!({
+            "records": 1_000_000,
+            "bytes": 400_000_000,
+            "records_per_day": 666_666.7,
+            "bytes_per_day": 266_666_667,
+        })
+    );
+    assert_eq!(shop["traces_days"], json!(14));
+}
+
+#[test]
+fn a_server_without_the_flag_names_no_span_count() {
+    let v = report(false).json(false);
+    let shop = &v["projects"][0];
+    let signals: Vec<&str> = shop["signals"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        signals,
+        ["checkins", "errors", "feedback", "logs", "sessions"]
+    );
+    assert_eq!(shop.get("spans_stored"), None);
+    assert_eq!(shop.get("traces_days"), None);
+}
+
+#[test]
+fn a_terminal_lists_span_rows_only_with_the_flag() {
+    let (spans, keeps) = ("shop                 spans", "shop                 keeps");
+    assert_eq!(
+        lines(&report(true), spans),
+        [
+            "shop                 spans           900000   500.0 MB       600000   333.3 MB",
+            "shop                 spans_stored    1000000   400.0 MB     666666.7   266.7 MB",
+        ]
+    );
+    assert_eq!(
+        lines(&report(true), keeps),
+        ["shop                 keeps logs 30 days, errors 36500 days, traces 14 days"]
+    );
+    assert_eq!(lines(&report(false), spans), Vec::<String>::new());
+    assert_eq!(
+        lines(&report(false), keeps),
+        ["shop                 keeps logs 30 days, errors 36500 days"]
+    );
 }

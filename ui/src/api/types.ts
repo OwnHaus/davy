@@ -375,7 +375,8 @@ export type Retention = { project: string, logs: Kept, errors: Kept, };
 export type Counts = { 
 /**
  * Raw bytes of the logs stored on the UTC day of their index, a line
- * indexed for tomorrow on today, and the bytes of the errors,
+ * indexed for tomorrow on today, the weight of the spans stored the
+ * same way with `--unstable-traces`, and the bytes of the errors,
  * sessions, feedback and check-ins accepted that day.
  */
 stored: Array<number>, 
@@ -413,7 +414,8 @@ sdk_dropped: Array<number>, };
 export type ProjectDays = { project: string, 
 /**
  * Raw bytes of the logs stored on the UTC day of their index, a line
- * indexed for tomorrow on today, and the bytes of the errors,
+ * indexed for tomorrow on today, the weight of the spans stored the
+ * same way with `--unstable-traces`, and the bytes of the errors,
  * sessions, feedback and check-ins accepted that day.
  */
 stored: Array<number>, 
@@ -462,7 +464,8 @@ projects: number,
 top: Array<ProjectStored>, 
 /**
  * Raw bytes of the logs stored on the UTC day of their index, a line
- * indexed for tomorrow on today, and the bytes of the errors,
+ * indexed for tomorrow on today, the weight of the spans stored the
+ * same way with `--unstable-traces`, and the bytes of the errors,
  * sessions, feedback and check-ins accepted that day.
  */
 stored: Array<number>, 
