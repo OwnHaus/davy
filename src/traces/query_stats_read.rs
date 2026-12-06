@@ -11,6 +11,7 @@ use super::{
         schema, stored,
     },
     cold::{Pass, Read},
+    deadline::{Deadline, each},
     search::day_query,
     stats::By,
     stats_tally::{KeyRef, Tally},
@@ -20,14 +21,15 @@ use crate::logs::store::{aggregate::attribute, cold::parts::Parts, cold::source:
 use anyhow::Result;
 use jiff::civil::Date;
 use serde_json::Value;
-use std::{cmp::Reverse, path::Path, time::Instant};
+use std::{cmp::Reverse, path::Path};
 use tantivy::{
     DocAddress, DocId, Searcher, SegmentReader,
+    columnar::Column as Fast,
     query::{EnableScoring, Query as _, Weight},
 };
 
-/// A slot a segment has not looked up yet.
-const NONE: u32 = u32::MAX;
+/// The most entries of a segment's slot cache.
+const SLOTS: usize = 4_096;
 
 /// The status code of a failed span, as the day index stores it.
 const ERROR: u64 = SpanStatus::Error as u64;
@@ -36,14 +38,14 @@ const ERROR: u64 = SpanStatus::Error as u64;
 pub(super) type Window = (Option<i64>, (i64, i64));
 
 /// Adds what the hot index of `day` matches to `tally`. Returns false when
-/// `deadline` passed before every stored document asked for was read.
+/// `deadline` passed before every matching document was read.
 pub(super) fn hot(
     root: &Path,
     day: Date,
     window: Window,
     (m, by): (&Matcher, &By),
     tally: &mut Tally,
-    deadline: Option<Instant>,
+    deadline: Deadline,
 ) -> Result<bool> {
     let Some(searcher) = super::searcher(root, day)? else {
         return Ok(true);
@@ -51,117 +53,126 @@ pub(super) fn hot(
     let query = day_query(window, m);
     let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
     for (ord, seg) in (0..).zip(searcher.segment_readers()) {
-        let w = weight.as_ref();
-        match by {
+        let w = (weight.as_ref(), deadline);
+        let whole = match by {
             By::Name => texts(seg, w, "name", tally)?,
             By::Service => texts(seg, w, "service", tally)?,
             By::Op => texts(seg, w, "op", tally)?,
             By::Project => projects(seg, w, tally)?,
-            By::Attribute(path) => {
-                let at = (&searcher, ord, seg);
-                if !attributes(at, w, path, tally, deadline)? {
-                    return Ok(false);
-                }
-            }
+            By::Attribute(path) => attributes((&searcher, ord, seg), w, path, tally)?,
+        };
+        if !whole {
+            return Ok(false);
         }
     }
     Ok(true)
 }
 
-/// Calls `f` with each live document of `seg` that `weight` matches.
-fn each(seg: &SegmentReader, weight: &dyn Weight, mut f: impl FnMut(DocId)) -> Result<()> {
-    let alive = seg.alive_bitset();
-    weight.for_each_no_score(seg, &mut |docs| {
-        for &doc in docs {
-            if alive.is_none_or(|a| a.is_alive(doc)) {
-                f(doc);
-            }
-        }
-    })?;
-    Ok(())
+/// A segment's cache from a term's ordinal to its group's slot: one entry
+/// per ordinal modulo its length, stamped with the ordinal and the tally's
+/// generation, so a tally that drops groups costs it nothing, and its size
+/// is at most [`SLOTS`] whatever the terms.
+struct Slots(Vec<(u64, u64, usize)>);
+
+impl Slots {
+    fn new(terms: usize) -> Self {
+        Self(vec![
+            (u64::MAX, u64::MAX, 0);
+            terms.min(SLOTS).next_power_of_two()
+        ])
+    }
+
+    fn at(&self, ord: u64) -> usize {
+        let len = u64::try_from(self.0.len()).unwrap_or(1);
+        usize::try_from(ord % len).unwrap_or(0)
+    }
+
+    /// The slot of `ord` in `generation`, if it is cached.
+    fn get(&self, ord: u64, generation: u64) -> Option<usize> {
+        let (o, g, slot) = self.0[self.at(ord)];
+        (o == ord && g == generation).then_some(slot)
+    }
+
+    fn set(&mut self, ord: u64, generation: u64, slot: usize) {
+        let at = self.at(ord);
+        self.0[at] = (ord, generation, slot);
+    }
 }
 
-/// Groups by the text fast field `field`. A segment resolves each term of
-/// it to its group's slot once, until the tally drops groups.
-fn texts(seg: &SegmentReader, weight: &dyn Weight, field: &str, tally: &mut Tally) -> Result<()> {
+/// The duration of `doc` and whether it failed, from its fast fields.
+fn timing(dur: &Fast<u64>, status: &Fast<u64>, doc: DocId) -> (u64, bool) {
+    (
+        dur.first(doc).unwrap_or(0),
+        status.first(doc) == Some(ERROR),
+    )
+}
+
+/// Groups by the text fast field `field`, until the deadline. A term's
+/// slot is looked up once and cached in [`Slots`]. Whether it read all.
+fn texts(
+    seg: &SegmentReader,
+    (weight, deadline): (&dyn Weight, Deadline),
+    field: &str,
+    tally: &mut Tally,
+) -> Result<bool> {
     let fast = seg.fast_fields();
     let (dur, status) = (fast.u64("dur")?, fast.u64("status")?);
     let column = fast.str(field)?;
-    let mut slots = vec![NONE; column.as_ref().map_or(0, |c| c.num_terms())];
-    let (mut generation, mut text, mut failed) = (tally.generation, String::new(), None);
-    each(seg, weight, |doc| {
-        let (d, error) = (
-            dur.first(doc).unwrap_or(0),
-            status.first(doc) == Some(ERROR),
-        );
+    let mut slots = Slots::new(column.as_ref().map_or(0, |c| c.num_terms()));
+    let mut text = String::new();
+    each(seg, weight, deadline, |doc| {
+        let (d, error) = timing(&dur, &status, doc);
         let Some((c, ord)) = (column.as_ref()).and_then(|c| Some((c, c.term_ords(doc).next()?)))
         else {
             tally.add(None, d, error);
-            return;
+            return Ok(());
         };
-        let i = usize::try_from(ord).unwrap_or(usize::MAX);
-        match slots.get(i) {
-            Some(&slot) if slot != NONE => tally.add_at(slot as usize, d, error),
-            _ => {
-                text.clear();
-                if let Err(e) = c.ord_to_str(ord, &mut text) {
-                    failed.get_or_insert(e);
-                    return;
-                }
-                let slot = tally.add(Some(KeyRef::Text(&text)), d, error);
-                if tally.generation != generation {
-                    slots.fill(NONE);
-                    generation = tally.generation;
-                }
-                if let (Some(s), Some(cached)) = (slot, slots.get_mut(i)) {
-                    *cached = u32::try_from(s).unwrap_or(NONE);
-                }
-            }
+        if let Some(slot) = slots.get(ord, tally.generation) {
+            tally.add_at(slot, d, error);
+            return Ok(());
         }
-    })?;
-    failed.map_or(Ok(()), |e| Err(e.into()))
-}
-
-/// Groups by project, from its fast field.
-fn projects(seg: &SegmentReader, weight: &dyn Weight, tally: &mut Tally) -> Result<()> {
-    let fast = seg.fast_fields();
-    let (dur, status) = (fast.u64("dur")?, fast.u64("status")?);
-    let project = fast.u64("project")?;
-    each(seg, weight, |doc| {
-        let (d, error) = (
-            dur.first(doc).unwrap_or(0),
-            status.first(doc) == Some(ERROR),
-        );
-        tally.add(project.first(doc).map(KeyRef::Num), d, error);
+        text.clear();
+        c.ord_to_str(ord, &mut text)?;
+        if let Some(slot) = tally.add(Some(KeyRef::Text(&text)), d, error) {
+            slots.set(ord, tally.generation, slot);
+        }
+        Ok(())
     })
 }
 
-/// Groups by an attribute, from each matching document's stored fields.
-/// Returns false when `deadline` passed first.
+/// Groups by project, from its fast field, until the deadline. Whether it
+/// read all.
+fn projects(
+    seg: &SegmentReader,
+    (weight, deadline): (&dyn Weight, Deadline),
+    tally: &mut Tally,
+) -> Result<bool> {
+    let fast = seg.fast_fields();
+    let (dur, status) = (fast.u64("dur")?, fast.u64("status")?);
+    let project = fast.u64("project")?;
+    each(seg, weight, deadline, |doc| {
+        let (d, error) = timing(&dur, &status, doc);
+        tally.add(project.first(doc).map(KeyRef::Num), d, error);
+        Ok(())
+    })
+}
+
+/// Groups by an attribute, from each matching document's stored fields,
+/// until the deadline. Whether it read all.
 fn attributes(
     (searcher, ord, seg): (&Searcher, u32, &SegmentReader),
-    weight: &dyn Weight,
+    (weight, deadline): (&dyn Weight, Deadline),
     path: &str,
     tally: &mut Tally,
-    deadline: Option<Instant>,
 ) -> Result<bool> {
     let f = schema().1;
-    let mut docs = Vec::new();
-    each(seg, weight, |doc| docs.push(doc))?;
-    for doc in docs {
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return Ok(false);
-        }
+    each(seg, weight, deadline, |doc| {
         let s = stored(searcher, &f, DocAddress::new(ord, doc))?;
         let error = s.status == SpanStatus::Error;
-        add_attribute(
-            tally,
-            &Value::Object(s.attributes),
-            path,
-            (s.duration, error),
-        );
-    }
-    Ok(true)
+        let attributes = Value::Object(s.attributes);
+        add_attribute(tally, &attributes, path, (s.duration, error));
+        Ok(())
+    })
 }
 
 /// Counts `s` in `tally`, grouped by `by`.

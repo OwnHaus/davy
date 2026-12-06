@@ -8,6 +8,7 @@
 use super::{
     BUDGET, ColdScan, bounds,
     cold::Pass,
+    deadline::Deadline,
     search::{part, window_days},
     stats_read as read,
     stats_tally::{Entry, Tally},
@@ -175,7 +176,7 @@ fn once(
     cap: usize,
 ) -> Result<Stats> {
     let mut pass = Pass::new("span stats", began, budget, q.until);
-    let deadline = began.checked_add(budget);
+    let deadline = Deadline::new(began, budget);
     let mut tally = Tally::new(cap);
     let mut cut = None;
     for day in window_days(root, q.since, q.until)?.into_iter().rev() {
@@ -185,7 +186,8 @@ fn once(
         let parts = Parts::of(root, day)?;
         let window = (q.project, part(day, q.since, q.until));
         if parts.hot && !read::hot(root, day, window, (m, &q.by), &mut tally, deadline)? {
-            // Stored documents are read in no order of time.
+            // Documents are read in no order of time, and the day's cold
+            // files end inside it too.
             cut = Some(bounds(day).1.min(q.until));
             break;
         }

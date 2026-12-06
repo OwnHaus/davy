@@ -13,6 +13,8 @@ use tantivy::{Index, IndexReader, ReloadPolicy, Searcher};
 
 #[path = "query_cold.rs"]
 mod cold;
+#[path = "query_deadline.rs"]
+mod deadline;
 #[path = "query_hist.rs"]
 mod hist;
 #[path = "query_keep.rs"]

@@ -61,11 +61,63 @@ pub(super) fn bucket(duration: u64) -> usize {
     i + 1
 }
 
+/// Buckets a histogram keeps in a short list before it takes them all.
+const FEW: usize = 16;
+
+/// Counts per bucket: a short list of the buckets seen, by bucket, while
+/// there are at most [`FEW`], so a group seen a few times costs no 5.5 KB.
+#[derive(Clone, Debug)]
+enum Counts {
+    Few(Vec<(u16, u32)>),
+    All(Box<[u32; BUCKETS]>),
+}
+
+impl Counts {
+    fn add(&mut self, i: usize) {
+        let few = match self {
+            Self::All(all) => {
+                all[i] = all[i].saturating_add(1);
+                return;
+            }
+            Self::Few(few) => few,
+        };
+        let b = u16::try_from(i).unwrap_or(u16::MAX);
+        match few.binary_search_by_key(&b, |&(b, _)| b) {
+            Ok(at) => few[at].1 = few[at].1.saturating_add(1),
+            Err(at) if few.len() < FEW => few.insert(at, (b, 1)),
+            Err(_) => {
+                let mut all = Box::new([0; BUCKETS]);
+                for &(b, c) in few.iter() {
+                    all[usize::from(b)] = c;
+                }
+                all[i] = 1;
+                *self = Self::All(all);
+            }
+        }
+    }
+
+    /// Each bucket that counts a span and its count, shortest first.
+    fn each(&self) -> Box<dyn Iterator<Item = (usize, u32)> + '_> {
+        match self {
+            Self::Few(few) => Box::new(few.iter().map(|&(b, c)| (usize::from(b), c))),
+            Self::All(all) => Box::new(all.iter().copied().enumerate().filter(|&(_, c)| c > 0)),
+        }
+    }
+}
+
+impl PartialEq for Counts {
+    fn eq(&self, other: &Self) -> bool {
+        self.each().eq(other.each())
+    }
+}
+
+impl Eq for Counts {}
+
 /// The durations of one group: counts per bucket and the least and the
 /// most seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Histogram {
-    counts: Box<[u32; BUCKETS]>,
+    counts: Counts,
     min: u64,
     max: u64,
 }
@@ -73,7 +125,7 @@ pub(super) struct Histogram {
 impl Histogram {
     pub(super) fn new() -> Self {
         Self {
-            counts: Box::new([0; BUCKETS]),
+            counts: Counts::Few(Vec::new()),
             min: u64::MAX,
             max: 0,
         }
@@ -81,15 +133,14 @@ impl Histogram {
 
     /// Counts a span of `duration`.
     pub(super) fn add(&mut self, duration: u64) {
-        let c = &mut self.counts[bucket(duration)];
-        *c = c.saturating_add(1);
+        self.counts.add(bucket(duration));
         self.min = self.min.min(duration);
         self.max = self.max.max(duration);
     }
 
     /// The spans counted.
     pub(super) fn len(&self) -> u64 {
-        self.counts.iter().map(|c| u64::from(*c)).sum()
+        self.counts.each().map(|(_, c)| u64::from(c)).sum()
     }
 
     /// The longest span counted, 0 for none.
@@ -110,8 +161,8 @@ impl Histogram {
         }
         let rank = (p.clamp(1, 100) * n).div_ceil(100).max(1);
         let mut below = 0;
-        for (i, c) in self.counts.iter().enumerate() {
-            below += u64::from(*c);
+        for (i, c) in self.counts.each() {
+            below += u64::from(c);
             if below >= rank {
                 return self.value(i);
             }

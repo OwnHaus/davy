@@ -1,4 +1,4 @@
-use super::{BUCKETS, EDGES, Histogram, bucket};
+use super::{BUCKETS, Counts, EDGES, FEW, Histogram, bucket};
 
 const DAY: u64 = 86_400_000_000_000;
 
@@ -79,7 +79,39 @@ fn spans_over_seven_days_answer_the_longest_seen() {
 #[test]
 fn a_full_bucket_stays_full() {
     let mut h = of([5]);
-    h.counts[0] = u32::MAX;
+    h.counts = Counts::Few(vec![(0, u32::MAX)]);
     h.add(5);
-    assert_eq!((h.counts[0], h.len()), (u32::MAX, u64::from(u32::MAX)));
+    assert_eq!(h.len(), u64::from(u32::MAX));
+    let mut all = Box::new([0; BUCKETS]);
+    all[0] = u32::MAX;
+    h.counts = Counts::All(all);
+    h.add(5);
+    assert_eq!(h.len(), u64::from(u32::MAX));
+}
+
+#[test]
+fn a_histogram_past_its_short_list_keeps_every_count() {
+    // One duration inside each bucket from bucket 1 up, each counted
+    // twice; an edge itself answers just over 1% off.
+    let durations: Vec<u64> = EDGES.iter().take(FEW + 4).map(|e| e + e / 100).collect();
+    let mut h = Histogram::new();
+    for (n, &d) in durations.iter().chain(&durations).enumerate() {
+        h.add(d);
+        let few = matches!(h.counts, Counts::Few(_));
+        assert_eq!(few, n < FEW, "after {} adds", n + 1);
+    }
+    assert_eq!(h.len(), 2 * u64::try_from(FEW + 4).unwrap());
+    let mut sorted: Vec<u64> = durations.iter().chain(&durations).copied().collect();
+    sorted.sort_unstable();
+    for p in [1, 25, 50, 75, 99, 100] {
+        let (got, want) = (h.percentile(p), exact(&sorted, p));
+        assert!(got.abs_diff(want) * 100 <= want, "p{p}: {got} for {want}");
+    }
+    // The same spans in a histogram that held them all from the start.
+    let mut all = Histogram::new();
+    all.counts = Counts::All(Box::new([0; BUCKETS]));
+    for &d in durations.iter().chain(&durations) {
+        all.add(d);
+    }
+    assert_eq!(h, all);
 }

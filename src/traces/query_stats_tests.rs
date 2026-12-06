@@ -1,6 +1,9 @@
 use super::{
     super::{
+        super::{State, cold::turn::tests::nth, tests::span},
+        bounds,
         cold::blocks_left,
+        deadline::checks_left,
         search_tests::{fixture, upload},
         stats_tally::{KeyRef, Tally},
     },
@@ -10,7 +13,9 @@ use crate::{
     logs::store::aggregate::Key,
     test_support::scratch,
     time::{DAY_NS, day_of, now_ns},
+    traces::Span,
 };
+use jiff::civil::Date;
 use std::{path::Path, time::Duration};
 
 const MS: u64 = 1_000_000;
@@ -203,11 +208,11 @@ fn a_tally_keeps_at_most_its_cap_and_a_reader_may_keep_its_slots_meanwhile() {
 fn stats_out_of_time_keep_what_they_read_and_say_where_they_stopped() {
     let (root, mut state, mut r, day) = fixture("span-stats-budget");
     state.turn_cold(day, &mut r).unwrap();
-    let mut today = super::super::super::tests::span(99, now_ns() - 1_000_000_000);
+    let mut today = span(99, now_ns() - 1_000_000_000);
     today.duration = MS;
     // The day of the span itself, so midnight passing in between does no
     // harm.
-    let today_ends = super::super::bounds(day_of(today.end)).1;
+    let today_ends = bounds(day_of(today.end)).1;
     state.add(vec![today]).unwrap();
     state.commit().unwrap();
     let q = query(None, By::Name, Sort::Count, 10);
@@ -281,7 +286,7 @@ fn a_window_reads_only_its_days() {
         until,
         ..query(None, By::Name, Sort::Count, 10)
     };
-    let (start, end) = super::super::bounds(day);
+    let (start, end) = bounds(day);
     let count = |q: StatsQuery| stats(&root, &q).unwrap().total;
     assert_eq!(count(q(start, end)), 30);
     // Span i ends at 01:00 plus i seconds and i * 7 ns.
@@ -289,5 +294,104 @@ fn a_window_reads_only_its_days() {
     assert_eq!(count(q(hour + 10 * 1_000_000_007, end)), 20);
     assert_eq!(count(q(start + DAY_NS, i64::MAX)), 0);
     assert_eq!(count(q(end, start)), 0);
+    state.close_all().unwrap();
+}
+
+/// `n` spans of project 1 on `day`, span `i` named `name(i)`, ending a
+/// millisecond apart from 01:00 and lasting `i + 1` ms.
+fn named(day: Date, n: u16, name: impl Fn(u16) -> String) -> Vec<Span> {
+    (0..n)
+        .map(|i| {
+            let end = bounds(day).0 + 3_600 * 1_000_000_000 + i64::from(i) * 1_000_000;
+            let mut s = span(1, end);
+            s.span_id = (u64::from(i) + 1).to_be_bytes();
+            s.name = name(i);
+            s.duration = (u64::from(i) + 1) * MS;
+            s
+        })
+        .collect()
+}
+
+#[test]
+fn a_hot_read_out_of_time_stops_after_a_batch_and_cuts_at_its_day() {
+    let root = scratch("span-stats-hot-cut");
+    let day = day_of(now_ns() - 10 * DAY_NS);
+    let mut state = State::new(root.clone());
+    state
+        .add(named(day, 100, |i| format!("n{}", i % 3)))
+        .unwrap();
+    state.commit().unwrap();
+    for by in [By::Name, By::Project, By::Attribute("user".into())] {
+        let q = query(None, by, Sort::Count, 10);
+        // One look finds the deadline ahead and reads a batch of 64; the
+        // next finds it passed.
+        let left = checks_left(1);
+        let s = stats(&root, &q).unwrap();
+        drop(left);
+        assert_eq!(
+            (s.total, s.unscanned_to),
+            (64, Some(bounds(day).1)),
+            "{q:?}"
+        );
+        let whole = stats(&root, &q).unwrap();
+        assert_eq!((whole.total, whole.unscanned_to), (100, None), "{q:?}");
+    }
+    state.close_all().unwrap();
+}
+
+#[test]
+fn names_past_a_small_cap_on_two_hot_segments_count_within_their_bounds() {
+    let root = scratch("span-stats-hot-cap");
+    let day = day_of(now_ns() - 10 * DAY_NS);
+    // Every other span is `heavy`, the rest have a name of their own.
+    let name = |i: u16| match i % 2 {
+        0 => "heavy".to_owned(),
+        _ => format!("n{i}"),
+    };
+    let spans = named(day, 400, name);
+    let mut state = State::new(root.clone());
+    for half in spans.chunks(200) {
+        state.add(half.to_vec()).unwrap();
+        state.commit().unwrap();
+    }
+    let q = query(None, By::Name, Sort::Count, 100);
+    let s = capped_at(&root, &q, Duration::from_secs(3_600), 8).unwrap();
+    assert_eq!((s.total, s.capped, s.distinct), (400, Some(8), None));
+    let heavy = &s.groups[0];
+    let got = (&heavy.key, heavy.count, heavy.up_to, heavy.partial);
+    assert_eq!(got, (&Key::Text("heavy".into()), 200, None, false));
+    for g in &s.groups {
+        let truth = spans.iter().filter(|x| *x.name == *key(g)).count();
+        let truth = u64::try_from(truth).unwrap();
+        assert!(
+            g.count <= truth && truth <= g.up_to.unwrap_or(g.count),
+            "{g:?}"
+        );
+    }
+    let listed: u64 = s.groups.iter().map(|g| g.count).sum();
+    assert_eq!(listed + s.other + s.missing, 400);
+    state.close_all().unwrap();
+}
+
+fn key(g: &Group) -> &str {
+    match &g.key {
+        Key::Text(t) => t,
+        Key::Num(_) => "",
+    }
+}
+
+#[test]
+fn a_day_hot_and_cold_at_once_counts_both() {
+    let (root, mut state, mut r, day) = fixture("span-stats-hot-and-cold");
+    let by_project = || summary(&stats(&root, &query(None, By::Project, Sort::Count, 10)).unwrap());
+    let hot = by_project();
+    state.turn_cold(day, &mut r).unwrap();
+    assert_eq!(by_project(), hot);
+    // A late span of project 1 makes the day hot and cold both.
+    state.add(vec![nth(day, 30)]).unwrap();
+    state.commit().unwrap();
+    let (total, groups, ..) = by_project();
+    assert_eq!(total, 31);
+    assert!(groups[0].starts_with("1 16 "), "{groups:?}");
     state.close_all().unwrap();
 }
