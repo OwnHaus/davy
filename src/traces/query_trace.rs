@@ -1,11 +1,13 @@
 //! A trace by id, day first. The lookup reads the day of the caller's
 //! hint and its two neighbours, and goes on outward one day at a time
-//! while the farthest day read still holds a span of the trace. With no
-//! hint, or one whose three days hold none, it reads the days with a hot
-//! index newest first, then the cold ones, and stops at the first that
-//! holds the trace, plus its neighbours the same way. However large the
-//! trace, it keeps the [`SPANS`] that started first and the slowest of the
-//! rest (`query_keep.rs`). See "Queries" under "Traces" in docs/design.md.
+//! while the farthest day read still holds a span of the trace, the newer
+//! side first. With no hint, or one whose three days hold none, it reads
+//! the days newest first and stops at the first that holds the trace, plus
+//! its older neighbours the same way. Read in that order, a cut leaves
+//! unread only spans that end at or before `unscanned_to`. However large
+//! the trace, it keeps the [`SPANS`] that started first and the slowest of
+//! the rest (`query_keep.rs`). See "Queries" under "Traces" in
+//! docs/design.md.
 
 use super::{
     super::{StoredSpan, hex, schema, stored},
@@ -66,8 +68,8 @@ pub struct Trace {
     /// What the lookup read of the cold tier, none when it read no cold
     /// file.
     pub cold: Option<ColdScan>,
-    /// When a budget ran out or the store failed: the lookup stopped at
-    /// the day of this nanosecond, so spans of the trace up to here may be
+    /// When a budget ran out or the store failed: every span of the trace
+    /// that ends after this nanosecond was read, those up to here may be
     /// missing.
     pub unscanned_to: Option<i64>,
     /// The cold files and blocks that may hold spans of the trace but
@@ -97,10 +99,11 @@ pub fn trace_for(root: &Path, q: &TraceQuery, hot: Duration, cold: Duration) -> 
         hot_days: hot_days.iter().copied().collect(),
         done: BTreeSet::new(),
         stopped: None,
+        newer_read: false,
     };
     lookup.run(&all)?;
+    let unscanned_to = lookup.unscanned_to();
     let pass = lookup.pass.into_inner();
-    let unscanned_to = lookup.stopped.max(pass.unscanned_to());
     let left_out = pass.left_out();
     let total = lookup.keeper.total();
     let (mut spans, mut slowest) = lookup.keeper.split(SLOWEST);
@@ -165,6 +168,9 @@ struct Lookup<'a> {
     done: BTreeSet<Date>,
     /// Where a hot budget stopped the lookup.
     stopped: Option<i64>,
+    /// Whether every day newer than the one being read that the lookup
+    /// would read was read whole.
+    newer_read: bool,
 }
 
 impl Lookup<'_> {
@@ -172,15 +178,16 @@ impl Lookup<'_> {
         if let Some(at) = self.q.at {
             let day = day_of(at);
             let held = self.read(day)?;
-            if self.outward(day)? || held {
+            // A cut on the way leaves the bound where the hint put it.
+            if self.outward(day)? || held || self.over() {
                 return Ok(());
             }
         }
-        // Hot days first: they cost no bloom's false blocks.
-        let hot = all.iter().rev().filter(|d| self.hot_days.contains(d));
-        let cold = all.iter().rev().filter(|d| !self.hot_days.contains(d));
-        let order: Vec<Date> = hot.chain(cold).copied().collect();
-        for day in order {
+        // Newest first, hot or cold, so that a cut leaves only older days
+        // unread. The hot days are the newest but for one a late span
+        // heated again.
+        self.newer_read = true;
+        for &day in all.iter().rev() {
             if self.over() {
                 break;
             }
@@ -196,10 +203,10 @@ impl Lookup<'_> {
     }
 
     /// Reads the days on each side of `day`, one at a time, while the
-    /// last one read holds a span. Whether one did.
+    /// last one read holds a span, the newer side first. Whether one did.
     fn outward(&mut self, day: Date) -> Result<bool> {
         let mut any = false;
-        for step in [Date::yesterday, Date::tomorrow] {
+        for step in [Date::tomorrow, Date::yesterday] {
             let mut at = day;
             while let Ok(next) = step(at) {
                 if self.done.contains(&next) || !self.read(next)? {
@@ -208,8 +215,23 @@ impl Lookup<'_> {
                 any = true;
                 at = next;
             }
+            if self.over() {
+                break;
+            }
+            self.newer_read = true;
         }
         Ok(any)
+    }
+
+    /// Where the lookup was cut, if it was: the cut itself once the newer
+    /// days were read whole, else the end of the newest day not looked at
+    /// if later, as the walk could have gone on to it.
+    fn unscanned_to(&self) -> Option<i64> {
+        let cut = self.stopped.max(self.pass.borrow().unscanned_to())?;
+        let newest = (!self.newer_read)
+            .then(|| self.all.iter().rev().find(|d| !self.done.contains(d)))
+            .flatten();
+        Some(newest.map_or(cut, |d| cut.max(bounds(*d).1)))
     }
 
     /// Whether a budget ran out or the store failed.
@@ -219,8 +241,11 @@ impl Lookup<'_> {
 
     /// Reads `day` into the keeper. Whether it holds a span of the trace.
     fn read(&mut self, day: Date) -> Result<bool> {
+        if self.over() {
+            return Ok(false);
+        }
         self.done.insert(day);
-        if !self.all.contains(&day) || self.over() {
+        if !self.all.contains(&day) {
             return Ok(false);
         }
         if self.hot_days.contains(&day) && self.began.elapsed() >= self.hot {
@@ -291,7 +316,10 @@ fn cold(
     let project = q.project.map(i64::cast_unsigned);
     let window = (project, bounds(parts.day));
     let wants = |f: &super::super::cold::SpanFile<_>, i| f.may_hold(i, &q.trace);
-    let (mut files, candidates) = pass.open(root, parts, window, wants)?;
+    let (mut files, mut candidates) = pass.open(root, parts, window, wants)?;
+    // Newest end first, so a cut leaves unread only blocks that end at or
+    // before the block it names.
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.header.max_end));
     for c in candidates {
         match pass.read(&mut files, c, |f, i| f.trace_in(i, &q.trace))? {
             Read::Stop => break,

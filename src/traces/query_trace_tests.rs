@@ -1,7 +1,10 @@
 use super::{
     super::{
         State,
-        cold::{SpanFile, turn::tests::ten_days_back},
+        cold::{
+            SpanFile,
+            turn::tests::{nth, retention, ten_days_back},
+        },
         read_trace,
         tests::{MIDNIGHT, TRACE, span},
     },
@@ -13,10 +16,10 @@ use super::{
 use crate::{
     logs::store::cold::{Kind, layout},
     test_support::scratch,
-    time::{DAY_NS, day_of},
+    time::{DAY_NS, day_of, now_ns},
     traces::Span,
 };
-use std::{path::Path, time::Duration};
+use std::{collections::HashSet, path::Path, time::Duration};
 
 const SECOND: i64 = 1_000_000_000;
 
@@ -201,5 +204,57 @@ fn a_lookup_out_of_time_says_where_it_stopped() {
     } = t.cold.unwrap();
     assert!(unscanned_to_ns.is_some_and(|at| day_of(at) == day));
     assert_eq!(t.unscanned_to, unscanned_to_ns);
+    state.close_all().unwrap();
+}
+
+/// Four days of the trace, two hot and two cold, so a cut can fall in
+/// either tier and on either side of the hinted day.
+fn four_days(name: &str) -> (std::path::PathBuf, State, Vec<jiff::civil::Date>) {
+    let root = scratch(name);
+    let now = now_ns();
+    let days: Vec<_> = (10..14).map(|n| day_of(now - n * DAY_NS)).collect();
+    let mut state = State::new(root.clone());
+    for &day in &days {
+        state.add((0..30).map(|i| nth(day, i)).collect()).unwrap();
+        state.commit().unwrap();
+    }
+    let mut r = retention(&root);
+    for day in [days[0], days[2]] {
+        state.turn_cold(day, &mut r).unwrap();
+    }
+    (root, state, days)
+}
+
+#[test]
+fn every_span_that_ends_after_unscanned_to_is_in_the_answer() {
+    let (root, mut state, days) = four_days("span-query-cut-bound");
+    let want: Vec<(i64, [u8; 8])> = days
+        .iter()
+        .flat_map(|&d| (0..30).filter(|i| i % 3 == 0).map(move |i| nth(d, i)))
+        .map(|s| (s.end, s.span_id))
+        .collect();
+    let long = Duration::from_secs(3_600);
+    for at in [None, Some(bounds(days[1]).0)] {
+        let q = TraceQuery {
+            trace: trace_zero(),
+            project: None,
+            at,
+        };
+        let all = trace_for(&root, &q, long, long).unwrap();
+        assert_eq!((all.spans.len(), all.unscanned_to), (want.len(), None));
+        for (hot, blocks) in (0..24).map(|n| (long, n)).chain([(Duration::ZERO, 24)]) {
+            let left = blocks_left(blocks);
+            let t = trace_for(&root, &q, hot, long).unwrap();
+            drop(left);
+            let got: HashSet<_> = t.spans.iter().map(|s| (s.end, s.span_id)).collect();
+            assert!(got.iter().all(|s| want.contains(s)));
+            let missed = want.iter().filter(|s| !got.contains(s)).map(|s| s.0).max();
+            assert!(
+                missed.is_none_or(|end| t.unscanned_to.is_some_and(|cut| end <= cut)),
+                "{at:?} {blocks}: {missed:?} missed past {:?}",
+                t.unscanned_to
+            );
+        }
+    }
     state.close_all().unwrap();
 }
