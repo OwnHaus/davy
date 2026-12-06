@@ -160,7 +160,9 @@ fn stats_group_by_name_and_name_projects_by_slug() {
         v["groups"][1]["max_ms"].as_f64().map(f64::round),
         Some(1_840.0)
     );
-    assert!(v["note"].as_str().unwrap().contains("never scaled"));
+    // The fixture's SDK gave no sample rate and Davy kept every trace.
+    assert_eq!(v["sample_rate"], json!({"low": 1.0, "high": 1.0}));
+    assert_eq!(v["note"], super::search::NOTE_RATED);
     let by = r.stats(
         None,
         window,
@@ -403,4 +405,12 @@ fn last_span_cut_before_it_found_one_is_an_error_not_none() {
             time::rfc3339(day_ends)
         )
     );
+}
+
+#[test]
+fn a_sample_rate_reads_to_seven_significant_digits() {
+    let r = super::SampleRate::of((0.1 * 0.3, 1.0));
+    assert_eq!((r.low, r.high), (0.03, 1.0));
+    let tiny = super::SampleRate::of((1.234_567_89e-9, 0.5));
+    assert_eq!(tiny.low, 1.234_568e-9);
 }

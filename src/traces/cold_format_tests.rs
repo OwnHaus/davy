@@ -1,5 +1,5 @@
 use super::{
-    BlockKind, ERROR, Entry, Footer, HEAD, HEADER, Header, MAX_BLOCK_ROWS, Meta, SEGMENT,
+    BlockKind, ERROR, Entry, Footer, HEAD, HEADER, Header, MAX_BLOCK_ROWS, Meta, RATES, SEGMENT,
     check_head, head,
 };
 use crate::logs::store::cold::format::Reader;
@@ -32,6 +32,9 @@ fn a_header_round_trips_with_the_bits_its_kind_allows() {
         (BlockKind::Errors, ERROR),
         (BlockKind::Errors, ERROR | SEGMENT),
         (BlockKind::Other, 0),
+        (BlockKind::Segments, SEGMENT | RATES),
+        (BlockKind::Errors, ERROR | SEGMENT | RATES),
+        (BlockKind::Other, RATES),
     ] {
         let h = header(kind, bits, 3);
         assert_eq!(decoded(&h).unwrap(), h);
@@ -47,7 +50,8 @@ fn a_header_whose_bits_or_sizes_lie_is_refused() {
         (BlockKind::Errors, SEGMENT),
         (BlockKind::Other, SEGMENT),
         (BlockKind::Other, ERROR),
-        (BlockKind::Errors, 4 | ERROR),
+        (BlockKind::Errors, 8 | ERROR),
+        (BlockKind::Other, RATES | ERROR),
     ] {
         assert!(decoded(&header(kind, bits, 3)).is_err(), "{kind:?} {bits}");
     }
@@ -164,7 +168,10 @@ fn a_head_of_a_cold_log_file_is_not_a_span_file() {
     let mut log = head();
     log[..8].copy_from_slice(b"DAVYCOLD");
     assert!(check_head(&log).is_err());
-    let mut v2 = head();
-    v2[8] = 2;
-    assert!(check_head(&v2).is_err());
+    for (version, ok) in [(0, false), (1, true), (2, true), (3, false)] {
+        let mut h = head();
+        h[8] = version;
+        assert_eq!(check_head(&h).is_ok(), ok, "version {version}");
+    }
+    assert_eq!(head()[8], 2, "the version written");
 }

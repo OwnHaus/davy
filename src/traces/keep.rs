@@ -2,11 +2,22 @@
 //! project may keep a share of its traces, decided by trace id so that
 //! every project and every service keeps the same traces, whole.
 
-use super::{AttrValue, Batch, n64};
+use super::{AttrValue, Batch, SAMPLE_RATE, n64};
 
 /// Set on a span kept at a keep rate below 1: the rate, so the rate a
 /// span was kept at is the SDK's times Davy's.
 pub const KEEP: &str = "davy.keep";
+
+/// The rate a span was kept at: the SDK's sample rate ([`SAMPLE_RATE`]),
+/// 1 without one, times [`KEEP`], 1 without it. `get` gives an attribute
+/// as a number. A value outside (0, 1], which ingest never stores, counts
+/// as none. Counts are never scaled by it; span stats give its lowest and
+/// highest ("Span stats" under "Traces" in `docs/design.md`).
+pub fn kept_at(get: impl Fn(&str) -> Option<f64>) -> f64 {
+    let rate = |k| get(k).filter(|r| *r > 0.0 && *r <= 1.0).unwrap_or(1.0);
+    // Two tiny rates could round to 0, which is no rate.
+    (rate(SAMPLE_RATE) * rate(KEEP)).max(f64::MIN_POSITIVE)
+}
 
 /// One in a million, the step of a keep rate.
 pub const MILLION: u32 = 1_000_000;

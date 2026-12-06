@@ -27,9 +27,35 @@ pub struct StatsView {
     pub distinct: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capped: Option<usize>,
+    /// The lowest and highest rate the spans counted were kept at, left
+    /// out when none were counted or some were stored before Davy kept it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<SampleRate>,
     #[serde(flatten)]
     pub read: Read,
     pub note: &'static str,
+}
+
+/// The rates the spans counted were kept at: the SDK's sample rate times
+/// Davy's keep rate, each 1 when there was none. Seven significant digits.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct SampleRate {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl SampleRate {
+    pub(super) fn of((low, high): (f64, f64)) -> Self {
+        Self {
+            low: digits(low),
+            high: digits(high),
+        }
+    }
+}
+
+/// `rate` to seven significant digits, so 0.1 times 0.3 reads 0.03.
+fn digits(rate: f64) -> f64 {
+    format!("{rate:.6e}").parse().unwrap_or(rate)
 }
 
 /// One group of span stats.
@@ -52,8 +78,13 @@ pub struct Group {
     pub partial: bool,
 }
 
-/// What every stats answer says of its numbers.
+/// What a stats answer without `sample_rate` says of its numbers.
 pub const NOTE: &str = "Percentiles come from a histogram and may be off by 1%. Counts are of the spans stored, never scaled by a sample rate.";
+/// The same when some spans counted were stored before Davy kept the
+/// rate they were kept at.
+pub const NOTE_UNRATED: &str = "Percentiles come from a histogram and may be off by 1%. Counts are of the spans stored, never scaled by a sample rate. sample_rate is left out: some of the spans were stored before Davy kept the rate they were kept at.";
+/// The same with `sample_rate`.
+pub const NOTE_RATED: &str = "Percentiles come from a histogram and may be off by 1%. Counts are of the spans stored, never scaled: sample_rate gives the lowest and highest rate they were kept at, the SDK's sample rate times Davy's keep rate, so count / high to count / low estimates the spans sent.";
 
 impl Reader {
     /// The spans of `project` that end in the window and match `filter`.
@@ -131,8 +162,13 @@ impl Reader {
             missing: stats.missing,
             distinct: stats.distinct,
             capped: stats.capped,
+            sample_rate: stats.sample_rate.map(SampleRate::of),
             read: Read::of(stats.cold.as_ref(), stats.unscanned_to),
-            note: NOTE,
+            note: match (stats.sample_rate, stats.total) {
+                (Some(_), _) => NOTE_RATED,
+                (None, 0) => NOTE,
+                (None, _) => NOTE_UNRATED,
+            },
         })
     }
 

@@ -9,6 +9,7 @@
 //!             service*    varint length + 1, 0 for none, then its bytes
 //!             op*         the same
 //!             name*       varint length, then its bytes
+//!             rate*       f64, the rate the span was kept at, in a block with the bit RATES only
 //! attributes  per row: varint length, then a JSON object, length 0 for none
 //! ```
 //!
@@ -16,7 +17,7 @@
 //! together and compress well, and stats read the columns frame alone.
 
 use super::super::StoredSpan;
-use super::format::{BlockKind, ERROR, Header, MAX_BLOCK_ROWS, MAX_FRAME_BYTES, SEGMENT};
+use super::format::{BlockKind, ERROR, Header, MAX_BLOCK_ROWS, MAX_FRAME_BYTES, RATES, SEGMENT};
 use crate::logs::store::cold::format::{Reader, put_varint, unzigzag, zigzag};
 use crate::traces::{SpanKind, SpanStatus};
 use anyhow::{Context, Result, bail, ensure};
@@ -25,8 +26,8 @@ use serde_json::{Map, Value};
 const PARENT: u8 = 1 << 6;
 const SEGMENT_FLAG: u8 = 1 << 5;
 /// The most a row's columns take besides its strings: two varints, the
-/// flags, three ids, and three string lengths.
-const ROW_FIXED: usize = 10 + 10 + 1 + 16 + 8 + 8 + 3 * 10;
+/// flags, three ids, three string lengths and the rate.
+const ROW_FIXED: usize = 10 + 10 + 1 + 16 + 8 + 8 + 3 * 10 + 8;
 
 /// The rows of a block of one kind, as they are added.
 #[derive(Default)]
@@ -45,6 +46,7 @@ pub(crate) struct Builder {
     services: Vec<u8>,
     ops: Vec<u8>,
     names: Vec<u8>,
+    rates: Vec<u8>,
     attributes: Vec<u8>,
     pub(crate) trace_ids: Vec<[u8; 16]>,
 }
@@ -64,6 +66,7 @@ impl Builder {
             &self.services,
             &self.ops,
             &self.names,
+            &self.rates,
         ]
         .iter()
         .map(|c| c.len())
@@ -99,7 +102,7 @@ impl Builder {
         put_varint(&mut self.durations, span.duration);
         self.max_duration = self.max_duration.max(span.duration);
         self.flags.push(flags(span));
-        self.bits |= bits(span);
+        self.bits |= bits(span) | RATES;
         self.ids.extend_from_slice(&span.trace_id);
         self.ids.extend_from_slice(&span.span_id);
         if let Some(p) = span.parent_span_id {
@@ -109,6 +112,7 @@ impl Builder {
         put_text(&mut self.ops, span.op.as_deref());
         put_varint(&mut self.names, span.name.len() as u64);
         self.names.extend_from_slice(span.name.as_bytes());
+        self.rates.extend_from_slice(&span.kept_at().to_le_bytes());
         put_varint(&mut self.attributes, attributes.len() as u64);
         self.attributes.extend_from_slice(attributes);
         self.trace_ids.push(span.trace_id);
@@ -140,6 +144,7 @@ impl Builder {
             b.services,
             b.ops,
             b.names,
+            b.rates,
         ] {
             columns.extend_from_slice(&c);
         }
@@ -191,6 +196,8 @@ pub(crate) struct Columns {
     pub(crate) services: Vec<Option<String>>,
     pub(crate) ops: Vec<Option<String>>,
     pub(crate) names: Vec<String>,
+    /// The rate each span was kept at, none in a block without [`RATES`].
+    pub(crate) rates: Option<Vec<f64>>,
 }
 
 impl Columns {
@@ -226,6 +233,9 @@ impl Columns {
         let names = (0..rows)
             .map(|_| text(&mut r, false).map(Option::unwrap_or_default))
             .collect::<Result<Vec<_>>>()?;
+        let rates = (header.bits & RATES != 0)
+            .then(|| (0..rows).map(|_| rate(&mut r)).collect::<Result<Vec<_>>>())
+            .transpose()?;
         ensure!(r.left() == 0, "{} bytes after the columns", r.left());
         let c = Self {
             ends,
@@ -237,6 +247,7 @@ impl Columns {
             services,
             ops,
             names,
+            rates,
         };
         c.check(header)?;
         Ok(c)
@@ -267,7 +278,7 @@ impl Columns {
             bits |= if error { ERROR } else { 0 } | if segment { SEGMENT } else { 0 };
         }
         ensure!(
-            bits == h.bits,
+            bits == h.bits & !RATES,
             "rows of bits {bits:#b}, header {:#b}",
             h.bits
         );
@@ -329,6 +340,13 @@ fn ids(r: &mut Reader<'_>, rows: usize) -> Result<Ids> {
         spans.push(r.take(8)?.try_into()?);
     }
     Ok((traces, spans))
+}
+
+/// A rate of the columns: a number in (0, 1], as the writer computed it.
+fn rate(r: &mut Reader<'_>) -> Result<f64> {
+    let rate = f64::from_le_bytes(r.take(8)?.try_into()?);
+    ensure!(rate > 0.0 && rate <= 1.0, "a rate of {rate}");
+    Ok(rate)
 }
 
 fn texts(r: &mut Reader<'_>, rows: usize) -> Result<Vec<Option<String>>> {

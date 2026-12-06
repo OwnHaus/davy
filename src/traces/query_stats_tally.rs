@@ -60,6 +60,11 @@ pub(super) struct Tally {
     pub(super) missing: u64,
     /// Moves on each time groups are dropped and slots change.
     pub(super) generation: u64,
+    /// Spans counted whose rate the store held, and the lowest and
+    /// highest of those rates.
+    rated: u64,
+    low: f64,
+    high: f64,
 }
 
 impl Tally {
@@ -75,7 +80,27 @@ impl Tally {
             total: 0,
             missing: 0,
             generation: 0,
+            rated: 0,
+            low: f64::INFINITY,
+            high: f64::NEG_INFINITY,
         }
+    }
+
+    /// Notes the rate a span counted was kept at, `None` when the store
+    /// does not hold it. Each span counted is noted once.
+    pub(super) fn rate(&mut self, rate: Option<f64>) {
+        if let Some(r) = rate {
+            self.rated += 1;
+            self.low = self.low.min(r);
+            self.high = self.high.max(r);
+        }
+    }
+
+    /// The lowest and highest rate the spans counted were kept at, when
+    /// the store held it for every one: a range of some of them would
+    /// stand for all of them, and none is better than that.
+    pub(super) fn rates(&self) -> Option<(f64, f64)> {
+        (self.total > 0 && self.rated == self.total).then_some((self.low, self.high))
     }
 
     /// Counts a span of `duration` with `key`, `None` for no value, that

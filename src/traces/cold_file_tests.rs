@@ -1,7 +1,7 @@
 use super::{
     super::{
         block::tests::span,
-        format::{BlockKind, ERROR, HEAD, Meta, SEGMENT},
+        format::{BlockKind, ERROR, HEAD, Meta, RATES, SEGMENT},
     },
     SpanFile, Writer, yyyymmdd,
 };
@@ -76,14 +76,17 @@ fn spans_go_into_blocks_of_their_kind_and_read_back_whole() {
         kinds(BlockKind::Errors),
         kinds(BlockKind::Other),
     );
-    assert_eq!((segments, errors, other), (2, 1, 17));
+    assert_eq!((segments, errors, other), (3, 1, 19));
     let bits: Vec<u8> = f.footer.blocks.iter().map(|e| e.header.bits).collect();
-    assert!(bits.contains(&(ERROR | SEGMENT)), "a failed segment");
+    assert!(
+        bits.contains(&(ERROR | SEGMENT | RATES)),
+        "a failed segment"
+    );
     assert_eq!(
         f.footer
             .blocks
             .iter()
-            .filter(|e| e.header.bits == SEGMENT)
+            .filter(|e| e.header.bits == SEGMENT | RATES)
             .count(),
         segments
     );

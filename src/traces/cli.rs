@@ -274,9 +274,17 @@ fn print_spans(out: &mut impl Write, found: &SearchView) -> Result<()> {
 
 /// A summary line, then a tab-separated row per group under a header.
 fn print_stats(out: &mut impl Write, s: &StatsView) -> Result<()> {
+    let rate = match s
+        .sample_rate
+        .map(|r| (r.low.to_string(), r.high.to_string()))
+    {
+        Some((low, high)) if low == high => format!(", kept at a rate of {low}"),
+        Some((low, high)) => format!(", kept at a rate of {low} to {high}"),
+        None => String::new(),
+    };
     writeln!(
         out,
-        "{} spans, {} in other values, {} without the field",
+        "{} spans, {} in other values, {} without the field{rate}",
         s.total, s.other, s.missing
     )?;
     writeln!(

@@ -295,8 +295,12 @@ fn rewrite(ast: UserInputAst) -> Result<UserInputAst, String> {
 
 /// Fields of the day index a query does not name: the call takes the
 /// project and the window as arguments, and a trace by its id is a
-/// lookup, so a field here could only widen or bypass them.
-const RAW: [&str; 6] = ["dur", "end", "trace_id", "span_id", "parent", "project"];
+/// lookup, so a field here could only widen or bypass them. The rate is
+/// a fast field a cold block's rows do not hold as a field, so a query
+/// on it could not mean the same in both tiers.
+const RAW: [&str; 7] = [
+    "dur", "end", "trace_id", "span_id", "parent", "project", "rate",
+];
 
 /// The field `leaf` names, when it names one.
 fn field_of(leaf: &UserInputLeaf) -> Option<&str> {

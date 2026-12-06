@@ -1,12 +1,15 @@
 //! How span stats read one day: the hot index from its fast fields, one
 //! segment at a time, or from stored documents for an attribute; cold
 //! blocks from their columns frame when the query's hints are the whole
-//! query and the group is a column, else from their rows.
+//! query and the group is a column, else from their rows. Each span's
+//! rate comes the same way: the day's rate column or the block's, or its
+//! stored attributes, so only a day or block made before Davy kept the
+//! rate leaves it out.
 
 use super::{
     super::{
         super::SpanStatus,
-        StoredSpan,
+        RATE, StoredSpan,
         cold::{Columns, SpanFile},
         schema, stored,
     },
@@ -108,6 +111,14 @@ fn timing(dur: &Fast<u64>, status: &Fast<u64>, doc: DocId) -> (u64, bool) {
     )
 }
 
+/// The rate column of `seg`, none in a day made before it.
+fn rates(seg: &SegmentReader) -> Result<Option<Fast<f64>>> {
+    if seg.schema().get_field(RATE).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(seg.fast_fields().f64(RATE)?))
+}
+
 /// Groups by the text fast field `field`, until the deadline. A term's
 /// slot is looked up once and cached in [`Slots`]. Whether it read all.
 fn texts(
@@ -119,10 +130,12 @@ fn texts(
     let fast = seg.fast_fields();
     let (dur, status) = (fast.u64("dur")?, fast.u64("status")?);
     let column = fast.str(field)?;
+    let rates = rates(seg)?;
     let mut slots = Slots::new(column.as_ref().map_or(0, |c| c.num_terms()));
     let mut text = String::new();
     each(seg, weight, deadline, |doc| {
         let (d, error) = timing(&dur, &status, doc);
+        tally.rate(rates.as_ref().and_then(|r| r.first(doc)));
         let Some((c, ord)) = (column.as_ref()).and_then(|c| Some((c, c.term_ords(doc).next()?)))
         else {
             tally.add(None, d, error);
@@ -151,8 +164,10 @@ fn projects(
     let fast = seg.fast_fields();
     let (dur, status) = (fast.u64("dur")?, fast.u64("status")?);
     let project = fast.u64("project")?;
+    let rates = rates(seg)?;
     each(seg, weight, deadline, |doc| {
         let (d, error) = timing(&dur, &status, doc);
+        tally.rate(rates.as_ref().and_then(|r| r.first(doc)));
         tally.add(project.first(doc).map(KeyRef::Num), d, error);
         Ok(())
     })
@@ -169,6 +184,7 @@ fn attributes(
     let f = schema().1;
     each(seg, weight, deadline, |doc| {
         let s = stored(searcher, &f, DocAddress::new(ord, doc))?;
+        tally.rate(Some(s.kept_at()));
         let error = s.status == SpanStatus::Error;
         let attributes = Value::Object(s.attributes);
         add_attribute(tally, &attributes, path, (s.duration, error));
@@ -178,6 +194,7 @@ fn attributes(
 
 /// Counts `s` in `tally`, grouped by `by`.
 fn add_span(tally: &mut Tally, by: &By, mut s: StoredSpan) {
+    tally.rate(Some(s.kept_at()));
     let error = s.status == SpanStatus::Error;
     let attributes;
     let value = match by {
@@ -285,6 +302,7 @@ fn add_columns(
             Column::Project => Some(KeyRef::Num(project)),
         };
         let error = cols.status(i) == SpanStatus::Error;
+        tally.rate(cols.rates.as_ref().map(|r| r[i]));
         tally.add(key, cols.durations[i], error);
     }
 }

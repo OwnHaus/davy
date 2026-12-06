@@ -147,7 +147,10 @@ fn traces_print_spans_by_the_filters_and_stats_per_group() {
         &["--since", &since, "--stats", "--sort", "count"],
     );
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "3 spans, 0 in other values, 0 without the field");
+    assert_eq!(
+        lines[0],
+        "3 spans, 0 in other values, 0 without the field, kept at a rate of 1"
+    );
     assert!(lines[2].starts_with("GET /stock\t2\t0\t0\t"), "{out}");
     assert!(err.contains("never scaled"), "{err}");
     let every = [

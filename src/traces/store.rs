@@ -18,7 +18,9 @@ use std::{
 };
 use tantivy::{
     DocAddress, IndexWriter, Searcher, TantivyDocument,
-    schema::{FAST, Field, INDEXED, OwnedValue, STORED, STRING, Schema, TEXT, Value as _},
+    schema::{
+        FAST, Field, INDEXED, OwnedValue, STORED, STRING, Schema, SchemaBuilder, TEXT, Value as _,
+    },
 };
 
 #[path = "writer.rs"]
@@ -96,7 +98,26 @@ struct Fields {
     attributes: Field,
 }
 
+/// The last field of a day index: the rate its span was kept at
+/// ([`super::keep::kept_at`]), a fast field only. A day made before Davy
+/// kept it has none, so the writer and span stats look it up in the
+/// schema of the day they open.
+pub(super) const RATE: &str = "rate";
+
 fn schema() -> (Schema, Fields) {
+    let (mut b, f) = builder();
+    b.add_f64_field(RATE, FAST);
+    (b.build(), f)
+}
+
+/// The schema of a day made before [`RATE`].
+#[cfg(test)]
+pub(super) fn unrated() -> Schema {
+    builder().0.build()
+}
+
+/// Every field but [`RATE`], in the order the day indexes hold them.
+fn builder() -> (SchemaBuilder, Fields) {
     let mut b = Schema::builder();
     let f = Fields {
         project: b.add_u64_field("project", INDEXED | FAST | STORED),
@@ -113,10 +134,11 @@ fn schema() -> (Schema, Fields) {
         segment: b.add_u64_field("segment", INDEXED | FAST),
         attributes: b.add_json_field("attributes", TEXT | STORED),
     };
-    (b.build(), f)
+    (b, f)
 }
 
-fn document(f: &Fields, span: Span) -> TantivyDocument {
+/// The document of `span`, with its rate in `rate` when its day has it.
+fn document(f: &Fields, span: Span, rate: Option<Field>) -> TantivyDocument {
     let mut d = TantivyDocument::default();
     d.add_u64(f.project, span.project_id.cast_unsigned());
     d.add_i64(f.end, span.end);
@@ -147,8 +169,26 @@ fn document(f: &Fields, span: Span) -> TantivyDocument {
             attributes.insert(k.to_owned(), owned(v.clone()));
         }
     }
+    if let Some(field) = rate {
+        d.add_f64(field, super::keep::kept_at(|k| number(attributes.get(k)?)));
+    }
     d.add_object(f.attributes, attributes);
     d
+}
+
+/// `v` as a number, as [`Value::as_f64`] reads it back from the stored
+/// JSON, so a day's rate column and its stored attributes agree.
+fn number(v: &OwnedValue) -> Option<f64> {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a rate in (0, 1] stored as a whole number is 1"
+    )]
+    match v {
+        OwnedValue::F64(n) => Some(*n),
+        OwnedValue::I64(n) => Some(*n as f64),
+        OwnedValue::U64(n) => Some(*n as f64),
+        _ => None,
+    }
 }
 
 /// What a span's document holds and may wait in Tantivy's channel: the
@@ -179,6 +219,8 @@ struct OpenDay {
     last_write: Instant,
     dirty: bool,
     pipeline: Pipeline,
+    /// [`RATE`] in the day's own schema, none in a day made before it.
+    rate: Option<Field>,
     /// What the day stores per project since its last commit, by
     /// [`weight`], for `trace_days` once the commit holds.
     pending: HashMap<i64, crate::usage::Count>,
@@ -256,6 +298,7 @@ impl State {
                 last_write: Instant::now(),
                 dirty: false,
                 pipeline: Pipeline::default(),
+                rate: index.schema().get_field(RATE).ok(),
                 pending: HashMap::new(),
             };
             self.open.insert(day, open);
@@ -305,7 +348,7 @@ impl State {
                     return;
                 }
             };
-            if let Err(e) = open.writer.add_document(document(&fields, span)) {
+            if let Err(e) = open.writer.add_document(document(&fields, span, open.rate)) {
                 // As after a failed commit, the writer may have lost its
                 // indexing thread. The day opens again on its next span.
                 self.open.remove(&day);
@@ -435,6 +478,13 @@ pub fn read_trace(
     let mut spans = query::kept(root, day, project, trace)?;
     spans.sort_by_key(|s| (s.end, s.span_id));
     Ok(spans)
+}
+
+impl StoredSpan {
+    /// The rate the span was kept at, from its attributes.
+    pub(crate) fn kept_at(&self) -> f64 {
+        super::keep::kept_at(|k| self.attributes.get(k)?.as_f64())
+    }
 }
 
 fn stored(searcher: &Searcher, f: &Fields, at: DocAddress) -> Result<StoredSpan> {

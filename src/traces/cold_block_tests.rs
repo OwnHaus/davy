@@ -42,17 +42,18 @@ fn a_block_of_spans_round_trips_column_by_column() {
     let (h, columns, attrs) = built(&spans);
     assert_eq!(
         (h.rows, h.min_end, h.max_end, h.max_duration, h.bits),
-        (3, 900, 1_500, 3_000, 0)
+        (3, 900, 1_500, 3_000, super::RATES)
     );
     // Ends from 0: 1,000, then -100 and +600 as zigzag varints; three
     // durations, three flags, three pairs of ids, one parent, then the
-    // services, the ops and the names.
+    // services, the ops, the names and three rates.
     assert_eq!(&columns[..6], [0xd0, 0x0f, 0xc7, 0x01, 0xb0, 0x09]);
     assert_eq!(
         columns.len(),
-        6 + 6 + 3 + 3 * 24 + 8 + (4 + 4 + 1) + (1 + 1 + 12) + 3 * 7
+        6 + 6 + 3 + 3 * 24 + 8 + (4 + 4 + 1) + (1 + 1 + 12) + 3 * 7 + 3 * 8
     );
     let c = Columns::decode(&columns, &h).unwrap();
+    assert_eq!(c.rates, Some(vec![1.0; 3]));
     let a = attributes(&attrs, 3).unwrap();
     let back: Vec<_> = a
         .into_iter()
@@ -124,4 +125,46 @@ fn a_lookup_parses_only_the_rows_it_takes() {
     assert_eq!(a, want);
     assert!(attributes_of(&raw, 3, |_, _| true).is_err(), "row 1 parsed");
     assert!(attributes_of(&raw, 4, |_, _| false).is_err(), "a row short");
+}
+
+#[test]
+fn each_row_keeps_the_sdk_rate_times_the_keep_rate() {
+    let mut rated = [span(1, 1_000), span(2, 1_100), span(3, 1_200)];
+    rated[0]
+        .attributes
+        .insert("sentry.sample_rate".into(), json!(0.25));
+    rated[0].attributes.insert("davy.keep".into(), json!(0.5));
+    rated[1].attributes.insert("davy.keep".into(), json!(0.1));
+    // Ingest never stores a rate out of (0, 1]; one counts as none.
+    rated[2]
+        .attributes
+        .insert("sentry.sample_rate".into(), json!(2.0));
+    let (h, columns, _) = built(&rated);
+    let c = Columns::decode(&columns, &h).unwrap();
+    assert_eq!(c.rates, Some(vec![0.125, 0.1, 1.0]));
+}
+
+#[test]
+fn a_block_from_before_the_rates_reads_without_them() {
+    let (h, mut columns, _) = built(&[span(1, 1_000), span(2, 900)]);
+    columns.truncate(columns.len() - 2 * 8);
+    let old = super::Header {
+        bits: h.bits & !super::RATES,
+        columns_raw: u32::try_from(columns.len()).unwrap(),
+        ..h
+    };
+    let c = Columns::decode(&columns, &old).unwrap();
+    assert_eq!((c.len(), c.rates), (2, None));
+}
+
+#[test]
+fn a_rate_out_of_range_is_refused() {
+    let (h, columns, _) = built(&[span(1, 1_000)]);
+    for bad in [0.0, -0.5, 1.5, f64::NAN, f64::INFINITY] {
+        let mut lie = columns.clone();
+        let at = lie.len() - 8;
+        lie[at..].copy_from_slice(&f64::to_le_bytes(bad));
+        let e = format!("{:#}", Columns::decode(&lie, &h).unwrap_err());
+        assert!(e.contains("a rate of"), "{bad}: {e}");
+    }
 }

@@ -36,7 +36,7 @@ mod summary;
 #[path = "view_trace.rs"]
 mod trace;
 
-pub use search::{Group, SearchView, StatsView};
+pub use search::{Group, SampleRate, SearchView, StatsView};
 pub use summary::{Brief, TraceSummary};
 pub use trace::{Error, SpanView, TraceView, Truncated};
 

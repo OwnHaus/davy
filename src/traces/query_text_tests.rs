@@ -139,6 +139,7 @@ fn fields_the_call_takes_as_arguments_are_refused_in_the_text() {
         "project:2",
         "name:checkout OR project:IN [2 3]",
         "NOT project:1",
+        "rate:<0.5",
     ] {
         let e = format!("{:#}", check(text).unwrap_err());
         assert!(

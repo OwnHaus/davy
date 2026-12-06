@@ -135,6 +135,10 @@ pub struct Stats {
     pub distinct: Option<u64>,
     /// The cap, when the spans had more values than it.
     pub capped: Option<usize>,
+    /// The lowest and highest rate the spans counted were kept at, the
+    /// SDK's sample rate times Davy's keep rate. None when no span was
+    /// counted or some were stored before Davy kept the rate.
+    pub sample_rate: Option<(f64, f64)>,
     /// What the call read of the cold tier, none when it read no cold
     /// file.
     pub cold: Option<ColdScan>,
@@ -211,6 +215,7 @@ fn answer(
     unscanned_to: Option<i64>,
 ) -> Stats {
     let (total, missing, capped) = (tally.total, tally.missing, tally.capped());
+    let sample_rate = tally.rates();
     let (kept, distinct) = tally.into_groups();
     let mut groups: Vec<Group> = kept.into_iter().map(|(key, e)| group(key, &e)).collect();
     groups.sort_unstable_by(|a, b| rank(q.sort, a, b).then_with(|| a.key.cmp(&b.key)));
@@ -223,6 +228,7 @@ fn answer(
         missing,
         distinct,
         capped,
+        sample_rate,
         cold,
         unscanned_to,
     }
@@ -260,3 +266,7 @@ fn rank(sort: Sort, a: &Group, b: &Group) -> Ordering {
 #[cfg(test)]
 #[path = "query_stats_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "query_stats_rate_tests.rs"]
+mod rate_tests;

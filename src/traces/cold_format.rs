@@ -11,7 +11,7 @@
 //! Every number is little endian. A block holds spans of one
 //! [`BlockKind`]. Its header holds the kind, its rows, the size of each
 //! frame, its oldest and newest end, its longest duration and the bits
-//! [`ERROR`] and [`SEGMENT`]. A footer entry holds a block's offset,
+//! [`ERROR`], [`SEGMENT`] and [`RATES`]. A footer entry holds a block's offset,
 //! length, a checksum per frame, the same header and the bloom filter of
 //! the block's trace ids, so a reader that has the footer skips a block
 //! by its header or its bloom and fetches the columns of one without its
@@ -28,7 +28,9 @@ use crate::logs::store::cold::format::{Reader, checksum};
 use anyhow::{Context, Result, ensure};
 
 pub(crate) const MAGIC: [u8; 8] = *b"DAVYSPAN";
-pub(crate) const VERSION: u32 = 1;
+/// The version written. Version 1, whose blocks have no rate column,
+/// is read too.
+pub(crate) const VERSION: u32 = 2;
 /// Magic and version at the start of the file.
 pub(crate) const HEAD_LEN: usize = 12;
 pub(crate) const HEAD: u64 = HEAD_LEN as u64;
@@ -65,6 +67,9 @@ pub(crate) const MAX_FOOTER: u64 = 64 << 20;
 pub(crate) const ERROR: u8 = 1;
 /// The block holds a segment.
 pub(crate) const SEGMENT: u8 = 2;
+/// The block's columns frame ends in the rate each span was kept at.
+/// The writer sets it on every block since version 2.
+pub(crate) const RATES: u8 = 4;
 
 /// The three kinds of block. A span is an error span when its status is
 /// Error, segment or not; a segment when it is one without an error; and
@@ -94,6 +99,7 @@ impl BlockKind {
 
     /// Whether `bits` may be the header bits of a block of this kind.
     fn allows(self, bits: u8) -> bool {
+        let bits = bits & !RATES;
         match self {
             Self::Errors => bits & ERROR != 0 && bits <= ERROR | SEGMENT,
             Self::Segments => bits == SEGMENT,
@@ -125,7 +131,7 @@ pub(crate) struct Header {
     pub(crate) min_end: i64,
     pub(crate) max_end: i64,
     pub(crate) max_duration: u64,
-    /// [`ERROR`] and [`SEGMENT`].
+    /// [`ERROR`], [`SEGMENT`] and [`RATES`].
     pub(crate) bits: u8,
 }
 
@@ -163,8 +169,8 @@ pub(crate) fn check_head(b: &[u8]) -> Result<()> {
     );
     let version = u32::from_le_bytes([b[8], b[9], b[10], b[11]]);
     ensure!(
-        version == VERSION,
-        "cold span file version {version}, not {VERSION}"
+        (1..=VERSION).contains(&version),
+        "cold span file version {version}, not 1 to {VERSION}"
     );
     Ok(())
 }
