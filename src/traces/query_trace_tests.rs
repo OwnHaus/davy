@@ -8,7 +8,7 @@ use super::{
         read_trace,
         tests::{MIDNIGHT, TRACE, span},
     },
-    ColdScan, Trace, TraceQuery, bounds,
+    BUDGET, ColdScan, Trace, TraceQuery, bounds,
     cold::blocks_left,
     deadline::checks_left,
     search_tests::upload,
@@ -282,5 +282,22 @@ fn a_hot_read_out_of_time_cuts_the_lookup_at_the_end_of_its_day() {
         drop(checks);
         assert_eq!((t.total, t.unscanned_to), (total, Some(bounds(cut).1)));
     }
+    state.close_all().unwrap();
+}
+
+#[test]
+fn a_lookup_out_of_time_while_opening_files_says_where_it_stopped() {
+    let (root, mut state, days) = four_days("span-lookup-open-cut");
+    let q = TraceQuery {
+        trace: [7; 16],
+        project: None,
+        at: None,
+    };
+    // No block lets an id stored nowhere through, so only the opening of
+    // the files sees the cold budget run out: at the newest day, cold.
+    let got = trace_for(&root, &q, Duration::from_secs(3600), Duration::ZERO).unwrap();
+    assert_eq!((got.total, got.unscanned_to), (0, Some(bounds(days[0]).1)));
+    let got = trace_for(&root, &q, Duration::from_secs(3600), BUDGET).unwrap();
+    assert_eq!((got.total, got.unscanned_to), (0, None));
     state.close_all().unwrap();
 }

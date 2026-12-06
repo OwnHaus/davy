@@ -96,7 +96,9 @@ impl Pass {
 
     /// Opens the files of `parts`' segments, of `project` only when given,
     /// for the part `window` of the day, and lists the blocks `wants`
-    /// lets through, last block of each file first.
+    /// lets through, last block of each file first. The budget running out
+    /// among the files lists none and stops the pass at the end of
+    /// `window`, as a footer read may cost as much as a block.
     pub(super) fn open(
         &mut self,
         root: &Path,
@@ -123,6 +125,13 @@ impl Pass {
             for (p, mut path) in layout::files(FileKind::Spans, &dir)? {
                 if project.is_some_and(|want| want != p) {
                     continue;
+                }
+                // Out of time among the files: none of the day is read,
+                // so spans up to its end may be missing.
+                if self.clock.elapsed() >= self.budget {
+                    let end = window.1.min(self.until);
+                    self.info.unscanned_to_ns = self.info.unscanned_to_ns.max(Some(end));
+                    return Ok((Vec::new(), Vec::new()));
                 }
                 let store = || self.store_of(root);
                 let at = (parts.day, *seq, p);
