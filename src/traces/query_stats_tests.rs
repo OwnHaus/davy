@@ -7,7 +7,7 @@ use super::{
         search_tests::{fixture, upload},
         stats_tally::{KeyRef, Tally},
     },
-    By, Group, Sort, Stats, StatsQuery, answer, capped_at, stats, stats_for,
+    By, Group, Kept, Sort, Stats, StatsQuery, answer, capped_at, stats, stats_for,
 };
 use crate::{
     logs::store::aggregate::Key,
@@ -29,6 +29,7 @@ fn query(text: Option<&str>, by: By, sort: Sort, top: usize) -> StatsQuery {
         by,
         sort,
         top,
+        kept: Kept::default(),
     }
 }
 

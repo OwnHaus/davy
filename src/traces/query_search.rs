@@ -14,7 +14,7 @@ use super::{
         cold::{Columns, SpanFile},
         schema, stored,
     },
-    BUDGET, ColdScan, bounds,
+    BUDGET, ColdScan, Kept, Only, bounds,
     cold::{Candidate, Pass, Read},
     days,
     deadline::{Deadline, each},
@@ -38,8 +38,7 @@ use std::{
 };
 use tantivy::{
     DocAddress, Term,
-    query::{BooleanQuery, EnableScoring, Query, RangeQuery, TermQuery},
-    schema::IndexRecordOption,
+    query::{BooleanQuery, EnableScoring, Occur, Query, RangeQuery},
 };
 
 /// Which spans a search answers first.
@@ -63,6 +62,8 @@ pub struct SpanQuery {
     pub order: Order,
     /// At most [`MAX_LIMIT`]; more is read as that.
     pub limit: usize,
+    /// What retention keeps: the search answers nothing else.
+    pub kept: Kept,
 }
 
 /// The most spans a search answers.
@@ -172,20 +173,19 @@ fn read_day(
     })
 }
 
-/// The query of a day index: the window, the project and the text.
-pub(super) fn day_query(q: (Option<i64>, (i64, i64)), m: &Matcher) -> BooleanQuery {
+/// The query of a day index: the window, the projects and the text.
+pub(super) fn day_query((only, (low, high)): (&Only, (i64, i64)), m: &Matcher) -> BooleanQuery {
     let f = schema().1;
-    let (project, (low, high)) = q;
-    let mut must: Vec<Box<dyn Query>> = vec![Box::new(RangeQuery::new(
-        Bound::Included(Term::from_field_i64(f.end, low)),
-        Bound::Included(Term::from_field_i64(f.end, high)),
-    ))];
-    if let Some(p) = project {
-        let term = Term::from_field_u64(f.project, p.cast_unsigned());
-        must.push(Box::new(TermQuery::new(term, IndexRecordOption::Basic)));
-    }
-    must.extend(m.query());
-    BooleanQuery::intersection(must)
+    let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
+        Occur::Must,
+        Box::new(RangeQuery::new(
+            Bound::Included(Term::from_field_i64(f.end, low)),
+            Bound::Included(Term::from_field_i64(f.end, high)),
+        )),
+    )];
+    clauses.extend(only.clauses());
+    clauses.extend(m.query().into_iter().map(|q| (Occur::Must, q)));
+    BooleanQuery::new(clauses)
 }
 
 /// Adds the best of the hot index of `day` to `best`: the matches are
@@ -200,7 +200,8 @@ fn hot(
     let Some(searcher) = super::searcher(root, day)? else {
         return Ok(true);
     };
-    let query = day_query((q.project, part(day, q.since, q.until)), m);
+    let only = Only::of(q.project, &q.kept, day);
+    let query = day_query((&only, part(day, q.since, q.until)), m);
     let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
     let mut top = Top::new(q.limit);
     for (ord, seg) in (0..).zip(searcher.segment_readers()) {
@@ -241,8 +242,8 @@ fn cold(
         let h = &f.footer.blocks[i].header;
         h.max_end >= low && h.min_end <= high && m.may_match(h)
     };
-    let project = q.project.map(i64::cast_unsigned);
-    let (mut files, mut candidates) = pass.open(root, parts, (project, (low, high)), wants)?;
+    let only = Only::of(q.project, &q.kept, parts.day);
+    let (mut files, mut candidates) = pass.open(root, parts, (&only, (low, high)), wants)?;
     candidates.sort_by_key(|c| std::cmp::Reverse(best.most(c)));
     let mut scratch = Vec::new();
     for c in candidates {

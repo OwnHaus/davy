@@ -4,7 +4,7 @@ use super::{
         cold::turn::tests::{nth, retention},
         tests::{MIDNIGHT, span},
     },
-    Order, SpanQuery, Spans, bounds,
+    Kept, Order, SpanQuery, Spans, bounds,
     cold::blocks_left,
     search, search_for,
 };
@@ -61,6 +61,7 @@ fn query(text: Option<&str>, order: Order, limit: usize) -> SpanQuery {
         text: text.map(str::to_owned),
         order,
         limit,
+        kept: Kept::default(),
     }
 }
 

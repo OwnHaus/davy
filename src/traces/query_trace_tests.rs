@@ -8,7 +8,7 @@ use super::{
         read_trace,
         tests::{MIDNIGHT, TRACE, span},
     },
-    BUDGET, ColdScan, Trace, TraceQuery, bounds,
+    BUDGET, ColdScan, Kept, Trace, TraceQuery, bounds,
     cold::blocks_left,
     deadline::checks_left,
     search_tests::upload,
@@ -29,6 +29,7 @@ fn lookup(root: &Path, at: Option<i64>) -> Trace {
         trace: TRACE,
         project: None,
         at,
+        kept: Kept::default(),
     };
     // An hour for each tier, so a loaded machine cuts no read short: the
     // budgets have tests of their own.
@@ -122,6 +123,7 @@ fn day_lookup(root: &Path, day: jiff::civil::Date, project: Option<i64>) -> Trac
         trace: trace_zero(),
         project,
         at: Some(bounds(day).0),
+        kept: Kept::default(),
     };
     let hour = Duration::from_secs(3_600);
     trace_for(root, &q, hour, hour).unwrap()
@@ -196,6 +198,7 @@ fn a_lookup_out_of_time_says_where_it_stopped() {
         trace: trace_zero(),
         project: None,
         at: Some(bounds(day).0),
+        kept: Kept::default(),
     };
     let t = trace_for(&root, &q, Duration::ZERO, Duration::from_secs(5)).unwrap();
     assert_eq!((t.spans.len(), t.unscanned_to), (0, Some(bounds(day).1)));
@@ -244,6 +247,7 @@ fn every_span_that_ends_after_unscanned_to_is_in_the_answer() {
             trace: trace_zero(),
             project: None,
             at,
+            kept: Kept::default(),
         };
         let all = trace_for(&root, &q, long, long).unwrap();
         assert_eq!((all.spans.len(), all.unscanned_to), (want.len(), None));
@@ -271,6 +275,7 @@ fn a_hot_read_out_of_time_cuts_the_lookup_at_the_end_of_its_day() {
         trace: trace_zero(),
         project: None,
         at: None,
+        kept: Kept::default(),
     };
     let long = Duration::from_secs(3_600);
     // The newest day is cold. One look at the deadline per hot index of
@@ -292,6 +297,7 @@ fn a_lookup_out_of_time_while_opening_files_says_where_it_stopped() {
         trace: [7; 16],
         project: None,
         at: None,
+        kept: Kept::default(),
     };
     // No block lets an id stored nowhere through, so only the opening of
     // the files sees the cold budget run out: at the newest day, cold.

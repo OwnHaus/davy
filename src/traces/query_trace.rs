@@ -11,7 +11,7 @@
 
 use super::{
     super::{StoredSpan, hex, schema, stored},
-    BUDGET, ColdScan, bounds,
+    BUDGET, ColdScan, Kept, Only, bounds,
     cold::{Pass, Read},
     days,
     deadline::{Deadline, each},
@@ -32,7 +32,7 @@ use std::{
 };
 use tantivy::{
     DocAddress, Term,
-    query::{BooleanQuery, EnableScoring, Query, TermQuery},
+    query::{BooleanQuery, EnableScoring, Occur, Query, TermQuery},
     schema::IndexRecordOption,
 };
 
@@ -52,6 +52,8 @@ pub struct TraceQuery {
     pub project: Option<i64>,
     /// A time near the trace, in nanoseconds: an event's or a log's.
     pub at: Option<i64>,
+    /// What retention keeps: the lookup answers nothing else.
+    pub kept: Kept,
 }
 
 /// What a lookup found of a trace.
@@ -133,6 +135,7 @@ pub(in crate::traces::store) fn kept(
         trace,
         project: Some(project),
         at: None,
+        kept: Kept::default(),
     };
     let began = Instant::now();
     let pass = RefCell::new(Pass::new("trace lookup", began, BUDGET, i64::MAX));
@@ -324,12 +327,11 @@ fn hot(
         return Ok(true);
     };
     let f = schema().1;
-    let term = |t| Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>;
-    let mut must = vec![term(Term::from_field_text(f.trace_id, &hex(&q.trace)))];
-    if let Some(p) = q.project {
-        must.push(term(Term::from_field_u64(f.project, p.cast_unsigned())));
-    }
-    let query = BooleanQuery::intersection(must);
+    let id = Term::from_field_text(f.trace_id, &hex(&q.trace));
+    let id: Box<dyn Query> = Box::new(TermQuery::new(id, IndexRecordOption::Basic));
+    let mut clauses = vec![(Occur::Must, id)];
+    clauses.extend(Only::of(q.project, &q.kept, day).clauses());
+    let query = BooleanQuery::new(clauses);
     let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
     let mut found = Keeper::default();
     for (ord, seg) in searcher.segment_readers().iter().enumerate() {
@@ -378,8 +380,8 @@ fn cold(
     pass: &mut Pass,
     keeper: &mut Keeper<StoredSpan>,
 ) -> Result<()> {
-    let project = q.project.map(i64::cast_unsigned);
-    let window = (project, bounds(parts.day));
+    let only = Only::of(q.project, &q.kept, parts.day);
+    let window = (&only, bounds(parts.day));
     let wants = |f: &super::super::cold::SpanFile<_>, i| f.may_hold(i, &q.trace);
     let (mut files, mut candidates) = pass.open(root, parts, window, wants)?;
     // Newest end first, so a cut leaves unread only blocks that end at or

@@ -6,7 +6,7 @@
 //! store fails. See "Span stats" under "Traces" in docs/design.md.
 
 use super::{
-    BUDGET, ColdScan, bounds,
+    BUDGET, ColdScan, Kept, Only, bounds,
     cold::Pass,
     deadline::Deadline,
     search::{part, window_days},
@@ -95,6 +95,8 @@ pub struct StatsQuery {
     pub sort: Sort,
     /// How many groups to list, 1 to [`MAX_TOP`].
     pub top: usize,
+    /// What retention keeps: the call counts nothing else.
+    pub kept: Kept,
 }
 
 /// One group of span stats. Durations are in nanoseconds.
@@ -184,7 +186,8 @@ fn once(
             break;
         }
         let parts = Parts::of(root, day)?;
-        let window = (q.project, part(day, q.since, q.until));
+        let only = Only::of(q.project, &q.kept, day);
+        let window = (&only, part(day, q.since, q.until));
         if parts.hot && !read::hot(root, day, window, (m, &q.by), &mut tally, deadline)? {
             // Documents are read in no order of time, and the day's cold
             // files end inside it too.

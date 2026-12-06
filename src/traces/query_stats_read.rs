@@ -10,6 +10,7 @@ use super::{
         cold::{Columns, SpanFile},
         schema, stored,
     },
+    Only,
     cold::{Pass, Read},
     deadline::{Deadline, each},
     search::day_query,
@@ -34,8 +35,8 @@ const SLOTS: usize = 4_096;
 /// The status code of a failed span, as the day index stores it.
 const ERROR: u64 = SpanStatus::Error as u64;
 
-/// A project and the part of a day a read is of.
-pub(super) type Window = (Option<i64>, (i64, i64));
+/// The projects and the part of a day a read is of.
+pub(super) type Window<'a> = (&'a Only, (i64, i64));
 
 /// Adds what the hot index of `day` matches to `tally`. Returns false when
 /// `deadline` passed before every matching document was read.
@@ -228,7 +229,7 @@ impl Column {
 pub(super) fn cold(
     root: &Path,
     parts: &Parts,
-    (project, (low, high)): Window,
+    (only, (low, high)): Window,
     (m, by): (&Matcher, &By),
     pass: &mut Pass,
     tally: &mut Tally,
@@ -237,8 +238,7 @@ pub(super) fn cold(
         let h = &f.footer.blocks[i].header;
         h.max_end >= low && h.min_end <= high && m.may_match(h)
     };
-    let window = (project.map(i64::cast_unsigned), (low, high));
-    let (mut files, mut candidates) = pass.open(root, parts, window, wants)?;
+    let (mut files, mut candidates) = pass.open(root, parts, (only, (low, high)), wants)?;
     candidates.sort_by_key(|c| Reverse(c.header.max_end));
     let column = Column::of(by).filter(|_| m.whole);
     let mut scratch = Vec::new();

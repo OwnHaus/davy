@@ -29,8 +29,8 @@ use davy::{
             cold::bench,
             floor, lock_dir,
             query::{
-                BUDGET, By, ColdScan, HOT_BUDGET, Order, Sort, SpanQuery, StatsQuery, TraceQuery,
-                search, stats, trace,
+                BUDGET, By, ColdScan, HOT_BUDGET, Kept, Order, Sort, SpanQuery, StatsQuery,
+                TraceQuery, search, stats, trace,
             },
         },
     },
@@ -379,6 +379,7 @@ fn lookups(
                     trace: trace_id(no, t),
                     project: Some(project(t)),
                     at,
+                    kept: Kept::default(),
                 };
                 let start = Instant::now();
                 let got = trace(root, &q)?;
@@ -466,6 +467,7 @@ fn searches(
             text: Some(text.into()),
             order,
             limit,
+            kept: Kept::default(),
         };
         let what = format!("{label}: search {text:?} {order:?} {limit}");
         timed(&what, fake, || {
@@ -505,6 +507,7 @@ fn span_stats(
             by: by.clone(),
             sort,
             top: 10,
+            kept: Kept::default(),
         };
         let what = format!(
             "{label}: stats {} by {by:?} {sort:?}",

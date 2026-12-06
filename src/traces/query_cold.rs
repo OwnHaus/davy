@@ -4,7 +4,10 @@
 //! store failing stopping the pass as the budget does, and a file or
 //! block that fails a check left out, counted and reported.
 
-use super::super::cold::{SpanFile, format::Header};
+use super::{
+    super::cold::{SpanFile, format::Header},
+    Only,
+};
 use crate::{
     cold_store::Kind,
     logs::store::cold::{
@@ -94,8 +97,8 @@ impl Pass {
         Some(self.info)
     }
 
-    /// Opens the files of `parts`' segments, of `project` only when given,
-    /// for the part `window` of the day, and lists the blocks `wants`
+    /// Opens the files of `parts`' segments, of the projects `only`
+    /// answers, for the part `window` of the day, and lists the blocks `wants`
     /// lets through, last block of each file first. The budget running out
     /// among the files lists none and stops the pass at the end of
     /// `window`, as a footer read may cost as much as a block.
@@ -103,7 +106,7 @@ impl Pass {
         &mut self,
         root: &Path,
         parts: &Parts,
-        (project, window): (Option<u64>, (i64, i64)),
+        (only, window): (&Only, (i64, i64)),
         wants: impl Fn(&SpanFile<Seg>, usize) -> bool,
     ) -> Result<(Vec<Open>, Vec<Candidate>)> {
         let (mut files, mut candidates) = (Vec::new(), Vec::new());
@@ -123,7 +126,7 @@ impl Pass {
         for seq in parts.segments.iter().rev() {
             let dir = layout::segment_dir(root, parts.day, *seq);
             for (p, mut path) in layout::files(FileKind::Spans, &dir)? {
-                if project.is_some_and(|want| want != p) {
+                if !only.answers(p) {
                     continue;
                 }
                 // Out of time among the files: none of the day is read,

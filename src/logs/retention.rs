@@ -96,6 +96,12 @@ impl Policy {
         self.projects.get(&project).copied().unwrap_or(self.default)
     }
 
+    /// The most days any project keeps, so a day before them holds
+    /// nothing any project keeps.
+    pub(crate) fn longest(&self) -> u32 {
+        self.projects.values().copied().fold(self.default, u32::max)
+    }
+
     /// What `day` holds that is past its project's retention at `now`.
     pub(crate) fn cut(&self, day: Date, now: i64) -> Cut {
         let expired = |days: u32| day < day_of(now - DAY_NS * i64::from(days));
