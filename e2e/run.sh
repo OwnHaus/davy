@@ -663,16 +663,33 @@ for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi
   sleep 0.1
 done
-TRACE=$(node "$ROOT/e2e/send-trace.mjs" "$WEB_DSN" "$API_DSN")
-# Spans, logs and the event are each written on their writer's next commit.
-traced() { "$BIN" sql --data "$TR" "SELECT count(*) FROM events WHERE trace_id = '$TRACE'" | tail -n 1; }
-for i in {1..50}; do
-  [ "$(traced)" = 1 ] && [ "$("$BIN" logs --data "$TR" --project api --since 1h "trace_id:$TRACE" | wc -l | tr -d ' ')" -ge 2 ] && break
+SENT=$(node "$ROOT/e2e/send-trace.mjs" "$WEB_DSN" "$API_DSN")
+read -r TRACE WIDE <<<"$SENT"
+# Spans, logs and the event are each written on their writer's next commit,
+# and the page reads once: wait for all the spec asserts, or stop with why.
+ready() {
+  "$BIN" trace "$TRACE" --data "$TR" --unstable-traces --json >"$SCRATCH/trace.json" 2>"$SCRATCH/trace.err" &&
+    "$BIN" trace "$WIDE" --data "$TR" --unstable-traces --json >"$SCRATCH/wide.json" 2>"$SCRATCH/trace.err" &&
+    python3 - "$SCRATCH/trace.json" "$SCRATCH/wide.json" <<'PY'
+import json,sys
+t,w=(json.load(open(f)) for f in sys.argv[1:])
+ok=(t['total']==10 and len(t['errors'])==1 and len(t['logs'])==4
+    and len({l['project_id'] for l in t['logs']})==2 and w['total']==505)
+sys.exit(0 if ok else 1)
+PY
+}
+for i in {1..100}; do
+  ready && break
+  if [ "$i" = 100 ]; then
+    echo "traces: the server did not store the 10 spans, 4 logs and the event of $TRACE and the 505 spans of $WIDE in 20 s" >&2
+    cat "$SCRATCH/trace.err" "$SCRATCH/trace.json" "$SCRATCH/traces.log" >&2 || true
+    exit 1
+  fi
   sleep 0.2
 done
-(cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$TR" DAVY_TRACE="$TRACE" pnpm exec playwright test traces.spec.ts --reporter=line --output "$SCRATCH/playwright-traces") || { cat "$SCRATCH/traces.log"; exit 1; }
+(cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$TR" DAVY_TRACE="$TRACE" DAVY_WIDE="$WIDE" pnpm exec playwright test traces.spec.ts --reporter=line --output "$SCRATCH/playwright-traces") || { cat "$SCRATCH/traces.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
-echo 'traces: verified the waterfall of 10 spans over two projects, the error marked in words, the span panel and its attributes, j, k and Esc, the links to and from the error and the logs, and axe in both schemes'
+echo 'traces: verified the waterfall of 10 spans over two projects, the error marked in words, the span panel and its attributes, j, k and Esc, the links to and from the error and the logs with their range, a span that was never sent, the 500 cap of a 505 span trace, the sheet on a phone, and axe in both schemes'
 # The cold tier: logs for a day three days back, searched hot, then the
 # server restarts with --hot-days 1 and the same searches read it cold.
 COLD="$SCRATCH/cold"

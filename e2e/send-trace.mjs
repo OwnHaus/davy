@@ -1,16 +1,19 @@
 // Sends one checkout trace across two projects, as a storefront and the
 // orders API it calls would: spans over OTLP/HTTP JSON, logs with the trace
-// and span ids, and the error event of the failed insert. Times are a few
-// minutes back from now, so every read of today finds them.
+// and span ids (one of a span that was never sent), and the error event of
+// the failed insert. Then a wide trace of 505 spans, past the 500 the page
+// shows. Times are a few minutes back from now, so every read of today
+// finds them.
 //
 //   node send-trace.mjs <web DSN> <api DSN>
 //
-// Prints the trace id.
+// Prints the checkout trace id and the wide trace id, on one line.
 
 const [webDsn, apiDsn] = process.argv.slice(2)
 if (!webDsn || !apiDsn) throw new Error('usage: node send-trace.mjs <web DSN> <api DSN>')
 
 const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736'
+const WIDE = '5d0e4ab1c2f34e6f8a9b0c1d2e3f4a5b'
 const T0 = BigInt(Date.now() - 3 * 60_000) * 1_000_000n
 const at = (ms) => (T0 + BigInt(Math.round(ms * 1000)) * 1000n).toString()
 const id = (n) => n.toString(16).padStart(16, '0').replace(/^0/, 'a')
@@ -54,6 +57,25 @@ const SPANS = {
   ],
 }
 const INSERT = id(8)
+/** A span id of the checkout that no span has: a log carries it. */
+const UNSENT = 11
+
+// Wide span i lasts i ms and ends 2 s into the trace, so the 500 that
+// started first are the 500 longest and the slowest of the rest last 5 to 1 ms.
+const wideId = (n) => 'b' + n.toString(16).padStart(15, '0')
+const WIDE_SPANS = Array.from({ length: 505 }, (_, k) => {
+  const n = k + 1
+  return {
+    traceId: WIDE,
+    spanId: wideId(n),
+    name: `step ${n}`,
+    kind: INTERNAL,
+    startTimeUnixNano: at(2000 - n),
+    endTimeUnixNano: at(2000),
+    attributes: [],
+    status: { code: 1 },
+  }
+})
 
 function parse(dsn) {
   const u = new URL(dsn)
@@ -108,10 +130,12 @@ async function event(dsn) {
 
 await spans(webDsn, 'storefront', SPANS.web)
 await spans(apiDsn, 'orders-api', SPANS.api)
+await spans(apiDsn, 'orders-api', WIDE_SPANS)
 await logs(apiDsn, 'orders-api', [
   [900, 13, 'WARN', 'lock wait on orders', 8],
+  [1500, 9, 'INFO', 'order retry queued', UNSENT],
   [1742, 17, 'ERROR', 'order insert failed: deadlock detected', 8],
 ])
 await logs(webDsn, 'storefront', [[1830, 17, 'ERROR', 'checkout failed with 500', 1]])
 await event(apiDsn)
-console.log(TRACE)
+console.log(`${TRACE} ${WIDE}`)

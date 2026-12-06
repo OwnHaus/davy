@@ -10,11 +10,15 @@ const BIN = need("DAVY_BIN");
 const URL = need("DAVY_URL");
 const DATA = need("DAVY_DATA");
 const TRACE = need("DAVY_TRACE");
+/** A trace of 505 spans, past the 500 the page shows. */
+const WIDE = need("DAVY_WIDE");
 /** Where to keep a light and a dark screenshot of the waterfall, when set. */
 const SHOTS = process.env.DAVY_SHOTS;
 const EMAIL = "traces@example.com";
 const PASSWORD = "correct horse battery staple";
 const INSERT = "a000000000000008";
+/** The span id of a log line that no span of the trace has. */
+const UNSENT = "a00000000000000b";
 
 function need(name: string): string {
   const value = process.env[name];
@@ -105,11 +109,15 @@ test("the waterfall shows the trace, opens a span, and links its error and logs"
 
   await test.step("the trace's logs and error link back to the trace", async () => {
     const logs = page.locator(".lrow");
-    await expect(logs).toHaveCount(3);
+    await expect(logs).toHaveCount(4);
     await logs.filter({ hasText: "lock wait on orders" }).locator(".lhead").click();
     const trace = page.locator(".ldet a.tlink").first();
     await expect(trace).toHaveText(TRACE);
-    await expect(page.getByRole("link", { name: "Search them in Logs" })).toHaveAttribute("href", new RegExp(`q=trace_id%3A${TRACE}`));
+    // The search covers an hour either side of the trace, not the last hour.
+    const search = page.getByRole("link", { name: "Search them in Logs" });
+    await expect(search).toHaveAttribute("href", new RegExp(`q=trace_id%3A${TRACE}`));
+    await expect(search).toHaveAttribute("href", /[?&]from=\d{19}(&|$)/);
+    await expect(search).toHaveAttribute("href", /[?&]to=\d{19}(&|$)/);
     await page.locator(".rl.er").getByRole("link").click();
     await expect(page).toHaveURL(/\/ui\/issues\/\d+\?event=c0ffee00c0ffee00c0ffee00c0ffee00/);
     const back = page.locator("a.tlink", { hasText: TRACE });
@@ -117,6 +125,42 @@ test("the waterfall shows the trace, opens a span, and links its error and logs"
     await back.click();
     await expect(page).toHaveURL(new RegExp(`/ui/traces/${TRACE}\\?at=`));
     await expect(rows).toHaveCount(10);
+  });
+
+  await test.step("a log's span that was never sent is named, not dropped", async () => {
+    await page.goto(`${URL}/ui/traces/${TRACE}`);
+    const line = page.locator(".lrow").filter({ hasText: "order retry queued" });
+    await line.locator(".lhead").click();
+    await line.locator(".ldet a.tlink", { hasText: UNSENT }).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]span=${UNSENT}`));
+    await expect(panel).toContainText(`Span ${UNSENT} is not among the spans of this trace.`);
+  });
+
+  await test.step("a trace past 500 spans says so and names a span past them", async () => {
+    await page.goto(`${URL}/ui/traces/${WIDE}`);
+    await expect(rows).toHaveCount(500);
+    await expect(page.locator(".tnotes")).toContainText(
+      "The trace has 505 spans. These are the 500 that started first; the slowest of the other 5 are listed below the waterfall.",
+    );
+    await expect(page.locator(".rl.sl")).toHaveCount(5);
+    await page.goto(`${URL}/ui/traces/${WIDE}?span=b000000000000003`);
+    await expect(panel).toContainText("Span b000000000000003 is past the first 500 spans");
+  });
+
+  await test.step("on a phone the picked span is a sheet in view", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${URL}/ui/traces/${TRACE}`);
+    await expect(panel).toBeHidden();
+    await insert.click();
+    await expect(panel.getByRole("heading", { level: 2 })).toHaveText("INSERT orders");
+    await expect(panel).toBeInViewport();
+    await page.keyboard.press("j");
+    await expect(panel.getByRole("heading", { level: 2 })).toHaveText("ROLLBACK");
+    await expect(page.locator(`button.wrow[data-span="a000000000000009"]`)).toBeInViewport();
+    await noAxeViolations(page, "trace on a phone with a span open");
+    await panel.getByRole("button", { name: "Close" }).click();
+    await expect(panel).toBeHidden();
+    await page.setViewportSize({ width: 1440, height: 900 });
   });
 
   await test.step("a trace found nowhere says why", async () => {

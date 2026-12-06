@@ -84,7 +84,11 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(frame.locator(".fnm")).toHaveText("capture");
     await expect(frame.locator(".loc")).toContainText("e2e/send.mjs:5:");
     await expect(frame.locator(".ln.hit")).toContainText("throw new Type('SDK test failure')");
-    // Without --unstable-traces the event's trace id stays plain text.
+    // Without --unstable-traces the event's trace id stays plain text: the
+    // SDK sends one even with tracing off.
+    const traceId = page.locator("dt", { hasText: /^Trace id$/ }).locator("xpath=following-sibling::dd[1]");
+    await expect(traceId.locator(".mono")).toHaveText(/^[0-9a-f]{32}$/);
+    await expect(traceId.locator("a")).toHaveCount(0);
     await expect(page.locator(".tlink")).toHaveCount(0);
     await noAxeViolations(page, "issue");
     await scheme(page, "dark");
