@@ -78,6 +78,10 @@ required-features = ["fake-store"]
 name = "span_cold"
 required-features = ["fake-store"]
 
+[[example]]
+name = "span_query"
+required-features = ["fake-store"]
+
 # Mechanical rules live here, not in AGENTS.md. Never loosen a lint to get a
 # change through; fix the code or use #[expect(lint, reason = "...")].
 # Argon2 at opt-level 0 takes seconds per hash, which the login tests would

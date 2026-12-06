@@ -3093,6 +3093,34 @@ One function per question, used by the tools, the CLI and the web UI. Windows (`
 - The query function takes `project`, `since`, `until`, the query text, `by`, `sort` and `top`. The tool's `service`, `segment` (default true) and other filters become terms of the query text in the handlers (`segment:true AND ...`), so a segment default reads segment blocks only. The day index stores no sample rate, so `sample_rate` is not answered yet; it needs the rate in the span schema first.
 - Every query takes `project`, `since` and `until`. `since` defaults to `24h`.
 
+Measured with `examples/span_query.rs` on 2026-12-06 on the same Mac (Apple M2 Max, 12 cores, 32 GB, macOS 26.5.1, release build, background priority through `taskpolicy -b`, load average 2 to 4, the disk 95% full). The spans are those of `examples/span_cold.rs` above, with `checkout` as the service of every segment and a `user.id` of 5,000 users on each segment. One trace writer wrote 5,000,000 spans to yesterday and 1,000,000 to each of the days 4 to 10 back, 12 million in 416.5 s, 1.4 GB hot. A writer with 3 hot days then turned the week cold in 145.6 s (720 MB on disk, most of it yesterday's hot index), and the week's cold files then went to the test object store answering each request after 30 ms (575 MB left on disk). Lookups are medians of 200 ids (40 from the store) of yesterday while every day is hot and of the day 4 back once the week is cold, and of 200 ids stored nowhere; the longest is in brackets. Searches and stats are medians of 3 runs, over yesterday while every day is hot and over the week once it is cold or in the store. Budgets are 2 s for the hot days and 5 s for the cold ones.
+
+| Trace by id | Hot, yesterday | Cold on disk, 4 days back | Store at 30 ms, 4 days back |
+|---|---|---|---|
+| Found, with `at` | 16.4 ms (21.9) | 15.3 ms (24.8) | 64.7 ms (130.8), 1.1 GETs |
+| Found, without `at` | 16.1 ms (32.2) | 28.1 ms (48.6) | 82.9 ms (146.0), 1.1 GETs |
+| Not there, with `at` | 75.7 ms (105.4) | 23.5 ms (40.1) | 28.1 ms (152.0), 0.2 GETs |
+| Not there, without `at` | 78.5 ms (98.1) | 24.0 ms (40.5) | 28.0 ms (150.4), 0.2 GETs |
+
+| Call | Hot, yesterday (5M) | Hot, 8 days (12M) | Cold on disk, the week (7M) | Store at 30 ms, the week |
+|---|---|---|---|---|
+| Search `status:error`, newest 100 | 26.9 ms | 26.8 ms | 33.9 ms | 146.1 ms, 2 GETs |
+| Search `status:error`, slowest 100 | 35.0 ms | 182.1 ms | 215.9 ms | 1,006 ms, 14 GETs |
+| Search `attributes.user\.id:u42`, newest 100 | 28.1 ms | 26.7 ms | 5,007 ms, cut, 80 spans | 5,011 ms, cut, 64 spans, 20 GETs |
+| Search `duration:>1s`, slowest 20 | 74.4 ms | 229.2 ms | 672.7 ms | 2,778 ms, 39 GETs |
+| `span_stats` by name, all spans | 651 ms | 1,302 ms | 5,007 ms, cut after 5.62M | 5,003 ms, cut after 4.22M, 28 GETs |
+| `span_stats` by name, segments | 93.0 ms | 213.6 ms | 703.4 ms | 3,346 ms, 51 GETs |
+| `span_stats` by service, all spans, by total | 580 ms | 1,478 ms | 5,005 ms, cut after 5.80M | 5,006 ms, cut after 4.33M, 26 GETs |
+| `span_stats` by `attributes.user.id`, failed segments | 364 ms | 987 ms | 111 ms | 891 ms, 14 GETs |
+
+- Every lookup stayed far inside its budget: the longest of all was 152 ms. An id stored nowhere reads every day; with every day hot that is 8 indexes, about 76 ms or 9.5 ms a day, and a hint whose three days hold nothing costs the same, as it falls back to the order with no hint.
+- A call cut by the budget ended 1.9 to 11.1 ms past 5 s, as the budget is checked between blocks; each answered `unscanned_to` and what it had read. The example marks a cut call that ends more than 250 ms past the budget as over it; none did.
+- A cold attribute search reads every row of a block that the word `u42` may be in, as the header holds no attribute hints: about 0.8M rows a second here. The week holds 140 spans of user `u42`, the 100 newest of them in its 5 newest days, so newest first answered 80 in 5 s and `unscanned_to`, and the next page goes on from there. Over 8 days the 100 come from yesterday's hot index, in 24 to 27 ms in every tier.
+- `span_stats` of every span of the cold week was cut after 5.6M of the 7M rows, about 1.1M rows a second from the columns frame. `examples/span_cold.rs` read a 5M day by name in 1,010 ms at normal priority, about 5M rows a second; the difference is put down to background priority, which runs the process on the efficiency cores, and was not measured at normal priority here. The segment stats, the default of the tool, read 0.76M rows in 0.7 s on disk and in 3.3 s from the store at 30 ms, 51 GETs.
+- Hot fast fields are read whole, not cut by the budget ("Span stats" above): 1.3 to 1.5 s for every span of 12M hot spans. A server keeping 7 hot days of 5M spans would read 35M in about 4 s (estimated), and more hot spans go past 5 s, as a grouped log count over a large hot index does.
+- The writer took about 28,800 spans a second through the whole run at background priority, commits included, against 124,000 at normal priority ("Memory"). While the week turned cold it logged that free disk was below its floor, 5% of the 926 GiB volume; that refuses new spans only, and the example wrote none then.
+- `user.id` has 5,000 values, so its groups are capped at 1,000 and which users are kept depends on the order spans are read in. Run twice on the same spans, the first group of the hot day had a p50 of 632 ms and then of 292 ms, most likely as the writer's commits, and so the index's segments, differed between the runs. The first group by name and by service had the same percentiles in every tier and in both runs, cut calls included.
+
 ### MCP tools
 
 Three tools, all of level `read` in the `access::need` table, so a read token sees them. The server goes from 18 tools to 21.
