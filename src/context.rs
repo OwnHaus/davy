@@ -8,15 +8,23 @@ use crate::{
         cold::{self, ColdNote},
         search_for,
     },
+    retention::Days,
     store,
     time::HOUR_NS,
-    traces::view::{Reader, TraceSummary},
+    traces::{
+        flags::Flags,
+        view::{Reader, TraceSummary},
+    },
 };
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const SECOND_NS: i64 = 1_000_000_000;
 
@@ -57,6 +65,40 @@ const FEEDBACK: usize = 10;
 /// the event when it has no trace.
 pub fn issue_context(c: &Connection, data: &Path, id: i64) -> Result<Option<IssueContext>> {
     with_trace(c, data, id, None)
+}
+
+/// What `davy context` takes.
+#[derive(clap::Args, Debug)]
+pub struct Args {
+    /// The ID that `davy issues` prints.
+    pub issue_id: i64,
+    #[arg(long)]
+    pub data: PathBuf,
+    /// Hidden: with `--unstable-traces`, the context has `trace`.
+    #[command(flatten)]
+    pub traces: Flags,
+}
+
+/// `davy context`: the context of the issue as JSON on `out`, with
+/// `trace` when the flags say the server runs with `--unstable-traces`,
+/// read as the MCP tool reads it. Errs when there is no such issue.
+pub fn cli(out: &mut impl Write, args: &Args) -> Result<()> {
+    let (id, data) = (args.issue_id, args.data.as_path());
+    let days = args.traces.days()?;
+    let c = store::open(data)?;
+    let spans = days.map(|d| spans(data, d));
+    let context =
+        with_trace(&c, data, id, spans.as_ref())?.ok_or_else(|| anyhow!("no issue {id}"))?;
+    writeln!(out, "{}", crate::text::json(&context, true)?)?;
+    Ok(())
+}
+
+/// The span reader of `trace` in a context: of the data directory `data`,
+/// for a server whose default trace retention is `days`, within
+/// [`TRACE_BUDGET`]. One that does not open is a note in `trace`, not an
+/// error of the whole context.
+pub fn spans(data: &Path, days: Days) -> Result<Reader> {
+    Reader::open(data, days, crate::time::now_ns()).map(|r| r.with_budget(TRACE_BUDGET))
 }
 
 /// [`issue_context`] with `trace` read by `spans`, a reader with
@@ -156,7 +198,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn store_with(event: Value) -> (std::path::PathBuf, Connection) {
+    fn store_with(event: Value) -> (PathBuf, Connection) {
         let data = crate::test_support::scratch("context");
         let c = store::open(&data).unwrap();
         store::create_project(&c, "api").unwrap();
@@ -258,6 +300,57 @@ mod tests {
         );
         assert_eq!(ctx["issue"]["project"], "api");
         assert_eq!(ctx["logs"][0]["message"], "lock wait on orders");
+    }
+
+    #[test]
+    fn davy_context_gives_the_trace_only_with_the_traces_flag() {
+        use crate::traces::{flags::Flags, hex, view::fixture};
+        let end = crate::time::now_ns() - 3_600_000_000_000;
+        let data = fixture::data("context-cli-trace", end);
+        let run = |traces| {
+            let args = Args {
+                issue_id: 1,
+                data: data.clone(),
+                traces,
+            };
+            let mut out = Vec::new();
+            cli(&mut out, &args).unwrap();
+            serde_json::from_slice::<Value>(&out).unwrap()
+        };
+        let on = run(Flags {
+            unstable_traces: true,
+            trace_retention_days: 30,
+        });
+        assert_eq!(
+            on["trace"],
+            json!({
+                "trace_id": hex(&fixture::CHECKOUT),
+                "root": {"name": "POST /checkout", "service": "api", "duration_ms": 1_840.0, "status": "error"},
+                "spans": 4,
+                "error_span": {"id": hex(&fixture::SELECT), "name": "SELECT orders", "duration_ms": 1_500.0},
+                "path": ["POST /checkout", "OrderService.place", "SELECT orders"],
+                "slowest": [
+                    {"name": "POST /checkout", "duration_ms": 1_840.0},
+                    {"name": "OrderService.place", "duration_ms": 1_600.0},
+                    {"name": "SELECT orders", "duration_ms": 1_500.0},
+                    {"name": "GET /stock", "duration_ms": 30.0},
+                ],
+                "more": "get_trace",
+            })
+        );
+        let off = run(Flags::default());
+        assert!(off.get("trace").is_none(), "{off}");
+        assert_eq!(off["issue"]["project"], "api");
+        assert_eq!(off["logs"][0]["message"], "lock wait on orders");
+        let mut out = Vec::new();
+        let unknown = Args {
+            issue_id: 99,
+            data,
+            traces: Flags::default(),
+        };
+        let e = cli(&mut out, &unknown).unwrap_err();
+        assert_eq!(e.to_string(), "no issue 99");
+        assert_eq!(out, b"");
     }
 
     #[test]

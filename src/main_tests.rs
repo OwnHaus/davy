@@ -635,3 +635,17 @@ fn help_names_no_trace_command_as_traces_are_unstable() {
     };
     assert!(found("trace") && found("traces"));
 }
+
+#[test]
+fn davy_context_takes_the_traces_flags_and_hides_them() {
+    let mut context = cli().find_subcommand("context").unwrap().clone();
+    let help = context.render_long_help().to_string();
+    assert!(!help.contains("trace"), "{help}");
+    let args = ["davy", "context", "7", "--data", "d", "--unstable-traces"];
+    let m = cli().try_get_matches_from(args).unwrap();
+    let Command::Context(a) = Command::from_arg_matches(&m).unwrap() else {
+        panic!("not context");
+    };
+    assert_eq!((a.issue_id, a.traces.unstable_traces), (7, true));
+    assert_eq!(a.traces.trace_retention_days, 30);
+}

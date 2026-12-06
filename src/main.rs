@@ -145,12 +145,7 @@ enum Command {
     },
     /// Prints what an agent needs to fix an issue as JSON: the issue, its newest
     /// event, recent events, releases and the logs around it.
-    Context {
-        /// The ID that `davy issues` prints.
-        issue_id: i64,
-        #[arg(long)]
-        data: PathBuf,
-    },
+    Context(context::Args),
     /// Saves a test panic in DATA/crashes, as a panic of `davy serve` would
     /// be, and exits with 101. `davy serve` records it in Davy's own project.
     #[command(hide = true)]
@@ -382,11 +377,7 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
                 print_rows(&mut out.lock(), &query::run(&c, &query)?, json)?;
             }
         }
-        Command::Context { issue_id, data } => {
-            let context = context::issue_context(&store::open(&data)?, &data, issue_id)?
-                .ok_or_else(|| anyhow::anyhow!("no issue {issue_id}"))?;
-            writeln!(out, "{}", text::json(&context, true)?)?;
-        }
+        Command::Context(args) => context::cli(&mut out.lock(), &args)?,
         Command::Resolve {
             issue_id,
             data,

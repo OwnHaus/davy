@@ -567,10 +567,7 @@ impl Tools {
         let days = self.retention.traces;
         self.blocking(move |data| {
             let c = query::open(data)?;
-            let open = |d| crate::traces::view::Reader::open(data, d, time::now_ns());
-            // A reader that does not open is a note in `trace`, not an
-            // error of the whole context.
-            let spans = days.map(|d| open(d).map(|r| r.with_budget(context::TRACE_BUDGET)));
+            let spans = days.map(|d| context::spans(data, d));
             json(
                 &context::with_trace(&c, data, issue_id, spans.as_ref())?
                     .ok_or_else(|| anyhow::anyhow!("no issue {issue_id}"))?,
