@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
-import { Refused, get, post } from "../api/client";
-import type { Me, NewPassword } from "../api/types";
+import { Refused, post } from "../api/client";
+import { meQuery } from "../api/me";
+import type { NewPassword } from "../api/types";
 import { plural } from "../lib/text";
 import { useSignIn } from "./Login";
 import { Shell, type KeyHint } from "./Shell";
@@ -19,7 +20,7 @@ function said(err: unknown): string {
 }
 
 export function AccountPage() {
-  const me = useQuery({ queryKey: ["me"], queryFn: () => get<Me>("/me"), staleTime: Infinity });
+  const me = useQuery(meQuery);
   const passwords = useSignIn().data?.passwords;
 
   useEffect(() => {
