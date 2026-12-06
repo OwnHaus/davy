@@ -32,7 +32,7 @@ mod text;
 
 #[path = "query_trace.rs"]
 mod trace;
-pub use search::{Order, SpanQuery, Spans, search, search_for};
+pub use search::{MAX_LIMIT, Order, SpanQuery, Spans, search, search_for};
 pub use stats::{By, Group, MAX_GROUPS, Sort, Stats, StatsQuery, stats, stats_for};
 pub use text::check;
 pub(super) use trace::kept;

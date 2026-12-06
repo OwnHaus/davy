@@ -3,8 +3,10 @@
 //! Newest first reads the days newest first and stops once the limit is
 //! filled and no block left can hold a newer span; slowest first reads
 //! every day of the window, but skips a cold block whose longest span is
-//! shorter than the slowest kept so far. See "Queries" under "Traces" in
-//! docs/design.md.
+//! shorter than the slowest kept so far. A day's hot index is ranked by
+//! its fast fields before any document is loaded, ties broken as cold
+//! ones once loaded ([`Top`]), and read under the same budget as the cold
+//! files. See "Queries" under "Traces" in docs/design.md.
 
 use super::{
     super::{
@@ -15,6 +17,7 @@ use super::{
     BUDGET, ColdScan, bounds,
     cold::{Candidate, Pass, Read},
     days,
+    deadline::{Deadline, each},
     text::Matcher,
 };
 use crate::{
@@ -34,9 +37,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tantivy::{
-    DocAddress, Order as By, Searcher, Term,
-    collector::TopDocs,
-    query::{BooleanQuery, Query, RangeQuery, TermQuery},
+    DocAddress, Term,
+    query::{BooleanQuery, EnableScoring, Query, RangeQuery, TermQuery},
     schema::IndexRecordOption,
 };
 
@@ -59,8 +61,12 @@ pub struct SpanQuery {
     /// A query in the span language, see [`check`](super::check).
     pub text: Option<String>,
     pub order: Order,
+    /// At most [`MAX_LIMIT`]; more is read as that.
     pub limit: usize,
 }
+
+/// The most spans a search answers.
+pub const MAX_LIMIT: usize = 500;
 
 /// What a span search found.
 #[derive(Debug, PartialEq)]
@@ -85,7 +91,13 @@ pub fn search(root: &Path, q: &SpanQuery) -> Result<Spans> {
 /// As [`search`], with a cold budget of `budget`.
 pub fn search_for(root: &Path, q: &SpanQuery, budget: Duration) -> Result<Spans> {
     let m = Matcher::new(q.text.as_deref())?;
-    let pass = RefCell::new(Pass::new("span search", Instant::now(), budget, q.until));
+    let q = &SpanQuery {
+        limit: q.limit.min(MAX_LIMIT),
+        ..q.clone()
+    };
+    let began = Instant::now();
+    let pass = RefCell::new(Pass::new("span search", began, budget, q.until));
+    let deadline = Deadline::new(began, budget);
     let mut best = Best::new(q.order, q.limit);
     let mut cut = None;
     for day in window_days(root, q.since, q.until)?.into_iter().rev() {
@@ -93,8 +105,10 @@ pub fn search_for(root: &Path, q: &SpanQuery, budget: Duration) -> Result<Spans>
         if filled || q.limit == 0 || pass.borrow().unscanned_to().is_some() {
             break;
         }
-        best = read_day(root, q, &m, &pass, day, &best)?;
-        if let Some(at) = pass.borrow().unscanned_to() {
+        let (read, whole) = read_day(root, (q, &m, deadline), &pass, day, &best)?;
+        best.merge(read);
+        let stopped = (!whole).then(|| bounds(day).1.min(q.until));
+        if let Some(at) = stopped.or(pass.borrow().unscanned_to()) {
             cut = Some(match q.order {
                 // What ends there or before is some, not all: left out.
                 Order::Newest => {
@@ -104,6 +118,7 @@ pub fn search_for(root: &Path, q: &SpanQuery, budget: Duration) -> Result<Spans>
                 // The rest of the day and every day before is unread.
                 Order::Slowest => bounds(day).1.min(q.until),
             });
+            break;
         }
     }
     Ok(Spans {
@@ -133,27 +148,27 @@ pub(super) fn part(day: Date, since: i64, until: i64) -> (i64, i64) {
     (since.max(start), until.min(end))
 }
 
-/// `best` with what `day` holds of `q`, read again when the day changed
-/// under the read.
+/// What `day` holds of `q` that may beat `best`, read again when the day
+/// changed under the read, and false when the deadline cut its hot index,
+/// whose cold files are then not read.
 fn read_day(
     root: &Path,
-    q: &SpanQuery,
-    m: &Matcher,
+    (q, m, deadline): (&SpanQuery, &Matcher, Deadline),
     pass: &RefCell<Pass>,
     day: Date,
     best: &Best,
-) -> Result<Best> {
+) -> Result<(Best, bool)> {
     let saved = pass.borrow().info.clone();
     retrying(|| {
         pass.borrow_mut().info = saved.clone();
-        let mut best = best.clone();
+        let mut read = best.floor();
         let parts = Parts::of(root, day)?;
-        if parts.hot {
-            hot(root, day, q, m, &mut best)?;
+        if parts.hot && !hot(root, day, (q, m, deadline), &mut read)? {
+            return Ok((read, false));
         }
-        cold(root, &parts, q, m, &mut pass.borrow_mut(), &mut best)?;
+        cold(root, &parts, q, m, &mut pass.borrow_mut(), &mut read)?;
         parts.unchanged(root)?;
-        Ok(best)
+        Ok((read, true))
     })
 }
 
@@ -173,34 +188,42 @@ pub(super) fn day_query(q: (Option<i64>, (i64, i64)), m: &Matcher) -> BooleanQue
     BooleanQuery::intersection(must)
 }
 
-/// Adds the best of the hot index of `day` to `best`.
-fn hot(root: &Path, day: Date, q: &SpanQuery, m: &Matcher, best: &mut Best) -> Result<()> {
+/// Adds the best of the hot index of `day` to `best`: the matches are
+/// ranked by their fast fields and only those kept are loaded. Returns
+/// false, having added nothing, when `deadline` passed first.
+fn hot(
+    root: &Path,
+    day: Date,
+    (q, m, deadline): (&SpanQuery, &Matcher, Deadline),
+    best: &mut Best,
+) -> Result<bool> {
     let Some(searcher) = super::searcher(root, day)? else {
-        return Ok(());
+        return Ok(true);
     };
     let query = day_query((q.project, part(day, q.since, q.until)), m);
-    let top = TopDocs::with_limit(q.limit);
-    let found: Vec<DocAddress> = match q.order {
-        Order::Newest => searcher
-            .search(&query, &top.order_by_fast_field::<i64>("end", By::Desc))?
-            .into_iter()
-            .map(|(_, a)| a)
-            .collect(),
-        Order::Slowest => searcher
-            .search(&query, &top.order_by_fast_field::<u64>("dur", By::Desc))?
-            .into_iter()
-            .map(|(_, a)| a)
-            .collect(),
-    };
-    offer(&searcher, found, best)
-}
-
-fn offer(searcher: &Searcher, found: Vec<DocAddress>, best: &mut Best) -> Result<()> {
-    let f = schema().1;
-    for at in found {
-        best.offer(stored(searcher, &f, at)?);
+    let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
+    let mut top = Top::new(q.limit);
+    for (ord, seg) in (0..).zip(searcher.segment_readers()) {
+        let fast = seg.fast_fields();
+        let (end, dur) = (fast.i64("end")?, fast.u64("dur")?);
+        let whole = each(seg, weight.as_ref(), deadline, |doc| {
+            let e = end.first(doc).unwrap_or(i64::MIN);
+            let first = match q.order {
+                Order::Newest => i128::from(e),
+                Order::Slowest => i128::from(dur.first(doc).unwrap_or(0)),
+            };
+            top.offer((first, e), DocAddress::new(ord, doc));
+            Ok(())
+        })?;
+        if !whole {
+            return Ok(false);
+        }
     }
-    Ok(())
+    let f = schema().1;
+    for at in top.into_addresses() {
+        best.offer(stored(&searcher, &f, at)?);
+    }
+    Ok(true)
 }
 
 /// Adds the best of the cold files of `parts` to `best`: blocks in the
@@ -247,11 +270,13 @@ fn cold(
 type Key = (i128, i64, [u8; 16], [u8; 8]);
 
 /// The best `limit` spans so far.
-#[derive(Clone)]
 struct Best {
     order: Order,
     limit: usize,
     kept: BTreeMap<Key, StoredSpan>,
+    /// What a span must beat, for a day read against the best of the days
+    /// before it.
+    floor: Option<Key>,
 }
 
 impl Best {
@@ -260,6 +285,25 @@ impl Best {
             order,
             limit,
             kept: BTreeMap::new(),
+            floor: None,
+        }
+    }
+
+    /// An empty best that keeps only what may beat this one.
+    fn floor(&self) -> Self {
+        let floor = self
+            .full()
+            .then(|| self.kept.first_key_value().map(|(k, _)| *k));
+        Self {
+            floor: floor.flatten().max(self.floor),
+            ..Self::new(self.order, self.limit)
+        }
+    }
+
+    /// Takes in what a day read against [`floor`](Self::floor) kept.
+    fn merge(&mut self, other: Self) {
+        for s in other.kept.into_values() {
+            self.offer(s);
         }
     }
 
@@ -285,7 +329,8 @@ impl Best {
 
     /// Whether a span that sorts by `most` may still be kept.
     fn beaten_by(&self, most: i128) -> bool {
-        !self.full() || self.kept.first_key_value().is_none_or(|(k, _)| most >= k.0)
+        self.floor.is_none_or(|f| most >= f.0)
+            && (!self.full() || self.kept.first_key_value().is_none_or(|(k, _)| most >= k.0))
     }
 
     fn offer(&mut self, s: StoredSpan) {
@@ -293,6 +338,9 @@ impl Best {
             return;
         }
         let key = self.key(&s);
+        if self.floor.is_some_and(|f| key <= f) {
+            return;
+        }
         if self.full() && self.kept.first_key_value().is_some_and(|(k, _)| key <= *k) {
             return;
         }
@@ -309,5 +357,52 @@ impl Best {
 
     fn into_spans(self) -> Vec<StoredSpan> {
         self.kept.into_values().rev().collect()
+    }
+}
+
+/// The hot matches of a day that may be among the best `limit`, by their
+/// key and end alone: every group of equal key and end above the lowest
+/// group kept, and at most `limit` of that one. [`Best`] then breaks ties
+/// by trace and span id as it does cold, unless more than `limit` spans
+/// tie on both key and end.
+struct Top {
+    limit: usize,
+    len: usize,
+    kept: BTreeMap<(i128, i64), Vec<DocAddress>>,
+}
+
+impl Top {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            len: 0,
+            kept: BTreeMap::new(),
+        }
+    }
+
+    fn offer(&mut self, key: (i128, i64), at: DocAddress) {
+        let low = self.kept.first_key_value().map(|(k, _)| *k);
+        if self.limit == 0 || (self.len >= self.limit && low.is_some_and(|low| key < low)) {
+            return;
+        }
+        let group = self.kept.entry(key).or_default();
+        if group.len() >= self.limit {
+            return;
+        }
+        group.push(at);
+        self.len += 1;
+        // The lowest group goes once the others hold `limit`.
+        while let Some(lowest) = self.kept.first_entry() {
+            let n = lowest.get().len();
+            if self.len - n < self.limit {
+                break;
+            }
+            lowest.remove();
+            self.len -= n;
+        }
+    }
+
+    fn into_addresses(self) -> impl Iterator<Item = DocAddress> {
+        self.kept.into_values().flatten()
     }
 }

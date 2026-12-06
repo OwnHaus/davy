@@ -89,7 +89,12 @@ fn answers(root: &Path) -> Vec<Vec<u8>> {
         query(Some("queue.process AND duration:<5ms"), Order::Slowest, 10),
         query(Some("alice"), Order::Newest, 10),
     ];
-    qs.iter().map(|q| ids(&search(root, q).unwrap())).collect()
+    // An hour for each, so a loaded machine cuts no tier short: the
+    // budget has tests of its own.
+    let hour = Duration::from_secs(3_600);
+    qs.iter()
+        .map(|q| ids(&search_for(root, q, hour).unwrap()))
+        .collect()
 }
 
 /// Uploads the cold files of `root` to a fake store, leaving stubs.
@@ -185,6 +190,7 @@ fn a_search_out_of_time_keeps_what_it_read_and_says_where_it_stopped() {
     state.turn_cold(day, &mut r).unwrap();
     let mut today = span(99, now_ns() - SECOND);
     today.duration = MS;
+    let today_ends = bounds(day_of(today.end)).1;
     state.add(vec![today]).unwrap();
     state.commit().unwrap();
     let left = blocks_left(0);
@@ -197,13 +203,11 @@ fn a_search_out_of_time_keeps_what_it_read_and_says_where_it_stopped() {
     assert!(newest.unscanned_to.is_some_and(|at| day_of(at) == day));
     assert_eq!(newest.unscanned_to, newest.cold.unwrap().unscanned_to_ns);
     assert_eq!(slowest.unscanned_to, Some(bounds(day).1));
-    // Out of time before the first cold block, with the store fine.
+    // Out of time before the first hot batch: cut at the end of the
+    // newest day, which comes first.
     let q = query(None, Order::Slowest, 10);
     let none = search_for(&root, &q, Duration::ZERO).unwrap();
-    assert_eq!(
-        (ids(&none), none.unscanned_to),
-        (vec![99], Some(bounds(day).1))
-    );
+    assert_eq!((ids(&none), none.unscanned_to), (vec![], Some(today_ends)));
     state.close_all().unwrap();
 }
 
@@ -232,4 +236,53 @@ fn an_invalid_query_fails_before_any_read() {
         format!("{e:#}"),
         r#"invalid query "kind:worker": kind is unspecified, internal, server, client, producer or consumer, not "worker""#
     );
+}
+
+/// Span `i` of 30, each 5 ms long and three to an end, with trace ids
+/// that fall as `i` rises, so a tie is broken against the order written.
+fn tied(day: jiff::civil::Date, i: u8) -> Span {
+    let mut s = nth(day, i);
+    s.duration = 5 * MS;
+    s.end = bounds(day).0 + 3_600 * SECOND + i64::from(i / 3) * SECOND;
+    s.trace_id[15] = 30 - i;
+    s
+}
+
+#[test]
+fn ties_on_a_hot_day_are_broken_as_on_a_cold_one() {
+    let root = scratch("span-search-ties");
+    let day = day_of(now_ns() - 10 * DAY_NS);
+    let mut state = State::new(root.clone());
+    state.add((0..30).map(|i| tied(day, i)).collect()).unwrap();
+    state.commit().unwrap();
+    let mut r = retention(&root);
+    let found = || {
+        [Order::Newest, Order::Slowest].map(|o| ids(&search(&root, &query(None, o, 5)).unwrap()))
+    };
+    // The latest end, then the highest trace id among equals, whichever
+    // the first key.
+    let want = vec![28, 29, 30, 25, 26];
+    assert_eq!(found(), [want.clone(), want.clone()]);
+    // A limit past the most is read as the most, not allocated for.
+    let all = search(&root, &query(None, Order::Slowest, usize::MAX)).unwrap();
+    assert_eq!(all.spans.len(), 30);
+    state.turn_cold(day, &mut r).unwrap();
+    assert_eq!(found(), [want.clone(), want]);
+    state.close_all().unwrap();
+}
+
+#[test]
+fn a_day_hot_and_cold_at_once_is_searched_in_both() {
+    let (root, mut state, mut r, day) = fixture("span-search-hot-and-cold");
+    state.turn_cold(day, &mut r).unwrap();
+    // A late span makes the day hot and cold both.
+    state.add(vec![rich(day, 30)]).unwrap();
+    state.commit().unwrap();
+    let found = |text, limit| ids(&search(&root, &query(text, Order::Newest, limit)).unwrap());
+    assert_eq!(found(None, 3), [31, 30, 29]);
+    assert_eq!(
+        found(Some("attributes.user:alice"), 10),
+        [31, 26, 21, 16, 11, 6, 1]
+    );
+    state.close_all().unwrap();
 }
