@@ -4,6 +4,7 @@
 //! in `docs/design.md`.
 
 mod attrs;
+pub mod cli;
 pub mod flags;
 pub mod keep;
 pub mod otlp;

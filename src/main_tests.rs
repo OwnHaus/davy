@@ -431,11 +431,11 @@ fn project_retention_prints_and_changes_a_projects_own_settings() {
     assert_eq!(run(&[]).unwrap(), shown("7", "null"));
     // Without a trace directory no lock directory is made. One a 0.5.x
     // server or a restore left gets it, so the change waits for a writer.
-    let spans = davy::traces::store::dir(&data);
+    let spans = traces::store::dir(&data);
     assert!(!spans.exists());
     std::fs::create_dir_all(&spans).unwrap();
     assert_eq!(run(&["--traces", "default"]).unwrap(), traced("null"));
-    assert!(davy::traces::store::lock_dir(&spans).is_dir());
+    assert!(traces::store::lock_dir(&spans).is_dir());
     let args = [
         "davy",
         "project",
@@ -622,4 +622,16 @@ fn logs_patterns_names_the_days_it_left_out_and_why() {
          counted in part, counters restarted: 2026-11-02\n\
          left out, past the bound of a report: the days before 2026-11-01\n"
     );
+}
+
+#[test]
+fn help_names_no_trace_command_as_traces_are_unstable() {
+    let help = cli().render_long_help().to_string();
+    assert!(!help.contains("trace"), "{help}");
+    let found = |name: &str| {
+        cli()
+            .find_subcommand(name)
+            .is_some_and(clap::Command::is_hide_set)
+    };
+    assert!(found("trace") && found("traces"));
 }

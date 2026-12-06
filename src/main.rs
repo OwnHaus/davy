@@ -11,6 +11,7 @@ use davy::{
     },
     monitor, query, retention, store, text,
     time::{self, now_ns},
+    traces,
 };
 use std::{
     borrow::Cow,
@@ -118,6 +119,12 @@ enum Command {
     /// Search logs, oldest first. QUERY uses Tantivy syntax over the message and
     /// attributes, e.g. `timeout` or `attributes.provider:acme`.
     Logs(Logs),
+    /// Prints one trace as a tree. Hidden with --unstable-traces.
+    #[command(hide = true)]
+    Trace(traces::cli::Trace),
+    /// Searches spans, or counts them per group. Hidden with --unstable-traces.
+    #[command(hide = true)]
+    Traces(traces::cli::Traces),
     /// Prints what each project stores, how fast it grows and when the disk
     /// fills. Opens the database read-only, so it runs next to `davy serve`.
     Usage(davy::usage::Args),
@@ -237,7 +244,7 @@ enum Project {
     /// Shows or sets the share of a project's traces Davy keeps. Hidden
     /// with the span routes until they open.
     #[command(hide = true)]
-    Traces(davy::traces::project::Args),
+    Traces(traces::project::Args),
     /// Prints project IDs and slugs as JSON.
     List {
         #[arg(long)]
@@ -361,6 +368,8 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
             writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
         }
         Command::Logs(args) => logs(&mut out.lock(), args)?,
+        Command::Trace(a) => traces::cli::trace(&mut out.lock(), &mut std::io::stderr(), &a)?,
+        Command::Traces(a) => traces::cli::traces(&mut out.lock(), &mut std::io::stderr(), &a)?,
         Command::Crash { data } => davy::self_report::crash::test_panic(&data),
         Command::Usage(args) => davy::usage::run(&mut out.lock(), &args)?,
         Command::Backup(args) => davy::backup::cli::backup(&mut out.lock(), args)?,
@@ -413,7 +422,7 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
         Project::Scrub(args) => davy::scrub::settings::run(out, &args)?,
         Project::Vercel(args) => davy::vercel::run(out, &args, std::io::stdin().lock())?,
         Project::Quota(args) => davy::quota::cli::run(out, &args)?,
-        Project::Traces(args) => davy::traces::project::run(out, &args)?,
+        Project::Traces(args) => traces::project::run(out, &args)?,
         Project::List { data } => davy::connect::list(out, &data)?,
         Project::Remove(args) => remove_project(out, &args, std::io::stdin().lock())?,
         Project::Create {
@@ -453,8 +462,8 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
                         .with_dir(dir)
                         .waiting(retention::CLI_WAIT)
                 };
-                let spans = davy::traces::store::dir(&data);
-                let trace_dir = davy::traces::store::lock_dir(&spans);
+                let spans = traces::store::dir(&data);
+                let trace_dir = traces::store::lock_dir(&spans);
                 let data_lock = lock(&data);
                 let _held = data_lock.hold_all()?;
                 // Only the trace writer takes the trace retention lock, and

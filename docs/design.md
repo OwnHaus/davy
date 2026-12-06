@@ -3159,9 +3159,10 @@ Three tools, all of level `read` in the `access::need` table, so a read token se
 
 ### CLI
 
-- `davy trace ID [--at T] [--span SPAN_ID] [--json]` prints the tree as indented lines: offset, duration, status, service or project, name. `--json` prints what `get_trace` answers.
-- `davy traces [QUERY] [--project SLUG] [--service S] [--status error] [--min-duration 200ms] [--since 24h] [--until T] [--order newest|slowest] [--limit N] [--json]` prints one span per line.
-- `davy traces --stats [--by name|service|op|project|attributes.PATH] [--sort p95|count|error_rate|total] [--top N] [--all-spans] [--json]` prints a table.
+- `davy trace ID [--at T] [--span SPAN_ID] [--project SLUG] [--json]` prints the tree as indented lines: offset, duration, status, service or project, name, then a line per error event and per log. `--span` prints that span with a `key=value` line per attribute. `--json` prints what `get_trace` answers.
+- `davy traces [QUERY] [--project SLUG] [--service S] [--name N] [--status error] [--min-duration 200ms] [--segments] [--since 24h] [--until T] [--order newest|slowest] [--limit N] [--json]` prints one span per line: end, duration, status, project, service, trace id, span id, name. `--json` prints what `search_spans` answers.
+- `davy traces --stats [--by name|service|op|project|attributes.PATH] [--sort p95|count|error_rate|total] [--top N] [--all-spans] [--json]` prints a summary line and a tab-separated table, a count as `a..b` where a capped read leaves it between the two. `--json` prints what `span_stats` answers.
+- Both are hidden, as `--unstable-traces` is, so `davy --help` is that of 0.5.2. They read spans only when given `--unstable-traces` (and `--trace-retention-days` when the server runs with another), as `davy usage` and `davy doctor` take them, and otherwise say so; a 0.5.2 binary answers an unknown command instead. What a read left out (`unscanned_to`, `left_out`, the cold note, a truncated tree, the percentile note) goes to stderr, so stdout stays rows. They open the database read-only and answer through `traces::view`, under the same rules as the tools.
 - They open the data read-only, so they run next to `davy serve`, as `davy logs` does.
 
 ### Web UI
