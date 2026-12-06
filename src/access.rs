@@ -82,7 +82,7 @@ pub fn need(tool: &str) -> Option<Need> {
     Some(match tool {
         "schema" | "sql" | "search_logs" | "count_logs" | "log_patterns" | "connect_project"
         | "project_status" | "usage" | "drop_rules" | "release_health" | "issue_context"
-        | "ledger" => Need::at(Level::Read),
+        | "ledger" | "get_trace" | "search_spans" | "span_stats" => Need::at(Level::Read),
         "mark_fixed" | "submit_feedback" | "drop_rule_shadow" | "drop_rule_remove" => {
             Need::at(Level::Triage)
         }

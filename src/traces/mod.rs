@@ -12,6 +12,7 @@ pub(crate) mod raw;
 mod resource;
 pub mod sentry;
 pub mod store;
+pub mod view;
 
 pub use attrs::{AttrValue, Attrs, List};
 pub use keep::Keep;

@@ -151,15 +151,18 @@ fn sorted(names: &[&[&str]]) -> Vec<String> {
 
 #[test]
 fn the_table_classifies_every_tool_and_no_other_name() {
-    let mut names: Vec<String> =
-        (Tools::tool_router() + Tools::drop_router() + Tools::ledger_router())
-            .list_all()
-            .into_iter()
-            .map(|t| t.name.to_string())
-            .collect();
+    let mut names: Vec<String> = (Tools::tool_router()
+        + Tools::drop_router()
+        + Tools::ledger_router()
+        + Tools::trace_router())
+    .list_all()
+    .into_iter()
+    .map(|t| t.name.to_string())
+    .collect();
     names.sort();
     let all = sorted(&[
         &READ_TOOLS,
+        &["get_trace", "search_spans", "span_stats"],
         &TRIAGE_TOOLS,
         &["set_retention", "drop_rule_live"],
     ]);

@@ -189,6 +189,9 @@ impl Tools {
         name: &str,
         request: &CallToolRequestParams,
     ) -> Option<(Need, Option<String>)> {
+        // A tool this server does not run, such as a trace tool without
+        // --unstable-traces, is not found, as on a server without it.
+        self.tool_router.get(name)?;
         let need = access::need(name)?;
         if name != "set_retention" {
             return Some((need, None));

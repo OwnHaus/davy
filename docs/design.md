@@ -2257,7 +2257,7 @@ The admin token holds `full` and is never unlocked. It sits in every agent confi
 
 ### Classification
 
-`access::need` in src/access.rs is the one table of what each tool needs, and mirrors this one. A test lists the router's tools and fails when a tool has no row.
+`access::need` in src/access.rs is the one table of what each tool needs, and mirrors this one. A test lists the router's tools and fails when a tool has no row. A tool the server does not run, such as a trace tool without `--unstable-traces`, answers `tool not found` whatever its row, as on a server without it.
 
 | Tool | Needs | Why |
 | --- | --- | --- |
@@ -2273,6 +2273,9 @@ The admin token holds `full` and is never unlocked. It sits in every agent confi
 | `release_health` | read | reads |
 | `issue_context` | read | reads |
 | `ledger` | read | reads what was changed, no secret and no payload; see [Ledger](#ledger) |
+| `get_trace` | read | reads; only with `--unstable-traces`, see [Traces](#mcp-tools) |
+| `search_spans` | read | reads; only with `--unstable-traces` |
+| `span_stats` | read | reads; only with `--unstable-traces` |
 | `mark_fixed` | triage | a person reopens the issue in a click, and a regression reopens it |
 | `submit_feedback` | triage | stores a note about Davy itself |
 | `drop_rule_shadow` | triage | counts, drops nothing, expires in 14 days |
@@ -3069,7 +3072,7 @@ Davy's own writer, measured with `examples/span_cold.rs` on 2026-12-05 on the sa
 
 - The SDK decides. Head sampling at the root, carried to every service in `sentry-trace`, `baggage` or `traceparent`, so a trace is kept whole or not at all. Davy adds only the keep rate above.
 - `davy connect` writes `tracesSampleRate: 0.1` into Sentry snippets and `OTEL_TRACES_SAMPLER=parentbased_traceidratio`, `OTEL_TRACES_SAMPLER_ARG=0.1` into OTel ones, with a line that says how to change it. 1.0 on a busy app is the usual way to fill a small disk.
-- The rate a span was kept at is the SDK's rate when the SDK says it (`sentry.sample_rate`, from the envelope header's dynamic sampling context or the OTel `th` value of `tracestate`), times `davy.keep` when Davy's keep rate dropped some. Davy does not scale counts itself; `span_stats` gives the lowest and highest of these products over the spans it counted, and a span with no SDK rate counts as 1 times its keep.
+- The rate a span was kept at is the SDK's rate when the SDK says it (`sentry.sample_rate`, from the envelope header's dynamic sampling context or the OTel `th` value of `tracestate`), times `davy.keep` when Davy's keep rate dropped some. Davy does not scale counts itself. `span_stats` is to give the lowest and highest of these products over the spans it counted, a span with no SDK rate counting as 1 times its keep; the first version of the tool leaves them out (see "MCP tools").
 - Rejected: **tail sampling** (keep a trace because it failed or was slow). It needs every span of a trace held in memory until the trace ends, which nobody announces, across services that send at different times. Head sampling plus errors, which are always sent and always linked to their trace id, covers the "show me the failed one" case.
 
 ### Queries
@@ -3126,17 +3129,18 @@ Measured with `examples/span_query.rs` on 2026-12-06 on the same Mac (Apple M2 M
 
 ### MCP tools
 
-Three tools, all of level `read` in the `access::need` table, so a read token sees them. The server goes from 18 tools to 21.
+Three tools, all of level `read` in the `access::need` table, so a read token sees them. With `--unstable-traces` the server goes from 18 tools to 21; without it the list, `schema`, `project_status` and every answer stay those of 0.5.2, and a call of a trace tool answers `tool not found` (`src/mcp_traces_tests.rs` checks both). The tools, `davy trace`, `davy traces` and the trace page answer what `traces::view` builds, so each reads the same spans under the same rules.
 
 | Tool | Input | Output |
 |---|---|---|
-| `get_trace` | `trace_id`, `at?` (a time near the trace, RFC 3339), `span_id?`, `project?` | The tree, roots first, each span as `{id, parent, depth, name, op?, service?, project?, start_ms, duration_ms, status, kind}` with `start_ms` from the trace's first span, at most 500 spans. `project` is the project's slug, given only when the trace holds spans of more than one project: Sentry spans have no service, so the project is what tells the apps of a distributed trace apart. Attributes only on segments and error spans. `errors`: the error events of the trace (id, issue, title, span). `logs`: up to 100 logs with the trace id, oldest first. `truncated` with the span count when past 500, and the 20 slowest of the rest named. `unscanned_to` when the budget or the store cut the lookup, and `left_out` when cold files or blocks that may hold the trace failed a check, so an agent never reads a trace with spans missing as whole. With `span_id`, that one span with every attribute, event and link. |
-| `search_spans` | `query?`, `project?`, `service?`, `name?`, `status?`, `min_duration_ms?`, `segment?`, `since?`, `until?`, `order?` (`newest` or `slowest`), `limit?` (1 to 500, default 50) | Spans as `get_trace` gives them, with `trace_id`, `project` and `end` (RFC 3339), and `cold` and `unscanned_to` as `search_logs` gives them. |
-| `span_stats` | `by?` (`name` default, `service`, `op`, `project`, `attributes.<path>`), `query?`, `project?`, `service?`, `segment?` (default true), `since?`, `until?`, `sort?` (`p95` default, `count`, `error_rate`, `total`), `top?` (1 to 100, default 20) | `{total, groups: [{value, count, errors, error_rate, p50_ms, p95_ms, p99_ms, max_ms, total_ms, partial?}], other, distinct, sample_rate?: {min, max}, capped?, unscanned_to?}`. `sample_rate` is there when a counted span was kept at a rate below 1, the SDK's rate times Davy's keep, so the counts are of kept spans only. Percentiles carry the histogram's 1% error, which the answer says once in `note`. |
+| `get_trace` | `trace_id`, `at?` (a time near the trace, RFC 3339), `span_id?`, `project?` | The tree, roots first, each span as `{id, parent, depth, name, op?, service?, project?, start_ms, duration_ms, status, kind}` with `start_ms` from the trace's first span, at most 500 spans, plus `segment: true` on the root of each service's part, and `start` (RFC 3339) of the trace's first span at the top. `project` is the project's slug, given only when the trace holds spans of more than one project: Sentry spans have no service, so the project is what tells the apps of a distributed trace apart. Attributes only on segments and error spans. `errors`: up to 20 error events of the trace, oldest first (id, issue, title, span, at, and project when they are of more than one). `logs`: up to 100 logs with the trace id from an hour before its first span to an hour after its last, oldest first, with `logs_cold` when that read cold days. `truncated` with the span count when past 500, and the 20 slowest of the rest named. `unscanned_to` when the budget or the store cut the lookup, and `left_out` when cold files or blocks that may hold the trace failed a check, so an agent never reads a trace with spans missing as whole. With `span_id`, `{trace_id, span}`: that one span with `project`, `end` and every attribute, event and link; a span past the 500 answered is refused with a message that says so. With `at` the trace is read outward from that day until a day holds none of it, so a trace with an empty day between its days is read on one side only; the tool's description says so, and a second call with `at` near the other part reads it. |
+| `search_spans` | `query?`, `project?`, `service?`, `name?`, `status?`, `min_duration_ms?`, `segment?`, `since?`, `until?`, `order?` (`newest` or `slowest`), `limit?` (1 to 500, default 50, a larger one cut to 500) | `{spans, cold?, unscanned_to?}`: spans as `get_trace` gives them, with `trace_id`, `project` and `end` (RFC 3339) in place of `depth` and `start_ms`, and `cold` and `unscanned_to` as `search_logs` gives them. `service`, `name` and `status` are added to the query as quoted terms, so a value cannot add a term of its own; `segment: false` matches the other spans. |
+| `span_stats` | `by?` (`name` default, `service`, `op`, `project`, `attributes.<path>`), `query?`, `project?`, `service?`, `segment?` (default true), `since?`, `until?`, `sort?` (`p95` default, `count`, `error_rate`, `total`), `top?` (1 to 100, default 20) | `{total, groups: [{value, count, up_to?, errors, error_rate, p50_ms, p95_ms, p99_ms, max_ms, total_ms, partial?}], other, missing, distinct?, capped?, cold?, unscanned_to?, note}`. `segment: false` counts every span. Percentiles carry the histogram's 1% error, and counts are of the spans stored, never scaled, which the answer says once in `note`. `sample_rate` is not given yet: the stats read does not collect `sentry.sample_rate` and `davy.keep`, and a rate the read cannot stand behind is worse than none; it comes with the read that collects them. |
 
 - Outputs are compact JSON in the style of the log tools: durations in milliseconds with three decimals, ids as hex, no null fields.
 - `get_trace` finds errors through the new index on `events(trace_id)`, and logs through the log search the way `issue_context` does already (`trace_id:<id>`).
-- `schema` gains the span query fields. `usage` gains the `spans` signal. `project_status` gains `last_span` (ns).
+- Every tool takes `project` as a slug and refuses a project being removed, never starts before the first day the project keeps (or the longest any project keeps without one), and caps each text at 1,000 characters. Tokens reach every project, so leaving `project` out reads them all for any caller. The query text cannot name the raw index fields (see "Queries"), so it cannot reach past those rules.
+- With `--unstable-traces`, `schema` gains the span query fields and `project_status` gains `last_span` (ns, null before the first). `usage` gains the `spans` signal in a later step.
 
 ### `issue_context`
 
@@ -3219,7 +3223,7 @@ Each step is one commit and ends in a test that passes. The routes stay closed u
 ### Settled questions
 
 - Service of a Sentry span. Sentry SDKs send no `service.name`, so the span's service stays empty. Taking the project slug would blur a project with several services, and `span_stats` groups by name by default, which needs no service.
-- Scaling by sample rate. Counts in `span_stats` are of stored spans and never scaled. The answer also gives the lowest and highest rate the counted spans were kept at, the SDK's times Davy's keep, so an agent that wants real traffic scales the counts itself and knows it estimates.
+- Scaling by sample rate. Counts in `span_stats` are of stored spans and never scaled. The answer is to give the lowest and highest rate the counted spans were kept at, the SDK's times Davy's keep, so an agent that wants real traffic scales the counts itself and knows it estimates; until the stats read collects them, its `note` says the counts are never scaled.
 - Percentile error. 1% is right for an agent that asks which operation got slow. Exact percentiles cost memory that grows with the spans matched, for a digit no decision depends on.
 - Default retention. 30 days, the same as logs, so one number answers how long Davy keeps a request's story, and the forecast shows what it costs.
 - OTLP exception events stay span events in this milestone and open no issue. Turning them into issues is its own change, with grouping and the duplicates of a service that sends both.

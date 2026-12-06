@@ -1,5 +1,5 @@
 //! Connection instructions shared by the local CLI and the admin MCP reader.
-use crate::{install, logs, query, retention, store, time};
+use crate::{install, logs, query, retention, store, time, traces::view::Reader};
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 use std::{
@@ -157,6 +157,10 @@ pub struct Status {
     /// Davy's own project, whatever project was asked for. A failure to
     /// read them is an `error` field here and does not fail the status.
     pub davy: crate::self_report::status::Davy,
+    /// With `--unstable-traces`: the end of the project's newest span, in
+    /// nanoseconds, null before the first. Left out without the flag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_span: Option<Option<i64>>,
 }
 
 /// Whether the project `slug` has sent anything yet, and how long it keeps
@@ -195,6 +199,10 @@ pub fn status(data: &Path, slug: &str, defaults: retention::Defaults) -> anyhow:
         retention,
         issue_cap: store::new_issues::this_hour(&c, id, time::now_ms())?,
         davy: crate::self_report::status::Davy::read(&c, data, time::now_ms()),
+        last_span: match defaults.traces {
+            Some(days) => Some(Reader::open(data, days, time::now_ns())?.last_span(id)?),
+            None => None,
+        },
     })
 }
 

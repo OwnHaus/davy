@@ -106,7 +106,7 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: Tools::tool_router() + Tools::drop_router() + Tools::ledger_router(),
+        tool_router: tool_router(retention),
     };
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -128,6 +128,17 @@ pub fn router(
         .nest_service("/mcp", service)
         .layer(middleware::from_fn_with_state(seen, first_agent))
         .layer(middleware::from_fn_with_state(gate, access::require)))
+}
+
+/// Every tool of the server, the trace tools only with
+/// `--unstable-traces`.
+fn tool_router(retention: Defaults) -> ToolRouter<Tools> {
+    let all = Tools::tool_router() + Tools::drop_router() + Tools::ledger_router();
+    if retention.traces.is_some() {
+        all + Tools::trace_router()
+    } else {
+        all
+    }
 }
 
 /// Whether this server has recorded an agent on `/mcp` yet, for the setup
@@ -437,7 +448,12 @@ impl Tools {
         description = "The SQL tables (projects, issues, events, releases, issue_hourly, release_sessions, client_reports, user_feedback), what their columns mean, and how to search logs. Read it before writing SQL."
     )]
     async fn schema(&self) -> Reply {
-        self.blocking(|data| Ok(query::schema(&query::open(data)?)? + LOG_NOTES))
+        let spans = if self.retention.traces.is_some() {
+            trace_tools::SPAN_NOTES
+        } else {
+            ""
+        };
+        self.blocking(move |data| Ok(query::schema(&query::open(data)?)? + LOG_NOTES + spans))
             .await
     }
 
@@ -659,6 +675,9 @@ mod drop_tools;
 
 #[path = "mcp_ledger.rs"]
 mod ledger_rows;
+
+#[path = "mcp_traces.rs"]
+mod trace_tools;
 
 #[cfg(test)]
 #[path = "mcp_tests.rs"]
