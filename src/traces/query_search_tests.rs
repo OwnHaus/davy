@@ -5,7 +5,7 @@ use super::{
         tests::{MIDNIGHT, span},
     },
     Order, SpanQuery, Spans, bounds,
-    cold::BLOCKS_LEFT,
+    cold::blocks_left,
     search, search_for,
 };
 use crate::{
@@ -187,11 +187,12 @@ fn a_search_out_of_time_keeps_what_it_read_and_says_where_it_stopped() {
     today.duration = MS;
     state.add(vec![today]).unwrap();
     state.commit().unwrap();
-    BLOCKS_LEFT.set(Some(0));
+    let left = blocks_left(0);
     let newest = search(&root, &query(None, Order::Newest, 10)).unwrap();
-    BLOCKS_LEFT.set(Some(0));
+    drop(left);
+    let left = blocks_left(0);
     let slowest = search(&root, &query(None, Order::Slowest, 10)).unwrap();
-    BLOCKS_LEFT.set(None);
+    drop(left);
     assert_eq!((ids(&newest), ids(&slowest)), (vec![99], vec![99]));
     assert!(newest.unscanned_to.is_some_and(|at| day_of(at) == day));
     assert_eq!(newest.unscanned_to, newest.cold.unwrap().unscanned_to_ns);

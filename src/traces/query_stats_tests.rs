@@ -1,6 +1,6 @@
 use super::{
     super::{
-        cold::BLOCKS_LEFT,
+        cold::blocks_left,
         search_tests::{fixture, upload},
         stats_tally::{KeyRef, Tally},
     },
@@ -205,12 +205,15 @@ fn stats_out_of_time_keep_what_they_read_and_say_where_they_stopped() {
     state.turn_cold(day, &mut r).unwrap();
     let mut today = super::super::super::tests::span(99, now_ns() - 1_000_000_000);
     today.duration = MS;
+    // The day of the span itself, so midnight passing in between does no
+    // harm.
+    let today_ends = super::super::bounds(day_of(today.end)).1;
     state.add(vec![today]).unwrap();
     state.commit().unwrap();
     let q = query(None, By::Name, Sort::Count, 10);
-    BLOCKS_LEFT.set(Some(0));
+    let left = blocks_left(0);
     let s = stats(&root, &q).unwrap();
-    BLOCKS_LEFT.set(None);
+    drop(left);
     assert_eq!(
         summary(&s).1,
         ["job 1 e0 1000000 1000000 1000000 1000000 1000000"]
@@ -221,7 +224,6 @@ fn stats_out_of_time_keep_what_they_read_and_say_where_they_stopped() {
     // today is left whole, and every day before.
     let by_user = query(None, By::Attribute("user".into()), Sort::Count, 10);
     let none = stats_for(&root, &by_user, Duration::ZERO).unwrap();
-    let today_ends = super::super::bounds(day_of(now_ns())).1;
     assert_eq!(
         (none.total, none.unscanned_to, none.cold),
         (0, Some(today_ends), None)

@@ -195,7 +195,7 @@ impl Pass {
     /// Whether the budget ran out before block `c`, which is then where
     /// the pass stops.
     fn spent(&mut self, c: Candidate) -> bool {
-        if self.clock.elapsed() > self.budget || blocks_spent() {
+        if self.clock.elapsed() >= self.budget || blocks_spent() {
             self.stop_at(c);
             return true;
         }
@@ -258,8 +258,25 @@ impl Pass {
 thread_local! {
     /// How many blocks a pass on this thread reads before its budget runs
     /// out, for a test that needs the cut at a set block.
-    pub(super) static BLOCKS_LEFT: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
+    static BLOCKS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets [`BLOCKS_LEFT`] for as long as it lives, so a test that fails
+/// leaves no budget behind for the next test on its thread.
+#[cfg(test)]
+pub(super) struct BlocksLeft(());
+
+#[cfg(test)]
+pub(super) fn blocks_left(n: usize) -> BlocksLeft {
+    BLOCKS_LEFT.set(Some(n));
+    BlocksLeft(())
+}
+
+#[cfg(test)]
+impl Drop for BlocksLeft {
+    fn drop(&mut self) {
+        BLOCKS_LEFT.set(None);
+    }
 }
 
 /// Whether a test's [`BLOCKS_LEFT`] ran out; never outside tests.

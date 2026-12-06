@@ -6,7 +6,7 @@ use super::{
         tests::{MIDNIGHT, TRACE, span},
     },
     ColdScan, Trace, TraceQuery, bounds,
-    cold::BLOCKS_LEFT,
+    cold::blocks_left,
     search_tests::upload,
     trace, trace_for,
 };
@@ -192,9 +192,9 @@ fn a_lookup_out_of_time_says_where_it_stopped() {
     let t = trace_for(&root, &q, Duration::ZERO, Duration::from_secs(5)).unwrap();
     assert_eq!((t.spans.len(), t.unscanned_to), (0, Some(bounds(day).1)));
     state.turn_cold(day, &mut r).unwrap();
-    BLOCKS_LEFT.set(Some(0));
+    let left = blocks_left(0);
     let t = trace(&root, &q).unwrap();
-    BLOCKS_LEFT.set(None);
+    drop(left);
     assert_eq!(t.spans.len(), 0);
     let ColdScan {
         unscanned_to_ns, ..
