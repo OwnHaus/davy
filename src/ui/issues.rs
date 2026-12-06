@@ -89,12 +89,14 @@ impl Reads {
         &self.writes
     }
 
-    /// A place among the [`SEARCHES`] log searches that may run at once.
-    pub(super) fn search_permit(&self) -> Result<OwnedSemaphorePermit, Refusal> {
+    /// A place among the [`SEARCHES`] log searches and trace reads that
+    /// may run at once. `what` names the kind in the refusal, such as
+    /// "log searches".
+    pub(super) fn search_permit(&self, what: &str) -> Result<OwnedSemaphorePermit, Refusal> {
         Arc::clone(&self.searches)
             .try_acquire_owned()
             .map_err(|_all_busy| {
-                Refusal::wait(Duration::from_secs(1), "too many log searches at once")
+                Refusal::wait(Duration::from_secs(1), format!("too many {what} at once"))
             })
     }
 
@@ -395,7 +397,7 @@ async fn logs(
     let q = Query::parse(&uri, &["event"])?;
     let id = issue_id(&id)?;
     let event = q.event()?;
-    let permit = reads.search_permit()?;
+    let permit = reads.search_permit("log searches")?;
     let (moment, slugs) = reads
         .run(move |c| {
             of_issue(c, id, || {

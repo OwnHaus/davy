@@ -620,8 +620,10 @@ errors: Array<TraceError>,
  */
 logs: Array<LogLine>, 
 /**
- * The range the logs were read from, in nanoseconds, for the link to
- * the log page; none when no span was found.
+ * The range the logs were read from, in nanoseconds, both included,
+ * for the link to the log page: an hour either side of the spans,
+ * else of the error events, else of `at`; none when nothing gave the
+ * trace a time.
  */
 logs_from: string | null, logs_to: string | null, 
 /**
@@ -639,4 +641,4 @@ unscanned_to: string | null,
  */
 left_out: number, };
 
-export type SpanPage = { trace_id: string, span: SpanRow, unscanned_to: string | null, left_out: number, };
+export type SpanPage = { trace_id: string, span: SpanRow, };

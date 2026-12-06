@@ -5,8 +5,10 @@ import { Link } from "@tanstack/react-router";
 import { useTraces } from "../api/me";
 import { shown } from "../lib/text";
 
-const TRACE = /^[0-9a-f]{32}$/;
-const SPAN = /^[0-9a-f]{16}$/;
+// SDKs send lower case, but some log lines carry upper case ids; the link
+// opens the lower case trace either way.
+const TRACE = /^[0-9a-f]{32}$/i;
+const SPAN = /^[0-9a-f]{16}$/i;
 
 type Props = {
   trace: string;
@@ -21,9 +23,9 @@ export function TraceLink({ trace, at, span, text }: Props) {
   const on = useTraces();
   const words = text ?? shown(trace);
   if (!on || !TRACE.test(trace) || /^0+$/.test(trace)) return <span className="mono">{words}</span>;
-  const open = span !== null && span !== undefined && SPAN.test(span) ? span : undefined;
+  const open = span !== null && span !== undefined && SPAN.test(span) ? span.toLowerCase() : undefined;
   return (
-    <Link className="mono tlink" to="/traces/$id" params={{ id: trace }} search={{ at, span: open }}>
+    <Link className="mono tlink" to="/traces/$id" params={{ id: trace.toLowerCase() }} search={{ at, span: open }}>
       {words}
     </Link>
   );

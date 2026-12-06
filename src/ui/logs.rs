@@ -123,7 +123,7 @@ pub(super) async fn searching<T: Send + 'static>(
     reads: &Arc<Reads>,
     f: impl FnOnce(&std::path::Path) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, Refusal> {
-    let permit = reads.search_permit()?;
+    let permit = reads.search_permit("log searches")?;
     let dir = logs::dir(reads.data());
     let task = move || {
         let _permit = permit;

@@ -27,10 +27,6 @@ use axum::{
 use serde::Serialize;
 use std::sync::Arc;
 
-/// Logs of a trace are read from an hour before its first span to an
-/// hour after its last, as `get_trace` reads them.
-const HOUR_NS: i64 = 3_600 * 1_000_000_000;
-
 /// The budget of each read: the reads' own defaults, and in tests an hour,
 /// so a loaded machine cuts no read of the fixture short.
 #[cfg(not(test))]
@@ -73,8 +69,10 @@ pub struct TracePage {
     pub errors: Vec<Error>,
     /// Up to 100 logs with the trace id, oldest first.
     pub logs: Vec<LogLine>,
-    /// The range the logs were read from, in nanoseconds, for the link to
-    /// the log page; none when no span was found.
+    /// The range the logs were read from, in nanoseconds, both included,
+    /// for the link to the log page: an hour either side of the spans,
+    /// else of the error events, else of `at`; none when nothing gave the
+    /// trace a time.
     pub logs_from: Option<String>,
     pub logs_to: Option<String>,
     /// What the read of the logs left out of cold days.
@@ -87,14 +85,14 @@ pub struct TracePage {
     pub left_out: u64,
 }
 
-/// One span with every attribute, for the side panel.
+/// One span with every attribute, for the side panel. A span found is
+/// whole whatever else the read missed, and one not found answers `404`
+/// with the cut and the files left out, so the page carries no note.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SpanPage {
     pub trace_id: String,
     pub span: Shown,
-    pub unscanned_to: Option<String>,
-    pub left_out: u64,
 }
 
 async fn trace(
@@ -124,8 +122,6 @@ async fn span(
             Ok(SpanPage {
                 trace_id: v.trace_id,
                 span: v.span,
-                unscanned_to: v.read.unscanned_to,
-                left_out: v.left_out,
             })
         })
         .await?;
@@ -158,7 +154,7 @@ impl Traces {
         &self,
         f: impl FnOnce(&Reader) -> anyhow::Result<T> + Send + 'static,
     ) -> Result<T, Refusal> {
-        let permit = self.reads.search_permit()?;
+        let permit = self.reads.search_permit("trace reads")?;
         let (data, days) = (self.reads.data().to_owned(), self.days);
         let task = move || {
             let _permit = permit;
@@ -178,14 +174,7 @@ impl Traces {
 
 /// The page of `view`, its logs named by the slugs of `r`.
 fn page(view: TraceView, r: &Reader) -> TracePage {
-    let first = view.start.as_deref().and_then(ns_of);
-    let last = view
-        .spans
-        .iter()
-        .chain(view.truncated.iter().flat_map(|t| &t.slowest))
-        .map(|s| s.start_ms.unwrap_or(0.0) + s.duration_ms)
-        .fold(0.0, f64::max);
-    let range = first.map(|f| (f - HOUR_NS, f.saturating_add(ms_ns(last)) + HOUR_NS));
+    let range = view.logs_range;
     TracePage {
         trace_id: view.trace_id,
         start: view.start,
@@ -223,14 +212,4 @@ fn cut(note: &ColdNote) -> Option<ColdCut> {
 /// An RFC 3339 time as nanoseconds.
 fn ns_of(rfc3339: &str) -> Option<i64> {
     time::parse(rfc3339).and_then(time::nanos)
-}
-
-/// Milliseconds as whole nanoseconds, rounded up so the range holds the
-/// end of the last span.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a trace's length in ms is far inside an i64 of ns"
-)]
-fn ms_ns(ms: f64) -> i64 {
-    (ms * 1_000_000.0).ceil() as i64
 }

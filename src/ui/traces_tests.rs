@@ -7,10 +7,11 @@ use crate::{
     time,
     traces::{
         hex,
-        view::fixture::{self, CHECKOUT, PLACE, REMOTE, ROOT, SELECT},
+        view::fixture::{self, CHECKOUT, PLACE, REMOTE, ROOT, SELECT, UNSPANNED},
     },
 };
 use serde_json::{Value, json};
+use std::{path::Path, sync::Arc};
 
 const MS: i64 = 1_000_000;
 const HOUR_NS: i64 = 3_600_000 * MS;
@@ -18,7 +19,13 @@ const HOUR_NS: i64 = 3_600_000 * MS;
 /// The server with traces on the fixture whose checkout ends at `end`,
 /// and a person's cookie.
 fn traced(name: &str, end: i64) -> (Ui, String) {
+    traced_with(name, end, |_| {})
+}
+
+/// [`traced`], with `more` stored under the data directory first.
+fn traced_with(name: &str, end: i64, more: impl FnOnce(&Path)) -> (Ui, String) {
     let data = fixture::data(name, end);
+    more(&data);
     let retention = Defaults {
         traces: Some(Days::new(30).unwrap()),
         ..Defaults::default()
@@ -196,6 +203,110 @@ async fn a_trace_past_500_spans_names_its_total_and_the_slowest_of_the_rest() {
             .collect::<Vec<_>>()
     );
     assert_eq!(t["slowest"][0]["attributes"], Value::Null);
+    // A span past the 500 is named but cannot be opened.
+    let past = s
+        .get(
+            &uri(wide, &format!("/spans/{}", hex(&5_u64.to_be_bytes()))),
+            &[("cookie", &cookie)],
+        )
+        .await;
+    assert_eq!(past.status, 404);
+    assert_eq!(
+        past.body["error"],
+        format!(
+            "no span 0000000000000005 among the 500 spans of trace {} answered with attributes: a span past them is named in truncated.slowest without its attributes",
+            hex(&wide)
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_trace_without_spans_reads_its_logs_around_its_error() {
+    let end = end();
+    let (s, cookie) = traced_with("ui-trace-unspanned", end, |data| {
+        fixture::unspanned(data, end);
+    });
+    let r = s.get(&uri(UNSPANNED, ""), &[("cookie", &cookie)]).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let b = &r.body;
+    assert_eq!((&b["total"], &b["spans"]), (&json!(0), &json!([])));
+    assert_eq!(b["errors"][0]["title"], "payment refused");
+    assert_eq!(b["logs"][0]["message"], "card declined");
+    // An hour either side of the error event, which has whole seconds.
+    let event = end / 1_000_000_000 * 1_000_000_000;
+    assert_eq!(
+        (&b["logs_from"], &b["logs_to"]),
+        (
+            &json!((event - HOUR_NS).to_string()),
+            &json!((event + HOUR_NS).to_string())
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_error_whose_span_id_is_no_span_id_names_no_span() {
+    let end = end();
+    let (s, cookie) = traced_with("ui-trace-odd-span", end, |data| {
+        fixture::event(data, end, 2, &json!(7));
+    });
+    let r = s.get(&uri(CHECKOUT, ""), &[("cookie", &cookie)]).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let odd: Vec<&Value> = r.body["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["id"] == format!("{:032x}", 2))
+        .collect();
+    assert_eq!(odd.len(), 1);
+    assert_eq!(odd[0]["title"], "odd span id two");
+    assert!(
+        !odd[0].as_object().unwrap().contains_key("span"),
+        "{}",
+        odd[0]
+    );
+}
+
+#[tokio::test]
+async fn a_ninth_trace_read_at_once_waits() {
+    let (s, cookie) = traced("ui-trace-busy", end());
+    let busy = Arc::clone(&s.reads.searches)
+        .try_acquire_many_owned(8)
+        .unwrap();
+    for rest in ["", &format!("/spans/{}", hex(&ROOT))] {
+        let r = s.get(&uri(CHECKOUT, rest), &[("cookie", &cookie)]).await;
+        assert_eq!(
+            (r.status, r.header("retry-after"), &r.body),
+            (429, "1", &json!({"error": "too many trace reads at once"})),
+            "{rest}"
+        );
+    }
+    drop(busy);
+    let r = s.get(&uri(CHECKOUT, ""), &[("cookie", &cookie)]).await;
+    assert_eq!(r.status, 200);
+}
+
+#[tokio::test]
+async fn a_project_being_removed_is_refused_and_its_spans_left_out() {
+    let (s, cookie) = traced("ui-trace-removed", end());
+    fixture::remove(s.reads.data(), 2, "web");
+    let r = s
+        .get(&uri(CHECKOUT, "?project=web"), &[("cookie", &cookie)])
+        .await;
+    assert_eq!(r.status, 404);
+    let error = r.body["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("project \"web\" is being removed: "),
+        "{error}"
+    );
+    let r = s.get(&uri(CHECKOUT, ""), &[("cookie", &cookie)]).await;
+    assert_eq!((r.status, &r.body["total"]), (200, &json!(3)));
+    let span = s
+        .get(
+            &uri(CHECKOUT, &format!("/spans/{}", hex(&REMOTE))),
+            &[("cookie", &cookie)],
+        )
+        .await;
+    assert_eq!(span.status, 404);
 }
 
 #[tokio::test]
@@ -231,8 +342,8 @@ async fn a_span_answers_every_attribute() {
         json!({"db.statement": "SELECT * FROM orders"})
     );
     assert_eq!(
-        (&r.body["unscanned_to"], &r.body["left_out"]),
-        (&Value::Null, &json!(0))
+        r.body.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["span", "trace_id"]
     );
 }
 

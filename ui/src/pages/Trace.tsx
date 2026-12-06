@@ -4,8 +4,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Link, getRouteApi, useNavigate } from "@tanstack/react-router";
-import { type CSSProperties, useEffect, useState } from "react";
-import { get, query } from "../api/client";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { Refused, get, query } from "../api/client";
 import { meQuery } from "../api/me";
 import type { JsonValue, LogLine, SpanPage, SpanRow, TraceError, TracePage } from "../api/types";
 import { cutText } from "../lib/cold";
@@ -22,17 +22,23 @@ import "../trace.css";
 const route = getRouteApi("/traces/$id");
 
 const KEYS: KeyHint[] = [
-  ["j", "k", "next, previous span"],
+  ["j", "k", "next, previous span; the arrows too on a span"],
   ["Esc", null, "close the span"],
 ];
 
-/** How long, in milliseconds: `0.4 ms`, `30 ms`, `1.84 s`, `2m 5s`. */
+/**
+ * How long, in milliseconds: `0.4 ms`, `30 ms`, `1.84 s`, `2m 5s`. Each unit
+ * rounds first and hands a value that rounded up to the next unit on, so
+ * 999.6 reads `1 s`, not `1000 ms`.
+ */
 export function took(ms: number): string {
-  if (ms < 10) return `${Number(ms.toFixed(ms < 1 ? 2 : 1))} ms`;
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${Number((ms / 1000).toFixed(ms < 10_000 ? 2 : 1))} s`;
-  const s = Math.round(ms / 1000);
-  return `${Math.floor(s / 60)}m ${s % 60}s`;
+  const small = Number(ms.toFixed(ms < 1 ? 2 : 1));
+  if (small < 10) return `${small} ms`;
+  if (Math.round(ms) < 1000) return `${Math.round(ms)} ms`;
+  const s = Number((ms / 1000).toFixed(ms < 10_000 ? 2 : 1));
+  if (s < 60) return `${s} s`;
+  const whole = Math.round(ms / 1000);
+  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
 }
 
 /** A tick step of 1, 2 or 5 times a power of ten, so `length` holds 3 to 6 of them. */
@@ -43,6 +49,9 @@ function tickStep(length: number): number {
 }
 
 const startOf = (s: SpanRow) => s.start_ms ?? 0;
+
+/** The row of span `id` in the waterfall. */
+const rowOf = (id: string) => document.querySelector<HTMLElement>(`[data-span="${CSS.escape(id)}"]`);
 
 export function Trace() {
   const { id } = route.useParams();
@@ -59,19 +68,34 @@ export function Trace() {
   const index = spans.findIndex((s) => s.id === span);
 
   useEffect(() => {
-    document.title = `Trace ${id.slice(0, 8)} - Davy`;
-  }, [id]);
+    // Without the flag the page that is not there names the tab.
+    if (on) document.title = `Trace ${id.slice(0, 8)} - Davy`;
+  }, [id, on]);
+
+  // A span named by the link, as from a log line, is brought into view once.
+  const landed = useRef(false);
+  useEffect(() => {
+    if (landed.current || !view.data) return;
+    landed.current = true;
+    if (span !== undefined) rowOf(span)?.scrollIntoView({ block: "nearest" });
+  }, [view.data, span]);
 
   const pick = (to: string | undefined) =>
     void navigate({ to: "/traces/$id", params: { id }, search: (s) => ({ ...s, span: to }), replace: true });
 
   useKeys((e) => {
-    const step = e.key === "j" ? 1 : e.key === "k" ? -1 : 0;
+    // The arrows move only from a row, so they still scroll the page elsewhere.
+    const onRow = e.target instanceof HTMLElement && e.target.classList.contains("wrow");
+    const down = e.key === "j" || (onRow && e.key === "ArrowDown");
+    const up = e.key === "k" || (onRow && e.key === "ArrowUp");
+    const step = down ? 1 : up ? -1 : 0;
     if (step !== 0 && spans.length > 0) {
       const next = spans[index < 0 ? 0 : Math.min(spans.length - 1, Math.max(0, index + step))];
       if (next) {
         pick(next.id);
-        document.querySelector<HTMLElement>(`[data-span="${next.id}"]`)?.focus();
+        const row = rowOf(next.id);
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: "nearest" });
       }
     } else if (e.key === "Escape" && span !== undefined) {
       pick(undefined);
@@ -79,17 +103,26 @@ export function Trace() {
     e.preventDefault();
   });
 
-  // Until the server says whether it runs with traces, nothing; without
-  // them, the page that is not there, as in 0.5.2.
-  if (!me.data) return null;
-  if (!on) return <NotFound />;
-
   const crumb = (
     <>
       <span className="sep" aria-hidden="true" />
       <b>Trace {id.slice(0, 8)}</b>
     </>
   );
+  if (me.error) {
+    return (
+      <Shell crumb={crumb} keys={[]} note="Times are UTC" inspector={false}>
+        <main className="page" id="vtrace" aria-label={`Trace ${id}`}>
+          <p className="none">{me.error.message}</p>
+        </main>
+      </Shell>
+    );
+  }
+  // Until the server says whether it runs with traces, nothing; without
+  // them, the page that is not there, as in 0.5.2.
+  if (!me.data) return null;
+  if (!on) return <NotFound />;
+
   return (
     <Shell crumb={crumb} keys={KEYS} note="Times are UTC" inspector={false}>
       <main className="page" id="vtrace" aria-label={`Trace ${id}`} aria-busy={view.isFetching}>
@@ -116,7 +149,10 @@ type BodyProps = {
 
 function Body({ t, span, index, at, project, onPick }: BodyProps) {
   const root = t.spans[0];
-  const length = Math.max(0, ...t.spans.map((s) => startOf(s) + s.duration_ms));
+  // The slowest past the 500 count too, so the trace lasts as long as its
+  // longest span says.
+  const all = [...t.spans, ...(t.truncated?.slowest ?? [])];
+  const length = Math.max(0, ...all.map((s) => startOf(s) + s.duration_ms));
   const failed = t.spans.filter((s) => s.status === "error").length;
   const owners = [...new Set(t.spans.map((s) => s.project).filter((p): p is string => p !== undefined))];
   return (
@@ -149,6 +185,8 @@ function Body({ t, span, index, at, project, onPick }: BodyProps) {
           <SpanPanel
             trace={t.trace_id}
             row={index < 0 ? undefined : t.spans[index]}
+            wanted={span}
+            slowest={t.truncated?.slowest ?? []}
             at={at ?? t.start ?? undefined}
             project={project}
             errors={t.errors}
@@ -170,8 +208,8 @@ function Notes({ t, at }: { t: TracePage; at: string | undefined }) {
   if (t.spans.length === 0) {
     notes.push(
       at === undefined
-        ? "No span of this trace was found. It may be older than the trace retention, or not sent yet. A link with the time of the trace reads from that day."
-        : "No span of this trace was found near that time. It may be older than the trace retention, or not sent yet.",
+        ? "No span of this trace was found. The app may send no spans, or the trace may be older than the trace retention or not sent yet. A link with the time of the trace reads from that day."
+        : "No span of this trace was found near that time. The app may send no spans, or the trace may be older than the trace retention or not sent yet.",
     );
   }
   if (t.truncated) {
@@ -199,9 +237,14 @@ function Notes({ t, at }: { t: TracePage; at: string | undefined }) {
 
 function Waterfall({ spans, length, span, onPick }: { spans: SpanRow[]; length: number; span: string | undefined; onPick: (id: string | undefined) => void }) {
   const step = tickStep(length || 1);
-  const ticks = Array.from({ length: Math.floor((length || 1) / step) + 1 }, (_, i) => i * step);
+  // A trace that lasted no time has one tick, not six stacked at its start.
+  const ticks = length > 0 ? Array.from({ length: Math.floor(length / step) + 1 }, (_, i) => i * step) : [0];
   const pct = (ms: number) => (length > 0 ? (ms / length) * 100 : 0);
-  const grid = { "--tick": `${pct(step)}%` } as CSSProperties;
+  const deepest = Math.min(16, Math.max(1, ...spans.map((s) => s.depth ?? 0)));
+  const grid = { "--tick": `${pct(step)}%`, "--deepest": deepest } as CSSProperties;
+  // One row is in the tab order, the open one or else the first; j, k and
+  // the arrows move between rows, so Tab goes on to the panel.
+  const focusable = spans.some((s) => s.id === span) ? span : spans[0]?.id;
   return (
     <section className="sec wfall" aria-label="Spans">
       <h3>
@@ -222,16 +265,24 @@ function Waterfall({ spans, length, span, onPick }: { spans: SpanRow[]; length: 
       </div>
       <ol className="wrows" style={grid}>
         {spans.map((s) => (
-          <WaterfallRow key={s.id} s={s} open={s.id === span} left={pct(startOf(s))} width={pct(s.duration_ms)} onPick={onPick} />
+          <WaterfallRow
+            key={s.id}
+            s={s}
+            open={s.id === span}
+            focusable={s.id === focusable}
+            left={pct(startOf(s))}
+            width={pct(s.duration_ms)}
+            onPick={onPick}
+          />
         ))}
       </ol>
     </section>
   );
 }
 
-type RowProps = { s: SpanRow; open: boolean; left: number; width: number; onPick: (id: string | undefined) => void };
+type RowProps = { s: SpanRow; open: boolean; focusable: boolean; left: number; width: number; onPick: (id: string | undefined) => void };
 
-function WaterfallRow({ s, open, left, width, onPick }: RowProps) {
+function WaterfallRow({ s, open, focusable, left, width, onPick }: RowProps) {
   const failed = s.status === "error";
   const owner = s.service ?? s.project;
   const depth = s.depth ?? 0;
@@ -239,8 +290,17 @@ function WaterfallRow({ s, open, left, width, onPick }: RowProps) {
   // hidden parts add the owner of a child span, the depth and the start.
   return (
     <li className={open ? "cur" : undefined}>
-      <button type="button" className="wrow" data-span={s.id} aria-pressed={open} onClick={() => onPick(open ? undefined : s.id)}>
-        <span className="wn" style={{ paddingLeft: `${Math.min(depth, 16) * 14}px` }}>
+      <button
+        type="button"
+        className="wrow"
+        data-span={s.id}
+        aria-pressed={open}
+        tabIndex={focusable ? 0 : -1}
+        title={shown(s.name)}
+        onClick={() => onPick(open ? undefined : s.id)}
+      >
+        {/* The step narrows with the name column, see trace.css. */}
+        <span className="wn" style={{ "--depth": Math.min(depth, 16) } as CSSProperties}>
           <span className={s.segment ? "nm entry" : "nm"}>{shown(s.name)}</span>
           {owner === undefined ? null : s.segment ? (
             <span className="ow">
@@ -259,7 +319,7 @@ function WaterfallRow({ s, open, left, width, onPick }: RowProps) {
         </span>
         <span className="wtrack">
           <span className="sr-only">{`, level ${depth + 1}, starts at +${took(startOf(s))}, lasts `}</span>
-          <span className={failed ? "wbar err" : "wbar"} style={{ left: `${Math.min(left, 99.5)}%`, width: `max(2px, ${width}%)` }} />
+          <span className={failed ? "wbar err" : "wbar"} style={{ left: `min(${left}%, calc(100% - 2px))`, width: `max(2px, ${width}%)` }} />
         </span>
         <span className="wd mono">{took(s.duration_ms)}</span>
       </button>
@@ -270,6 +330,10 @@ function WaterfallRow({ s, open, left, width, onPick }: RowProps) {
 type PanelProps = {
   trace: string;
   row: SpanRow | undefined;
+  /** The span the URL names, which may not be among the rows. */
+  wanted: string | undefined;
+  /** The slowest spans past the 500, which the page lists but cannot open. */
+  slowest: SpanRow[];
   at: string | undefined;
   project: string | undefined;
   errors: TraceError[];
@@ -279,7 +343,7 @@ type PanelProps = {
 };
 
 /** The span under the cursor: what the row knows at once, every attribute once j rests. */
-function SpanPanel({ trace, row, at, project, errors, has, onPick }: PanelProps) {
+function SpanPanel({ trace, row, wanted, slowest, at, project, errors, has, onPick }: PanelProps) {
   const id = useSettled(row?.id, 120);
   const full = useQuery({
     queryKey: ["span", trace, id ?? "", project ?? ""],
@@ -288,20 +352,38 @@ function SpanPanel({ trace, row, at, project, errors, has, onPick }: PanelProps)
     staleTime: Infinity,
   });
   if (!row) {
+    // A link from a log line names a span that may be past the 500, not
+    // stored or older than the trace retention: say so, not "pick a span".
+    const missing =
+      wanted === undefined
+        ? undefined
+        : slowest.some((s) => s.id === wanted)
+          ? `Span ${wanted} is past the first 500 spans, so it cannot be opened here. It is listed below the waterfall with the slowest of the others.`
+          : `Span ${wanted} is not among the spans of this trace. It may not have been sent, or be older than the trace retention.`;
     return (
-      <aside className="panel spanp" aria-label="Selected span">
-        <p className="none">Pick a span to read its attributes. j and k move through the spans, Esc closes.</p>
+      <aside className={missing === undefined ? "panel spanp idle" : "panel spanp"} aria-label="Selected span">
+        {missing === undefined ? (
+          <p className="none">Pick a span to read its attributes. j and k move through the spans, Esc closes.</p>
+        ) : (
+          <p className="none" role="status">
+            {missing}
+          </p>
+        )}
       </aside>
     );
   }
   const shownSpan = id === row.id && full.data ? full.data.span : row;
   const failed = errors.filter((e) => e.span === row.id);
   const attrs = Object.entries(shownSpan.attributes ?? {});
+  const failure = id === row.id && full.error ? readFailure(full.error) : undefined;
   return (
     <aside className="panel spanp" aria-label={`Span ${shown(row.name)}`}>
       <div className="meta">
         {row.status === "error" ? <Level level="error" /> : <span className="hint">{row.status === "ok" ? "ok" : "status not set"}</span>}
         <span className="hint">{row.kind}</span>
+        <button type="button" className="tl shut" onClick={() => onPick(undefined)}>
+          Close
+        </button>
       </div>
       <h2>{shown(row.name)}</h2>
       <dl className="kv">
@@ -331,6 +413,11 @@ function SpanPanel({ trace, row, at, project, errors, has, onPick }: PanelProps)
           </>
         ) : null}
       </dl>
+      {failure !== undefined ? (
+        <p className="none" role="status">
+          {failure}
+        </p>
+      ) : null}
       {failed.length > 0 ? (
         <div className="sect">
           <h3>Errors in this span</h3>
@@ -350,19 +437,28 @@ function SpanPanel({ trace, row, at, project, errors, has, onPick }: PanelProps)
             ))}
           </dl>
         ) : (
-          <p className="none">{id !== row.id || full.isPending ? "Loading" : full.error ? full.error.message : "This span has no attributes."}</p>
+          <p className="none">{id !== row.id || full.isPending ? "Loading" : full.error ? "None shown, as the span could not be read." : "This span has no attributes."}</p>
         )}
       </div>
     </aside>
   );
 }
 
+/** Why the full span is not shown: the route's 404 speaks of tools, so the panel says its own. */
+function readFailure(e: Error): string {
+  if (e instanceof Refused && e.status === 404) {
+    return "This span could not be read again: it is no longer stored, or the read did not reach it in time. What the waterfall knows is shown.";
+  }
+  const why = e.message.replace(/[.\s]+$/, "");
+  return `This span could not be read again (${why}). What the waterfall knows is shown.`;
+}
+
 const valueText = (v: JsonValue) => (typeof v === "string" ? v : JSON.stringify(v));
 
 function Pair({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  // Attribute keys are dotted names; they wrap after a dot or an underscore,
-  // not in the middle of a word.
-  const parts = label.split(/(?<=[._])/);
+  // Attribute keys are dotted names; they wrap after a dot, never inside
+  // a word such as http_route.
+  const parts = label.split(/(?<=\.)/);
   return (
     <>
       <dt>{parts.flatMap((part, i) => (i === 0 ? [part] : [<wbr key={i} />, part]))}</dt>
@@ -408,7 +504,7 @@ function Errors({ errors, spans, onPick }: { errors: TraceError[]; spans: SpanRo
   return (
     <section className="sec">
       <h3>
-        Errors<span>{errors.length === 0 ? "none" : `${errors.length}${errors.length === 20 ? ", the first 20" : ""}`}</span>
+        Errors<span>{errors.length === 0 ? "none" : `${errors.length}${errors.length === 20 ? " (at most 20 are shown)" : ""}`}</span>
       </h3>
       {errors.length === 0 ? (
         <div className="none">No error event of this trace.</div>
@@ -436,6 +532,13 @@ function Errors({ errors, spans, onPick }: { errors: TraceError[]; spans: SpanRo
   );
 }
 
+/** The range the logs were read over, from the spans, else the errors, else the link's time. */
+function noLogs(t: TracePage): string {
+  if (t.logs_from === null || t.logs_to === null) return "No log with this trace id was read.";
+  const around = t.spans.length > 0 ? "the trace" : t.errors.length > 0 ? "its errors" : "the time of the link";
+  return `No log with this trace id from an hour before ${around} to an hour after.`;
+}
+
 function Logs({ t }: { t: TracePage }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -453,14 +556,14 @@ function Logs({ t }: { t: TracePage }) {
   return (
     <section className="sec">
       <h3>
-        Logs<span>{t.logs.length === 100 ? "the first 100 with this trace id" : `${t.logs.length} with this trace id`}</span>
+        Logs<span>{t.logs.length === 100 ? "100 with this trace id, at most 100 are shown" : `${t.logs.length} with this trace id`}</span>
         <Link className="link" to="/logs" search={{ q, ...range }}>
           Search them in Logs
         </Link>
       </h3>
       {stopped ? <div className="none">{stopped}</div> : null}
       {rows.length === 0 ? (
-        <div className="none">No log with this trace id from an hour before the trace to an hour after it.</div>
+        <div className="none">{noLogs(t)}</div>
       ) : (
         <ul className="lrows" aria-label="Logs of the trace">
           {rows.map((r) => (

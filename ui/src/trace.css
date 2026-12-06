@@ -22,7 +22,10 @@
 .wrows li.cur > .wrow { background: var(--cursor); }
 .wrows li.cur::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 0 2px 2px 0; background: var(--accent); }
 .wrow:focus-visible { outline-offset: -2px; }
-#vtrace .wn { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* Each level indents 14px, but never past 40% of the name column, so a
+   deep trace on a narrow screen keeps room for the names. --deepest is the
+   deepest row of the waterfall, at most 16. */
+#vtrace .wn { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: min(calc(var(--depth, 0) * 14px), calc(var(--depth, 0) / var(--deepest, 1) * 40%)); }
 #vtrace .wn .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 #vtrace .wn .nm.entry { font-weight: 600; }
 #vtrace .wn .ow { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; flex: none; }
@@ -33,6 +36,7 @@
 
 .spanp { position: sticky; top: 0; max-height: calc(100vh - 150px); overflow: auto; }
 .spanp .meta { display: flex; align-items: center; gap: 12px; }
+.spanp .meta .shut { margin-left: auto; font-size: 12px; }
 .spanp h2 { margin: 8px 0 10px; font-size: 14.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .spanp .kv dd { display: flex; align-items: center; gap: 4px; }
 .spanp .kv dd.mono { display: block; }
@@ -40,8 +44,7 @@
 .spanp .sect > h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); display: flex; gap: 8px; }
 .spanp .sect > h3 span { font-weight: 400; color: var(--faint); }
 .spanp .sect > .tl { display: block; padding: 2px 0; }
-.spanp .kv.tonal { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
-.spanp .kv.tonal dt { overflow-wrap: anywhere; }
+.spanp .kv.tonal { grid-template-columns: fit-content(60%) minmax(0, 1fr); }
 .spanp .kv.tonal dt:nth-of-type(odd), .spanp .kv.tonal dd:nth-of-type(odd) { background: var(--bg); }
 #vtrace .tl { color: var(--accent); font-weight: 550; }
 #vtrace .tl:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -52,13 +55,19 @@
 #vtrace .rl .t.r { text-align: right; }
 #vtrace .rl .m .lv { margin-left: 8px; }
 
+/* Below 1240px the picked span is a sheet over the foot of the page, so
+   j and k show it where the eye already is. The rows keep clear of it. */
 @media (max-width: 1240px) {
   .trgrid { grid-template-columns: minmax(0, 1fr); }
-  .spanp { position: static; max-height: none; }
+  .spanp { position: fixed; left: 0; right: 0; bottom: 26px; top: auto; z-index: 25; max-height: 50vh; border-radius: 0; border-top: 1px solid var(--line); box-shadow: var(--lift); }
+  .spanp.idle { display: none; }
+  .trgrid:has(.spanp:not(.idle)) { padding-bottom: 50vh; }
+  .wrows li { scroll-margin-bottom: calc(50vh + 8px); }
 }
 @media (max-width: 760px) {
   .wfall { --nw: 46%; --dw: 60px; }
-  .wn .ow { display: none; }
+  /* The owner stays for screen readers, only the eye loses it. */
+  #vtrace .wn .ow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #vtrace .rl.er, #vtrace .rl.sl { grid-template-columns: 80px minmax(0, 1fr); }
   #vtrace .rl.er .c, #vtrace .rl.sl .c { display: none; }
 }
