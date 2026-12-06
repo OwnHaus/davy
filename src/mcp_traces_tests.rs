@@ -165,10 +165,17 @@ async fn a_read_token_sees_the_trace_tools_only_with_the_flag() {
 async fn without_the_flag_every_answer_is_as_before() {
     let s = server("mcp-traces-none", false);
     let args = json!({"trace_id": hex(&CHECKOUT)});
-    let reply = s.reply("get_trace", args).await;
-    assert_eq!(reply["error"]["message"], "tool not found", "{reply}");
+    for tool in ["get_trace", "search_spans", "span_stats"] {
+        let reply = s.reply(tool, args.clone()).await;
+        assert_eq!(
+            reply["error"]["message"], "tool not found",
+            "{tool}: {reply}"
+        );
+    }
     let schema = s.ok("schema", json!({})).await;
-    assert!(!schema.as_str().unwrap().contains("Spans are not in SQL"));
+    let schema = schema.as_str().unwrap();
+    assert!(!schema.contains("Spans are not in SQL"), "{schema}");
+    assert!(!schema.contains("duration:>200ms"), "{schema}");
     let status = s.ok("project_status", json!({"slug": "api"})).await;
     assert!(status.get("last_span").is_none(), "{status}");
     assert!(status["retention"].get("traces").is_none(), "{status}");
