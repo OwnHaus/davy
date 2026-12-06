@@ -274,7 +274,7 @@ fn group_once(
 /// when it is absent or null. At each object the longest run of the
 /// remaining parts that is a key wins, so a flat key such as
 /// `http.status_code` and a nested one are both found.
-pub(super) fn attribute<'v>(attributes: &'v Value, path: &str) -> Option<Cow<'v, str>> {
+pub(crate) fn attribute<'v>(attributes: &'v Value, path: &str) -> Option<Cow<'v, str>> {
     match find(attributes, path)? {
         Value::Null => None,
         Value::String(s) => Some(Cow::Borrowed(s)),

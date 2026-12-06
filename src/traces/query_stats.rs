@@ -1,0 +1,255 @@
+//! Span stats: the spans of a window that a query matches, grouped by
+//! name, service, op, project or an attribute, with count, errors,
+//! percentiles, the longest and the total duration of each group, across
+//! hot days, cold files and files behind stubs. Days are read newest
+//! first, cold blocks newest first, until the budget runs out or the
+//! store fails. See "Span stats" under "Traces" in docs/design.md.
+
+use super::{
+    BUDGET, ColdScan, bounds,
+    cold::Pass,
+    search::{part, window_days},
+    stats_read as read,
+    stats_tally::{Entry, Tally},
+    text::Matcher,
+};
+use crate::logs::store::{
+    aggregate::{Key, MAX_PATH_BYTES, MAX_PATH_PARTS, MAX_TOP},
+    cold::parts::{Parts, retrying},
+};
+use anyhow::{Result, ensure};
+use std::{
+    cmp::Ordering,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// The most groups a call keeps.
+pub const MAX_GROUPS: usize = 1_000;
+
+/// What span stats group by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum By {
+    Name,
+    Service,
+    Op,
+    Project,
+    /// The path of an attribute, its parts split by dots, none empty.
+    Attribute(String),
+}
+
+impl By {
+    /// `name`, `service`, `op`, `project` or `attributes.<path>`, the path
+    /// at most [`MAX_PATH_PARTS`] parts and [`MAX_PATH_BYTES`], as a
+    /// grouped log count takes it.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        Ok(match s {
+            "name" => Self::Name,
+            "service" => Self::Service,
+            "op" => Self::Op,
+            "project" => Self::Project,
+            _ => match s.strip_prefix("attributes.") {
+                Some(path) if path.split('.').all(|p| !p.is_empty()) => {
+                    let parts = path.split('.').count();
+                    if parts > MAX_PATH_PARTS || path.len() > MAX_PATH_BYTES {
+                        return Err(format!(
+                            "cannot group by an attribute path of {parts} parts and {} bytes: a path has at most {MAX_PATH_PARTS} parts and {MAX_PATH_BYTES} bytes",
+                            path.len()
+                        ));
+                    }
+                    Self::Attribute(path.to_owned())
+                }
+                _ => {
+                    return Err(format!(
+                        "cannot group by {s:?}: by takes name, service, op, project or attributes.<path>, such as attributes.http.route"
+                    ));
+                }
+            },
+        })
+    }
+}
+
+/// How span stats rank their groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    /// The slowest p95 first.
+    P95,
+    Count,
+    /// The highest share of failed spans first.
+    ErrorRate,
+    /// The most time spent first.
+    Total,
+}
+
+/// What a span stats call asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatsQuery {
+    pub project: Option<i64>,
+    /// The window over the spans' ends, in nanoseconds, both included.
+    pub since: i64,
+    pub until: i64,
+    /// A query in the span language, see [`check`](super::check).
+    pub text: Option<String>,
+    pub by: By,
+    pub sort: Sort,
+    /// How many groups to list, 1 to [`MAX_TOP`].
+    pub top: usize,
+}
+
+/// One group of span stats. Durations are in nanoseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub key: Key,
+    /// Spans of the group; all of them unless `up_to` is there.
+    pub count: u64,
+    /// The most spans it may have, when the count is a bound.
+    pub up_to: Option<u64>,
+    pub errors: u64,
+    pub p50: u64,
+    pub p95: u64,
+    pub p99: u64,
+    pub max: u64,
+    pub total: u128,
+    /// Whether the group came back after it was dropped, so every number
+    /// but `up_to` is of the spans seen since.
+    pub partial: bool,
+}
+
+/// What span stats found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stats {
+    /// Spans that matched and were read.
+    pub total: u64,
+    pub groups: Vec<Group>,
+    /// Spans with a value not listed. Past the cap the counts listed are
+    /// their lower ends, so this is the upper end.
+    pub other: u64,
+    /// Spans without the field.
+    pub missing: u64,
+    /// How many values the spans had, `None` past the cap.
+    pub distinct: Option<u64>,
+    /// The cap, when the spans had more values than it.
+    pub capped: Option<usize>,
+    /// What the call read of the cold tier, none when it read no cold
+    /// file.
+    pub cold: Option<ColdScan>,
+    /// When the budget ran out or the store failed: spans that end at or
+    /// before this nanosecond may be missing from every number.
+    pub unscanned_to: Option<i64>,
+}
+
+/// The stats `q` asks for under the trace directory `root`, reading for
+/// [`BUDGET`] at most.
+pub fn stats(root: &Path, q: &StatsQuery) -> Result<Stats> {
+    stats_for(root, q, BUDGET)
+}
+
+/// As [`stats`], with a budget of `budget` for the whole call.
+pub fn stats_for(root: &Path, q: &StatsQuery, budget: Duration) -> Result<Stats> {
+    capped_at(root, q, budget, MAX_GROUPS)
+}
+
+/// As [`stats_for`], keeping at most `cap` groups. A day that changes tier
+/// under the read makes the call start again, within the same budget.
+pub(super) fn capped_at(
+    root: &Path,
+    q: &StatsQuery,
+    budget: Duration,
+    cap: usize,
+) -> Result<Stats> {
+    ensure!(
+        (1..=MAX_TOP).contains(&q.top),
+        "top is 1 to {MAX_TOP}, not {}",
+        q.top
+    );
+    let m = Matcher::new(q.text.as_deref())?;
+    let began = Instant::now();
+    retrying(|| once(root, q, &m, (began, budget), cap))
+}
+
+fn once(
+    root: &Path,
+    q: &StatsQuery,
+    m: &Matcher,
+    (began, budget): (Instant, Duration),
+    cap: usize,
+) -> Result<Stats> {
+    let mut pass = Pass::new("span stats", began, budget, q.until);
+    let deadline = began.checked_add(budget);
+    let mut tally = Tally::new(cap);
+    let mut cut = None;
+    for day in window_days(root, q.since, q.until)?.into_iter().rev() {
+        if pass.unscanned_to().is_some() {
+            break;
+        }
+        let parts = Parts::of(root, day)?;
+        let window = (q.project, part(day, q.since, q.until));
+        if parts.hot && !read::hot(root, day, window, (m, &q.by), &mut tally, deadline)? {
+            // Stored documents are read in no order of time.
+            cut = Some(bounds(day).1.min(q.until));
+            break;
+        }
+        read::cold(root, &parts, window, (m, &q.by), &mut pass, &mut tally)?;
+        parts.unchanged(root)?;
+    }
+    let unscanned_to = cut.or(pass.unscanned_to());
+    Ok(answer(tally, q, pass.finish(), unscanned_to))
+}
+
+/// The answer of a call that kept `tally`.
+fn answer(
+    tally: Tally,
+    q: &StatsQuery,
+    cold: Option<ColdScan>,
+    unscanned_to: Option<i64>,
+) -> Stats {
+    let (total, missing, capped) = (tally.total, tally.missing, tally.capped());
+    let (kept, distinct) = tally.into_groups();
+    let mut groups: Vec<Group> = kept.into_iter().map(|(key, e)| group(key, &e)).collect();
+    groups.sort_unstable_by(|a, b| rank(q.sort, a, b).then_with(|| a.key.cmp(&b.key)));
+    groups.truncate(q.top);
+    let listed: u64 = groups.iter().map(|g| g.count).sum();
+    Stats {
+        total,
+        groups,
+        other: total.saturating_sub(listed).saturating_sub(missing),
+        missing,
+        distinct,
+        capped,
+        cold,
+        unscanned_to,
+    }
+}
+
+fn group(key: Key, e: &Entry) -> Group {
+    Group {
+        key,
+        count: e.seen,
+        up_to: (e.before > 0).then(|| e.upper()),
+        errors: e.errors,
+        p50: e.hist.percentile(50),
+        p95: e.hist.percentile(95),
+        p99: e.hist.percentile(99),
+        max: e.hist.max(),
+        total: e.total,
+        partial: e.before > 0,
+    }
+}
+
+/// Whether `a` lists before `b` by `sort`, the larger first.
+fn rank(sort: Sort, a: &Group, b: &Group) -> Ordering {
+    match sort {
+        Sort::P95 => b.p95.cmp(&a.p95),
+        Sort::Count => b.count.cmp(&a.count),
+        // errors / count compared without division; a group has a span.
+        Sort::ErrorRate => {
+            let share = |g: &Group, other: &Group| u128::from(g.errors) * u128::from(other.count);
+            share(b, a).cmp(&share(a, b))
+        }
+        Sort::Total => b.total.cmp(&a.total),
+    }
+}
+
+#[cfg(test)]
+#[path = "query_stats_tests.rs"]
+mod tests;

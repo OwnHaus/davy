@@ -43,7 +43,7 @@ fn rich(day: jiff::civil::Date, i: u8) -> Span {
     s
 }
 
-fn fixture(name: &str) -> (std::path::PathBuf, State, Retention, jiff::civil::Date) {
+pub(super) fn fixture(name: &str) -> (std::path::PathBuf, State, Retention, jiff::civil::Date) {
     let root = scratch(name);
     let day = day_of(now_ns() - 10 * DAY_NS);
     let mut state = State::new(root.clone());

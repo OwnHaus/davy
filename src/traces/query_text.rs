@@ -61,7 +61,7 @@ pub(super) struct Matcher {
     pub(super) hints: Hints,
     /// Whether the hints are all the query asks, so a row that has them
     /// matches.
-    whole: bool,
+    pub(super) whole: bool,
     /// Words a matching row holds, ignoring case: one of each list.
     needles: Vec<Vec<Finder<'static>>>,
     unstored: Schema,

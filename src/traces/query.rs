@@ -13,16 +13,25 @@ use tantivy::{Index, IndexReader, ReloadPolicy, Searcher};
 
 #[path = "query_cold.rs"]
 mod cold;
+#[path = "query_hist.rs"]
+mod hist;
 #[path = "query_keep.rs"]
 mod keep;
 #[path = "query_search.rs"]
 mod search;
+#[path = "query_stats.rs"]
+mod stats;
+#[path = "query_stats_read.rs"]
+mod stats_read;
+#[path = "query_stats_tally.rs"]
+mod stats_tally;
 #[path = "query_text.rs"]
 mod text;
 
 #[path = "query_trace.rs"]
 mod trace;
 pub use search::{Order, SpanQuery, Spans, search, search_for};
+pub use stats::{By, Group, MAX_GROUPS, Sort, Stats, StatsQuery, stats, stats_for};
 pub use text::check;
 pub(super) use trace::kept;
 pub use trace::{HOT_BUDGET, SLOWEST, SPANS, Trace, TraceQuery, trace, trace_for};
