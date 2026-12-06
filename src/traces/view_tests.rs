@@ -281,3 +281,45 @@ fn last_span_is_the_newest_end_of_a_project() {
     let v = serde_json::to_value(r.trace(&hex(&CHECKOUT), None, None).unwrap()).unwrap();
     assert_eq!(v["errors"][0]["title"], json!("deadlock in SELECT orders"));
 }
+
+#[test]
+fn a_summary_names_the_root_the_failed_span_its_path_and_the_slowest() {
+    let end = end();
+    let data = fixture::data("view-summary", end);
+    let r = reader(&data, 30, end + HOUR_NS);
+    let s = r
+        .summary(&hex(&CHECKOUT), end, Some(&hex(&SELECT)))
+        .unwrap();
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(
+        v,
+        json!({
+            "trace_id": hex(&CHECKOUT),
+            "root": {"name": "POST /checkout", "service": "api", "duration_ms": 1_840.0, "status": "error"},
+            "spans": 4,
+            "error_span": {"id": hex(&SELECT), "name": "SELECT orders", "duration_ms": 1_500.0},
+            "path": ["POST /checkout", "OrderService.place", "SELECT orders"],
+            "slowest": [
+                {"name": "POST /checkout", "duration_ms": 1_840.0},
+                {"name": "OrderService.place", "duration_ms": 1_600.0},
+                {"name": "SELECT orders", "duration_ms": 1_500.0},
+                {"name": "GET /stock", "duration_ms": 30.0},
+            ],
+            "more": "get_trace",
+        })
+    );
+    // A span the trace does not hold, or no span: no error_span, no path.
+    let s = r.summary(&hex(&CHECKOUT), end, Some("zz")).unwrap();
+    assert_eq!((s.error_span, s.path.len()), (None, 0));
+    // A trace none of which is kept: its id and 0, nothing to ask for.
+    let none = r.summary(&hex(&[0x77; 16]), end, None).unwrap();
+    assert_eq!(
+        serde_json::to_value(none).unwrap(),
+        json!({"trace_id": hex(&[0x77; 16]), "spans": 0})
+    );
+    // web being removed: its span is neither counted nor named.
+    fixture::remove(&data, 2, "web");
+    let r = reader(&data, 30, end + HOUR_NS);
+    let s = r.summary(&hex(&CHECKOUT), end, None).unwrap();
+    assert_eq!((s.spans, s.slowest.len()), (3, 3));
+}

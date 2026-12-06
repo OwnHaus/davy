@@ -31,10 +31,13 @@ use std::{
 
 #[path = "view_search.rs"]
 mod search;
+#[path = "view_summary.rs"]
+mod summary;
 #[path = "view_trace.rs"]
 mod trace;
 
 pub use search::{Group, SearchView, StatsView};
+pub use summary::{Brief, TraceSummary};
 pub use trace::{Error, SpanView, TraceView, Truncated};
 
 /// Characters a query, a service or a name filter has at most, as the
@@ -239,7 +242,7 @@ pub fn trace_id(text: &str) -> Result<[u8; 16]> {
         .ok_or_else(|| anyhow!("a trace id is 32 hex digits, not all zeros, not {text:?}"))
 }
 
-fn span_id(text: &str) -> Result<[u8; 8]> {
+pub fn span_id(text: &str) -> Result<[u8; 8]> {
     super::span_id(text.trim())
         .ok_or_else(|| anyhow!("a span id is 16 hex digits, not all zeros, not {text:?}"))
 }

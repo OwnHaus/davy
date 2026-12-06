@@ -10,12 +10,13 @@ use crate::{
     },
     store,
     time::HOUR_NS,
+    traces::view::{Reader, TraceSummary},
 };
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 const SECOND_NS: i64 = 1_000_000_000;
 
@@ -35,7 +36,14 @@ pub struct IssueContext {
     pub logs_cold: Option<ColdNote>,
     /// What users wrote about this issue's events, newest first.
     pub feedback: Vec<IssueFeedback>,
+    /// The newest event's trace in brief, only with `--unstable-traces`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<TraceSummary>,
 }
+
+/// How long `trace` may read spans, so a trace cut short costs the rest
+/// of the context nothing.
+pub const TRACE_BUDGET: Duration = Duration::from_secs(1);
 
 /// Feedback rows `issue_context` returns.
 const FEEDBACK: usize = 10;
@@ -44,10 +52,26 @@ const FEEDBACK: usize = 10;
 /// within an hour either side, or from the whole project in the minute before
 /// the event when it has no trace.
 pub fn issue_context(c: &Connection, data: &Path, id: i64) -> Result<Option<IssueContext>> {
+    with_trace(c, data, id, None)
+}
+
+/// [`issue_context`] with `trace` read by `spans`, a reader with
+/// [`TRACE_BUDGET`] when the server reads spans.
+pub fn with_trace(
+    c: &Connection,
+    data: &Path,
+    id: i64,
+    spans: Option<&Reader>,
+) -> Result<Option<IssueContext>> {
     let Some(issue) = store::issue(c, id)? else {
         return Ok(None);
     };
-    let latest = store::payload(c, id)?.map(ErrorEvent::parse).transpose()?;
+    let raw = store::payload(c, id)?;
+    let span = raw
+        .as_ref()
+        .and_then(|v| v["contexts"]["trace"]["span_id"].as_str())
+        .map(str::to_owned);
+    let latest = raw.map(ErrorEvent::parse).transpose()?;
     let at_ns = latest
         .as_ref()
         .map_or(issue.last_seen_ms, |e| e.timestamp)
@@ -55,6 +79,10 @@ pub fn issue_context(c: &Connection, data: &Path, id: i64) -> Result<Option<Issu
     let trace = latest.as_ref().and_then(|e| e.trace_id.as_deref());
     let (logs_scope, query) = logs_around(issue.project_id, at_ns, trace);
     let found = search_for(&crate::logs::dir(data), &query, cold::BUDGET)?;
+    let trace = match (spans, trace) {
+        (Some(r), Some(t)) => Some(r.summary(t, at_ns, span.as_deref())?),
+        _ => None,
+    };
     Ok(Some(IssueContext {
         latest_event: latest.as_ref().map(event::compact),
         recent_events: store::recent_events(c, id)?,
@@ -64,6 +92,7 @@ pub fn issue_context(c: &Connection, data: &Path, id: i64) -> Result<Option<Issu
         logs: found.hits,
         logs_cold: found.cold.as_ref().map(ColdNote::from),
         feedback: user_feedback::of_issue(c, id, FEEDBACK)?,
+        trace,
     }))
 }
 

@@ -3154,7 +3154,8 @@ Three tools, all of level `read` in the `access::need` table, so a read token se
 ```
 
 - `error_span` is the span named by the event's `contexts.trace.span_id`, `path` its ancestors from the root, `slowest` the 5 slowest spans. No spans stored for the trace (not sampled, or retention) gives `trace: {"trace_id": ..., "spans": 0}`, so the agent knows not to ask.
-- The lookup starts at the event's day, so it reads three days at most unless the trace goes on past them. It has its own 1 s budget inside the call; past it, `trace` says `unscanned_to` and the rest of the context is unchanged.
+- The lookup starts at the event's day, so it reads three days at most unless the trace goes on past them. It has its own 1 s budget inside the call; past it, `trace` says `unscanned_to` and the rest of the context is unchanged. `left_out` and `cold` come as `get_trace` gives them.
+- `trace` is there only with `--unstable-traces`, so without the flag `issue_context` answers as 0.5.2 does. It reads the spans of every project, as a distributed trace crosses them, none of a project being removed. `root` has no `service` when its spans carry none, as Sentry spans do; `slowest` holds fewer than 5 when the trace has fewer spans, and `error_span` and `path` are left out when the event names no span the lookup read. `davy context` has no `--unstable-traces` and gives no `trace`; it gains one with the CLI's flags when traces open. `schema` with the flag says what `trace` holds, as the tool's description stays that of 0.5.2.
 
 ### CLI
 

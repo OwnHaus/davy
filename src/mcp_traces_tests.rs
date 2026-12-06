@@ -282,3 +282,16 @@ async fn a_project_being_removed_is_refused_and_never_answered() {
     let t = s.ok("get_trace", json!({"trace_id": hex(&CHECKOUT)})).await;
     assert_eq!(t["total"], 3);
 }
+
+#[tokio::test]
+async fn issue_context_gives_the_trace_only_with_the_flag() {
+    let on = server("mcp-issue-trace-on", true);
+    let ctx = on.ok("issue_context", json!({"issue_id": 1})).await;
+    // The reads are under a 1 s budget, so only what no cut changes.
+    assert_eq!(ctx["trace"]["trace_id"], hex(&CHECKOUT), "{ctx}");
+    assert!(ctx["trace"]["spans"].is_u64(), "{ctx}");
+    let off = server("mcp-issue-trace-off", false);
+    let ctx = off.ok("issue_context", json!({"issue_id": 1})).await;
+    assert!(ctx.get("trace").is_none(), "{ctx}");
+    assert_eq!(ctx["issue"]["project"], "api");
+}

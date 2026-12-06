@@ -192,7 +192,7 @@ impl Reader {
         })
     }
 
-    fn lookup(
+    pub(super) fn lookup(
         &self,
         trace: [u8; 16],
         at: Option<i64>,
@@ -304,7 +304,7 @@ impl Reader {
     }
 }
 
-fn start(s: &StoredSpan) -> i64 {
+pub(super) fn start(s: &StoredSpan) -> i64 {
     s.end.saturating_sub_unsigned(s.duration)
 }
 

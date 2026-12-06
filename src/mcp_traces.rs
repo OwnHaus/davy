@@ -19,7 +19,8 @@ Spans are not in SQL. Use get_trace for one trace, search_spans to find spans an
 - status:error, status:ok or status:unset; kind:server, client, internal, producer, consumer or unspecified; segment:true (the root span of each service's part of a trace)
 - duration with a unit of ns, us, ms, s, m or h and a comparison, e.g. duration:>200ms or duration:[1s TO 5s]
 Combine with AND, OR, NOT and parentheses. The project, the time and the trace id are arguments, not fields: project, since, until, and get_trace.
-project_status gives last_span, the end of the project's newest span in nanoseconds, null before the first.";
+project_status gives last_span, the end of the project's newest span in nanoseconds, null before the first.
+issue_context gives trace, the newest event's trace in brief: root, spans (how many were read; 0 means none is kept, so get_trace has nothing to add), error_span (the span the event names) with path (the span names from the root down to it), and the 5 slowest spans. It reads for at most 1 s: unscanned_to or left_out there mean spans may be missing, as in get_trace.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]

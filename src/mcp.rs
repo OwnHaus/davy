@@ -564,10 +564,14 @@ impl Tools {
         description = "Everything needed to start fixing one issue: the issue, its newest event cut to the useful parts (stack with source lines of in-app frames, breadcrumbs, tags, user, request, runtime), the last 10 events, the releases it appeared in, the logs of the same trace or from just before the error (logs_cold, when they came from cold days, is the cold note of search_logs), and the newest 10 things users wrote about it through the SDK's feedback. A crash of Davy itself is an issue of Davy's own project, its stack the Rust backtrace of the panic. issue.discarded_at is when a person discarded the issue, null when not: Davy counts its new events and stores none, so last_seen and the events stop there while the error may go on."
     )]
     async fn issue_context(&self, Parameters(Issue { issue_id }): Parameters<Issue>) -> Reply {
+        let days = self.retention.traces;
         self.blocking(move |data| {
             let c = query::open(data)?;
+            let open = |d| crate::traces::view::Reader::open(data, d, time::now_ns());
+            let spans = days.map(open).transpose()?;
+            let spans = spans.map(|r| r.with_budget(context::TRACE_BUDGET));
             json(
-                &context::issue_context(&c, data, issue_id)?
+                &context::with_trace(&c, data, issue_id, spans.as_ref())?
                     .ok_or_else(|| anyhow::anyhow!("no issue {issue_id}"))?,
             )
         })
