@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.5.3 (2026-12-06)
+
 ### Changed
 
 - `davy project quota` names today's refused error events and log records apart, where it added them up as items, and calls the requests it refused unread requests, not log requests. `davy usage` says requests too. The JSON stays as it was.
