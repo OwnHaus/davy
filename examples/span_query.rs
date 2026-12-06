@@ -519,8 +519,11 @@ fn span_stats(
                     s.distinct
                         .map_or_else(|| "capped".into(), |d| d.to_string()),
                     s.groups.first().map_or_else(String::new, |g| format!(
-                        ", first p50 {} p95 {} p99 {}",
-                        g.p50, g.p95, g.p99
+                        ", first p50 {} p95 {} p99 {}{}",
+                        g.p50,
+                        g.p95,
+                        g.p99,
+                        if g.partial { " partial" } else { "" }
                     ))
                 ),
                 unscanned_to: s.unscanned_to,

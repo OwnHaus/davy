@@ -44,7 +44,9 @@ fn open(
 }
 
 /// The spans of `trace` in `project` the cold files of `parts` hold, and
-/// how many blocks were read for them.
+/// how many blocks were read for them. The lookup reads through
+/// `query_cold`; this whole read stays for the `cold_bench` example, which
+/// counts the blocks a trace costs.
 pub(in crate::traces::store) fn trace(
     root: &Path,
     parts: &Parts,
