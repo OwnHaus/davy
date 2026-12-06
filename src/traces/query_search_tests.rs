@@ -301,7 +301,7 @@ fn a_bound_below_zero_finds_no_span_hot_or_cold() {
     state.commit().unwrap();
     let mut r = retention(&root);
     let found = || {
-        ["duration:<0", "dur:{* TO 0}", "duration:0", "*"].map(|t| {
+        ["duration:<0", "duration:{* TO 0}", "duration:0", "*"].map(|t| {
             search_for(
                 &root,
                 &query(Some(t), Order::Newest, 50),

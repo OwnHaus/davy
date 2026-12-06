@@ -106,7 +106,7 @@ fn a_bound_below_zero_hints_an_empty_range_and_a_star_no_query() {
         ..Hints::default()
     };
     assert_eq!(hints_of("duration:<0"), (none, true));
-    assert_eq!(hints_of("dur:{* TO 0}"), (none, true));
+    assert_eq!(hints_of("duration:{* TO 0}"), (none, true));
     assert_eq!(hints_of("*"), (Hints::default(), true));
     assert_eq!(hints_of("* AND checkout"), (Hints::default(), false));
 }
@@ -126,4 +126,25 @@ fn a_span_query_nested_past_the_limit_is_refused_before_the_grammar_reads_it() {
             );
         }
     });
+}
+
+#[test]
+fn fields_the_call_takes_as_arguments_are_refused_in_the_text() {
+    for text in [
+        "dur:>5",
+        "end:[0 TO 9]",
+        "trace_id:4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id:00f067aa0ba902b7",
+        "parent:00f067aa0ba902b7",
+        "project:2",
+        "name:checkout OR project:IN [2 3]",
+        "NOT project:1",
+    ] {
+        let e = format!("{:#}", check(text).unwrap_err());
+        assert!(
+            e.contains("is not a field of the span query"),
+            "{text}: {e}"
+        );
+    }
+    check("duration:>200ms AND attributes.project:x").unwrap();
 }

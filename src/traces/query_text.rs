@@ -278,7 +278,29 @@ fn rewrite(ast: UserInputAst) -> Result<UserInputAst, String> {
     })
 }
 
+/// Fields of the day index a query does not name: the call takes the
+/// project and the window as arguments, and a trace by its id is a
+/// lookup, so a field here could only widen or bypass them.
+const RAW: [&str; 6] = ["dur", "end", "trace_id", "span_id", "parent", "project"];
+
+/// The field `leaf` names, when it names one.
+fn field_of(leaf: &UserInputLeaf) -> Option<&str> {
+    match leaf {
+        UserInputLeaf::Literal(l) => l.field_name.as_deref(),
+        UserInputLeaf::Range { field, .. }
+        | UserInputLeaf::Set { field, .. }
+        | UserInputLeaf::Regex { field, .. } => field.as_deref(),
+        UserInputLeaf::Exists { field } => Some(field),
+        UserInputLeaf::All => None,
+    }
+}
+
 fn rewrite_leaf(leaf: UserInputLeaf) -> Result<UserInputLeaf, String> {
+    if let Some(raw) = field_of(&leaf).filter(|f| RAW.contains(f)) {
+        return Err(format!(
+            "{raw} is not a field of the span query: use duration:>200ms for a duration, the project, since and until arguments for those, and get_trace for a trace by id"
+        ));
+    }
     Ok(match leaf {
         UserInputLeaf::Literal(mut l) => {
             if let Some(field) = l.field_name.as_deref().and_then(Coded::of) {
