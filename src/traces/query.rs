@@ -15,9 +15,15 @@ use tantivy::{Index, IndexReader, ReloadPolicy, Searcher};
 mod cold;
 #[path = "query_keep.rs"]
 mod keep;
+#[path = "query_search.rs"]
+mod search;
+#[path = "query_text.rs"]
+mod text;
 
 #[path = "query_trace.rs"]
 mod trace;
+pub use search::{Order, SpanQuery, Spans, search, search_for};
+pub use text::check;
 pub(super) use trace::kept;
 pub use trace::{HOT_BUDGET, SLOWEST, SPANS, Trace, TraceQuery, trace, trace_for};
 
@@ -78,6 +84,9 @@ fn start(end: i64, duration: u64) -> i64 {
     end.saturating_sub(i64::try_from(duration).unwrap_or(i64::MAX))
 }
 
+#[cfg(test)]
+#[path = "query_search_tests.rs"]
+mod search_tests;
 #[cfg(test)]
 #[path = "query_trace_tests.rs"]
 mod trace_tests;

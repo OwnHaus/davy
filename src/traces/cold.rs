@@ -20,6 +20,7 @@ mod retention;
 mod settle;
 #[path = "cold_turn.rs"]
 pub(super) mod turn;
+pub(crate) use block::Columns;
 pub(crate) use file::SpanFile;
 pub(super) use turn::Cold;
 

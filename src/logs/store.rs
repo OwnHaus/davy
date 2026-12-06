@@ -598,7 +598,7 @@ pub fn check_text(text: &str) -> Result<(), String> {
 }
 
 #[path = "text_query.rs"]
-mod text_query;
+pub(crate) mod text_query;
 use text_query::parse_text;
 
 #[path = "hit.rs"]

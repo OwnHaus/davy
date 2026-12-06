@@ -353,24 +353,25 @@ fn text(r: &mut Reader<'_>, optional: bool) -> Result<Option<String>> {
 
 /// The attributes frame of a block of `rows` rows: each row's JSON object.
 pub(crate) fn attributes(raw: &[u8], rows: u32) -> Result<Vec<Map<String, Value>>> {
-    let all = attributes_of(raw, rows, |_| true)?;
+    let all = attributes_of(raw, rows, |_, _| true)?;
     Ok(all.into_iter().map(|(_, m)| m).collect())
 }
 
-/// The JSON object of each row `keep` takes, with its row, from the
-/// attributes frame of a block of `rows` rows. The other rows are skipped
-/// unparsed, so a trace lookup parses only the rows of its trace.
+/// The JSON object of each row `keep` takes, given the row and its raw
+/// JSON, with its row, from the attributes frame of a block of `rows`
+/// rows. The other rows are skipped unparsed, so a trace lookup parses
+/// only the rows of its trace and a search only those that hold its words.
 pub(crate) fn attributes_of(
     raw: &[u8],
     rows: u32,
-    keep: impl Fn(usize) -> bool,
+    mut keep: impl FnMut(usize, &[u8]) -> bool,
 ) -> Result<Vec<(usize, Map<String, Value>)>> {
     let mut r = Reader::new(raw);
     let mut out = Vec::new();
     for row in 0..rows as usize {
         let len = usize::try_from(r.varint()?)?;
         let bytes = r.take(len)?;
-        if !keep(row) {
+        if !keep(row, bytes) {
             continue;
         }
         if len == 0 {

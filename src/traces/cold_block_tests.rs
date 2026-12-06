@@ -115,13 +115,13 @@ fn a_lookup_parses_only_the_rows_it_takes() {
     let mut raw = vec![7];
     raw.extend(br#"{"a":1}"#);
     raw.extend([1, b'{', 0]);
-    let a = attributes_of(&raw, 3, |row| row != 1).unwrap();
+    let a = attributes_of(&raw, 3, |row, _| row != 1).unwrap();
     let want = [(0, json!({"a": 1})), (2, json!({}))];
     let a: Vec<(usize, serde_json::Value)> = a
         .into_iter()
         .map(|(row, m)| (row, serde_json::Value::Object(m)))
         .collect();
     assert_eq!(a, want);
-    assert!(attributes_of(&raw, 3, |_| true).is_err(), "row 1 parsed");
-    assert!(attributes_of(&raw, 4, |_| false).is_err(), "a row short");
+    assert!(attributes_of(&raw, 3, |_, _| true).is_err(), "row 1 parsed");
+    assert!(attributes_of(&raw, 4, |_, _| false).is_err(), "a row short");
 }

@@ -221,7 +221,7 @@ pub(super) fn record(project: u64, row: &Row) -> Result<LogRecord> {
 /// searched, never read, and storing its documents was most of its cost.
 /// Field ids, types and indexing stay, so a query parsed for the day runs
 /// on it as on the day.
-fn unstored(schema: &Schema) -> Result<Schema> {
+pub(crate) fn unstored(schema: &Schema) -> Result<Schema> {
     let mut json = serde_json::to_value(schema)?;
     for entry in json.as_array_mut().into_iter().flatten() {
         if let Some(stored) = entry.pointer_mut("/options/stored") {
@@ -233,7 +233,7 @@ fn unstored(schema: &Schema) -> Result<Schema> {
 
 /// Appends `text` lowercased the way tantivy's `LowerCaser` lowercases a
 /// word, one character at a time. False when `text` is not UTF-8.
-fn fold(text: &[u8], out: &mut Vec<u8>) -> bool {
+pub(crate) fn fold(text: &[u8], out: &mut Vec<u8>) -> bool {
     if text.is_ascii() {
         out.extend(text.iter().map(u8::to_ascii_lowercase));
         return true;
@@ -250,7 +250,7 @@ fn fold(text: &[u8], out: &mut Vec<u8>) -> bool {
 
 /// Lists of words of `fields` of which a document `q` matches holds one
 /// each. Empty when `q` needs no word. A query it does not know needs none.
-pub(super) fn required(q: &dyn Query, fields: &[Field]) -> Vec<Vec<String>> {
+pub(crate) fn required(q: &dyn Query, fields: &[Field]) -> Vec<Vec<String>> {
     if let Some(t) = q.downcast_ref::<TermQuery>() {
         return word(t.term(), fields)
             .map(|w| vec![vec![w]])

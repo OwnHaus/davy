@@ -7,19 +7,16 @@ use super::{
     },
     ColdScan, Trace, TraceQuery, bounds,
     cold::BLOCKS_LEFT,
+    search_tests::upload,
     trace, trace_for,
 };
 use crate::{
-    cold_store::fake::Fake,
-    logs::store::cold::{
-        Kind, layout,
-        remote::{self, Remote},
-    },
+    logs::store::cold::{Kind, layout},
     test_support::scratch,
     time::{DAY_NS, day_of},
     traces::Span,
 };
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, time::Duration};
 
 const SECOND: i64 = 1_000_000_000;
 
@@ -135,16 +132,7 @@ fn a_trace_reads_the_same_from_hot_cold_and_uploaded_days() {
     let scan = cold.cold.unwrap();
     assert_eq!((scan.corrupt_blocks, scan.store_failed), (0, false));
     assert_eq!((scan.from_ns, scan.to_ns), bounds(day));
-    let fake = Fake::start();
-    let remote: Arc<Remote> = remote::fake_of(&fake, "davy", Kind::Spans);
-    remote::register(&root, Arc::clone(&remote));
-    let (link, mut up) =
-        crate::logs::store::cold::upload::Link::inline(&root, remote.clone(), r.lock.clone())
-            .unwrap();
-    state.cold.remote = Some(remote);
-    state.cold.upload = Some(link);
-    up.pass().unwrap();
-    state.settle_uploads(&r.lock).unwrap();
+    let fake = upload(&root, &mut state, &r);
     let seg = layout::segment_dir(&root, day, 1);
     assert!(seg.join("1.dsr").exists());
     assert_eq!(day_lookup(&root, day, None).spans, hot.spans);

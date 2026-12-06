@@ -17,7 +17,7 @@ mod marker;
 #[path = "cold_probe.rs"]
 pub mod probe;
 #[path = "cold_query.rs"]
-mod query;
+pub(crate) mod query;
 #[path = "cold_remote.rs"]
 pub mod remote;
 #[path = "cold_retention.rs"]

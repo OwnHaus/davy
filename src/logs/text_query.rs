@@ -27,6 +27,15 @@ pub(super) fn parse_text(
 ) -> Result<Box<dyn Query>, QueryParserError> {
     let ast = query_grammar::parse_query(text)
         .map_err(|query_grammar::Error| QueryParserError::SyntaxError(text.to_owned()))?;
+    parse_ast(parser, ast)
+}
+
+/// As [`parse_text`], from a query already parsed by tantivy's grammar,
+/// which a span query rewrites first.
+pub(crate) fn parse_ast(
+    parser: &QueryParser,
+    ast: UserInputAst,
+) -> Result<Box<dyn Query>, QueryParserError> {
     let query = parser.build_query_from_user_input_ast(bound(ast))?;
     if excludes_alone(query.as_ref()) {
         return Err(QueryParserError::UnsupportedQuery(
