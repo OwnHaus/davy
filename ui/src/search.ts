@@ -35,6 +35,15 @@ export function issuesSearch(s: Record<string, unknown>): IssuesSearch {
 
 export const issueSearch = (s: Record<string, unknown>): IssueSearch => ({ event: text(s.event) });
 
+/** `at` is a time near the trace, so the read starts on its day; `span` is the span open in the panel. */
+export type TraceSearch = { at?: string | undefined; project?: string | undefined; span?: string | undefined };
+
+export const traceSearch = (s: Record<string, unknown>): TraceSearch => ({
+  at: text(s.at),
+  project: text(s.project),
+  span: typeof s.span === "string" && /^[0-9a-f]{16}$/.test(s.span) ? s.span : undefined,
+});
+
 /** A time range ending now, picked in the rail. */
 export const RANGES = [
   ["15m", "15 minutes", 15 * 60_000],

@@ -12,6 +12,7 @@ import { Monitors } from "./pages/Monitors";
 import { Projects } from "./pages/Projects";
 import { SetupPage } from "./pages/Setup";
 import { Tokens } from "./pages/Tokens";
+import { Trace } from "./pages/Trace";
 import { NotFound, setupOpen, setupQuery } from "./pages/Shell";
 import { Welcome } from "./pages/Welcome";
 import {
@@ -25,6 +26,7 @@ import {
   parseSearch,
   projectsSearch,
   stringifySearch,
+  traceSearch,
   usageSearch,
 } from "./search";
 
@@ -59,6 +61,10 @@ const routes = [
     validateSearch: usageSearch,
     component: lazyRouteComponent(() => import("./pages/Usage"), "Usage"),
   }),
+  // In the main bundle, not loaded when opened as Usage is: a second lazy
+  // page splits the code both share into one more chunk the first visit
+  // loads, which weighs more than this page.
+  createRoute({ getParentRoute: () => root, path: "/traces/$id", validateSearch: traceSearch, component: Trace }),
   createRoute({ getParentRoute: () => root, path: "/setup", component: SetupPage }),
   createRoute({ getParentRoute: () => root, path: "/account", component: AccountPage }),
 ];

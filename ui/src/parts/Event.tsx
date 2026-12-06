@@ -9,6 +9,7 @@ import { plural, shown, webUrl } from "../lib/text";
 import { clock } from "../lib/time";
 import { Icon } from "./Icon";
 import { Level } from "./Marks";
+import { TraceLink } from "./TraceLink";
 
 /** The frame nearest the crash that is the app's own, else the nearest. */
 export function topFrame(ev: EventView): FrameView | null {
@@ -307,7 +308,7 @@ export function UserAndTrace({ ev }: { ev: EventView }) {
             <span className="none">not set</span>
           ) : (
             <>
-              <span className="mono">{shown(ev.trace_id)}</span>
+              <TraceLink trace={ev.trace_id} at={ev.timestamp ?? undefined} />
               <CopyButton text={ev.trace_id} label="trace id" />
             </>
           )}

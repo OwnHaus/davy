@@ -304,6 +304,8 @@ tr.row.done td.title a { color: var(--muted); font-weight: 400; }
 .btn:hover:not(:disabled) kbd { color: var(--ink); }
 .link { color: var(--accent); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px; margin-left: auto; }
 .link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tlink { color: var(--accent); }
+.tlink:hover { text-decoration: underline; text-underline-offset: 2px; }
 .hint { color: var(--faint); font-size: 12px; }
 .peak { color: var(--muted); font-size: 12px; margin-top: 6px; }
 

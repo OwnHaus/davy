@@ -1,0 +1,64 @@
+/* The trace page: the spans as bars on one time axis, indented by depth,
+   and the span picked beside them. Bars use the brass of magnitude; a
+   failed span is striped in the error colour and says "error" in words, so
+   it never rests on colour alone. */
+#vtrace .ihead .sub .tid { display: inline-flex; align-items: center; gap: 2px; }
+.tnotes { margin-top: 16px; padding: 10px 14px; border-radius: var(--r-well); background: var(--sel); max-width: 980px; line-height: 1.5; }
+.tnotes p { margin: 0; }
+.tnotes p + p { margin-top: 6px; }
+.trgrid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; margin-top: 18px; align-items: start; }
+
+.wfall { --nw: clamp(200px, 34%, 380px); --dw: 76px; min-width: 0; }
+.whead, .wrow { display: grid; grid-template-columns: var(--nw) minmax(0, 1fr) var(--dw); gap: 12px; align-items: center; padding: 0 10px; }
+.whead { height: 24px; color: var(--muted); font-size: 12px; }
+.whead .wd, .wrow .wd { text-align: right; }
+.wticks { position: relative; align-self: stretch; }
+.wtick { position: absolute; top: 4px; font-family: var(--font-mono); font-size: 11px; white-space: nowrap; transform: translateX(-50%); }
+.wtick:first-child { transform: none; }
+.wrows { list-style: none; margin: 0; padding: 0; }
+.wrows li { position: relative; }
+.wrow { width: 100%; min-height: 28px; font-size: 12.5px; border-radius: 3px; }
+.wrow:hover { background: var(--hover); }
+.wrows li.cur > .wrow { background: var(--cursor); }
+.wrows li.cur::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 0 2px 2px 0; background: var(--accent); }
+.wrow:focus-visible { outline-offset: -2px; }
+#vtrace .wn { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#vtrace .wn .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#vtrace .wn .nm.entry { font-weight: 600; }
+#vtrace .wn .ow { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; flex: none; }
+#vtrace .wn .lv { flex: none; font-size: 12px; }
+.wtrack { position: relative; align-self: stretch; background: linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / var(--tick) 100% repeat-x; }
+.wbar { position: absolute; top: 50%; height: 10px; margin-top: -5px; border-radius: 2px; background: var(--h3); }
+.wbar.err { background: repeating-linear-gradient(135deg, var(--lv-error) 0 4px, color-mix(in srgb, var(--lv-error) 55%, var(--bg)) 4px 7px); }
+
+.spanp { position: sticky; top: 0; max-height: calc(100vh - 150px); overflow: auto; }
+.spanp .meta { display: flex; align-items: center; gap: 12px; }
+.spanp h2 { margin: 8px 0 10px; font-size: 14.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.spanp .kv dd { display: flex; align-items: center; gap: 4px; }
+.spanp .kv dd.mono { display: block; }
+.spanp .sect { margin-top: 16px; }
+.spanp .sect > h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); display: flex; gap: 8px; }
+.spanp .sect > h3 span { font-weight: 400; color: var(--faint); }
+.spanp .sect > .tl { display: block; padding: 2px 0; }
+.spanp .kv.tonal { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.spanp .kv.tonal dt { overflow-wrap: anywhere; }
+.spanp .kv.tonal dt:nth-of-type(odd), .spanp .kv.tonal dd:nth-of-type(odd) { background: var(--bg); }
+#vtrace .tl { color: var(--accent); font-weight: 550; }
+#vtrace .tl:hover { text-decoration: underline; text-underline-offset: 2px; }
+#vtrace .sec > h3 .link { height: auto; font-size: 12px; }
+
+#vtrace .rl.er { grid-template-columns: 96px minmax(0, 1fr) 100px 80px; }
+#vtrace .rl.sl { grid-template-columns: 80px minmax(0, 1fr) 120px 72px; }
+#vtrace .rl .t.r { text-align: right; }
+#vtrace .rl .m .lv { margin-left: 8px; }
+
+@media (max-width: 1240px) {
+  .trgrid { grid-template-columns: minmax(0, 1fr); }
+  .spanp { position: static; max-height: none; }
+}
+@media (max-width: 760px) {
+  .wfall { --nw: 46%; --dw: 60px; }
+  .wn .ow { display: none; }
+  #vtrace .rl.er, #vtrace .rl.sl { grid-template-columns: 80px minmax(0, 1fr); }
+  #vtrace .rl.er .c, #vtrace .rl.sl .c { display: none; }
+}

@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { get, post } from "../api/client";
-import type { Me, Project, Setup, Sort } from "../api/types";
+import { meQuery } from "../api/me";
+import type { Project, Setup, Sort } from "../api/types";
 import { liveRegion } from "../lib/live";
 import { Legend, Tip } from "../parts/HeatStrip";
 import { Brand, Icon } from "../parts/Icon";
@@ -105,7 +106,7 @@ export function Shell({ crumb, keys, note, rail, inspector, children }: ShellPro
 }
 
 function Account() {
-  const me = useQuery({ queryKey: ["me"], queryFn: () => get<Me>("/me"), staleTime: Infinity });
+  const me = useQuery(meQuery);
   const out = async () => {
     await post("/logout", {}).catch(() => undefined);
     window.location.replace("/ui/login");

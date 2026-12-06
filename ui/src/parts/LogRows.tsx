@@ -6,6 +6,7 @@ import type { JsonValue, LogLine } from "../api/types";
 import { shown } from "../lib/text";
 import { day, hms, msOf } from "../lib/time";
 import { CopyButton } from "./Event";
+import { TraceLink } from "./TraceLink";
 import { Icon } from "./Icon";
 import { Level } from "./Marks";
 
@@ -93,26 +94,42 @@ function Detail({ id, row, attrs, onFilter }: { id: string; row: LogRow; attrs: 
       <dl className="kv tonal lkv">
         {fields.map(([label, value]) =>
           value === null ? null : (
-            <Pair key={label} label={label} value={shown(value)} copy={label === "Trace" || label === "Time" ? value : null} term={null} onFilter={onFilter} />
+            <Pair
+              key={label}
+              label={label}
+              value={shown(value)}
+              copy={label === "Trace" || label === "Time" ? value : null}
+              term={null}
+              trace={row.trace_id !== null && (label === "Trace" || label === "Span") ? { trace: row.trace_id, at: row.timestamp, span: row.span_id } : null}
+              onFilter={onFilter}
+            />
           ),
         )}
         {attrs.map(([path, v]) => {
           const key = path.join(".");
-          return <Pair key={`a:${key}`} label={shown(key)} value={shown(valueText(v))} copy={null} term={attributeTerm(path, v)} onFilter={onFilter} />;
+          return <Pair key={`a:${key}`} label={shown(key)} value={shown(valueText(v))} copy={null} term={attributeTerm(path, v)} trace={null} onFilter={onFilter} />;
         })}
       </dl>
     </div>
   );
 }
 
-type PairProps = { label: string; value: string; copy: string | null; term: string | null; onFilter: (term: string) => void };
+type PairProps = {
+  label: string;
+  value: string;
+  copy: string | null;
+  term: string | null;
+  /** The trace the value opens, with the line's time as the hint, when the server runs with traces. */
+  trace: { trace: string; at: string; span: string | null } | null;
+  onFilter: (term: string) => void;
+};
 
-function Pair({ label, value, copy, term, onFilter }: PairProps) {
+function Pair({ label, value, copy, term, trace, onFilter }: PairProps) {
   return (
     <>
       <dt>{label}</dt>
       <dd>
-        <span className="mono">{value}</span>
+        {trace ? <TraceLink {...trace} text={value} /> : <span className="mono">{value}</span>}
         {copy ? <CopyButton text={copy} label={label.toLowerCase()} /> : null}
         {term ? (
           <button type="button" className="cp" title="Search for this value" aria-label={`Search for ${label} ${value}`} onClick={() => onFilter(term)}>
