@@ -119,11 +119,9 @@ enum Command {
     /// Search logs, oldest first. QUERY uses Tantivy syntax over the message and
     /// attributes, e.g. `timeout` or `attributes.provider:acme`.
     Logs(Logs),
-    /// Prints one trace as a tree. Hidden with --unstable-traces.
-    #[command(hide = true)]
+    /// Prints one trace as a tree, with its error events and logs.
     Trace(traces::cli::Trace),
-    /// Searches spans, or counts them per group. Hidden with --unstable-traces.
-    #[command(hide = true)]
+    /// Searches spans, or counts them per group.
     Traces(traces::cli::Traces),
     /// Prints what each project stores, how fast it grows and when the disk
     /// fills. Opens the database read-only, so it runs next to `davy serve`.
@@ -236,9 +234,7 @@ enum Project {
     /// flight when it reached it, and a hard kill of the server can lose up
     /// to 5 s of counts.
     Quota(davy::quota::cli::Args),
-    /// Shows or sets the share of a project's traces Davy keeps. Hidden
-    /// with the span routes until they open.
-    #[command(hide = true)]
+    /// Shows or sets the share of a project's traces Davy keeps.
     Traces(traces::project::Args),
     /// Prints project IDs and slugs as JSON.
     List {
@@ -273,9 +269,9 @@ enum Project {
         /// their issues and user feedback. 1 to 36500, or `default`.
         #[arg(long, value_parser = retention::Setting::parse)]
         errors: Option<retention::Setting>,
-        /// Days of spans to keep, 1 to 36500, or `default`. Hidden with
-        /// `davy serve --unstable-traces`.
-        #[arg(long, value_parser = retention::Setting::parse, hide = true)]
+        /// Days of spans to keep, by when they ended, 1 to 36500, or
+        /// `default`.
+        #[arg(long, value_parser = retention::Setting::parse)]
         traces: Option<retention::Setting>,
         /// The server's --max-error-retention-days, if it has one. The
         /// output then adds errors_kept_days: the days the server keeps

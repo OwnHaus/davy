@@ -627,15 +627,26 @@ fn logs_patterns_names_the_days_it_left_out_and_why() {
 }
 
 #[test]
-fn help_names_no_trace_command_as_traces_are_unstable() {
+fn help_names_the_trace_commands_and_their_settings() {
     let help = cli().render_long_help().to_string();
-    assert!(!help.contains("trace"), "{help}");
-    let found = |name: &str| {
-        cli()
-            .find_subcommand(name)
-            .is_some_and(clap::Command::is_hide_set)
+    assert!(
+        help.contains("\n  trace ") && help.contains("\n  traces "),
+        "{help}"
+    );
+    let shown = |path: &[&str], arg: &str| {
+        let mut c = cli();
+        for name in path {
+            c = c.find_subcommand(name).unwrap().clone();
+        }
+        let help = c.render_long_help().to_string();
+        assert!(help.contains(arg), "{path:?} names {arg}: {help}");
     };
-    assert!(found("trace") && found("traces"));
+    shown(&["project"], "\n  traces ");
+    shown(&["project", "retention"], "--traces");
+    shown(&["project", "quota"], "--spans");
+    shown(&["project", "quota"], "--spike-spans");
+    shown(&["serve"], "--trace-retention-days");
+    shown(&["serve"], "--span-quota-default");
 }
 
 #[test]

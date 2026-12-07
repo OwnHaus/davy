@@ -36,13 +36,12 @@ pub struct Args {
     #[arg(long, value_name = "RATE", value_parser = spike)]
     pub spike_logs: Option<Spike>,
     /// Spans a UTC day, `off` for no quota, or `default`, the server's
-    /// `--span-quota-default`. Hidden with the span routes until they open.
-    #[arg(long, value_name = "N", value_parser = span_quota, hide = true)]
+    /// `--span-quota-default`.
+    #[arg(long, value_name = "N", value_parser = span_quota)]
     pub spans: Option<SpanQuota>,
     /// Spans a second the project may send, with a burst of 10 seconds of
-    /// them: a rate, `off` for no limit, or `default`. Hidden with the
-    /// span routes until they open.
-    #[arg(long, value_name = "RATE", value_parser = spike, hide = true)]
+    /// them: a rate, `off` for no limit, or `default`.
+    #[arg(long, value_name = "RATE", value_parser = spike)]
     pub spike_spans: Option<Spike>,
     /// Removes the project's own quotas and sets the warning percent and
     /// the spike rates back to their defaults.
