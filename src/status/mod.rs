@@ -5,6 +5,7 @@
 //! page is opened.
 
 mod model;
+pub mod store;
 
 pub use model::{Author, ComponentState, Effect, Impact, Kind, NoticeState};
 

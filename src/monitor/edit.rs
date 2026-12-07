@@ -69,6 +69,17 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Added> 
         return rename(c, id, &old, e);
     }
     let m = merged(id, &old, e)?;
+    if let Some(Some(_)) = &e.slug {
+        let pages = crate::status::store::pages_of_monitor(c, id)?;
+        if !pages.is_empty() {
+            bail!(
+                "monitor {id} is a component of the status pages {}, and a monitor with a slug \
+                 takes check-ins from anyone who holds its project's DSN. Remove the components \
+                 first",
+                pages.join(", ")
+            );
+        }
+    }
     let project = e.project.unwrap_or(old.project);
     if let Target::Heartbeat {
         slug: Some(slug), ..
@@ -78,6 +89,13 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Added> 
         store::slug_free(c, project, slug.as_str())?;
     }
     write(c, id, project, &m)?;
+    if m.every != old.every {
+        // The interval in force from now, for the status rollup.
+        c.execute(
+            "INSERT OR REPLACE INTO monitor_every(monitor_id,since,every_s) VALUES(?1,?2,?3)",
+            rusqlite::params![id, now, m.every.as_secs().cast_signed()],
+        )?;
+    }
     if project != old.project {
         carry_incident(c, id, project, &m.name, now)?;
     }

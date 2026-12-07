@@ -111,10 +111,14 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
         inserted == 1,
         "a data directory holds at most {MAX_MONITORS} monitors"
     );
-    Ok(Added {
-        id: c.last_insert_rowid(),
-        target,
-    })
+    let id = c.last_insert_rowid();
+    // The interval in force from now, which the status rollup judges each
+    // gap between checks by.
+    c.execute(
+        "INSERT INTO monitor_every(monitor_id,since,every_s) VALUES(?1,?2,?3)",
+        params![id, now, secs(m.every)],
+    )?;
+    Ok(Added { id, target })
 }
 
 /// The columns `expect` and `keyword` of `e`.
