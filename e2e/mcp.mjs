@@ -14,7 +14,7 @@ const { tools } = await client.listTools()
 // retention or makes a drop rule live: the savings view and the drop tools
 // only show the command for a person to run. drop_rule_live is for an agent
 // token a person unlocked, see src/mcp_access_tests.rs.
-assert.deepEqual(tools.map(t => t.name).sort(), ['connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'project_status', 'release_health', 'schema', 'search_logs', 'set_retention', 'sql', 'submit_feedback', 'usage'])
+assert.deepEqual(tools.map(t => t.name).sort(), ['connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'submit_feedback', 'usage'])
 
 async function call(name, args) {
   const result = await client.callTool({ name, arguments: args })
@@ -179,4 +179,4 @@ assert.deepEqual(feedback.rows[0].slice(1), ['e2e tried', 'e2e happened', null])
 assert.ok(feedback.rows[0][0], 'the client name comes from _meta or User-Agent')
 
 await client.close()
-console.log(`mcp: verified 17 tools, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)
+console.log(`mcp: verified 20 tools, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)

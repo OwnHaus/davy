@@ -690,6 +690,26 @@ done
 (cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$TR" DAVY_TRACE="$TRACE" DAVY_WIDE="$WIDE" pnpm exec playwright test traces.spec.ts --reporter=line --output "$SCRATCH/playwright-traces") || { cat "$SCRATCH/traces.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
 echo 'traces: verified the waterfall of 10 spans over two projects, the error marked in words, the span panel and its attributes, j, k and Esc, the links to and from the error and the logs with their range, a span that was never sent, the 500 cap of a 505 span trace, the sheet on a phone, and axe in both schemes'
+# Traces end to end: an app with the Sentry SDK serves a request that
+# fails in its database span, with a log line inside, and an OTLP exporter
+# sends a trace two days old. traces.mjs reads them over MCP, the CLI and
+# the page, then the server restarts with --hot-days 1 and the same reads
+# come from the cold file.
+SPANS="$SCRATCH/spans"
+spans() {
+  DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SPANS" --listen "127.0.0.1:$PORT" --public-url "$URL" "$@" >>"$SCRATCH/spans.log" 2>&1 &
+  PID=$!
+  for i in {1..100}; do
+    if curl -s -o /dev/null "$URL/"; then break; fi
+    sleep 0.1
+  done
+}
+spans
+node "$ROOT/e2e/traces.mjs" before "$BIN" "$SPANS" "$URL" "$TOKEN" "$SCRATCH/spans-before.json" || { cat "$SCRATCH/spans.log"; exit 1; }
+kill "$PID"; wait "$PID" || true; PID=''
+spans --hot-days 1
+node "$ROOT/e2e/traces.mjs" after "$BIN" "$SPANS" "$URL" "$TOKEN" "$SCRATCH/spans-before.json" || { cat "$SCRATCH/spans.log"; exit 1; }
+kill "$PID"; wait "$PID" || true; PID=''
 # The cold tier: logs for a day three days back, searched hot, then the
 # server restarts with --hot-days 1 and the same searches read it cold.
 COLD="$SCRATCH/cold"
@@ -814,7 +834,7 @@ assert 'start davy serve with --trusted-proxy 127.0.0.1' in log,log
 print('client address: behind --trusted-proxy a failed sign-in names the address the proxy appended; without it, the peer, and a hint names the flag')
 PY
 node "$ROOT/e2e/reach.mjs" "$BIN" "$SCRATCH/reach"
-OPEN=$(find "$SCRATCH/data" "$COLD" \( -perm -004 -o -perm -040 \) -print)
+OPEN=$(find "$SCRATCH/data" "$COLD" "$SPANS" \( -perm -004 -o -perm -040 \) -print)
 [ -z "$OPEN" ] || { echo "readable by other users: $OPEN"; exit 1; }
 echo 'data directories: no file is readable by other users'
 echo 'PASS: all end-to-end assertions passed'
