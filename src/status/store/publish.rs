@@ -60,16 +60,16 @@ pub fn publish(
         )?;
         let at = newest.map_or(now, |t| t.max(now));
         let first = n.published_at.is_none();
-        if let Err(why) = check_times(&p, &n, &author, at, first) {
+        let before = match (n.kind, first) {
+            (Kind::Maintenance, false) => Some(notice_components(c, p.notice)?),
+            _ => None,
+        };
+        if let Err(why) = check_times(&p, &n, before.as_deref(), &author, at) {
             return Ok(Err(why));
         }
         if first && let Err(why) = make_room(c, n.page, &author, at)? {
             return Ok(Err(why));
         }
-        let before = match (n.kind, first) {
-            (Kind::Maintenance, false) => Some(notice_components(c, p.notice)?),
-            _ => None,
-        };
         apply(c, &p, &n, at, first)?;
         if n.kind == Kind::Maintenance {
             mark_moved(c, p.notice, &n, before, at)?;
@@ -82,16 +82,30 @@ pub fn publish(
 /// The times a publish at `at` judges: a person's start of an incident,
 /// and a maintenance window that starts before the publish, which takes
 /// measured down time out of the uptime and so needs a person, no earlier
-/// than 29 days back. A window that stays where it was published passes.
-fn check_times(p: &Preview, n: &Head, author: &Author, at: i64, first: bool) -> Refused<()> {
-    if let (true, Some(started)) = (first, p.started) {
+/// than 29 days back. `before` holds the components of a published
+/// maintenance. Its update passes when it keeps the start, the end and
+/// the components; `completed` passes too, as it only shortens the window.
+fn check_times(
+    p: &Preview,
+    n: &Head,
+    before: Option<&[i64]>,
+    author: &Author,
+    at: i64,
+) -> Refused<()> {
+    if let (None, Some(started)) = (n.published_at, p.started) {
         check_started(author, started, at)?;
     }
-    let Some((from, _)) = p.window else {
+    let Some((from, until)) = p.window else {
         return Ok(());
     };
-    let moved = first || from != n.starts_at;
-    if !moved || from >= at {
+    let changed = before.is_none_or(|before| {
+        let mut now: Vec<i64> = p.components.iter().map(|(id, _, _)| *id).collect();
+        let mut was = before.to_vec();
+        now.sort_unstable();
+        was.sort_unstable();
+        (from, Some(until)) != (n.starts_at, n.ends_at) || now != was
+    });
+    if !changed || from >= at {
         return Ok(());
     }
     if !author.is_person() {
