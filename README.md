@@ -30,7 +30,7 @@
   <img alt="The issue list: errors grouped into issues, each with a 24-hour strip of events, and an inspector with the latest stack trace." src="docs/images/issues-light.png">
 </picture>
 
-Davy replaces Sentry and Better Stack for a team that wants to run its own. It is one Rust binary of about 30 MB, with SQLite and Tantivy inside. There is no database server, queue or cache to run next to it. Apps switch by changing the DSN or the log token, not their code. Coding agents read errors, traces and logs and mark issues fixed over MCP.
+Davy replaces Sentry and Better Stack for a team that wants to run its own. It is one Rust binary of about 50 MB, with SQLite and Tantivy inside. There is no database server, queue or cache to run next to it. Apps switch by changing the DSN or the log token, not their code. Coding agents read errors, traces and logs and mark issues fixed over MCP.
 
 ## What it does
 
@@ -186,7 +186,7 @@ Spans are kept 30 days unless `davy serve --trace-retention-days` or `davy proje
 
 ## What it does not do yet
 
-Davy is at 0.1.0. One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No profiling, session replay or dashboards, and traces have a waterfall per trace but no service map or span search page. Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
+One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No profiling, session replay or dashboards, and traces have a waterfall per trace but no service map or span search page. Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
 
 ## Security
 

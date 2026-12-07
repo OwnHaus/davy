@@ -16,7 +16,7 @@ docker run -d --name davy --restart unless-stopped --stop-timeout 60 \
 
 `setup` writes the settings, a random admin token and the address to listen on into the volume. `serve` reads them from there. `--listen 0.0.0.0:8000` is the address inside the container. `-p 127.0.0.1:8000:8000` keeps the port on this machine only. `--stop-timeout 60` gives the server 60 s to write the spans and logs it holds when the container stops, which took up to 25 s on a fast laptop and takes longer on a small server; Docker kills it after 10 s otherwise. In Compose, set `stop_grace_period: 60s`.
 
-The server holds about 25 MB idle and about 200 MB of heap at the most logs it takes in on 2 CPUs; the index files it maps add up to 350 MB more, which the kernel drops when the container needs the room. A `--memory` limit, if you set one, of `1g` leaves room for both. The measurements are in [design.md](design.md#memory-on-a-small-machine).
+The server holds about 25 MB idle and about 200 MB of heap at the most logs it takes in on 2 CPUs. A flood of spans and logs at once peaked at 425 MiB of heap for both writers, about 750 MiB with the request bodies they hold, before SQLite. The index files it maps add up to 350 MB more, which the kernel drops when the container needs the room. A `--memory` limit, if you set one, of `2g` leaves room for all of it, as measured in a 2 GB container; `1g` can get the server killed under such a flood, losing what its queues hold. The measurements are in [design.md](design.md#memory-on-a-small-machine).
 
 ## Add a project and a person
 
