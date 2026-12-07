@@ -17,6 +17,27 @@ else
 fi
 SCRATCH="$ROOT/.scratch/e2e-$$"
 mkdir -p "$SCRATCH"
+# The server refuses spans while its data volume has less free space than
+# the span floor (src/traces/floor.rs), and the trace tests then fail on
+# what looks like a bug. Stop first, naming the disk, while it has less
+# than the floor plus the margin it takes spans again at.
+python3 - "$SCRATCH" <<'PYDISK'
+import os, sys
+d = sys.argv[1]
+s = os.statvfs(d)
+free, total = s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize
+gib = 1 << 30
+floor = min(max(total // 20, gib), 10 * gib)
+back = floor + min(total // 100, 2 * gib)
+if free < back:
+    mount = os.path.realpath(d)
+    while not os.path.ismount(mount):
+        mount = os.path.dirname(mount)
+    gb = lambda n: f"{n / 1e9:.1f} GB"
+    sys.exit(f"e2e: the volume mounted at {mount} has {gb(free)} free; the suite needs {gb(back)}, "
+             f"the span floor of {gb(floor)} for this {gb(total)} volume plus its margin, or the server "
+             f"refuses spans and the trace tests fail. Free {gb(back - free)} on it and run again.")
+PYDISK
 PID=''
 FAKE=''
 PROVIDER=''

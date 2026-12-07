@@ -28,6 +28,30 @@ fs.rmSync(out, { recursive: true, force: true })
 fs.mkdirSync(out, { recursive: true })
 let n = 0
 let page = ''
+// The machine an SDK ran on, which a fixture in a public repo need not
+// carry and no adapter test reads: its OS build, CPU, memory and timezone.
+const MACHINE = ['os', 'device', 'culture']
+
+// Drops the machine contexts from each item of a Sentry envelope, and sets
+// an item header's length, where it has one, to its payload's new length.
+function scrub(url, body) {
+  if (!url.includes('/envelope/')) return body
+  const lines = body.toString().split('\n')
+  for (let i = 1; i < lines.length; i++) {
+    let item
+    try { item = JSON.parse(lines[i]) } catch { continue }
+    if (!item?.contexts || !MACHINE.some((k) => k in item.contexts)) continue
+    for (const k of MACHINE) delete item.contexts[k]
+    lines[i] = JSON.stringify(item)
+    const header = JSON.parse(lines[i - 1])
+    if (header.length !== undefined) {
+      header.length = Buffer.byteLength(lines[i])
+      lines[i - 1] = JSON.stringify(header)
+    }
+  }
+  return Buffer.from(lines.join('\n'))
+}
+
 const server = http.createServer((req, res) => {
   if (req.method === 'GET') {
     res.writeHead(200, { 'content-type': req.url === '/' ? 'text/html' : 'text/javascript' })
@@ -39,6 +63,7 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     let body = Buffer.concat(chunks)
     if (req.headers['content-encoding'] === 'gzip') body = zlib.gunzipSync(body)
+    body = scrub(req.url, body)
     if (body.includes(os.homedir()) || body.includes(os.hostname()) || body.includes(os.userInfo().username)) {
       console.error('captured body contains a local path, host or user name', body.toString().slice(0, 3000))
       process.exit(1)
@@ -46,6 +71,7 @@ const server = http.createServer((req, res) => {
     n += 1
     const headers = { ...req.headers, authorization: req.headers.authorization ? 'Bearer <token>' : undefined }
     delete headers['content-encoding']
+    if (headers['content-length']) headers['content-length'] = String(body.length)
     fs.writeFileSync(new URL(`${n}.meta.json`, out), JSON.stringify({ method: req.method, url: req.url, headers }, null, 2))
     fs.writeFileSync(new URL(`${n}.body`, out), body)
     const otlp = req.url === '/v1/traces'

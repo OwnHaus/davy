@@ -4,7 +4,7 @@
   "headers": {
     "host": "127.0.0.1:54888",
     "accept-encoding": "identity",
-    "content-length": "914",
+    "content-length": "4255",
     "content-type": "application/x-sentry-envelope",
     "user-agent": "sentry.python/3.0.2",
     "x-sentry-auth": "Sentry sentry_key=tok123, sentry_version=7, sentry_client=sentry.python/3.0.2"
