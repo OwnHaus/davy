@@ -579,6 +579,8 @@ mod otlp_tests;
 #[cfg(test)]
 mod resource_tests;
 #[cfg(test)]
+mod sentry_capture_tests;
+#[cfg(test)]
 mod sentry_tests;
 #[cfg(test)]
 mod tests;

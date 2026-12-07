@@ -7,10 +7,17 @@
 //   node capture-traces.mjs sentry-node-10-stream   v2 span containers
 //   node capture-traces.mjs otlp-traces-proto       OTLP/HTTP protobuf
 //   node capture-traces.mjs otlp-traces-json        OTLP/HTTP JSON
+//   node capture-traces.mjs sentry-node-7-transaction  the older transaction
+//   node capture-traces.mjs sentry-python-3-spans-v2   v2 span containers
 //
 // The two OTLP runs use fixed ids and times, so both encodings carry the
-// same spans and a test can compare them.
+// same spans and a test can compare them. The Python run needs sentry-sdk 3
+// in the interpreter DAVY_PYTHON names (python3 by default), such as a venv
+// made for the capture: `uv venv v && VIRTUAL_ENV=v uv pip install
+// sentry-sdk==3.0.2`, then DAVY_PYTHON=v/bin/python.
 import http from 'node:http'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import fs from 'node:fs'
 import zlib from 'node:zlib'
 import os from 'node:os'
@@ -102,6 +109,49 @@ async function sentryStream(port) {
   await Sentry.flush(5000)
 }
 
+// The transaction of @sentry/node 7, made the way apps of that time made
+// it: startTransaction, startChild and finish, statuses as strings.
+async function sentryNode7(port) {
+  const Sentry = await import('sentry-node-7')
+  Sentry.init({ dsn: `http://tok123@127.0.0.1:${port}/1`, release: 'shop@2.4.0', environment: 'test', tracesSampleRate: 1, serverName: 'dev-host', integrations: [] })
+  Sentry.setUser({ id: 'u-17' })
+  Sentry.setTag('region', 'eu-1')
+  const root = Sentry.startTransaction({ name: 'POST /checkout', op: 'http.server', data: { 'http.request.method': 'POST' } })
+  Sentry.getCurrentHub().getScope().setSpan(root)
+  root.startChild({ op: 'db.query', description: 'SELECT * FROM carts WHERE id = ?', data: { 'db.system': 'postgresql', 'db.rows': 3 } }).finish()
+  const pay = root.startChild({ op: 'http.client', description: 'POST https://pay.example/charge', data: { 'http.response.status_code': 503, retry: true } })
+  pay.setStatus('internal_error')
+  pay.finish()
+  root.setMeasurement('cart.items', 3, 'none')
+  root.setHttpStatus(502)
+  root.finish()
+  await Sentry.flush(5000)
+}
+
+// sentry-python 3 streams spans by default: the same checkout, from a
+// Python process of its own.
+const PYTHON = `
+import sys, sentry_sdk
+from sentry_sdk.traces import SpanStatus
+sentry_sdk.init(dsn=f"http://tok123@127.0.0.1:{sys.argv[1]}/1", release="shop@2.4.0", environment="test", traces_sample_rate=1.0, server_name="dev-host", default_integrations=False)
+sentry_sdk.set_user({"id": "u-17"})
+sentry_sdk.set_tag("region", "eu-1")
+with sentry_sdk.traces.start_span(name="POST /checkout", attributes={"sentry.op": "http.server", "http.request.method": "POST"}) as root:
+    with sentry_sdk.traces.start_span(name="SELECT * FROM carts WHERE id = ?", attributes={"sentry.op": "db.query", "db.system.name": "postgresql", "db.rows": 3}):
+        pass
+    with sentry_sdk.traces.start_span(name="POST https://pay.example/charge", attributes={"sentry.op": "http.client", "http.response.status_code": 503, "retry": True, "tags": ["pay", "eu"]}) as pay:
+        pay.status = SpanStatus.ERROR
+    root.set_attribute("http.response.status_code", 502)
+    root.status = SpanStatus.ERROR
+sentry_sdk.flush(5)
+`
+
+// The Python process runs beside this one, whose server takes its spans.
+async function sentryPython(port) {
+  const { stderr } = await promisify(execFile)(process.env.DAVY_PYTHON ?? 'python3', ['-I', '-c', PYTHON, String(port)])
+  if (stderr) console.error(stderr)
+}
+
 const traceId = '5b8efff798038103d269b633813fc60c'
 const ids = ['eee19b7ec3c1b174', '1c8d2e4f6a8b0c2d', '2d9e3f5a7b9c1d3e']
 const t0 = 1_795_165_575_000
@@ -140,6 +190,8 @@ server.listen(0, async () => {
   else if (name === 'sentry-node-10-stream') await sentryStream(port)
   else if (name === 'otlp-traces-proto') await otlp(port, false)
   else if (name === 'otlp-traces-json') await otlp(port, true)
+  else if (name === 'sentry-node-7-transaction') await sentryNode7(port)
+  else if (name === 'sentry-python-3-spans-v2') await sentryPython(port)
   else throw new Error(`unknown fixture ${name}`)
   server.close()
   console.log(name, 'captured', n)
