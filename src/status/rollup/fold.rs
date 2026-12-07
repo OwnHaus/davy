@@ -12,8 +12,8 @@ pub type Span = (i64, i64);
 pub enum Before {
     /// The monitor's last check before the day.
     Check(i64),
-    /// No check before the day was stored, as the monitor is younger than
-    /// any delete of checks: it was not seen before the day.
+    /// The monitor's first check is in the day or later, or it has none:
+    /// it was not seen before the day.
     Never,
     /// No check before the day is stored any more, as it was deleted: the
     /// stretch from midnight to the day's first check is judged alone.

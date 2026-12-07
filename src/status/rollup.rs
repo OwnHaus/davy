@@ -182,11 +182,11 @@ pub fn read(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Rolled> 
 /// What the fold of day `day` of monitor `monitor` reads, at `now`.
 fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
     let (start, end) = (day.start(), day.end());
-    let (kind, created_at, every_s): (String, i64, i64) = c
+    let (kind, created_at, every_s, first): (String, i64, i64, Option<i64>) = c
         .query_row(
-            "SELECT kind, created_at, every_s FROM monitors WHERE id=?1",
+            "SELECT kind, created_at, every_s, first_check_at FROM monitors WHERE id=?1",
             [monitor],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
         .with_context(|| format!("no monitor {monitor}"))?;
@@ -198,8 +198,7 @@ fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
         start,
     )? {
         Some(t) => Before::Check(t),
-        // A monitor younger than any delete of checks lost none.
-        None if created_at >= now.saturating_sub(KEEP_MS) => Before::Never,
+        None if first.is_none_or(|first| first >= start) => Before::Never,
         None => Before::Gone,
     };
     let checks = c

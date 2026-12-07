@@ -311,8 +311,11 @@ impl From<&Who> for Author {
 /// monitors, and the cascades their components and history. Ids use
 /// `AUTOINCREMENT`, so a discarded draft's id is never given to another
 /// and a preview's digest names one update for good. `monitor_every`
-/// starts with the interval each monitor has now, as no older one is
-/// known.
+/// starts with the interval each HTTP and heartbeat monitor has now, as
+/// no older one is known; an SDK monitor gets none, as a new one does
+/// not. `first_check_at` is the oldest check kept, or the last check
+/// when none is kept, so the rollup tells a monitor never seen from one
+/// whose checks expired.
 pub const MIGRATION: &str = "CREATE TABLE status_pages(id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
   host TEXT UNIQUE, feed_tag TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE status_components(id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -357,11 +360,13 @@ CREATE TABLE status_reroll(monitor_id INTEGER NOT NULL REFERENCES monitors(id) O
   day INTEGER NOT NULL, PRIMARY KEY(monitor_id, day)) WITHOUT ROWID;
 CREATE TABLE monitor_every(monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
   since INTEGER NOT NULL, every_s INTEGER NOT NULL, PRIMARY KEY(monitor_id, since)) WITHOUT ROWID;
-INSERT INTO monitor_every SELECT id, 0, every_s FROM monitors;
+INSERT INTO monitor_every SELECT id, 0, every_s FROM monitors WHERE source<>'sdk';
+ALTER TABLE monitors ADD COLUMN first_check_at INTEGER;
+UPDATE monitors SET first_check_at=coalesce((SELECT min(at) FROM checks WHERE monitor_id=monitors.id), last_check_at);
 ALTER TABLE agent_tokens ADD COLUMN publish_unlocked_at INTEGER CHECK(publish_unlocked_at IS NULL OR level='full');
 ALTER TABLE agent_tokens ADD COLUMN publish_unlocked_by TEXT;";
 /// Undoes [`MIGRATION`], for tests that run the migrations again.
-pub const UNDO: &str = "ALTER TABLE agent_tokens DROP COLUMN publish_unlocked_by; ALTER TABLE agent_tokens DROP COLUMN publish_unlocked_at; DROP TABLE monitor_every; DROP TABLE status_reroll; DROP TABLE status_component_daily; DROP TABLE status_daily; DROP TABLE status_update_components; DROP TABLE status_updates; DROP TABLE status_notice_components; DROP TABLE status_notices; DROP TABLE status_components; DROP TABLE status_pages;";
+pub const UNDO: &str = "ALTER TABLE agent_tokens DROP COLUMN publish_unlocked_by; ALTER TABLE monitors DROP COLUMN first_check_at; ALTER TABLE agent_tokens DROP COLUMN publish_unlocked_at; DROP TABLE monitor_every; DROP TABLE status_reroll; DROP TABLE status_component_daily; DROP TABLE status_daily; DROP TABLE status_update_components; DROP TABLE status_updates; DROP TABLE status_notice_components; DROP TABLE status_notices; DROP TABLE status_components; DROP TABLE status_pages;";
 
 #[cfg(test)]
 mod tests;

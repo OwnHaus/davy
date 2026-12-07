@@ -71,6 +71,21 @@ fn checks(c: &Connection, monitor: i64, from: i64, to: i64, step: i64) {
         params![monitor, from + step / 2, to, step],
     )
     .unwrap();
+    c.execute(
+        "UPDATE monitors SET first_check_at=min(coalesce(first_check_at,?2),?2) WHERE id=?1",
+        params![monitor, from + step / 2],
+    )
+    .unwrap();
+}
+
+/// A heartbeat of project 1 expected each hour, made at `made`.
+fn heartbeat(c: &Connection, name: &str, made: i64) -> i64 {
+    let target = Target::Heartbeat {
+        grace: Duration::from_mins(1),
+        slug: None,
+    };
+    let m = NewMonitor::new(name, target, Some(Duration::from_hours(1))).unwrap();
+    monitors::add(c, 1, &m, made).unwrap().id
 }
 
 fn up(c: &Connection, monitor: i64, at: i64) {
@@ -187,9 +202,10 @@ fn a_stop_longer_than_29_days_rolls_every_day_of_it() {
     roll(&c, at, AMPLE).unwrap();
     let rolled = rows(&c, m);
     assert_eq!(rolled.len(), 40);
-    // Down from 12:00 to 13:05, a check interval past the last check at
-    // 12:55, and unseen from there, open incident or not.
-    assert_eq!(rolled[0], (TODAY, 655 * MIN, 65 * MIN));
+    // Unseen to the first check at 00:05, down from 12:00 to 13:05, a
+    // check interval past the last check at 12:55, and unseen from there,
+    // open incident or not.
+    assert_eq!(rolled[0], (TODAY, 660 * MIN, 65 * MIN));
     assert!(rolled[1..].iter().all(|r| (r.1, r.2) == (DAY_MS, 0)));
     assert_eq!(rolled[39].0, TODAY + 39);
 }
@@ -406,4 +422,51 @@ fn the_sweep_expires_rollups_closed_notices_drafts_and_old_intervals() {
         ids("SELECT every_s FROM monitor_every ORDER BY since"),
         [120, 300]
     );
+}
+
+#[test]
+fn a_heartbeat_never_pinged_stays_unseen_past_its_thirtieth_day() {
+    let c = memory();
+    page(&c, "status");
+    let young = heartbeat(&c, "young", NOW - 20 * DAY_MS);
+    let old = heartbeat(&c, "old", NOW - 40 * DAY_MS);
+    for m in [young, old] {
+        component(&c, "status", m, NOW - 2 * DAY_MS, false);
+    }
+    roll(&c, NOW, AMPLE).unwrap();
+    let unseen = [(TODAY - 2, DAY_MS, 0), (TODAY - 1, DAY_MS, 0)];
+    assert_eq!(rows(&c, young), unseen);
+    assert_eq!(rows(&c, old), unseen);
+}
+
+#[test]
+fn a_heartbeat_is_unseen_until_its_first_ping_and_a_later_reroll_keeps_it() {
+    let c = memory();
+    page(&c, "status");
+    let m = heartbeat(&c, "backup", NOW - 29 * DAY_MS);
+    component(&c, "status", m, NOW - 2 * DAY_MS, false);
+    assert!(monitors::ping(&c, m, Day(TODAY - 1).start() + 18 * HOUR, false).unwrap());
+    roll(&c, NOW, AMPLE).unwrap();
+    assert_eq!(
+        rows(&c, m),
+        [(TODAY - 2, DAY_MS, 0), (TODAY - 1, 18 * HOUR, 0)]
+    );
+    // Rolled again three days on, when the monitor is 32 days old.
+    c.execute(
+        "INSERT INTO status_reroll(monitor_id,day) VALUES(?1,?2)",
+        params![m, TODAY - 2],
+    )
+    .unwrap();
+    roll(&c, NOW + 3 * DAY_MS, AMPLE).unwrap();
+    assert_eq!(
+        rows(&c, m),
+        [
+            (TODAY - 2, DAY_MS, 0),
+            (TODAY - 1, 18 * HOUR, 0),
+            (TODAY, 0, 0),
+            (TODAY + 1, 0, 0),
+            (TODAY + 2, 0, 0)
+        ]
+    );
+    assert_eq!(marks(&c), []);
 }

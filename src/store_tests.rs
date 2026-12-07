@@ -215,9 +215,11 @@ fn at_traces(root: &Path) -> Connection {
          INSERT INTO monitors(id, project_id, name, kind, url, expect, timeout_s, every_s, state, created_at)
            VALUES (1, 1, 'site', 'http', 'https://example.com', 'status', 5, 60, 'up', 0),
                   (3, 2, 'api', 'http', 'https://example.com/api', 'status', 5, 30, 'up', 0);
-         INSERT INTO monitors(id, project_id, name, kind, every_s, state, created_at, heartbeat_token, due_at)
-           VALUES (2, 1, 'cron', 'heartbeat', 300, 'up', 0, '0123456789abcdef0123456789abcdef', 1);
-         INSERT INTO checks(monitor_id, at, ok) VALUES (1, 10, 1), (3, 10, 1);
+         INSERT INTO monitors(id, project_id, name, kind, every_s, state, created_at, heartbeat_token, due_at, last_check_at)
+           VALUES (2, 1, 'cron', 'heartbeat', 300, 'up', 0, '0123456789abcdef0123456789abcdef', 1, 5);
+         INSERT INTO monitors(id, project_id, name, kind, every_s, state, created_at, source, slug)
+           VALUES (4, 2, 'nightly', 'heartbeat', 3600, 'pending', 0, 'sdk', 'nightly');
+         INSERT INTO checks(monitor_id, at, ok) VALUES (1, 10, 1), (1, 20, 1), (3, 10, 1);
          INSERT INTO agent_tokens(name, hash, level, created_at) VALUES ('bot', x'01', 'full', 0);",
     )
     .unwrap();
@@ -242,7 +244,20 @@ fn the_upgrade_to_status_pages_keeps_each_interval_and_unlocks_no_token() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
+    // An SDK monitor (4) gets no interval row, as a new one gets none.
     assert_eq!(every, [(1, 0, 60), (2, 0, 300), (3, 0, 30)]);
+    // The oldest check kept, or the last check when its rows expired.
+    let first: Vec<(i64, Option<i64>)> = c
+        .prepare("SELECT id, first_check_at FROM monitors ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        first,
+        [(1, Some(10)), (2, Some(5)), (3, Some(10)), (4, None)]
+    );
     let unlocked = "SELECT count(*) FROM agent_tokens WHERE publish_unlocked_at IS NOT NULL OR publish_unlocked_by IS NOT NULL";
     assert_eq!(count(&c, unlocked), 0);
     // Only a full token takes the publish unlock.

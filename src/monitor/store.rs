@@ -310,7 +310,7 @@ pub(super) fn record(
     )?;
     let (next, change) = state.next(outcome);
     c.execute(
-        "UPDATE monitors SET state=?2,last_check_at=?3 WHERE id=?1",
+        "UPDATE monitors SET state=?2,last_check_at=?3,first_check_at=min(coalesce(first_check_at,?3),?3) WHERE id=?1",
         params![monitor, next, at],
     )?;
     let notice = match change {
