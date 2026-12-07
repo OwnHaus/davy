@@ -5,7 +5,7 @@ use crate::{
     retention::Days,
     time,
     traces::{
-        hex,
+        AttrValue, hex,
         view::{
             Reader,
             fixture::{self, CHECKOUT, PLACE, ROOT, SELECT},
@@ -246,5 +246,25 @@ fn an_error_with_a_span_id_that_is_none_prints_a_dash() {
             "-: odd span id two".to_owned(),
             "-: odd span id three".to_owned(),
         ]
+    );
+}
+
+#[test]
+fn stats_kept_at_two_rates_print_both() {
+    let (data, end) = data("cli-traces-rates");
+    // A segment of another trace whose SDK sampled it at 0.1.
+    let mut sampled = fixture::spans(end).swap_remove(4);
+    (sampled.trace_id, sampled.span_id) = ([0x6d; 16], [6; 8]);
+    sampled.end = end - 30_000_000_000;
+    let rate = (crate::traces::SAMPLE_RATE.into(), AttrValue::Float(0.1));
+    sampled.attributes = vec![rate];
+    fixture::write(&data, vec![sampled]);
+    let r = reader(&data, end + HOUR_NS);
+    let since = time::rfc3339(end - HOUR_NS);
+    let (out, _) = many(&r, &data, &["--since", &since, "--stats"]);
+    assert_eq!(
+        out.lines().next(),
+        Some("4 spans, 0 in other values, 0 without the field, kept at a rate of 0.1 to 1"),
+        "{out}"
     );
 }

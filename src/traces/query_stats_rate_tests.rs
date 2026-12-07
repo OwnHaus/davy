@@ -5,7 +5,7 @@ use super::{
     super::{
         super::{
             State,
-            cold::turn::tests::{nth, retention},
+            cold::turn::tests::{as_version_1, nth, retention},
             unrated,
         },
         search_tests::upload,
@@ -140,6 +140,48 @@ fn a_day_made_before_the_rate_leaves_it_out_until_it_turns_cold() {
             (0, None),
         ]
     );
+    state.close_all().unwrap();
+}
+
+#[test]
+fn a_cold_file_of_version_1_gives_rates_only_when_read_by_rows() {
+    let (root, mut state, day) = state("span-stats-version-1", |_, _| {});
+    state.turn_cold(day, &mut retention(&root)).unwrap();
+    assert_eq!(as_version_1(&root, day), 2, "a file per project");
+    // Grouped from a block's columns the spans have no rate; read by rows
+    // they take it from their stored attributes.
+    assert_eq!(
+        rates(&root),
+        vec![
+            (30, None),
+            (30, None),
+            (10, Some((0.25, 0.25))),
+            (10, Some((0.1, 0.1))),
+            (30, Some((0.1, 1.0))),
+            (0, None),
+        ]
+    );
+    state.close_all().unwrap();
+}
+
+#[test]
+fn a_segment_without_rates_in_a_day_that_has_the_field_leaves_them_out() {
+    // As 0.5.3 writes into a day this Davy made: the day's schema has the
+    // rate, its documents do not.
+    let root = scratch("span-stats-rate-none");
+    let day = day_of(now_ns() - 10 * DAY_NS);
+    let mut state = State::new(root.clone());
+    state.writer(day).unwrap().rate = None;
+    state.add((0..30).map(|i| rated(day, i)).collect()).unwrap();
+    state.commit().unwrap();
+    let got: Vec<_> = [By::Name, By::Service, By::Op, By::Project]
+        .into_iter()
+        .map(|by| {
+            let s = stats(&root, &query(None, by)).unwrap();
+            (s.total, s.sample_rate)
+        })
+        .collect();
+    assert_eq!(got, vec![(30, None); 4]);
     state.close_all().unwrap();
 }
 

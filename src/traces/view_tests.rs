@@ -414,3 +414,38 @@ fn a_sample_rate_reads_to_seven_significant_digits() {
     let tiny = super::SampleRate::of((1.234_567_89e-9, 0.5));
     assert_eq!(tiny.low, 1.234_568e-9);
 }
+
+#[test]
+fn stats_without_a_rate_say_why_in_their_note() {
+    let end = end();
+    let data = crate::test_support::scratch("view-stats-notes");
+    let c = crate::store::open(&data).unwrap();
+    crate::store::create_project(&c, "api").unwrap();
+    crate::store::create_project(&c, "web").unwrap();
+    // The root's day was made before Davy kept the rate.
+    let root = super::super::store::dir(&data);
+    let unrated = super::super::store::unrated();
+    drop(crate::logs::store::open_day(&root, time::day_of(end), unrated).unwrap());
+    fixture::write(&data, fixture::spans(end));
+    let r = reader(&data, 30, end + HOUR_NS);
+    let since = time::rfc3339(end - HOUR_NS);
+    let window = (Some(since.as_str()), None);
+    let note = |filter: &Filter<'_>| {
+        let s = r.stats(None, window, filter, ("name", Sort::Count, 10));
+        let v = serde_json::to_value(s.unwrap()).unwrap();
+        (
+            v["total"].clone(),
+            v.get("sample_rate").cloned(),
+            v["note"].clone(),
+        )
+    };
+    assert_eq!(
+        note(&Filter::default()),
+        (json!(5), None, json!(super::search::NOTE_UNRATED))
+    );
+    let nothing = Filter {
+        service: Some("nothing"),
+        ..Filter::default()
+    };
+    assert_eq!(note(&nothing), (json!(0), None, json!(super::search::NOTE)));
+}

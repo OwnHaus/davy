@@ -260,6 +260,8 @@ async fn span_stats_count_segments_unless_asked_for_every_span() {
         .await;
     assert_eq!(st["total"], 3);
     assert_eq!(st["groups"][0]["value"], "GET /stock");
+    // The fixture's SDK gave no sample rate and Davy kept every trace.
+    assert_eq!(st["sample_rate"], json!({"low": 1.0, "high": 1.0}));
     assert!(st["note"].as_str().unwrap().contains("1%"));
     let all = json!({"since": since, "segment": false, "by": "service", "sort": "count"});
     let st = s.ok("span_stats", all).await;

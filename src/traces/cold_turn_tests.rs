@@ -1,9 +1,11 @@
 use super::super::{
     super::{Retention, State, StoredSpan, lock_dir, read_trace, tests::span},
+    SpanFile,
+    format::{Entry, Footer, HEADER, Header, RATES, head},
     read::Blocks,
 };
 use crate::{
-    logs::store::cold::{layout, turn::Step},
+    logs::store::cold::{Kind, format::checksum, layout, turn::Step},
     retention::TraceLock,
     test_support::scratch,
     time::{DAY_NS, day_of, midnight, now_ns},
@@ -59,6 +61,66 @@ pub(in crate::traces::store) fn read(root: &Path, day: Date) -> Vec<Vec<StoredSp
         }
     }
     all
+}
+
+/// Rewrites each cold span file of `day` as version 1 wrote it: the head
+/// and trailer of version 1, and blocks without [`RATES`] or the rate
+/// column. How many files it rewrote.
+pub(in crate::traces::store) fn as_version_1(root: &Path, day: Date) -> usize {
+    let mut n = 0;
+    for seq in layout::segments(root, day).unwrap() {
+        let dir = layout::segment_dir(root, day, seq);
+        for (_, path) in layout::local_files(Kind::Spans, &dir).unwrap() {
+            let old = path.with_extension("v1");
+            std::fs::write(&old, version_1(&path)).unwrap();
+            std::fs::rename(&old, &path).unwrap();
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The bytes of the file at `path` as version 1 would have written them.
+fn version_1(path: &Path) -> Vec<u8> {
+    let f = SpanFile::open(path).unwrap();
+    let mut v1 = head();
+    v1[8..].copy_from_slice(&1_u32.to_le_bytes());
+    let mut out = v1.to_vec();
+    let mut blocks = Vec::new();
+    for (i, e) in f.footer.blocks.iter().enumerate() {
+        let bytes = f.checked(i).unwrap();
+        let (h, at) = (e.header, e.header.attributes_at());
+        let mut columns =
+            zstd::bulk::decompress(&bytes[HEADER..at], h.columns_raw as usize).unwrap();
+        columns.truncate(columns.len() - 8 * h.rows as usize);
+        let frame = zstd::bulk::compress(&columns, 3).unwrap();
+        let header = Header {
+            bits: h.bits & !RATES,
+            columns_raw: u32::try_from(columns.len()).unwrap(),
+            columns_len: u32::try_from(frame.len()).unwrap(),
+            ..h
+        };
+        let offset = out.len() as u64;
+        header.encode(&mut out);
+        out.extend_from_slice(&frame);
+        out.extend_from_slice(&bytes[at..]);
+        blocks.push(Entry {
+            offset,
+            len: u32::try_from(out.len() as u64 - offset).unwrap(),
+            columns_checksum: checksum(&frame),
+            header,
+            ..e.clone()
+        });
+    }
+    let footer = Footer {
+        blocks,
+        ..f.footer.clone()
+    }
+    .encode();
+    out.extend_from_slice(&footer);
+    out.extend_from_slice(&v1);
+    out.extend_from_slice(&u32::try_from(footer.len()).unwrap().to_le_bytes());
+    out
 }
 
 /// The span ids `read` finds, trace by trace.
