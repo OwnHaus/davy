@@ -158,7 +158,9 @@ impl Serve {
     }
 
     /// A launchd job for `~/Library/LaunchAgents/davy.plist` that logs to
-    /// `DATA/davy.log`.
+    /// `DATA/davy.log`. It has 30 s to stop, where launchd kills a job 20 s
+    /// after asking it to stop, as the writers may take up to 25 s to write
+    /// what they hold.
     pub fn launchd(&self) -> String {
         let string = |s: &str| format!("<string>{}</string>", xml(s));
         let args = self
@@ -175,6 +177,7 @@ impl Serve {
              <key>ProgramArguments</key>\n  <array>{args}\n  </array>\n  \
              <key>RunAtLoad</key><true/>\n  \
              <key>KeepAlive</key><true/>\n  \
+             <key>ExitTimeOut</key><integer>30</integer>\n  \
              <key>StandardOutPath</key>{log}\n  \
              <key>StandardErrorPath</key>{log}\n\
              </dict>\n\

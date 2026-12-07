@@ -131,6 +131,7 @@ fn the_launchd_job_escapes_xml_and_logs_to_the_data_directory() {
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ExitTimeOut</key><integer>30</integer>
   <key>StandardOutPath</key><string>/Users/me/davy/davy.log</string>
   <key>StandardErrorPath</key><string>/Users/me/davy/davy.log</string>
 </dict>
