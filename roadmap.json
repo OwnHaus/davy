@@ -22,7 +22,7 @@
       "title": "Traces",
       "what": "Spans from the Sentry SDKs and OpenTelemetry, linked to errors and logs by trace ID, with three tools for agents and a waterfall in the web UI.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.6.0",
       "date": "2026-12-07"
     },
     {

@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.6.0 (2026-12-07)
+
 ### Added
 
 - Traces. Davy stores the spans the Sentry SDKs send with `tracesSampleRate` (transactions and the v2 span stream of `@sentry/node` 10 and sentry-python 3) and what an OpenTelemetry trace exporter sends to `/v1/traces`, in protobuf or JSON, with the key of the project's DSN. Spans have their own writer, memory and disk floor, so a flood of spans costs no error event or log line.
