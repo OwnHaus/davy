@@ -115,7 +115,7 @@ fn an_upgrade_to_traces_makes_a_removal_in_progress_wait_for_its_spans() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 33);
+    assert_eq!(version, 34);
     let cut: (i64, i64) = c
         .query_row(
             "SELECT logs_cut, traces_cut FROM removed_projects WHERE id=2",
@@ -192,4 +192,134 @@ fn the_trace_settings_refuse_values_out_of_range() {
         "UPDATE projects SET trace_retention_days=36500, traces_keep=0, quota_spans=0, spike_spans=0 WHERE id=1",
     )
     .unwrap();
+}
+
+/// A store as version 33 left it: projects `web` and `api`, an HTTP
+/// monitor and a heartbeat of `web`, an HTTP monitor of `api`, and a full
+/// agent token.
+fn at_traces(root: &Path) -> Connection {
+    let before = MIGRATIONS
+        .iter()
+        .position(|m| *m == crate::status::MIGRATION)
+        .unwrap();
+    assert_eq!(before, 33);
+    std::fs::create_dir_all(root).unwrap();
+    let c = Connection::open(root.join(DB_FILE)).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    for sql in &MIGRATIONS[..before] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.execute_batch(
+        "PRAGMA user_version=33;
+         INSERT INTO projects(id,slug,public_key,created_at) VALUES (1,'web','k1',0),(2,'api','k2',0);
+         INSERT INTO monitors(id, project_id, name, kind, url, expect, timeout_s, every_s, state, created_at)
+           VALUES (1, 1, 'site', 'http', 'https://example.com', 'status', 5, 60, 'up', 0),
+                  (3, 2, 'api', 'http', 'https://example.com/api', 'status', 5, 30, 'up', 0);
+         INSERT INTO monitors(id, project_id, name, kind, every_s, state, created_at, heartbeat_token, due_at)
+           VALUES (2, 1, 'cron', 'heartbeat', 300, 'up', 0, '0123456789abcdef0123456789abcdef', 1);
+         INSERT INTO checks(monitor_id, at, ok) VALUES (1, 10, 1), (3, 10, 1);
+         INSERT INTO agent_tokens(name, hash, level, created_at) VALUES ('bot', x'01', 'full', 0);",
+    )
+    .unwrap();
+    c
+}
+
+/// The number `sql` counts on `c`.
+fn count(c: &Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn the_upgrade_to_status_pages_keeps_each_interval_and_unlocks_no_token() {
+    let root = crate::test_support::scratch("store-status");
+    drop(at_traces(&root));
+    let c = open(&root).unwrap();
+    assert_eq!(count(&c, "PRAGMA user_version"), 34);
+    let every: Vec<(i64, i64, i64)> = c
+        .prepare("SELECT monitor_id, since, every_s FROM monitor_every ORDER BY monitor_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(every, [(1, 0, 60), (2, 0, 300), (3, 0, 30)]);
+    let unlocked = "SELECT count(*) FROM agent_tokens WHERE publish_unlocked_at IS NOT NULL OR publish_unlocked_by IS NOT NULL";
+    assert_eq!(count(&c, unlocked), 0);
+    // Only a full token takes the publish unlock.
+    c.execute_batch("UPDATE agent_tokens SET publish_unlocked_at=5, publish_unlocked_by='cli'")
+        .unwrap();
+    assert!(
+        c.execute_batch("UPDATE agent_tokens SET level='triage'")
+            .is_err()
+    );
+    for table in [
+        "status_pages",
+        "status_components",
+        "status_notices",
+        "status_updates",
+    ] {
+        assert_eq!(count(&c, &format!("SELECT count(*) FROM {table}")), 0);
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn removing_a_project_takes_its_components_and_their_history_and_keeps_the_page() {
+    let root = crate::test_support::scratch("store-status-removal");
+    drop(at_traces(&root));
+    let c = open(&root).unwrap();
+    // A page with a component on the site of `web` (1) and one on the API
+    // of `api` (2), each with its history, and an incident on both.
+    c.execute_batch(
+        "INSERT INTO status_pages(id, slug, title, feed_tag, created_at) VALUES (1, 'acme', 'Acme', 'acme.com,2026-12-07', 0);
+         INSERT INTO status_components(id, page_id, monitor_id, name, position, history_from, created_at)
+           VALUES (1, 1, 1, 'Website', 0, 0, 0), (2, 1, 3, 'API', 1, 0, 0);
+         INSERT INTO status_daily VALUES (1, 20793, 0, 0), (1, 20794, 0, 60000), (3, 20794, 0, 0);
+         INSERT INTO status_component_daily VALUES (1, 20794, 3600000, 0);
+         INSERT INTO status_reroll VALUES (1, 20793);
+         INSERT INTO status_notices(id, page_id, kind, title, impact, starts_at, published_at, created_at)
+           VALUES (1, 1, 'incident', 'Slow pages', 'minor', 5, 5, 5);
+         INSERT INTO status_notice_components VALUES (1, 1, 'degraded_performance'), (1, 2, 'partial_outage');
+         INSERT INTO status_updates(id, notice_id, state, body, author_kind, author, created_at, published_at)
+           VALUES (1, 1, 'investigating', 'Looking', 'cli', 'cli', 5, 5);
+         INSERT INTO status_update_components VALUES (1, 1, 'major_outage');",
+    )
+    .unwrap();
+    let now = crate::time::now_ms();
+    crate::removal::remove(&c, 1, "web", now).unwrap().unwrap();
+    // Each sweep removes at least one monitor, and `web` has two.
+    for _ in 0..4 {
+        crate::removal::sweep(&c, now).unwrap();
+    }
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM monitors WHERE project_id=1"),
+        0
+    );
+    let left = |table: &str, column: &str| -> Vec<i64> {
+        c.prepare(&format!("SELECT {column} FROM {table} ORDER BY 1"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(left("status_components", "id"), [2]);
+    assert_eq!(left("status_daily", "monitor_id"), [3]);
+    assert_eq!(
+        left("status_component_daily", "component_id"),
+        Vec::<i64>::new()
+    );
+    assert_eq!(left("status_reroll", "monitor_id"), Vec::<i64>::new());
+    assert_eq!(left("monitor_every", "monitor_id"), [3]);
+    assert_eq!(left("status_notice_components", "component_id"), [2]);
+    assert_eq!(
+        left("status_update_components", "component_id"),
+        Vec::<i64>::new()
+    );
+    // The page belongs to the server, and the notice and its update stay
+    // with the component left.
+    assert_eq!(left("status_pages", "id"), [1]);
+    assert_eq!(left("status_notices", "id"), [1]);
+    assert_eq!(left("status_updates", "id"), [1]);
+    std::fs::remove_dir_all(&root).unwrap();
 }

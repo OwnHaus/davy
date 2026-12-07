@@ -41,6 +41,7 @@ pub mod secret;
 pub mod self_report;
 pub mod serve;
 pub mod sourcemaps;
+pub mod status;
 pub mod store;
 pub mod tasks;
 #[cfg(test)]

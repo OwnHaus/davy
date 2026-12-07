@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Changed
+
+- The upgrade migrates the database to schema version 34: the tables of status pages, their components, notices and daily history, a table of each monitor's past check intervals, and two empty columns of `agent_tokens` for a publish unlock. Nothing reads them yet. The migration writes one row per monitor and rewrites nothing, so it takes no time. Like every upgrade it waits for the old server to stop, and an older Davy refuses the database after it.
+
 ## 0.6.0 (2026-12-07)
 
 ### Added

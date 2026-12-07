@@ -1,6 +1,6 @@
 /// Schema changes after the first release, applied in order. `PRAGMA
 /// user_version` counts how many ran.
-pub(super) const MIGRATIONS: [&str; 33] = [
+pub(super) const MIGRATIONS: [&str; 34] = [
     "CREATE TABLE releases(project_id INTEGER NOT NULL REFERENCES projects(id), version TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY(project_id, version));
 INSERT INTO releases SELECT project_id, release, min(received_at) FROM events WHERE release IS NOT NULL GROUP BY project_id, release;",
     "CREATE TABLE monitors(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, expect TEXT, keyword TEXT, heartbeat_token TEXT UNIQUE, every_s INTEGER NOT NULL, timeout_s INTEGER, grace_s INTEGER, state TEXT NOT NULL, last_check_at INTEGER, last_ping_at INTEGER, created_at INTEGER NOT NULL);
@@ -115,4 +115,8 @@ CREATE INDEX session_seen_started ON session_seen(started);",
     // Trace settings per project, the stored trace days, and the index that
     // finds a trace's day from an error event, see src/traces/mod.rs.
     crate::traces::MIGRATION,
+    // Status pages, their components and notices, the daily rollup of the
+    // monitors behind them, each monitor's past intervals, and the publish
+    // unlock of agent tokens, see src/status/mod.rs.
+    crate::status::MIGRATION,
 ];
