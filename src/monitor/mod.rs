@@ -12,7 +12,7 @@ mod checkin_store_tests;
 mod checkin_tests;
 pub mod cli;
 pub mod edit;
-mod retention;
+pub(crate) mod retention;
 #[cfg(test)]
 mod retention_tests;
 pub mod schedule;

@@ -179,6 +179,7 @@ pub fn ping(c: &Connection, monitor: i64, at: Timestamp, failed: bool) -> Result
 /// A run that outlived its maximum runtime times out, a monitor with a slug
 /// missed a check-in, and any other heartbeat is late.
 pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
+    let held = crate::status::rollup::roll(c, at, crate::status::rollup::BUDGET)?;
     let late: Vec<(i64, Option<i64>, bool)> = c
         .prepare(
             "SELECT id,CASE WHEN run_started_at+coalesce(max_runtime_s,?2)*1000<?1 THEN coalesce(max_runtime_s,?2) END,
@@ -208,7 +209,7 @@ pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
          AND run_started_at+coalesce(max_runtime_s,?2)*1000<?1",
         params![at, super::checkin_store::default_max_runtime_s()],
     )?;
-    super::retention::prune(c, at, super::retention::BUDGET)?;
+    super::retention::prune(c, at, held, super::retention::BUDGET)?;
     Ok(())
 }
 
@@ -299,6 +300,13 @@ pub(super) fn record(
     c.execute(
         "INSERT INTO checks(monitor_id,at,ok,status,ms,reason) VALUES (?1,?2,?3,?4,?5,?6)",
         params![monitor, at, reason.is_none(), status, ms, reason],
+    )?;
+    // A check or an incident change in a day rolled already, which a clock
+    // that ran ahead leaves behind, marks the day to roll again.
+    c.execute(
+        "INSERT OR IGNORE INTO status_reroll(monitor_id,day)
+         SELECT monitor_id, day FROM status_daily WHERE monitor_id=?1 AND day=?2",
+        params![monitor, crate::status::Day::of(at).0],
     )?;
     let (next, change) = state.next(outcome);
     c.execute(

@@ -40,15 +40,15 @@ fn left(c: &Connection) -> (i64, i64) {
 #[test]
 fn a_sweep_with_time_left_deletes_every_expired_batch() {
     let c = backlog();
-    retention::prune(&c, NOW, Duration::from_hours(1)).unwrap();
+    retention::prune(&c, NOW, i64::MAX, Duration::from_hours(1)).unwrap();
     assert_eq!(left(&c), (10, 1));
 }
 
 #[test]
 fn a_spent_budget_stops_after_one_batch_per_class() {
     let c = backlog();
-    retention::prune(&c, NOW, Duration::ZERO).unwrap();
+    retention::prune(&c, NOW, i64::MAX, Duration::ZERO).unwrap();
     assert_eq!(left(&c), (1510, 1501));
-    retention::prune(&c, NOW, Duration::ZERO).unwrap();
+    retention::prune(&c, NOW, i64::MAX, Duration::ZERO).unwrap();
     assert_eq!(left(&c), (510, 501));
 }

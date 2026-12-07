@@ -191,6 +191,7 @@ pub async fn checks(
     checks.push(backup::backup(data, &d, crate::time::now_ms()));
     checks.push(channels::channels(data, &d));
     checks.push(reach::reach(data, reach, &d));
+    checks.extend(status::status(data, crate::time::now_ms()));
     let (forecast, assumed) = forecast(data, defaults, crate::time::now_ns()).unzip();
     let errors_only = matches!(&forecast, Some(Ok(f)) if f.errors_only());
     let space = crate::traces::store::floor::statvfs(data).ok();
@@ -661,6 +662,8 @@ mod cold;
 #[path = "doctor_davy.rs"]
 mod davy;
 
+#[path = "doctor_status.rs"]
+mod status;
 #[path = "doctor_store.rs"]
 mod store;
 
