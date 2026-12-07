@@ -518,11 +518,7 @@ async fn ingest(
     legacy: bool,
     known: &mut Option<i64>,
 ) -> Result<Response, Failure> {
-    let (bytes, encoding, mut held, limits) =
-        match receive(app, project, req, legacy, known).await? {
-            Ok(received) => received,
-            Err(answer) => return Ok(answer),
-        };
+    let (bytes, encoding, mut held, limits) = receive(app, project, req, legacy, known).await?;
     let policy = app.keys.policy(project)?;
     let (maps, spans) = (Arc::clone(&app.sourcemaps), app.traces.clone());
     let usage = app.usage.clone();
@@ -589,16 +585,15 @@ async fn ingest(
     }
     Ok(response)
 }
-/// Authorizes a Sentry request and reads its body as sent, or answers a
-/// legacy request refused unread. Sets `known` once its key picked the
-/// project.
+/// Authorizes a Sentry request and reads its body as sent. Sets `known`
+/// once its key picked the project.
 async fn receive(
     app: &App,
     project: i64,
     req: Request,
     legacy: bool,
     known: &mut Option<i64>,
-) -> Result<Result<(Vec<u8>, String, Held, Limits), Response>, Failure> {
+) -> Result<(Vec<u8>, String, Held, Limits), Failure> {
     let (parts, raw) = req.into_parts();
     let presented = key(&parts.headers, parts.uri.query(), None);
     let encoding = encoding(&parts.headers);
@@ -618,13 +613,14 @@ async fn receive(
         authorize(&app.keys, project, presented.as_deref())?;
         *known = Some(project);
         let limits = limit::limits(app, project);
-        // A legacy request is one event, refused before its body is read. An
-        // envelope is parsed, as a quota or a bucket refuses some of its
-        // items and takes the rest, such as a check-in. A legacy body may
-        // be a transaction, which only its body tells, so it is read too.
+        // Read before a quota or a bucket refuses anything: a legacy body
+        // is an error event or a transaction, which only the body tells and
+        // which meet different quotas, and an envelope is parsed, as a
+        // quota or a bucket refuses some of its items and takes the rest,
+        // such as a check-in.
         (body::read(raw, &mut held).await?, limits)
     };
-    Ok(Ok((bytes, encoding, held, limits)))
+    Ok((bytes, encoding, held, limits))
 }
 /// Queues what a Sentry request carried, and counts each part once it is
 /// queued. Spans go last, so a full trace queue costs only spans. A

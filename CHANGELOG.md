@@ -18,6 +18,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - `/v1/traces` takes spans where it answered `404`.
 - `davy usage`, the MCP tool `usage` and `GET /ui/api/usage` name spans again: `spans_stored` and `traces_days` per project, and `basis.traces`, which is `null` without spans.
 - `davy doctor` checks the trace store.
+- `/store/` past a quota or the spike rate reads and decompresses the request's body before it answers `429`, as only the body tells an error event from a transaction, which meet different quotas. It drained the body unread before. The key is still checked first, so a request with an unknown key costs no more.
 - The table of `davy usage` has a wider signal column, so the `logs_filtered` row lines up with the others.
 
 ### Upgrade notes
