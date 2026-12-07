@@ -313,12 +313,52 @@ fn a_later_publish_keeps_the_order_of_updates_under_a_clock_that_stepped_back() 
         order,
         [
             (p.draft, Some(NOW)),
-            (second.draft, Some(NOW)),
-            (third.draft, Some(NOW))
+            (second.draft, Some(NOW + 1)),
+            (third.draft, Some(NOW + 2))
         ]
     );
     let n = notice(&c, p.notice).unwrap().unwrap();
-    assert_eq!((n.starts_at, n.ends_at), (NOW, Some(NOW)));
+    assert_eq!((n.starts_at, n.ends_at), (NOW, Some(NOW + 2)));
+}
+
+#[test]
+fn a_forced_stale_draft_under_a_clock_that_stepped_back_is_the_newest() {
+    let c = memory();
+    let (_, ids) = page_with(&c, "acme", &["API"]);
+    let p = published(&c, &Who::Cli, &incident(ids[0]), NOW);
+    let old = draft_update(
+        &c,
+        &bot(),
+        NOW,
+        &update(p.notice, NoticeState::Resolved, "Fixed."),
+    )
+    .unwrap()
+    .unwrap();
+    let newer = says(
+        &c,
+        &ana(),
+        &update(p.notice, NoticeState::Monitoring, "Fixed, watching."),
+        NOW,
+    );
+    let old = preview(&c, old.draft).unwrap().unwrap();
+    publish(&c, &Who::Cli, NOW - HOUR, old.draft, &old.digest, true)
+        .unwrap()
+        .unwrap();
+    let order: Vec<(i64, NoticeState, Option<i64>)> = updates(&c, p.notice)
+        .unwrap()
+        .iter()
+        .map(|u| (u.id, u.state, u.published_at))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (p.draft, NoticeState::Investigating, Some(NOW)),
+            (newer.draft, NoticeState::Monitoring, Some(NOW + 1)),
+            (old.draft, NoticeState::Resolved, Some(NOW + 2))
+        ]
+    );
+    let n = notice(&c, p.notice).unwrap().unwrap();
+    assert_eq!(n.ends_at, Some(NOW + 2));
 }
 
 #[test]
@@ -470,6 +510,45 @@ fn a_notice_holds_fifty_updates() {
             &update(p.notice, NoticeState::Resolved, "Done.")
         )
         .unwrap(),
+        Err("a notice holds at most 50 updates".to_owned())
+    );
+}
+
+#[test]
+fn token_drafts_do_not_block_a_persons_update() {
+    let c = memory();
+    let (_, ids) = page_with(&c, "acme", &["API"]);
+    let p = published(&c, &Who::Cli, &incident(ids[0]), NOW);
+    for _ in 1..MAX_UPDATES - 1 {
+        c.execute(
+            "INSERT INTO status_updates(notice_id,state,body,author_kind,author,created_at,published_at)
+             VALUES(?1,'monitoring','Still fine.','cli','cli',?2,?2)",
+            rusqlite::params![p.notice, NOW],
+        )
+        .unwrap();
+    }
+    let still = update(p.notice, NoticeState::Monitoring, "Still fine.");
+    let drafts: Vec<i64> = (0..MAX_DRAFTS)
+        .map(|_| {
+            draft_update(&c, &bot(), NOW, &still)
+                .unwrap()
+                .unwrap()
+                .draft
+        })
+        .collect();
+    // 49 published and 20 drafts: a person may still draft the 50th.
+    let last = draft_update(&c, &ana(), NOW, &still).unwrap().unwrap();
+    publish(&c, &ana(), NOW, last.draft, &last.digest, false)
+        .unwrap()
+        .unwrap();
+    // The 51st is refused at publish, also for a draft made before.
+    let d = preview(&c, drafts[0]).unwrap().unwrap();
+    assert_eq!(
+        publish(&c, &Who::Cli, NOW, d.draft, &d.digest, true).unwrap(),
+        Err("a notice holds at most 50 updates".to_owned())
+    );
+    assert_eq!(
+        draft_update(&c, &ana(), NOW, &still).unwrap(),
         Err("a notice holds at most 50 updates".to_owned())
     );
 }

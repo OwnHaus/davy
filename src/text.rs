@@ -24,6 +24,14 @@ fn hidden(c: char) -> bool {
     c.is_control() || reorders(c)
 }
 
+/// A bidirectional mark, embedding, override or isolate, or a zero-width
+/// space, word joiner or byte order mark: text that holds one can read in
+/// another order than its bytes, or hide a character. Joiners are not in
+/// it, as emoji and some scripts need them.
+pub fn deceptive(c: char) -> bool {
+    reorders(c) || matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}')
+}
+
 /// A bidirectional mark, embedding, override or isolate.
 fn reorders(c: char) -> bool {
     matches!(

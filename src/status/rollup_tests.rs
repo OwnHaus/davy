@@ -470,3 +470,37 @@ fn a_heartbeat_is_unseen_until_its_first_ping_and_a_later_reroll_keeps_it() {
     );
     assert_eq!(marks(&c), []);
 }
+
+#[test]
+fn the_sweep_bumps_each_page_that_loses_a_notice_or_a_draft() {
+    let c = memory();
+    let pages = [page(&c, "closed"), page(&c, "drafted"), page(&c, "quiet")];
+    let old = NOW - 400 * DAY_MS - 1;
+    let stale = NOW - 7 * DAY_MS - 1;
+    c.execute_batch(&format!(
+        "UPDATE status_pages SET version=10;
+         INSERT INTO status_notices(id,page_id,kind,title,impact,starts_at,ends_at,published_at,created_at) VALUES
+           (1,{a},'incident','Closed long ago','minor',{old},{old},{old},{old}),
+           (2,{b},'incident','Still open','minor',{old},NULL,{old},{old}),
+           (3,{c},'incident','Still open','minor',{old},NULL,{old},{old});
+         INSERT INTO status_updates(id,notice_id,state,body,author_kind,author,created_at,published_at) VALUES
+           (1,1,'resolved','Fixed.','person','ana',{old},{old}),
+           (2,2,'investigating','Looking.','person','ana',{old},{old}),
+           (3,2,'identified','A stale draft.','person','ana',{stale},NULL),
+           (4,3,'investigating','Looking.','person','ana',{old},{old});",
+        a = pages[0],
+        b = pages[1],
+        c = pages[2],
+    ))
+    .unwrap();
+    retention::prune(&c, NOW, i64::MAX, AMPLE).unwrap();
+    let versions: Vec<(i64, i64)> = c
+        .prepare("SELECT id, version FROM status_pages ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(versions, [(pages[0], 11), (pages[1], 11), (pages[2], 10)]);
+    assert_eq!(count(&c, "SELECT count(*) FROM status_updates"), 2);
+}

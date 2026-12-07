@@ -244,6 +244,8 @@ fn a_token_may_say_more_and_complete_a_window_that_began() {
         running,
     )
     .unwrap();
+    // Published in the same millisecond, the second update takes the one
+    // after the first.
     let n = notice(&c, p.notice).unwrap().unwrap();
-    assert_eq!((n.starts_at, n.ends_at), (NOW + HOUR, Some(running)));
+    assert_eq!((n.starts_at, n.ends_at), (NOW + HOUR, Some(running + 1)));
 }

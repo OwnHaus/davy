@@ -16,7 +16,7 @@ use crate::ledger::Who;
 pub const MAX_PAGES: i64 = 20;
 /// Components per page.
 pub const MAX_COMPONENTS: i64 = 100;
-/// Updates per notice, drafts included.
+/// Published updates per notice. Drafts have their own limits.
 pub const MAX_UPDATES: i64 = 50;
 /// Published notices kept per page.
 pub const MAX_NOTICES: i64 = 1_000;
@@ -71,8 +71,9 @@ impl Slug {
 }
 
 /// Trimmed text of 1 to `N` characters with no control character other
-/// than a line break. Longer text is refused rather than cut, as a cut
-/// sentence in public reads as a mistake.
+/// than a line break and no character [`crate::text::deceptive`] names,
+/// so a person reads it in the order of its bytes. Longer text is refused
+/// rather than cut, as a cut sentence in public reads as a mistake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Text<const N: usize>(String);
 
@@ -87,6 +88,12 @@ impl<const N: usize> Text<N> {
         }
         if s.chars().any(|c| c.is_control() && c != '\n') {
             return Err("the text holds a control character".to_owned());
+        }
+        if let Some(c) = s.chars().find(|c| crate::text::deceptive(*c)) {
+            return Err(format!(
+                "the text holds U+{:04X}, which reorders text or cannot be seen",
+                u32::from(c)
+            ));
         }
         Ok(Self(s))
     }

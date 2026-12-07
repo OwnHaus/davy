@@ -262,13 +262,8 @@ pub fn draft_update(
         {
             return Ok(Err(why));
         }
-        let updates: i64 = c.query_row(
-            "SELECT count(*) FROM status_updates WHERE notice_id=?1",
-            [u.notice],
-            |r| r.get(0),
-        )?;
-        if updates >= MAX_UPDATES {
-            return Ok(Err(format!("a notice holds at most {MAX_UPDATES} updates")));
+        if let Err(why) = room_for_update(c, u.notice)? {
+            return Ok(Err(why));
         }
         if let Err(why) = room_for_draft(c, n.page, &author)? {
             return Ok(Err(why));
@@ -326,5 +321,21 @@ pub fn discard(c: &Connection, who: &Who, draft: i64) -> Result<Refused<()>> {
         )?;
         bump(c, page)?;
         Ok(Ok(()))
+    })
+}
+
+/// Refuses one more update of notice `notice` once it holds
+/// [`MAX_UPDATES`] published ones. Drafts do not count, so a token's
+/// drafts cannot block a person's update; they have limits of their own.
+pub(super) fn room_for_update(c: &Connection, notice: i64) -> Result<Refused<()>> {
+    let updates: i64 = c.query_row(
+        "SELECT count(*) FROM status_updates WHERE notice_id=?1 AND published_at IS NOT NULL",
+        [notice],
+        |r| r.get(0),
+    )?;
+    Ok(if updates >= MAX_UPDATES {
+        Err(format!("a notice holds at most {MAX_UPDATES} updates"))
+    } else {
+        Ok(())
     })
 }

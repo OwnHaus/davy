@@ -47,6 +47,27 @@ fn text_is_trimmed_and_refused_past_its_length_rather_than_cut() {
             "{refused:?}"
         );
     }
+    for (refused, code) in [
+        ("a\u{202E}b", "202E"),
+        ("a\u{2066}b", "2066"),
+        ("a\u{200F}b", "200F"),
+        ("a\u{061C}b", "061C"),
+        ("a\u{200B}b", "200B"),
+        ("a\u{2060}b", "2060"),
+        ("a\u{FEFF}b", "FEFF"),
+    ] {
+        assert_eq!(
+            Text::<MAX_BODY>::parse(refused).unwrap_err(),
+            format!("the text holds U+{code}, which reorders text or cannot be seen"),
+        );
+    }
+    // Joiners stay, as emoji and scripts need them.
+    for kept in [
+        "\u{1F468}\u{200D}\u{1F4BB} on call",
+        "\u{0915}\u{094D}\u{200C}\u{0937}",
+    ] {
+        assert_eq!(Text::<MAX_BODY>::parse(kept).unwrap().as_str(), kept);
+    }
 }
 
 #[test]

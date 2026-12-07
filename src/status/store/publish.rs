@@ -4,7 +4,7 @@
 
 use super::{
     Preview, Refused, bump,
-    draft::{check_started, set_effects},
+    draft::{check_started, room_for_update, set_effects},
     guarded, preview,
     read::{self, Head},
 };
@@ -51,15 +51,19 @@ pub fn publish(
             )));
         }
         let n = read::head(c, p.notice)?.context("the draft's notice")?;
-        // The later of the clock and the notice's newest publish, so a
-        // clock that steps back cannot reorder its updates.
+        // The later of the clock and just past the notice's newest
+        // publish, so a clock that steps back cannot reorder its updates
+        // and the update published last is the newest.
         let newest: Option<i64> = c.query_row(
             "SELECT max(published_at) FROM status_updates WHERE notice_id=?1",
             [p.notice],
             |r| r.get(0),
         )?;
-        let at = newest.map_or(now, |t| t.max(now));
+        let at = newest.map_or(now, |t| t.saturating_add(1).max(now));
         let first = n.published_at.is_none();
+        if !first && let Err(why) = room_for_update(c, p.notice)? {
+            return Ok(Err(why));
+        }
         let before = match (n.kind, first) {
             (Kind::Maintenance, false) => Some(notice_components(c, p.notice)?),
             _ => None,
