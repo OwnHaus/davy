@@ -6,7 +6,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ### Changed
 
-- `davy usage`, the MCP tool `usage` and `GET /ui/api/usage` no longer name spans. 0.5.2 and 0.5.3 listed a `spans` signal for each project, always 0, as traces are not released yet.
+- `davy usage`, the MCP tool `usage` and `GET /ui/api/usage` no longer name spans. 0.5.2 and 0.5.3 listed a `spans` signal for each project, always 0, as traces are not released yet. A project's `limits` name no span quota, spike or refused span either, whatever span settings the project holds.
 
 ## 0.5.3 (2026-12-06)
 

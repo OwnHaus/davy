@@ -218,3 +218,94 @@ fn a_terminal_lists_span_rows_only_with_the_flag() {
         ["shop                 keeps logs 30 days, errors 36500 days"]
     );
 }
+
+/// shop has an error quota of 100 and, from a run with the flag, a span
+/// quota of 5,000, a span spike rate of 50/s and a keep rate of 0.5.
+/// Today it stored 10 events and 1,200 spans, and 30 spans were refused
+/// over the quota and 4 with its traces off.
+fn limited(traces: bool) -> Report {
+    let mut c = Connection::open_in_memory().unwrap();
+    store::init(&mut c).unwrap();
+    store::create_project(&c, "shop").unwrap();
+    c.execute_batch(
+        "UPDATE projects SET quota_errors=100, quota_spans=5000, spike_spans=50, traces_keep=0.5;
+         INSERT INTO usage_daily(day, project_id, signal, records, bytes) VALUES
+         ('2026-11-24', 1, 'errors', 10, 30000),
+         ('2026-11-24', 1, 'spans', 1200, 600000);",
+    )
+    .unwrap();
+    for (reason, n) in [("davy_quota", 30), ("davy_traces_off", 4)] {
+        c.execute(
+            "INSERT INTO client_reports(day, project_id, reason, category, quantity) VALUES (?1, 1, ?2, 'span', ?3)",
+            (at("2026-11-24T00:00:00Z") / 1_000_000, reason, n),
+        )
+        .unwrap();
+    }
+    let req = Request {
+        project: None,
+        since: Some("1d".into()),
+        what_if: WhatIf::default(),
+        defaults: retention::Defaults {
+            traces: traces.then(|| retention::Days::new(30).unwrap()),
+            ..retention::Defaults::default()
+        },
+    };
+    prepare(&c, &req, at("2026-11-24T12:00:00Z"))
+        .unwrap()
+        .finish(Ok(Disk::default()))
+}
+
+#[test]
+fn limits_name_spans_only_with_the_flag() {
+    let with = limited(true).json(false);
+    let limits = &with["projects"][0]["limits"];
+    assert_eq!(
+        limits["spans"],
+        json!({"percent": 24, "quota": 5000, "refusing": false, "setting": "set", "today": 1200})
+    );
+    assert_eq!(
+        limits["spike"]["spans"],
+        json!({"per_second": 50, "setting": "set"})
+    );
+    assert_eq!(
+        limits["refused_spans_today"],
+        json!({"davy_quota": 30, "davy_spike": 0})
+    );
+    assert_eq!(
+        limits["traces_off_refused_today"],
+        json!({"requests": 0, "spans": 4})
+    );
+    let without = limited(false).json(false);
+    assert_eq!(
+        without["projects"][0]["limits"],
+        json!({
+            "busy_refused_requests_today": 0,
+            "errors": {"percent": 10, "quota": 100, "refusing": false, "today": 10},
+            "logs": null,
+            "refused_log_requests_today": {"davy_quota": 0, "davy_spike": 0},
+            "refused_today": {"davy_quota": 0, "davy_spike": 0},
+            "resets_at": "2026-11-25T00:00:00Z",
+            "spike": {
+                "errors": {"per_second": 4000, "setting": "default"},
+                "logs": {"per_second": null, "setting": "off"},
+            },
+            "warn_percent": 80,
+        })
+    );
+    let shop = "shop                 errors 10 of";
+    assert_eq!(
+        lines(&limited(true), shop),
+        [concat!(
+            "shop                 errors 10 of 100 today (10%), spans 1200 of 5000 today (24%), ",
+            "spike errors 4000/s (default), logs off, spans 50/s, refused today 0 over quota, ",
+            "0 over spike, spans 30 over quota, 0 over spike, traces off refused 4 spans, 0 requests"
+        )]
+    );
+    assert_eq!(
+        lines(&limited(false), shop),
+        [concat!(
+            "shop                 errors 10 of 100 today (10%), spike errors 4000/s (default), ",
+            "logs off, refused today 0 over quota, 0 over spike"
+        )]
+    );
+}

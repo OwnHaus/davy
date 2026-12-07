@@ -74,7 +74,8 @@ pub struct Project {
     pub filtered: Count,
     /// The project's daily quotas against what the writer stored today,
     /// its spike rate and today's refusals, as `davy project quota` shows
-    /// them, whatever the window.
+    /// them, whatever the window. Without `--unstable-traces` they name
+    /// no span, see [`crate::quota::status::Status::without_spans`].
     pub limits: crate::quota::status::Status,
 }
 
@@ -226,6 +227,12 @@ impl Prepared {
                 None => forecast::forecast(&self.input(d), &self.what_if),
             },
         };
+        let mut projects = self.projects;
+        if self.traces.is_none() {
+            for p in &mut projects {
+                p.limits = p.limits.without_spans();
+            }
+        }
         let default_log_days = self
             .kept
             .iter()
@@ -237,7 +244,7 @@ impl Prepared {
             disk,
             forecast,
             what_if: self.what_if,
-            projects: self.projects,
+            projects,
             default_log_days,
             now: self.now,
             traces: self.traces.is_some(),
