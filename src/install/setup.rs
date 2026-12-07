@@ -13,6 +13,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use url::Url;
 
+/// Waits up to 70 s for the old job to go: `bootout` returns before it has
+/// exited, the writers take seconds to close, and a `bootstrap` before then
+/// fails and leaves the job unloaded. The plist gives it 60 s to stop.
+const LAUNCHD_WAIT: &str = "for i in $(seq 70); do launchctl print gui/$(id -u)/davy >/dev/null 2>&1 || break; sleep 1; done";
+
 #[derive(clap::Args)]
 pub struct Args {
     /// The data directory. It is created readable by its owner only.
@@ -159,6 +164,7 @@ fn service(
                     sh(&file.to_string_lossy())
                 ),
                 "launchctl bootout gui/$(id -u)/davy 2>/dev/null || true".to_owned(),
+                LAUNCHD_WAIT.to_owned(),
                 "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/davy.plist".to_owned(),
             ];
             (Some(file), next)

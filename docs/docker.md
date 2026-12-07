@@ -10,11 +10,11 @@ The image has no shell. Every command below runs the `davy` binary, which sits a
 docker volume create davy
 docker run --rm -v davy:/data ghcr.io/ownhaus/davy:0.1.0 \
   setup --data /data --public-url http://127.0.0.1:8000 --listen 0.0.0.0:8000
-docker run -d --name davy --restart unless-stopped --stop-timeout 30 \
+docker run -d --name davy --restart unless-stopped --stop-timeout 60 \
   -p 127.0.0.1:8000:8000 -v davy:/data ghcr.io/ownhaus/davy:0.1.0 serve --data /data
 ```
 
-`setup` writes the settings, a random admin token and the address to listen on into the volume. `serve` reads them from there. `--listen 0.0.0.0:8000` is the address inside the container. `-p 127.0.0.1:8000:8000` keeps the port on this machine only. `--stop-timeout 30` gives the server 30 s to write the spans and logs it holds when the container stops, which can take up to 25 s; Docker kills it after 10 s otherwise. In Compose, set `stop_grace_period: 30s`.
+`setup` writes the settings, a random admin token and the address to listen on into the volume. `serve` reads them from there. `--listen 0.0.0.0:8000` is the address inside the container. `-p 127.0.0.1:8000:8000` keeps the port on this machine only. `--stop-timeout 60` gives the server 60 s to write the spans and logs it holds when the container stops, which took up to 25 s on a fast laptop and takes longer on a small server; Docker kills it after 10 s otherwise. In Compose, set `stop_grace_period: 60s`.
 
 The server holds about 25 MB idle and about 200 MB of heap at the most logs it takes in on 2 CPUs; the index files it maps add up to 350 MB more, which the kernel drops when the container needs the room. A `--memory` limit, if you set one, of `1g` leaves room for both. The measurements are in [design.md](design.md#memory-on-a-small-machine).
 
@@ -103,9 +103,9 @@ To upgrade, back up first, then start the new version on the same volume:
 
 ```sh
 docker pull ghcr.io/ownhaus/davy:0.2.0
-docker stop --time 30 davy
+docker stop -t 60 davy
 docker rm davy
-docker run -d --name davy --restart unless-stopped --stop-timeout 30 \
+docker run -d --name davy --restart unless-stopped --stop-timeout 60 \
   -p 127.0.0.1:8000:8000 -v davy:/data ghcr.io/ownhaus/davy:0.2.0 serve --data /data
 ```
 

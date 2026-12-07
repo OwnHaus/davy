@@ -109,6 +109,27 @@ fn setup_twice_keeps_the_token_tightens_modes_and_prints_the_same_report() {
     assert_eq!(names, ["setup.json", "token"]);
 }
 
+#[test]
+fn launchd_setup_waits_for_the_old_job_to_go_before_it_loads_the_new_one() {
+    let data = scratch("setup");
+    let report = setup(&args(&data, Service::Launchd, None), exe(), None).unwrap();
+    let d = data.display();
+    assert_eq!(report.service_file, Some(data.join("davy.plist")));
+    assert_eq!(
+        report.next,
+        [
+            "mkdir -p ~/Library/LaunchAgents".to_owned(),
+            format!("cp {d}/davy.plist ~/Library/LaunchAgents/davy.plist"),
+            "launchctl bootout gui/$(id -u)/davy 2>/dev/null || true".to_owned(),
+            "for i in $(seq 70); do launchctl print gui/$(id -u)/davy >/dev/null 2>&1 || break; sleep 1; done".to_owned(),
+            "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/davy.plist".to_owned(),
+            format!("/usr/local/bin/davy doctor --data {d}"),
+        ]
+    );
+    let plist = std::fs::read_to_string(data.join("davy.plist")).unwrap();
+    assert!(plist.contains("<key>ExitTimeOut</key><integer>60</integer>"));
+}
+
 #[cfg(unix)]
 #[test]
 fn setup_refuses_links_in_place_of_its_files() {
