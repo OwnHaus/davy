@@ -215,6 +215,7 @@ pub async fn run(args: Args, inherited: Option<std::net::TcpListener>) -> anyhow
     let retention = retention_defaults(&args)?;
     let env = env(&args.data, |key| std::env::var(key).ok());
     let token = secret::admin_token(&env)?;
+    trace_dir(&args.data)?;
     cold_store(&args, &env)?;
     let smtp = match (secret::read("DAVY_SMTP_URL", &env)?, &settings.mail_from) {
         (Some(url), Some(from)) => Some(alert::mail::Smtp::new(&url, from)?),
@@ -255,6 +256,40 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
             .span_quota_default
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
     }
+}
+
+/// Refuses a trace directory the server could not use, by its name and with
+/// the fix, before the cold store reads its record. A missing one is fine:
+/// the trace writer makes it. A flagged 0.5 run or a restore as root can
+/// leave one owned by another user.
+fn trace_dir(data: &Path) -> anyhow::Result<()> {
+    let dir = crate::traces::store::dir(data);
+    let why = match std::fs::metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => e.to_string(),
+        Ok(meta) if !meta.is_dir() => "it is not a directory".to_owned(),
+        Ok(_) => match unusable(&dir) {
+            None => return Ok(()),
+            Some(why) => why,
+        },
+    };
+    anyhow::bail!(
+        "{} holds the spans and must be a directory the user running davy serve can read and write ({why}): change its owner or mode, or move it away",
+        dir.display()
+    )
+}
+
+/// Why the server's user may not list, enter or write `dir`, if it may not.
+#[cfg(unix)]
+fn unusable(dir: &Path) -> Option<String> {
+    use nix::unistd::{AccessFlags, access};
+    let all = AccessFlags::R_OK | AccessFlags::W_OK | AccessFlags::X_OK;
+    access(dir, all).err().map(|e| e.desc().to_owned())
+}
+
+#[cfg(not(unix))]
+fn unusable(_: &Path) -> Option<String> {
+    None
 }
 
 /// Settles the cold store of the flags and registers it for the log

@@ -411,13 +411,15 @@ fn a_server_refuses_a_trace_directory_it_may_not_enter() {
     std::fs::create_dir(&traces).unwrap();
     let _mode = crate::test_support::Mode::set(&traces, 0o000, 0o700);
     let refused = serve_on(&data, true);
-    assert_eq!(
-        refused,
-        format!(
-            "reading {}/cold/remote.json: Permission denied (os error 13)",
-            traces.display()
-        )
-    );
+    assert_eq!(refused, unusable(&traces, "Permission denied"));
+}
+
+/// The refusal of a trace directory, which names it and the fix.
+fn unusable(traces: &Path, why: &str) -> String {
+    format!(
+        "{} holds the spans and must be a directory the user running davy serve can read and write ({why}): change its owner or mode, or move it away",
+        traces.display()
+    )
 }
 
 /// The same for a file where the trace directory would be.
@@ -427,8 +429,5 @@ fn a_server_refuses_a_file_in_place_of_the_trace_directory() {
     let traces = crate::traces::store::dir(&data);
     std::fs::write(&traces, "not a directory").unwrap();
     let refused = serve_on(&data, true);
-    assert!(
-        refused.starts_with(&format!("reading {}/cold/remote.json: ", traces.display())),
-        "{refused}"
-    );
+    assert_eq!(refused, unusable(&traces, "it is not a directory"));
 }
