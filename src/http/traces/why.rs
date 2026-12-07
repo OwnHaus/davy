@@ -48,15 +48,21 @@ impl Why {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "the spans need more memory than one request may use".into(),
             ),
-            LOW_DISK => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "the data volume is below its free-disk floor".into(),
-            ),
             _ => (StatusCode::TOO_MANY_REQUESTS, "trace queue full".into()),
         };
         Self {
             reason,
             failure,
+            limited: None,
+        }
+    }
+
+    /// The data volume is below the span floor: `429` with `message`, which
+    /// names the floor, so the answer says why.
+    pub(super) fn low_disk(message: String) -> Self {
+        Self {
+            reason: LOW_DISK,
+            failure: (StatusCode::TOO_MANY_REQUESTS, message),
             limited: None,
         }
     }

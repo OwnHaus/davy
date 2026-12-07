@@ -98,3 +98,29 @@ fn the_check_reads_every_cold_block_and_warns_on_a_file_that_fails() {
     );
     std::fs::remove_dir_all(&data).unwrap();
 }
+
+#[test]
+fn the_disk_check_warns_below_the_span_floor() {
+    const GB: u64 = 1_000_000_000;
+    let disk = || ok("disk", "31 GiB free");
+    assert_eq!(span_floor(disk(), None), disk());
+    assert_eq!(span_floor(disk(), Some((34 * GB, 1_000 * GB))), disk());
+    assert_eq!(
+        span_floor(disk(), Some((4 * GB, 100 * GB))),
+        not_ok(
+            "disk",
+            Status::Warn,
+            "31 GiB free, below the span floor of 5.0 GB of this volume, so spans are refused until 6.0 GB is free",
+            "free 2.0 GB on the data volume or add disk to take spans again; errors and logs go on"
+        )
+    );
+    let low = not_ok("disk", Status::Fail, "512 MiB free", "add disk");
+    let checked = span_floor(low, Some((512 << 20, 20 * GB)));
+    assert_eq!(checked.status, Status::Fail, "a failure stays a failure");
+    assert_eq!(
+        checked.fix.as_deref(),
+        Some(
+            "add disk; free 737 MB on the data volume or add disk to take spans again; errors and logs go on"
+        )
+    );
+}

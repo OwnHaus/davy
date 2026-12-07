@@ -132,7 +132,7 @@ fn unread(app: &App, traces: &Traces, project: i64, limits: &Limits) -> Option<W
     }
     if traces.queue.low_disk() {
         app.usage.gate().refuse_request(project, LOW_DISK, now);
-        return Some(Why::queue(LOW_DISK));
+        return Some(Why::low_disk(traces.queue.low_disk_refusal()));
     }
     None
 }

@@ -317,13 +317,18 @@ async fn a_low_disk_refuses_spans_before_they_are_parsed() {
         t.s.send(post(ENVELOPE, &[], envelope(&[transaction()])))
             .await;
     assert_eq!(r.status, 429);
+    let floor = "free disk space on the data volume fell below the span floor of 10.7 GB; spans are refused until 12.9 GB is free";
+    assert_eq!(r.body, floor.as_bytes(), "the answer names the floor");
     let r = t.s.send(traces(PROTOBUF, spans(1).encode_to_vec())).await;
     assert_eq!((r.status, r.content_type()), (429, PROTOBUF));
+    let r = t.s.send(traces(JSON, "{}")).await;
+    let status: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!((r.status, &status["message"]), (429, &json!(floor)));
     let flush = t.s.usage.gate().take();
     let requests: Vec<_> = (flush.requests.iter())
         .map(|r| (r.reason, r.quantity))
         .collect();
-    assert_eq!(requests, [("davy_low_disk", 1)]);
+    assert_eq!(requests, [("davy_low_disk", 2)]);
     let mut refused: Vec<_> = (flush.refused.iter())
         .map(|r| (r.reason, r.category, r.quantity))
         .collect();

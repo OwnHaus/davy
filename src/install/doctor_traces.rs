@@ -1,12 +1,12 @@
 //! The doctor check `traces`: the days of spans, what they take, whether a trace writer runs on them, and every
 //! cold block's checksum, as the check `cold` reads cold log files.
 
-use super::{Check, Status, cold::plural, not_ok, ok};
+use super::{Check, Status, cold::plural, not_ok, ok, worse};
 use crate::{
     backup::pause,
     logs::store::{cold::Verified, parse_day},
     text::size,
-    traces::store::cold,
+    traces::store::{cold, floor},
     usage::disk,
 };
 use jiff::civil::Date;
@@ -95,6 +95,31 @@ fn checked(summary: String, v: &Verified) -> Check {
         ),
         "restore each file named from a backup, or delete it to drop its spans",
     )
+}
+
+/// The disk check `disk`, which warns too when `space`, the free and the
+/// total bytes of the data volume, is below the span floor: the server
+/// refuses spans then, and errors and logs go on.
+pub(super) fn span_floor(mut disk: Check, space: Option<(u64, u64)>) -> Check {
+    let Some((free, total)) = space.filter(|&(free, total)| free < floor::floor(total)) else {
+        return disk;
+    };
+    disk.status = worse(disk.status, Status::Warn);
+    let note = format!(
+        ", below the span floor of {} of this volume, so spans are refused until {} is free",
+        size(floor::floor(total)),
+        size(floor::back(total)),
+    );
+    disk.detail.push_str(&note);
+    let fix = format!(
+        "free {} on the data volume or add disk to take spans again; errors and logs go on",
+        size(floor::back(total).saturating_sub(free)),
+    );
+    disk.fix = Some(match disk.fix.take() {
+        Some(other) => format!("{other}; {fix}"),
+        None => fix,
+    });
+    disk
 }
 
 fn unreadable(e: &str, d: &str) -> Check {

@@ -182,7 +182,7 @@ davy traces --data ./data --stats --by name --since 24h
 davy project traces my-app --data ./data --keep 0.1
 ```
 
-Spans are kept 30 days unless `davy serve --trace-retention-days` or `davy project retention --traces` says otherwise, and a project stores at most 5,000,000 a UTC day unless `--span-quota-default` or `davy project quota --spans` says otherwise. They have their own writer, memory and disk floor, so a flood of spans never costs an error or a log line. `davy usage` shows what they take and adds them to the forecast of when the disk fills.
+Spans are kept 30 days unless `davy serve --trace-retention-days` or `davy project retention --traces` says otherwise, and a project stores at most 5,000,000 a UTC day unless `--span-quota-default` or `davy project quota --spans` says otherwise. They have their own writer, memory and disk floor, so a flood of spans never costs an error or a log line. While the data volume has less free space than 5% of its size, at least 1 GiB and at most 10 GiB, the server refuses new spans with `429` until 1% more, at most 2 GiB, is free; errors and logs go on, and `davy doctor` warns. `davy usage` shows what they take and adds them to the forecast of when the disk fills.
 
 ## What it does not do yet
 

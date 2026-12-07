@@ -265,7 +265,7 @@ fn queue(app: &App, traces: &Traces, project: i64, batch: Batch, bytes: usize) -
         }
         Err(TraceQueueError::Stopped) => Why::stopped(),
         Err(TraceQueueError::Full) => Why::queue(quota::BUSY),
-        Err(TraceQueueError::LowDisk) => Why::queue(LOW_DISK),
+        Err(TraceQueueError::LowDisk) => Why::low_disk(traces.queue.low_disk_refusal()),
         Err(TraceQueueError::TooLarge) => Why::queue(TOO_LARGE),
     };
     refuse(&app.usage, project, why.reason, tally);
@@ -419,7 +419,8 @@ fn split_items(
         return Err(refused(why, counted(&fit), batch));
     }
     if traces.queue.low_disk() {
-        return Err(refused(Why::queue(LOW_DISK), counted(&fit), batch));
+        let why = Why::low_disk(traces.queue.low_disk_refusal());
+        return Err(refused(why, counted(&fit), batch));
     }
     let bytes = fit.iter().map(|i| i.payload.len()).sum::<usize>();
     let mut held = traces.budget.hold();

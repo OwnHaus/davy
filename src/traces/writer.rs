@@ -5,7 +5,7 @@
 
 use super::{
     COMMIT_EVERY, QUEUE_BYTES, QUEUE_SPANS, Retention, State,
-    floor::{self, CHECK_EVERY, Floor, MIN_FLOOR, Volume},
+    floor::{self, CHECK_EVERY, Floor, Volume},
 };
 use crate::{
     backup::pause::{Gate, TRACE_WRITER},
@@ -71,6 +71,11 @@ impl TraceQueue {
     /// them before it parses them.
     pub fn low_disk(&self) -> bool {
         self.floor.low()
+    }
+
+    /// Why spans are refused for want of disk, as [`Floor::refusal`].
+    pub fn low_disk_refusal(&self) -> String {
+        self.floor.refusal()
     }
 
     /// Whether `batch` fits now, as [`Queue::has_room`].
@@ -309,13 +314,7 @@ fn commit(state: &mut State, beat: &crate::beat::Beat) {
 /// the volume could not be read once.
 fn check_floor(floor: &Floor, volume: Volume, root: &std::path::Path) {
     match floor.check(root, volume) {
-        Ok(Some(true)) => self_report::warn(
-            "trace writer",
-            format_args!(
-                "free disk space is below the larger of 5% of the volume and {} GiB: spans are refused until it is back to the floor plus 1% of the volume",
-                MIN_FLOOR >> 30
-            ),
-        ),
+        Ok(Some(true)) => self_report::warn("trace writer", floor.refusal()),
         Ok(Some(false)) => self_report::info(
             "trace writer",
             "free disk space is back: spans are taken again",

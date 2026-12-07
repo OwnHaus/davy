@@ -193,8 +193,10 @@ pub async fn checks(
     checks.push(reach::reach(data, reach, &d));
     let (forecast, assumed) = forecast(data, defaults, crate::time::now_ns()).unzip();
     let errors_only = matches!(&forecast, Some(Ok(f)) if f.errors_only());
-    let disk = disk(data, fs4::available_space(data).ok(), forecast);
-    checks.push(assuming(disk, assumed.flatten(), errors_only));
+    let space = crate::traces::store::floor::statvfs(data).ok();
+    let disk = disk(data, space.map(|(free, _)| free), forecast);
+    let disk = assuming(disk, assumed.flatten(), errors_only);
+    checks.push(traces::span_floor(disk, space));
     checks
 }
 
