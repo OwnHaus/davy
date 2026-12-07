@@ -42,9 +42,6 @@ pub struct Report {
     pub default_log_days: Option<u32>,
     /// When the report was made, which today's limits are of.
     pub now: i64,
-    /// Whether the server takes spans, `--unstable-traces`: the report
-    /// names trace days and their forecast only then.
-    pub traces: bool,
     /// Requests refused today while busy before their key was read, so
     /// under no project.
     pub busy_no_project: u64,
@@ -56,16 +53,15 @@ pub struct Project {
     pub slug: String,
     pub logs_days: u32,
     pub errors_days: u32,
-    /// Days of spans kept, `None` without `--unstable-traces`.
-    pub traces_days: Option<u32>,
+    /// Days of spans kept.
+    pub traces_days: u32,
     pub counts: [Count; Signal::ALL.len()],
     /// Raw bytes of the logs stored on the index days of the window and
     /// tomorrow, as the pattern counters count them. Never subtracted from what the
     /// clients sent: the two count different bytes on different days.
     pub stored: Count,
-    /// Spans stored on the same days and their weight, from `trace_days`,
-    /// `None` without `--unstable-traces`.
-    pub spans_stored: Option<Count>,
+    /// Spans stored on the same days and their weight, from `trace_days`.
+    pub spans_stored: Count,
     /// Error events of discarded issues counted and not stored, on the UTC
     /// days of the window, see src/discard.rs.
     pub discarded: u64,
@@ -74,8 +70,7 @@ pub struct Project {
     pub filtered: Count,
     /// The project's daily quotas against what the writer stored today,
     /// its spike rate and today's refusals, as `davy project quota` shows
-    /// them, whatever the window. Without `--unstable-traces` they name
-    /// no span, see [`crate::quota::status::Status::without_spans`].
+    /// them, whatever the window.
     pub limits: crate::quota::status::Status,
 }
 
@@ -110,7 +105,7 @@ pub struct Prepared {
     store: Vec<forecast::StoreDay>,
     errors: Vec<forecast::ProjectErrors>,
     /// What the trace part of the forecast reads, see [`reads::traces`].
-    traces: Option<(Vec<forecast::TraceDay>, u32)>,
+    traces: (Vec<forecast::TraceDay>, u32),
 }
 
 /// When the window `since` names starts, in nanoseconds, 7 days back
@@ -149,11 +144,7 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
     let counted = super::between(c, from, today, filter)?;
     // A record may be indexed up to a day ahead, see `logs::store::State::settle`.
     let stored = super::stored::between(c, from, today.tomorrow()?, filter)?;
-    let spans_stored = req
-        .defaults
-        .traces
-        .map(|_| super::stored::spans_between(c, from, today.tomorrow()?, filter))
-        .transpose()?;
+    let spans_stored = super::stored::spans_between(c, from, today.tomorrow()?, filter)?;
     let discarded = crate::discard::between(c, from, today, filter)?;
     let filtered = crate::drops::filtered_between(c, from, today, filter)?;
     let limits = crate::quota::status::all(c, now_ns)?;
@@ -165,12 +156,10 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
             slug: k.project.clone(),
             logs_days: k.logs.days.get(),
             errors_days: k.errors.days.get(),
-            traces_days: k.traces.as_ref().map(|t| t.days.get()),
+            traces_days: k.traces.days.get(),
             counts: Signal::ALL.map(|s| counted.get(&(*id, s)).copied().unwrap_or_default()),
             stored: stored.get(id).copied().unwrap_or_default(),
-            spans_stored: spans_stored
-                .as_ref()
-                .map(|s| s.get(id).copied().unwrap_or_default()),
+            spans_stored: spans_stored.get(id).copied().unwrap_or_default(),
             discarded: discarded.get(id).copied().unwrap_or_default(),
             filtered: filtered.get(id).copied().unwrap_or_default(),
             limits: limits.get(id).copied().unwrap_or_default(),
@@ -214,10 +203,6 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
 impl Prepared {
     /// The report with `disk`, what the walk measured or why it failed.
     pub fn finish(self, disk: Result<Disk, String>) -> Report {
-        let disk = disk.map(|d| match self.traces {
-            Some(_) => d,
-            None => d.traces_as_other(),
-        });
         let forecast = match &disk {
             Err(e) => Err(NoForecast::Failed(format!(
                 "the disk was not measured: {e}"
@@ -227,12 +212,7 @@ impl Prepared {
                 None => forecast::forecast(&self.input(d), &self.what_if),
             },
         };
-        let mut projects = self.projects;
-        if self.traces.is_none() {
-            for p in &mut projects {
-                p.limits = p.limits.without_spans();
-            }
-        }
+        let projects = self.projects;
         let default_log_days = self
             .kept
             .iter()
@@ -247,7 +227,6 @@ impl Prepared {
             projects,
             default_log_days,
             now: self.now,
-            traces: self.traces.is_some(),
             busy_no_project: self.busy_no_project,
         }
     }
@@ -267,7 +246,6 @@ impl Prepared {
             cold: disk.cold.clone(),
             hot_days: self.hot_days,
             davy: disk.davy(),
-            // Without spans counted the trace days stay as they are.
             fixed: disk.fixed().saturating_add(disk.traces()),
             used: disk.used(),
             total: disk.total,
@@ -279,15 +257,12 @@ impl Prepared {
             store: self.store.clone(),
             errors: self.errors.clone(),
             prior: super::footprint::PRIOR,
-            traces: self
-                .traces
-                .clone()
-                .map(|(days, longest)| forecast::TraceInput {
-                    days,
-                    closed: disk.trace_closed.clone(),
-                    now: disk.traces(),
-                    longest_days: longest,
-                }),
+            traces: forecast::TraceInput {
+                days: self.traces.0.clone(),
+                closed: disk.trace_closed.clone(),
+                now: disk.traces(),
+                longest_days: self.traces.1,
+            },
         }
     }
 }
@@ -416,11 +391,9 @@ impl Report {
                     "sqlite": size(d.sqlite),
                     "uploads": size(d.uploads),
                     "other": size(d.other),
+                    "traces_hot": size(d.traces_hot()),
+                    "traces_cold": size(d.trace_cold),
                 });
-                if self.traces {
-                    out["davy"]["traces_hot"] = size(d.traces_hot());
-                    out["davy"]["traces_cold"] = size(d.trace_cold);
-                }
             }
             Err(e) => out["disk_error"] = json!(e),
         }
@@ -499,17 +472,15 @@ impl Report {
             })),
             "why": f.explain(partial),
         });
-        if self.traces {
-            basis["traces"] = json!(f.traces.map(|t| json!({
-                "spans_per_day": t.spans_per_day,
-                "bytes_per_span": t.bytes_per_span,
-                "own_days": t.own_days,
-                "basis": t.basis.name(),
-                "growth_per_day": size(t.growth),
-                "longest_trace_days": t.longest_days,
-                "steady_state": size(t.steady_state),
-            })));
-        }
+        basis["traces"] = json!(f.traces.map(|t| json!({
+            "spans_per_day": t.spans_per_day,
+            "bytes_per_span": t.bytes_per_span,
+            "own_days": t.own_days,
+            "basis": t.basis.name(),
+            "growth_per_day": size(t.growth),
+            "longest_trace_days": t.longest_days,
+            "steady_state": size(t.steady_state),
+        })));
         basis
     }
 

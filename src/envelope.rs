@@ -50,8 +50,7 @@ pub enum Disposition {
     /// Kept in SQLite through [`crate::items`].
     SdkItem,
     CheckIn,
-    /// Spans, kept by the trace writer when `--unstable-traces` is set and
-    /// dropped otherwise.
+    /// Spans, kept by the trace writer.
     StoreSpans,
     Drop,
 }

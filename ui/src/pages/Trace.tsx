@@ -1,4 +1,4 @@
-// The waterfall of one trace, there only with --unstable-traces. Every string
+// The waterfall of one trace. Every string
 // in a span came from an SDK, so each passes through `shown` before React
 // renders it as text.
 
@@ -6,7 +6,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, getRouteApi, useNavigate } from "@tanstack/react-router";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { Refused, get, query } from "../api/client";
-import { meQuery } from "../api/me";
 import type { JsonValue, LogLine, SpanPage, SpanRow, TraceError, TracePage } from "../api/types";
 import { cutText } from "../lib/cold";
 import { useKeys } from "../lib/keys";
@@ -16,7 +15,7 @@ import { clock, stamp } from "../lib/time";
 import { CopyButton } from "../parts/Event";
 import { LogRowView, sameness, type LogRow } from "../parts/LogRows";
 import { Level } from "../parts/Marks";
-import { NotFound, Shell, type KeyHint } from "./Shell";
+import { Shell, type KeyHint } from "./Shell";
 import "../trace.css";
 
 const route = getRouteApi("/traces/$id");
@@ -57,20 +56,16 @@ export function Trace() {
   const { id } = route.useParams();
   const { at, project, span } = route.useSearch();
   const navigate = useNavigate();
-  const me = useQuery(meQuery);
-  const on = me.data?.traces === true;
   const view = useQuery({
     queryKey: ["trace", id, at ?? "", project ?? ""],
     queryFn: () => get<TracePage>(`/traces/${encodeURIComponent(id)}${query({ at, project })}`),
-    enabled: on,
   });
   const spans = view.data?.spans ?? [];
   const index = spans.findIndex((s) => s.id === span);
 
   useEffect(() => {
-    // Without the flag the page that is not there names the tab.
-    if (on) document.title = `Trace ${id.slice(0, 8)} - Davy`;
-  }, [id, on]);
+    document.title = `Trace ${id.slice(0, 8)} - Davy`;
+  }, [id]);
 
   // A span named by the link, as from a log line, is brought into view once.
   const landed = useRef(false);
@@ -109,20 +104,6 @@ export function Trace() {
       <b>Trace {id.slice(0, 8)}</b>
     </>
   );
-  if (me.error) {
-    return (
-      <Shell crumb={crumb} keys={[]} note="Times are UTC" inspector={false}>
-        <main className="page" id="vtrace" aria-label={`Trace ${id}`}>
-          <p className="none">{me.error.message}</p>
-        </main>
-      </Shell>
-    );
-  }
-  // Until the server says whether it runs with traces, nothing; without
-  // them, the page that is not there, as in 0.5.2.
-  if (!me.data) return null;
-  if (!on) return <NotFound />;
-
   return (
     <Shell crumb={crumb} keys={KEYS} note="Times are UTC" inspector={false}>
       <main className="page" id="vtrace" aria-label={`Trace ${id}`} aria-busy={view.isFetching}>

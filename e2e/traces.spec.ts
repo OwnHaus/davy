@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
-// The trace page on a server with --unstable-traces, on the checkout trace
+// The trace page, on the checkout trace
 // e2e/send-trace.mjs sent: a storefront calling the orders API, whose insert
 // deadlocks.
 

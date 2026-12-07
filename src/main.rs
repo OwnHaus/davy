@@ -480,10 +480,8 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
                 "project": change.project,
                 "logs_days": stored.logs_days,
                 "errors_days": stored.errors_days,
+                "traces_days": stored.traces_days,
             });
-            if traces.is_some() || stored.traces_days.is_some() {
-                shown["traces_days"] = serde_json::json!(stored.traces_days);
-            }
             if let Some(max) = max_error_retention_days {
                 shown["errors_kept_days"] =
                     serde_json::json!(stored.errors_days.map(|d| d.min(max)));

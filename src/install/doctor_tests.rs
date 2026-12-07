@@ -91,6 +91,7 @@ async fn a_healthy_install_passes_every_check() {
             ),
             ok("logs", "every day of logs is a directory of its own"),
             ok("cold", "hot logs take 0 B, no day is cold yet"),
+            ok("traces", "no span is stored yet"),
             ok(
                 "davy",
                 "no crash, error or warning of Davy's own in the last 24 hours"

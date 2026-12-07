@@ -1,6 +1,6 @@
 //! `davy trace` and `davy traces` on the fixture of two projects.
 
-use super::{Trace, Traces, duration_ms, show_trace, show_traces, trace, traces};
+use super::{Trace, Traces, duration_ms, show_trace, show_traces};
 use crate::{
     retention::Days,
     time,
@@ -45,7 +45,7 @@ fn reader(data: &Path, now: i64) -> Reader {
 
 fn args(data: &Path, extra: &[&str]) -> Vec<String> {
     let data = data.display().to_string();
-    let base = ["davy", "--data", &data, "--unstable-traces"];
+    let base = ["davy", "--data", &data];
     base.iter().chain(extra).map(|s| (*s).to_owned()).collect()
 }
 
@@ -170,15 +170,8 @@ fn traces_print_spans_by_the_filters_and_stats_per_group() {
 }
 
 #[test]
-fn spans_are_read_only_with_the_flag_and_never_of_a_removed_project() {
+fn spans_are_never_read_of_a_removed_project() {
     let (data, end) = data("cli-traces-refused");
-    let path = data.display().to_string();
-    let bare = Many::try_parse_from(["davy", "--data", &path]).unwrap();
-    let e = traces(&mut Vec::new(), &mut Vec::new(), &bare.traces).unwrap_err();
-    assert!(e.to_string().contains("--unstable-traces"), "{e}");
-    let bare = One::try_parse_from(["davy", "--data", &path, &hex(&CHECKOUT)]).unwrap();
-    let e = trace(&mut Vec::new(), &mut Vec::new(), &bare.trace).unwrap_err();
-    assert!(e.to_string().contains("--unstable-traces"), "{e}");
     fixture::remove(&data, 2, "web");
     let r = reader(&data, end + HOUR_NS);
     let parsed = Many::try_parse_from(args(&data, &["--project", "web"])).unwrap();

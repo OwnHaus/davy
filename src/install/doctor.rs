@@ -175,11 +175,9 @@ pub async fn checks(
     checks.push(logs(&crate::logs::dir(data)));
     let today = crate::time::day_of(crate::time::now_ns());
     checks.push(cold::cold(data, &d, today));
-    if defaults.traces.is_some() {
-        checks.push(traces::traces(data, &d, today));
-    }
-    let (dir, shown, spans) = (data.to_path_buf(), d.clone(), defaults.traces.is_some());
-    match tokio::task::spawn_blocking(move || store::store(&dir, &shown, spans)).await {
+    checks.push(traces::traces(data, &d, today));
+    let (dir, shown) = (data.to_path_buf(), d.clone());
+    match tokio::task::spawn_blocking(move || store::store(&dir, &shown)).await {
         Ok(check) => checks.extend(check),
         Err(e) => checks.push(not_ok(
             "cold store",

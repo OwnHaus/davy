@@ -26,7 +26,7 @@ fn projects(kept: &[(&str, u32)]) -> Vec<(String, u32)> {
 /// takes 50. Both projects keep logs 30 days.
 pub(super) fn filling() -> Input {
     Input {
-        traces: None,
+        traces: TraceInput::default(),
         today: day("2026-11-24"),
         closed: closed(&[9, 7, 8, 8, 10, 6, 8].map(|n| n * GB)),
         davy: 50 * GB,

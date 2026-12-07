@@ -25,10 +25,10 @@ fn with_store(name: &str, fake: &Fake) -> std::path::PathBuf {
     data
 }
 
-/// The check of the log root's store of `data`, for a server that takes
-/// no spans.
+/// The check of the log root's store of `data`, which has no trace
+/// record.
 fn store(data: &Path, d: &str) -> Option<Check> {
-    let mut checks = super::store(data, d, false);
+    let mut checks = super::store(data, d);
     assert!(checks.len() <= 1, "{checks:?}");
     checks.pop()
 }
@@ -52,20 +52,16 @@ fn a_data_directory_without_a_store_has_no_check() {
 }
 
 #[test]
-fn a_server_that_takes_spans_checks_the_trace_store_too() {
+fn the_trace_store_is_checked_too() {
     let fake = Fake::start();
     let data = with_store("doctor-store-traces", &fake);
     let traces = crate::traces::store::dir(&data);
     std::fs::create_dir_all(&traces).unwrap();
-    // Without spans, or without a trace record, only the log store.
-    let names = |spans| -> Vec<&str> {
-        let checks = super::store(&data, "D", spans);
-        checks.iter().map(|c| c.name).collect()
-    };
-    assert_eq!(names(true), ["cold store"]);
+    // Without a trace record, only the log store.
+    let names: Vec<_> = super::store(&data, "D").iter().map(|c| c.name).collect();
+    assert_eq!(names, ["cold store"]);
     remote::settle(&traces, &fake.config("bucket", "davy")).unwrap();
-    assert_eq!(names(false), ["cold store"]);
-    let checks = super::store(&data, "D", true);
+    let checks = super::store(&data, "D");
     assert_eq!(checks.len(), 2, "{checks:?}");
     let c = &checks[1];
     assert_eq!(

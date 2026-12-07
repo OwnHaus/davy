@@ -84,12 +84,10 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(frame.locator(".fnm")).toHaveText("capture");
     await expect(frame.locator(".loc")).toContainText("e2e/send.mjs:5:");
     await expect(frame.locator(".ln.hit")).toContainText("throw new Type('SDK test failure')");
-    // Without --unstable-traces the event's trace id stays plain text: the
-    // SDK sends one even with tracing off.
+    // The SDK sends a trace id even with tracing off, and it links to the
+    // trace page, which then names no span.
     const traceId = page.locator("dt", { hasText: /^Trace id$/ }).locator("xpath=following-sibling::dd[1]");
-    await expect(traceId.locator(".mono")).toHaveText(/^[0-9a-f]{32}$/);
-    await expect(traceId.locator("a")).toHaveCount(0);
-    await expect(page.locator(".tlink")).toHaveCount(0);
+    await expect(traceId.locator("a.tlink")).toHaveText(/^[0-9a-f]{32}$/);
     await noAxeViolations(page, "issue");
     await scheme(page, "dark");
     await noAxeViolations(page, "issue, dark");
@@ -107,9 +105,9 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(row).toHaveCount(0);
   });
 
-  await test.step("without --unstable-traces there is no trace page", async () => {
+  await test.step("a trace without spans says no span was found", async () => {
     await page.goto(`${URL}/ui/traces/${"4b".repeat(16)}`);
-    await expect(page.getByRole("heading", { name: "There is no such page" })).toBeVisible();
+    await expect(page.getByText(/^No span of this trace was found\./)).toBeVisible();
     await page.goto(`${URL}/ui/issues`);
     await expect(page.locator("tr.row")).toHaveCount(listed - 1);
   });

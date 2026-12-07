@@ -27,7 +27,7 @@ fn logs_server() -> Input {
         .map(|i| first.checked_add(i.days()).unwrap())
         .collect();
     Input {
-        traces: None,
+        traces: forecast::TraceInput::default(),
         today: day("2026-11-24"),
         closed: days.iter().zip(sizes).map(|(d, s)| (*d, s * MB)).collect(),
         davy: 9 * GB,
@@ -71,7 +71,6 @@ fn logs_server() -> Input {
 
 fn report_of(input: &Input, today: u64) -> Report {
     Report {
-        traces: false,
         since: day("2026-11-17"),
         days: 7.5,
         disk: Ok(Disk {
@@ -147,12 +146,12 @@ const ERRORS_JSON: &str = concat!(
     r#""2026-11-29"],"logs":{"basis":"errors_only","cold_ratio":0.2,"counted_hours":null,"#,
     r#""footprint":"fixture","footprint_ratio":0.761,"growth_per_day":{"high":0,"#,
     r#""low":0,"mid":0},"hot_days":null,"own_cold_ratio":false,"own_days":0,"own_ratio":null,"possible_days":7,"#,
-    r#""ratio":null,"ratio_range":null,"raw_days":7,"raw_per_day":0},"#,
+    r#""ratio":null,"ratio_range":null,"raw_days":7,"raw_per_day":0},"traces":null,"#,
     r#""why":"Davy counted no raw log bytes in the last 30 days and the disk holds no closed log day since 2026-11-17,"#,
     r#" so logs add nothing and the forecast rests on errors alone; confidence is medium as SQLite growth measured bytes per event on 0 of 7 days and the footprint benchmark gives the rest"},"#,
     r#""busy_refused_requests_today_no_project":0,"#,
     r#""davy":{"logs":0,"logs_cold":0,"logs_hot":0,"logs_today":0,"other":0,"sqlite":2000000000,"#,
-    r#""uploads":0},"disk":{"beyond_10_years":false,"days_left":5,"free":51000000000,"#,
+    r#""traces_cold":0,"traces_hot":0,"uploads":0},"disk":{"beyond_10_years":false,"days_left":5,"free":51000000000,"#,
     r#""full_on":"2026-11-29","headroom":50000000000,"headroom_reason":"10% of the filesystem stays free: filesystems reserve blocks,"#,
     r#" and index merges and SQLite checkpoints need room for a copy of what they rewrite","#,
     r#""partial":null,"past_limit":false,"room_left":1000000000,"#,
@@ -187,13 +186,13 @@ const JSON: &str = concat!(
     r#""footprint_ratio":0.761,"growth_per_day":{"high":950000000,"#,
     r#""low":850000000,"mid":900000000},"hot_days":null,"own_cold_ratio":false,"own_days":7,"own_ratio":0.6429,"#,
     r#""possible_days":7,"ratio":0.6429,"ratio_range":[0.6071,0.6786],"#,
-    r#""raw_days":7,"raw_per_day":1400000000},"#,
+    r#""raw_days":7,"raw_per_day":1400000000},"traces":null,"#,
     r#""why":"7 closed log days measured on this server: the growth is their median size on disk; confidence is medium as errors add over 5% of what the bound adds until the disk fills,"#,
     r#" or of the room left to the limit within 10 years where it never fills,"#,
     r#" and SQLite growth measured their bytes per event on 0 of 7 days"},"#,
     r#""busy_refused_requests_today_no_project":0,"#,
     r#""davy":{"logs":6700000000,"logs_cold":0,"logs_hot":6700000000,"logs_today":400000000,"other":0,"#,
-    r#""sqlite":2000000000,"uploads":0},"disk":{"beyond_10_years":false,"#,
+    r#""sqlite":2000000000,"traces_cold":0,"traces_hot":0,"uploads":0},"disk":{"beyond_10_years":false,"#,
     r#""days_left":5,"free":55000000000,"full_on":"2026-11-29","#,
     r#""headroom":50000000000,"#,
     r#""headroom_reason":"10% of the filesystem stays free: filesystems reserve blocks,"#,
@@ -251,11 +250,11 @@ const NEVER_JSON: &str = concat!(
     r#""cold_ratio":0.2,"counted_hours":null,"footprint":"fixture","footprint_ratio":0.761,"#,
     r#""growth_per_day":{"high":0,"low":0,"mid":0},"hot_days":null,"own_cold_ratio":false,"own_days":0,"own_ratio":null,"#,
     r#""possible_days":7,"ratio":null,"ratio_range":null,"raw_days":7,"#,
-    r#""raw_per_day":0},"#,
+    r#""raw_per_day":0},"traces":null,"#,
     r#""why":"Davy counted no raw log bytes in the last 30 days and the disk holds no closed log day since 2026-11-17,"#,
     r#" so logs add nothing and the forecast rests on errors alone; confidence is medium as SQLite growth measured bytes per event on 0 of 7 days and the footprint benchmark gives the rest"},"#,
     r#""busy_refused_requests_today_no_project":0,"#,
-    r#""davy":{"logs":0,"logs_cold":0,"logs_hot":0,"logs_today":0,"other":0,"sqlite":2000000000,"uploads":0},"#,
+    r#""davy":{"logs":0,"logs_cold":0,"logs_hot":0,"logs_today":0,"other":0,"sqlite":2000000000,"traces_cold":0,"traces_hot":0,"uploads":0},"#,
     r#""disk":{"beyond_10_years":false,"days_left":null,"free":60000000000,"#,
     r#""full_on":null,"headroom":50000000000,"#,
     r#""headroom_reason":"10% of the filesystem stays free: filesystems reserve blocks,"#,

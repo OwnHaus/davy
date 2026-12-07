@@ -2,7 +2,7 @@
 //! store: that its key can write, read, list and delete under the prefix,
 //! that the store honours conditional PUTs, who holds its marker, and what
 //! waits on the disk for the uploader. `trace cold store` checks the same
-//! of the trace root's store, for a server that takes spans.
+//! of the trace root's store.
 
 use super::{Check, Status, not_ok, ok};
 use crate::logs::store::cold::{
@@ -22,15 +22,16 @@ const CONDITIONS: &str = "use a store that sends ETags and honours If-Match and 
 const SKEWED: &str = "check this machine's clock, which `timedatectl` shows synced or not: a store refuses a request signed more than 15 min off its own clock; a refused signature can also mean a wrong secret or region";
 
 /// The checks for the data directory `data`, which `d` names for a
-/// shell: of the log root's store, and of the trace root's when `spans`,
-/// the server taking them. A root that keeps its cold files on the disk
-/// only has none.
-pub(super) fn store(data: &Path, d: &str, spans: bool) -> Vec<Check> {
-    let traces = spans.then(|| (crate::traces::store::dir(data), Kind::Spans, SPANS));
-    std::iter::once((crate::logs::dir(data), Kind::Logs, NAME))
-        .chain(traces)
-        .filter_map(|(root, kind, check)| store_of(&root, kind, check, d))
-        .collect()
+/// shell: of the log root's store, and of the trace root's. A root that
+/// keeps its cold files on the disk only has none.
+pub(super) fn store(data: &Path, d: &str) -> Vec<Check> {
+    [
+        (crate::logs::dir(data), Kind::Logs, NAME),
+        (crate::traces::store::dir(data), Kind::Spans, SPANS),
+    ]
+    .into_iter()
+    .filter_map(|(root, kind, check)| store_of(&root, kind, check, d))
+    .collect()
 }
 
 /// The check `check` of the store of `root`, whose files are of `kind`.

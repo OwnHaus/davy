@@ -34,7 +34,7 @@ pub struct TraceDay {
 }
 
 /// What the trace part of the forecast reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TraceInput {
     /// `trace_days` of the newest [`super::LOOK_BACK`] days and on, oldest
     /// first.

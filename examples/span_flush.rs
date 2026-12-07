@@ -4,10 +4,9 @@
 //!
 //! cargo run --release --example span_flush -- DATA [SECONDS]
 //!
-//! The router runs in this process with traces on, as `davy serve
-//! --unstable-traces` builds it, and is called without a socket, so a body
-//! arrives at once. Containers of 1,000 spans are sent at three sizes: 1 MB,
-//! the 5 MB the SDK's span buffer flushes at, and 10 MiB, the most an item
+//! The router runs in this process, as `davy serve` builds it, and is
+//! called without a socket, so a body arrives at once. Containers of 1,000
+//! spans are sent at three sizes: 1 MB, the 5 MB the SDK's span buffer flushes at, and 10 MiB, the most an item
 //! may hold. `burst`: 1, 2, 4 and 8 senders each send the next container as
 //! soon as the last is answered, for SECONDS (5 by default), far faster
 //! than an SDK flushes. `paced`: 2 to 32 senders each send one container a
@@ -72,7 +71,7 @@ fn server(data: &Path, stop: &Arc<AtomicBool>) -> Result<(Router, String)> {
         sourcemaps: Arc::new(davy::sourcemaps::Store::open(data)),
         budget: body::Budget::new(body::MEMORY),
         usage: usage::Counter::default(),
-        traces: Some(Traces::new(queue)),
+        traces: Traces::new(queue),
     };
     let uri = format!("/api/{id}/envelope/?sentry_key={key}");
     Ok((router(app, Router::new()), uri))

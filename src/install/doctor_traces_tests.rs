@@ -47,15 +47,11 @@ fn the_check_counts_the_days_their_size_and_the_running_writer() {
 }
 
 #[tokio::test]
-async fn doctor_runs_the_check_only_for_a_server_with_unstable_traces() {
-    let data = scratch("doctor-traces-flag");
-    let mut defaults = crate::retention::Defaults::default();
-    for (traces, want) in [(None, false), (crate::retention::Days::new(14).ok(), true)] {
-        defaults.traces = traces;
-        let checks = super::super::checks(&data, defaults, crate::net::Reach::Any).await;
-        let found = checks.iter().find(|c| c.name == "traces");
-        assert_eq!(found.is_some(), want, "{checks:?}");
-    }
+async fn doctor_runs_the_check() {
+    let data = scratch("doctor-traces-run");
+    let defaults = crate::retention::Defaults::default();
+    let checks = super::super::checks(&data, defaults, crate::net::Reach::Any).await;
+    assert!(checks.iter().any(|c| c.name == "traces"), "{checks:?}");
 }
 
 #[test]

@@ -56,7 +56,7 @@ pub(super) fn server() -> Input {
         ],
     });
     Input {
-        traces: None,
+        traces: crate::usage::forecast::TraceInput::default(),
         today,
         closed,
         davy: 84 * GB,

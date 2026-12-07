@@ -9,9 +9,7 @@
 //! [`settings::span_default`]. A project with a keep rate, or with spans
 //! refused today, shows them too.
 
-use super::{
-    BUSY, DEFAULT_SPAN_QUOTA, QUOTA, SPIKE, Settings, SpanQuota, Spike, TRACES_OFF, settings,
-};
+use super::{BUSY, DEFAULT_SPAN_QUOTA, QUOTA, SPIKE, Settings, Spike, TRACES_OFF, settings};
 use crate::{time, usage};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -125,22 +123,6 @@ impl Status {
             || self.today[2] > 0
             || self.refused.iter().any(|r| r[2] > 0)
             || self.traces_off != [0, 0]
-    }
-
-    /// The status as a server without `--unstable-traces` shows it: no
-    /// span setting, keep rate, span stored or span refused, so it names
-    /// no span, whatever a run with the flag left.
-    #[must_use]
-    pub fn without_spans(mut self) -> Self {
-        self.settings.spans = SpanQuota::Default;
-        self.settings.spike_spans = Spike::Default;
-        self.settings.keep = None;
-        self.today[2] = 0;
-        for r in &mut self.refused {
-            r[2] = 0;
-        }
-        self.traces_off = [0, 0];
-        self
     }
 
     /// Whether the project's traces are off: its keep rate is 0.

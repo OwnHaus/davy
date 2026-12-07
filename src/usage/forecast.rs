@@ -88,9 +88,8 @@ pub struct Input {
     pub errors: Vec<ProjectErrors>,
     /// How logs and events pack where the server has not measured it.
     pub prior: Prior,
-    /// What spans add, `None` on a server without `--unstable-traces`,
-    /// whose trace days are fixed.
-    pub traces: Option<TraceInput>,
+    /// What spans add.
+    pub traces: TraceInput,
 }
 
 /// One input changed, to see what it would do.
@@ -307,10 +306,8 @@ impl Forecast {
 /// The growth of spans, and the parts that grow beside the logs for the
 /// bound and for the estimate: the errors' parts, then the spans'.
 fn parts(input: &Input, found: Option<&errors::Found>) -> (Option<Traces>, [Vec<Part>; 2]) {
-    let trace_input = input.traces.as_ref();
-    let traces =
-        trace_input.and_then(|t| traces::traces(t, input.hot_days, input.today, input.now));
-    let trace_part = traces.zip(trace_input).map(|(t, i)| t.part(i.now));
+    let traces = traces::traces(&input.traces, input.hot_days, input.today, input.now);
+    let trace_part = traces.map(|t| t.part(input.traces.now));
     let with_spans = |errors: &[Part]| errors.iter().copied().chain(trace_part).collect();
     let (bound, estimate) = found.map_or((&[][..], &[][..]), |f| (&f.bound, &f.estimate));
     (traces, [with_spans(bound), with_spans(estimate)])

@@ -65,22 +65,18 @@ pub(super) fn raw_days(
 /// What the trace part of the forecast reads from the database: the
 /// spans counted per index day from [`forecast::LOOK_BACK`] days before
 /// `today` on, and the longest trace retention of any project, the
-/// server's `default` without a project. `None` on a server without
-/// `--unstable-traces`, whose `default` is `None`.
+/// server's `default` without a project.
 pub(super) fn traces(
     c: &Connection,
     today: Date,
     kept: &[(i64, retention::Retention)],
-    default: Option<retention::Days>,
-) -> Result<Option<(Vec<forecast::TraceDay>, u32)>> {
-    let Some(default) = default else {
-        return Ok(None);
-    };
+    default: retention::Days,
+) -> Result<(Vec<forecast::TraceDay>, u32)> {
     let from = today.checked_sub(jiff::Span::new().days(forecast::LOOK_BACK))?;
     let longest = kept
         .iter()
-        .filter_map(|(_, k)| k.traces.as_ref().map(|t| t.days.get()))
+        .map(|(_, k)| k.traces.days.get())
         .max()
         .unwrap_or(default.get());
-    Ok(Some((super::super::stored::trace_days(c, from)?, longest)))
+    Ok((super::super::stored::trace_days(c, from)?, longest))
 }

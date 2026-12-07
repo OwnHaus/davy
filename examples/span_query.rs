@@ -287,7 +287,7 @@ fn turn_cold(root: &Path, days: &Days) -> Result<()> {
     let lock = TraceLock::default().with_dir(&lock_dir(root));
     let retention = Retention::new(30, || Ok(HashMap::new()), lock).with_hot_days(Some(3));
     let start = Instant::now();
-    let writer = TraceWriter::start(root.to_owned(), true, retention, None)?;
+    let writer = TraceWriter::start(root.to_owned(), retention, None)?;
     let week = &days.days[1..];
     while week.iter().any(|d| root.join(d.to_string()).exists()) {
         // Not a test: the writer turns a day on its commit tick.

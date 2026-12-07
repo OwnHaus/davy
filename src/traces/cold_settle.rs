@@ -6,7 +6,7 @@
 use super::super::{Retention, State};
 use crate::{
     logs::store::cold::{
-        Kind, layout,
+        Kind,
         settle::{settle_link, tombstone_day, tombstones},
         upload::Link,
     },
@@ -17,32 +17,22 @@ use jiff::civil::Date;
 
 impl State {
     /// Recovers the cold tier and starts the uploader when there is a
-    /// store. A writer that runs retention only, without
-    /// `--unstable-traces`, recovers when a former server left a cold
-    /// root: it finishes or rolls back a day half turned, and turns none.
-    /// It has a store when the trace root holds its record and the server
-    /// has `--cold-store`: it sends what a former server left and deletes
-    /// the objects of what it cuts, so a removal it vouches for leaves
-    /// nothing in the store. `report` hears each failure.
+    /// store. It has a store when the trace root holds its record and the
+    /// server has `--cold-store`: it sends what a former server left and
+    /// deletes the objects of what it cuts, so a removal it vouches for
+    /// leaves nothing in the store. `report` hears each failure.
     pub(in crate::traces::store) fn start_cold(
         &mut self,
         retention: &Retention,
         mut report: impl FnMut(&str, Result<()>),
     ) {
-        if !retention.ingest
-            && self.cold.remote.is_none()
-            && !layout::cold_root(&self.root).is_dir()
-        {
-            return;
-        }
         let recovered = self.recover_cold(&retention.lock);
         report("cold tier", recovered);
         let started = self.start_uploads(&retention.lock);
         report("cold store", started);
     }
 
-    /// Starts the uploader when the root has a store, for a writer that
-    /// takes spans or has a store.
+    /// Starts the uploader when the root has a store.
     pub(in crate::traces::store) fn start_uploads(&mut self, lock: &Lock) -> Result<()> {
         let Some(remote) = self.cold.remote.clone() else {
             return Ok(());

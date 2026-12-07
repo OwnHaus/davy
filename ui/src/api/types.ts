@@ -1,13 +1,7 @@
 // Made from the Rust types by `DAVY_WRITE_TYPES=1 cargo test ui::types`.
 // Do not edit.
 
-export type Me = { email: string, 
-/**
- * Whether the server runs with `--unstable-traces`, so the page
- * links trace ids to the trace page. Left out without it, so the
- * answer stays that of 0.5.2.
- */
-traces?: boolean, };
+export type Me = { email: string, };
 
 export type Login = { email: string, password: string, next?: string, };
 
@@ -351,7 +345,11 @@ logs_days?: Setting,
 /**
  * Days of errors to keep, by when Davy received them: events, their issues and user feedback. 1 to 36500, or "default". Leave out to keep it as it is.
  */
-errors_days?: Setting, };
+errors_days?: Setting, 
+/**
+ * Days of spans to keep, by when they ended, 1 to 36500, or "default". Leave out to keep it as it is.
+ */
+traces_days?: Setting, };
 
 export type Kept = { days: number, 
 /**
@@ -370,13 +368,13 @@ deletes_before: string,
  */
 server_max?: number, };
 
-export type Retention = { project: string, logs: Kept, errors: Kept, };
+export type Retention = { project: string, logs: Kept, errors: Kept, traces: Kept, };
 
 export type Counts = { 
 /**
  * Raw bytes of the logs stored on the UTC day of their index, a line
  * indexed for tomorrow on today, the weight of the spans stored the
- * same way with `--unstable-traces`, and the bytes of the errors,
+ * same way, and the bytes of the errors,
  * sessions, feedback and check-ins accepted that day.
  */
 stored: Array<number>, 
@@ -415,7 +413,7 @@ export type ProjectDays = { project: string,
 /**
  * Raw bytes of the logs stored on the UTC day of their index, a line
  * indexed for tomorrow on today, the weight of the spans stored the
- * same way with `--unstable-traces`, and the bytes of the errors,
+ * same way, and the bytes of the errors,
  * sessions, feedback and check-ins accepted that day.
  */
 stored: Array<number>, 
@@ -465,7 +463,7 @@ top: Array<ProjectStored>,
 /**
  * Raw bytes of the logs stored on the UTC day of their index, a line
  * indexed for tomorrow on today, the weight of the spans stored the
- * same way with `--unstable-traces`, and the bytes of the errors,
+ * same way, and the bytes of the errors,
  * sessions, feedback and check-ins accepted that day.
  */
 stored: Array<number>, 

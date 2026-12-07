@@ -134,10 +134,10 @@ fn a_change_of_retention_is_read_before_each_day_and_a_new_span_is_swept_again()
 }
 
 #[test]
-fn a_clean_pass_vouches_for_yesterday_while_spans_come_in_and_for_today_without() {
+fn a_clean_pass_vouches_for_yesterday() {
     // Project 3 is being removed.
     let (mut r, mut state, _) = retention("trace-retention-pass", 30, &[(3, 0)]);
-    let (d3, d4) = (date(2026, 12, 3), date(2026, 12, 4));
+    let d3 = date(2026, 12, 3);
     state.add(vec![of(3, 1, MIDNIGHT - DAY_NS)]).unwrap();
     state.close_all().unwrap();
     state.days.take();
@@ -145,11 +145,7 @@ fn a_clean_pass_vouches_for_yesterday_while_spans_come_in_and_for_today_without(
     assert_eq!(days(&root(&state)), Vec::<String>::new());
     let marked = marks(state.days.take());
     assert_eq!(marked.last(), Some(&Mark::Pass(d3)));
-    // A server that takes no spans has none ending today or later.
-    r.ingest = false;
-    r.pass(&mut state, NOON, BUDGET).unwrap();
-    assert_eq!(marks(state.days.take()), [Mark::Pass(d4)]);
-    // Unless the disk holds such a day, as one a server stored them on.
+    // A day of today on the disk changes nothing.
     state.add(vec![of(2, 2, MIDNIGHT + 1)]).unwrap();
     state.close_all().unwrap();
     state.days.take();
@@ -162,12 +158,11 @@ fn a_missing_trace_directory_holds_no_day_and_is_not_made() {
     let root = scratch("trace-retention-missing");
     let read = || Ok(HashMap::from([(3, 0)]));
     let mut r = Retention::new(30, read, TraceLock::default().with_dir(&lock_dir(&root)));
-    r.ingest = false;
     let mut state = State::new(root.clone());
     r.pass(&mut state, NOON, BUDGET).unwrap();
     assert!(!root.exists());
     // No Absent mark: an empty listing proves nothing.
-    assert_eq!(marks(state.days.take()), [Mark::Pass(date(2026, 12, 4))]);
+    assert_eq!(marks(state.days.take()), [Mark::Pass(date(2026, 12, 3))]);
 }
 
 #[test]

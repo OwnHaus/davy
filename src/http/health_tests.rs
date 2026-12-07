@@ -11,13 +11,20 @@ use std::sync::{
 use tower::ServiceExt;
 
 fn health(name: &str) -> (Health, Beat, Beat) {
+    let (health, writer, log_writer, _traces) = health_traced(name);
+    (health, writer, log_writer)
+}
+
+/// [`health`] with the trace writer's beat.
+fn health_traced(name: &str) -> (Health, Beat, Beat, Beat) {
     let data = scratch(name);
-    let (writer, log_writer) = (Beat::default(), Beat::default());
+    let (writer, log_writer, traces) = (Beat::default(), Beat::default(), Beat::default());
     let db = store::open(&data).unwrap();
     (
-        Health::new(db, writer.clone(), log_writer.clone()),
+        Health::new(db, writer.clone(), log_writer.clone(), traces.clone()),
         writer,
         log_writer,
+        traces,
     )
 }
 
@@ -42,7 +49,7 @@ fn blocked(name: &str) -> (Health, Beat, mpsc::Sender<()>) {
         }),
     )
     .unwrap();
-    let health = Health::new(db, writer.clone(), Beat::default());
+    let health = Health::new(db, writer.clone(), Beat::default(), Beat::default());
     (health, writer, release)
 }
 
@@ -85,7 +92,7 @@ async fn a_healthy_server_answers_ok_and_nothing_else() {
 async fn a_stuck_or_gone_writer_answers_503_naming_the_check() {
     let (health, writer, log_writer) = health("health-stuck");
     writer.busy_for(STUCK);
-    let fail = r#"{"status":"fail","checks":{"database":"ok","writer":"fail","log writer":"ok"}}"#;
+    let fail = r#"{"status":"fail","checks":{"database":"ok","writer":"fail","log writer":"ok","trace writer":"ok"}}"#;
     assert_eq!(
         get(routes(health), Method::GET).await,
         (StatusCode::SERVICE_UNAVAILABLE, fail.to_owned())
@@ -93,8 +100,8 @@ async fn a_stuck_or_gone_writer_answers_503_naming_the_check() {
     writer.idle();
     drop(log_writer.guard());
     let db = store::open(&scratch("health-gone")).unwrap();
-    let health = Health::new(db, writer, log_writer);
-    let fail = r#"{"status":"fail","checks":{"database":"ok","writer":"ok","log writer":"fail"}}"#;
+    let health = Health::new(db, writer, log_writer, Beat::default());
+    let fail = r#"{"status":"fail","checks":{"database":"ok","writer":"ok","log writer":"fail","trace writer":"ok"}}"#;
     assert_eq!(
         get(routes(health), Method::GET).await,
         (StatusCode::SERVICE_UNAVAILABLE, fail.to_owned())
@@ -180,14 +187,13 @@ async fn a_writer_whose_writes_fail_on_the_disk_fails() {
 
 #[tokio::test]
 async fn a_trace_writer_whose_writes_fail_answers_503_naming_it() {
-    let (health, _w, _l) = health("health-traces");
-    let traces = Beat::default();
+    let (health, _w, _l, traces) = health_traced("health-traces");
     for _ in 0..crate::beat::FAILED_WRITES {
         traces.failed_write();
     }
     let fail = r#"{"status":"fail","checks":{"database":"ok","writer":"ok","log writer":"ok","trace writer":"fail"}}"#;
     assert_eq!(
-        get(routes(health.with_traces(traces)), Method::GET).await,
+        get(routes(health), Method::GET).await,
         (StatusCode::SERVICE_UNAVAILABLE, fail.to_owned())
     );
 }

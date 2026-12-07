@@ -265,13 +265,4 @@ fn the_tick_turns_old_days_cold_and_leaves_expired_ones_to_retention() {
     assert!(hot(&root, twenty).exists(), "retention deletes it");
     assert!(hot(&root, two).exists(), "still hot");
     assert_eq!(state.next_cold(&r, now_ns()).unwrap(), None);
-    // A writer that takes no spans turns no day cold.
-    r.ingest = false;
-    let old = day_of(now_ns() - 5 * DAY_NS);
-    state.add(vec![nth(old, 3)]).unwrap();
-    state.close_all().unwrap();
-    state.cold.next_scan = std::time::Instant::now();
-    state.cold_tick(&mut r, now_ns()).unwrap();
-    assert!(state.cold.job.is_none());
-    assert!(hot(&root, old).exists());
 }

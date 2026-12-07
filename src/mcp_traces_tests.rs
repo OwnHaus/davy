@@ -1,4 +1,4 @@
-//! The trace tools on `/mcp`, with and without `--unstable-traces`.
+//! The trace tools on `/mcp`.
 
 use super::super::router;
 use crate::{
@@ -33,14 +33,13 @@ struct Server {
     end: i64,
 }
 
-/// `/mcp` over the fixture, its checkout ending an hour back, with
-/// `--unstable-traces` when `traces`.
-fn server(name: &str, traces: bool) -> Server {
+/// `/mcp` over the fixture, its checkout ending an hour back.
+fn server(name: &str) -> Server {
     let end = time::now_ns() - HOUR_NS;
     let data = fixture::data(name, end);
     let writer = store::Writer::start(store::open(&data).unwrap(), 64);
     let defaults = Defaults {
-        traces: traces.then(|| Days::new(30).unwrap()),
+        traces: Days::new(30).unwrap(),
         ..Defaults::default()
     };
     let app = router(
@@ -145,54 +144,36 @@ fn ids(v: &Value) -> Vec<String> {
 const TRACE_TOOLS: [&str; 3] = ["get_trace", "search_spans", "span_stats"];
 
 #[tokio::test]
-async fn a_read_token_sees_the_trace_tools_only_with_the_flag() {
-    let on = server("mcp-traces-on", true);
-    let off = server("mcp-traces-off", false);
-    for (s, flag) in [(&on, true), (&off, false)] {
-        let read = s.token("reader", Level::Read, false);
-        let unlocked = s.token("trusted", Level::Full, true);
-        let (read, all) = (s.tools(&read).await, s.tools(&unlocked).await);
-        let has = |names: &[String]| TRACE_TOOLS.iter().all(|t| names.iter().any(|n| n == t));
-        assert_eq!(
-            (read.len(), all.len()),
-            if flag { (15, 21) } else { (12, 18) }
-        );
-        assert_eq!((has(&read), has(&all)), (flag, flag));
-    }
+async fn a_read_token_sees_the_trace_tools() {
+    let s = server("mcp-traces-tools");
+    let read = s.token("reader", Level::Read, false);
+    let unlocked = s.token("trusted", Level::Full, true);
+    let (read, all) = (s.tools(&read).await, s.tools(&unlocked).await);
+    let has = |names: &[String]| TRACE_TOOLS.iter().all(|t| names.iter().any(|n| n == t));
+    assert_eq!((read.len(), all.len()), (15, 21));
+    assert_eq!((has(&read), has(&all)), (true, true));
 }
 
 #[tokio::test]
-async fn without_the_flag_every_answer_is_as_before() {
-    let s = server("mcp-traces-none", false);
-    let args = json!({"trace_id": hex(&CHECKOUT)});
-    for tool in ["get_trace", "search_spans", "span_stats"] {
-        let reply = s.reply(tool, args.clone()).await;
-        assert_eq!(
-            reply["error"]["message"], "tool not found",
-            "{tool}: {reply}"
-        );
-    }
+async fn schema_and_project_status_tell_of_spans() {
+    let s = server("mcp-traces-schema");
     let schema = s.ok("schema", json!({})).await;
     let schema = schema.as_str().unwrap();
-    assert!(!schema.contains("Spans are not in SQL"), "{schema}");
-    assert!(!schema.contains("duration:>200ms"), "{schema}");
-    let status = s.ok("project_status", json!({"slug": "api"})).await;
-    assert!(status.get("last_span").is_none(), "{status}");
-    assert!(status["retention"].get("traces").is_none(), "{status}");
-}
-
-#[tokio::test]
-async fn with_the_flag_schema_and_project_status_tell_of_spans() {
-    let s = server("mcp-traces-schema", true);
-    let schema = s.ok("schema", json!({})).await;
-    assert!(schema.as_str().unwrap().contains("duration:>200ms"));
+    assert!(schema.contains("Spans are not in SQL"), "{schema}");
+    assert!(schema.contains("duration:>200ms"), "{schema}");
     let status = s.ok("project_status", json!({"slug": "api"})).await;
     assert_eq!(status["last_span"], json!(s.end));
+    let traces = &status["retention"]["traces"];
+    assert_eq!(
+        (&traces["days"], &traces["server_default"]),
+        (&json!(30), &json!(true)),
+        "{status}"
+    );
 }
 
 #[tokio::test]
 async fn get_trace_answers_the_tree_its_error_and_its_log() {
-    let s = server("mcp-get-trace", true);
+    let s = server("mcp-get-trace");
     let t = s.ok("get_trace", json!({"trace_id": hex(&CHECKOUT)})).await;
     assert_eq!(t["total"], 4);
     assert_eq!(ids(&t["spans"]).len(), 4);
@@ -220,7 +201,7 @@ async fn get_trace_answers_the_tree_its_error_and_its_log() {
 
 #[tokio::test]
 async fn search_spans_filters_orders_and_stays_in_its_project() {
-    let s = server("mcp-search-spans", true);
+    let s = server("mcp-search-spans");
     let since = time::rfc3339(s.end - HOUR_NS);
     let failed = json!({"status": "error", "order": "slowest", "since": since});
     let found = s.ok("search_spans", failed).await;
@@ -253,7 +234,7 @@ async fn search_spans_filters_orders_and_stays_in_its_project() {
 
 #[tokio::test]
 async fn span_stats_count_segments_unless_asked_for_every_span() {
-    let s = server("mcp-span-stats", true);
+    let s = server("mcp-span-stats");
     let since = time::rfc3339(s.end - HOUR_NS);
     let st = s
         .ok("span_stats", json!({"since": since, "sort": "count"}))
@@ -273,7 +254,7 @@ async fn span_stats_count_segments_unless_asked_for_every_span() {
 
 #[tokio::test]
 async fn a_project_being_removed_is_refused_and_never_answered() {
-    let s = server("mcp-traces-removed", true);
+    let s = server("mcp-traces-removed");
     fixture::remove(&s.data, 2, "web");
     let since = time::rfc3339(s.end - HOUR_NS);
     let text = s.refused("search_spans", json!({"project": "web"})).await;
@@ -293,8 +274,8 @@ async fn a_project_being_removed_is_refused_and_never_answered() {
 }
 
 #[tokio::test]
-async fn issue_context_gives_the_trace_only_with_the_flag() {
-    let on = server("mcp-issue-trace-on", true);
+async fn issue_context_gives_the_trace() {
+    let on = server("mcp-issue-trace-on");
     let ctx = on.ok("issue_context", json!({"issue_id": 1})).await;
     assert_eq!(
         ctx["trace"],
@@ -313,9 +294,6 @@ async fn issue_context_gives_the_trace_only_with_the_flag() {
             "more": "get_trace",
         })
     );
-    let off = server("mcp-issue-trace-off", false);
-    let ctx = off.ok("issue_context", json!({"issue_id": 1})).await;
-    assert!(ctx.get("trace").is_none(), "{ctx}");
     assert_eq!(ctx["issue"]["project"], "api");
 }
 
@@ -323,7 +301,7 @@ async fn issue_context_gives_the_trace_only_with_the_flag() {
 fn a_span_query_nested_or_long_past_the_limit_is_refused() {
     use crate::test_support::{block_on_serve_stack, nested};
     block_on_serve_stack(|| async {
-        let s = server("mcp-span-depth", true);
+        let s = server("mcp-span-depth");
         let deep = "the query has at most 64 opening parentheses and NOTs together";
         let long = "the query has at most 1000 characters";
         for tool in ["search_spans", "span_stats"] {
@@ -340,7 +318,7 @@ fn a_span_query_nested_or_long_past_the_limit_is_refused() {
 
 #[tokio::test]
 async fn an_attribute_with_dots_in_its_key_is_found_and_grouped() {
-    let s = server("mcp-span-dotted", true);
+    let s = server("mcp-span-dotted");
     let since = time::rfc3339(s.end - HOUR_NS);
     for query in [
         r#"attributes.http.route:"/checkout""#,
@@ -373,7 +351,7 @@ async fn an_attribute_with_dots_in_its_key_is_found_and_grouped() {
 
 #[tokio::test]
 async fn get_trace_leaves_out_an_error_span_that_is_no_span_id() {
-    let s = server("mcp-trace-odd-span", true);
+    let s = server("mcp-trace-odd-span");
     fixture::event(&s.data, s.end, 2, &json!(42));
     fixture::event(&s.data, s.end, 3, &json!("not-hex-at-all!!"));
     let t = s.ok("get_trace", json!({"trace_id": hex(&CHECKOUT)})).await;

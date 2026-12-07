@@ -157,9 +157,9 @@ pub struct Status {
     /// Davy's own project, whatever project was asked for. A failure to
     /// read them is an `error` field here and does not fail the status.
     pub davy: crate::self_report::status::Davy,
-    /// With `--unstable-traces`: the end of the project's newest span, in
-    /// nanoseconds, null before the first. Left out without the flag, and
-    /// when the read failed or was cut before it found one.
+    /// The end of the project's newest span, in nanoseconds, null before
+    /// the first. Left out when the read failed or was cut before it found
+    /// one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_span: Option<Option<i64>>,
 }
@@ -200,7 +200,7 @@ pub fn status(data: &Path, slug: &str, defaults: retention::Defaults) -> anyhow:
         retention,
         issue_cap: store::new_issues::this_hour(&c, id, time::now_ms())?,
         davy: crate::self_report::status::Davy::read(&c, data, time::now_ms()),
-        last_span: defaults.traces.and_then(|days| last_span(data, days, id)),
+        last_span: last_span(data, defaults.traces, id),
     })
 }
 

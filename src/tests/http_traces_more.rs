@@ -75,7 +75,7 @@ fn traced_with(spans: usize, bytes: usize) -> Traced {
         budget: budget.clone(),
     };
     Traced {
-        s: server_with(Some(traces)),
+        s: server_with(traces),
         inbox,
         floor,
         budget,
@@ -101,7 +101,7 @@ async fn a_spans_only_429_holds_back_spans_and_nothing_else() {
     let header = r.headers["x-sentry-rate-limits"].to_str().unwrap();
     assert_eq!(
         header,
-        format!("{TRACE_RATE}, 1:transaction;span:organization:davy_busy")
+        format!("{RATE}, 1:transaction;span:organization:davy_busy")
     );
 
     let both = post(ENVELOPE, &[], envelope(&[error(), transaction()]));
@@ -123,7 +123,7 @@ async fn a_413_tells_no_client_to_wait() {
         t.s.send(post(ENVELOPE, &[], envelope(&[transaction()])))
             .await;
     assert_eq!(r.status, 413);
-    assert_eq!(r.headers["x-sentry-rate-limits"], TRACE_RATE);
+    assert_eq!(r.headers["x-sentry-rate-limits"], RATE);
     assert!(r.headers.get(header::RETRY_AFTER).is_none());
 }
 

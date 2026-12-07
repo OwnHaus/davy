@@ -178,7 +178,7 @@ fn an_agent_may_only_keep_data_longer() {
         errors: Days::new(365).unwrap(),
         max_errors: None,
         hot_days: HotDays::default(),
-        traces: None,
+        traces: Days::new(DEFAULT_TRACE_DAYS).unwrap(),
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
     let days = |n| Some(Days::new(n).unwrap());
@@ -239,7 +239,7 @@ fn an_agent_cannot_return_a_projects_own_retention_to_the_default() {
         errors: Days::new(365).unwrap(),
         max_errors: None,
         hot_days: HotDays::default(),
-        traces: None,
+        traces: Days::new(DEFAULT_TRACE_DAYS).unwrap(),
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
     let default = Setting::Default(ServerDefault::Default);
@@ -323,7 +323,7 @@ fn what_a_project_keeps_falls_back_to_the_server_default() {
         errors: Days::new(400).unwrap(),
         max_errors: None,
         hot_days: HotDays::default(),
-        traces: None,
+        traces: Days::new(DEFAULT_TRACE_DAYS).unwrap(),
     };
     let now = 1_000 * DAY_MS;
     let all = all(&c, defaults, now).unwrap();
@@ -486,24 +486,17 @@ fn the_migration_backfills_when_each_tag_was_last_seen() {
 }
 
 #[test]
-fn a_trace_setting_is_refused_unseen_without_the_flag_and_kept_longer_only_by_an_agent() {
+fn a_trace_setting_is_kept_longer_only_by_an_agent() {
     let c = memory();
     store::create_project(&c, "api").unwrap();
     let traces = |n| Change {
         traces_days: Some(Setting::Days(n)),
         ..change("api", None, None)
     };
-    let without = Defaults::default();
-    assert_eq!(
-        traces(7).hidden(without).as_deref(),
-        Some("unknown field `traces_days`, expected one of `project`, `logs_days`, `errors_days`")
-    );
-    assert_eq!(change("api", None, None).hidden(without), None);
     let with = Defaults {
-        traces: Some(Days::new(14).unwrap()),
+        traces: Days::new(14).unwrap(),
         ..Defaults::default()
     };
-    assert_eq!(traces(7).hidden(with), None);
     let agent = |ch: Change| set(&c, &ch, By::Agent(with)).unwrap();
     assert_eq!(
         agent(traces(7)),
@@ -522,11 +515,6 @@ fn a_trace_setting_is_refused_unseen_without_the_flag_and_kept_longer_only_by_an
         HashMap::from([(api.cast_unsigned(), 60)])
     );
     assert_eq!(log_days(&c).unwrap(), HashMap::new());
-    // What the project keeps names spans only on a server that takes them.
-    let shown = |defaults| Retention::new("api".into(), stored_of(&c, "api"), defaults, 0);
-    assert_eq!(shown(without).traces, None);
-    assert_eq!(
-        shown(with).traces.map(|k| (k.days.get(), k.server_default)),
-        Some((60, false))
-    );
+    let shown = Retention::new("api".into(), stored_of(&c, "api"), with, 0).traces;
+    assert_eq!((shown.days.get(), shown.server_default), (60, false));
 }

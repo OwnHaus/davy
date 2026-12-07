@@ -28,7 +28,6 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         no_self_report: false,
         trusted_proxy: vec![],
         reach: crate::net::Reach::Any,
-        unstable_traces: false,
         span_quota_default: None,
     }
 }
@@ -197,11 +196,6 @@ fn no_self_report_installs_no_panic_hook() {
 /// `davy serve` on `data`, listening on an address another socket holds,
 /// so a server that gets past its checks fails at once instead of serving.
 fn serve_on(data: &Path, flags: bool) -> String {
-    serve_with(data, flags, |_| {})
-}
-
-/// [`serve_on`] with the flags `more` sets.
-fn serve_with(data: &Path, flags: bool, more: impl FnOnce(&mut Args)) -> String {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let listen = taken.local_addr().unwrap().to_string();
     let mut a = if flags {
@@ -210,7 +204,6 @@ fn serve_with(data: &Path, flags: bool, more: impl FnOnce(&mut Args)) -> String 
         args(data, None, None)
     };
     a.no_self_report = true;
-    more(&mut a);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let e = rt.block_on(run(a, None)).unwrap_err();
     format!("{e:#}")
@@ -294,7 +287,7 @@ fn the_maximum_error_retention_holds_a_longer_setting_and_default() {
 }
 
 #[test]
-fn a_trace_retention_of_0_is_refused_with_and_without_unstable_traces() {
+fn a_trace_retention_out_of_range_is_refused() {
     #[derive(clap::Parser)]
     struct Serve {
         #[command(flatten)]
@@ -303,15 +296,13 @@ fn a_trace_retention_of_0_is_refused_with_and_without_unstable_traces() {
     let refused = |extra: &[&str]| {
         let base = ["serve", "--data", "/nowhere", "--trace-retention-days"];
         let parsed = <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra)).unwrap();
-        let options = options(&parsed.args, vec![]).map(|_| ()).unwrap_err();
         let defaults = retention_defaults(&parsed.args).map(|_| ()).unwrap_err();
-        [options.to_string(), defaults.to_string()]
+        defaults.to_string()
     };
     let zero = "--trace-retention-days: retention is 1 to 36500 days, not 0";
-    assert_eq!(refused(&["0"]), [zero, zero]);
-    assert_eq!(refused(&["0", "--unstable-traces"]), [zero, zero]);
+    assert_eq!(refused(&["0"]), zero);
     let huge = "--trace-retention-days: retention is 1 to 36500 days, not 36501";
-    assert_eq!(refused(&["36501"]), [huge, huge]);
+    assert_eq!(refused(&["36501"]), huge);
 }
 
 #[test]
@@ -324,7 +315,7 @@ fn reach_defaults_to_any_and_public_reaches_the_tasks() {
     let reach = |extra: &[&str]| {
         let base = ["serve", "--data", "/nowhere"];
         <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra))
-            .map(|parsed| options(&parsed.args, vec![]).unwrap().reach)
+            .map(|parsed| options(&parsed.args, vec![]).reach)
     };
     assert_eq!(reach(&[]).unwrap(), crate::net::Reach::Any);
     assert_eq!(reach(&["--reach", "any"]).unwrap(), crate::net::Reach::Any);
@@ -347,7 +338,7 @@ fn options_carry_the_flags() {
     flags.confirm_email_recipients = true;
     flags.max_new_issues_per_hour = 7;
     flags.reach = crate::net::Reach::Public;
-    let options = options(&flags, vec![]).unwrap();
+    let options = options(&flags, vec![]);
     assert_eq!(
         (
             options.self_report,
@@ -360,7 +351,7 @@ fn options_carry_the_flags() {
 }
 
 #[test]
-fn the_cold_store_takes_the_span_files_under_their_own_prefix_only_with_unstable_traces() {
+fn the_cold_store_takes_the_span_files_under_their_own_prefix() {
     use crate::logs::store::cold::remote::Record;
     let data = dir();
     let env = |k: &str| (k == crate::cold_store::KEY_VAR).then(|| "id:secret".to_owned());
@@ -372,10 +363,6 @@ fn the_cold_store_takes_the_span_files_under_their_own_prefix_only_with_unstable
 
     cold_store(&flags, env).unwrap();
     assert_eq!(Record::read(&logs).unwrap().unwrap().prefix, "davy");
-    assert!(!traces.exists(), "no trace directory without the flag");
-
-    flags.unstable_traces = true;
-    cold_store(&flags, env).unwrap();
     let record = Record::read(&traces).unwrap().unwrap();
     assert_eq!(
         (record.bucket.as_str(), record.prefix.as_str()),
@@ -386,8 +373,7 @@ fn the_cold_store_takes_the_span_files_under_their_own_prefix_only_with_unstable
         Record::read(&logs).unwrap().unwrap().store_id
     );
 
-    // A record stays in use without the flag, and needs its store.
-    flags.unstable_traces = false;
+    // A record stays in use, and needs its store.
     cold_store(&flags, env).unwrap();
     flags.cold_store = None;
     let refused = format!("{:#}", cold_store(&flags, env).unwrap_err());
@@ -414,11 +400,9 @@ fn the_cold_store_takes_the_span_files_under_their_own_prefix_only_with_unstable
     );
 }
 
-/// A server without `--unstable-traces` starts on a trace directory it may
-/// not enter, as 0.5.2 did, which never looked into it: it gets as far as
-/// the listen address another socket holds. With the flag it refuses.
+/// A server refuses to start on a trace directory it may not enter.
 #[test]
-fn a_server_without_the_flag_starts_on_a_trace_directory_it_may_not_enter() {
+fn a_server_refuses_a_trace_directory_it_may_not_enter() {
     if crate::test_support::as_root() {
         return;
     }
@@ -426,17 +410,7 @@ fn a_server_without_the_flag_starts_on_a_trace_directory_it_may_not_enter() {
     let traces = crate::traces::store::dir(&data);
     std::fs::create_dir(&traces).unwrap();
     let _mode = crate::test_support::Mode::set(&traces, 0o000, 0o700);
-    let started = serve_on(&data, true);
-    assert!(started.starts_with("Address already in use"), "{started}");
-    let store = |a: &mut Args| {
-        a.cold_store = Some("s3://bucket/davy".into());
-        a.cold_store_endpoint = Some("https://s3.example.com".into());
-        a.cold_store_region = Some("eu-1".into());
-    };
-    std::fs::write(data.join(crate::cold_store::KEY_FILE), "id:secret").unwrap();
-    let started = serve_with(&data, true, store);
-    assert!(started.starts_with("Address already in use"), "{started}");
-    let refused = serve_with(&data, true, |a| a.unstable_traces = true);
+    let refused = serve_on(&data, true);
     assert_eq!(
         refused,
         format!(
@@ -448,13 +422,11 @@ fn a_server_without_the_flag_starts_on_a_trace_directory_it_may_not_enter() {
 
 /// The same for a file where the trace directory would be.
 #[test]
-fn a_server_without_the_flag_starts_on_a_file_in_place_of_the_trace_directory() {
+fn a_server_refuses_a_file_in_place_of_the_trace_directory() {
     let data = dir();
     let traces = crate::traces::store::dir(&data);
     std::fs::write(&traces, "not a directory").unwrap();
-    let started = serve_on(&data, true);
-    assert!(started.starts_with("Address already in use"), "{started}");
-    let refused = serve_with(&data, true, |a| a.unstable_traces = true);
+    let refused = serve_on(&data, true);
     assert!(
         refused.starts_with(&format!("reading {}/cold/remote.json: ", traces.display())),
         "{refused}"

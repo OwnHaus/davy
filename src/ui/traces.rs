@@ -1,8 +1,6 @@
-//! The reads of the trace page, under `--unstable-traces` only: a trace by
-//! id and one span of it, built by `traces::view` as `get_trace` builds
-//! them, so the page shows the spans the tools answer. Without the flag
-//! the routes are not there and `/ui/api/traces/...` answers as any
-//! unknown route does.
+//! The reads of the trace page: a trace by id and one span of it, built
+//! by `traces::view` as `get_trace` builds them, so the page shows the
+//! spans the tools answer.
 
 use super::{
     Refusal,
@@ -34,11 +32,9 @@ const BUDGET: Option<std::time::Duration> = None;
 #[cfg(test)]
 const BUDGET: Option<std::time::Duration> = Some(std::time::Duration::from_secs(3_600));
 
-/// The routes of the trace page, none without `--unstable-traces`.
+/// The routes of the trace page.
 pub fn routes(reads: Arc<Reads>, defaults: Defaults) -> Router {
-    let Some(days) = defaults.traces else {
-        return Router::new();
-    };
+    let days = defaults.traces;
     Router::new()
         .route("/ui/api/traces/{id}", get(trace))
         .route("/ui/api/traces/{id}/spans/{span}", get(span))

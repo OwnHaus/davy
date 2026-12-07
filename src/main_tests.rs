@@ -397,7 +397,9 @@ fn project_retention_prints_and_changes_a_projects_own_settings() {
         Ok::<_, clap::Error>(String::from_utf8(out).unwrap())
     };
     let shown = |logs: &str, errors: &str| {
-        format!("{{\"errors_days\":{errors},\"logs_days\":{logs},\"project\":\"api\"}}\n")
+        format!(
+            "{{\"errors_days\":{errors},\"logs_days\":{logs},\"project\":\"api\",\"traces_days\":null}}\n"
+        )
     };
     assert_eq!(run(&[]).unwrap(), shown("null", "null"));
     assert_eq!(run(&["--errors", "90"]).unwrap(), shown("null", "90"));
@@ -422,9 +424,9 @@ fn project_retention_prints_and_changes_a_projects_own_settings() {
     assert_eq!(kept(&["--errors", "30"]), (n(30), n(30)));
     assert_eq!(kept(&["--errors", "default"]), (null.clone(), null));
     assert_eq!(run(&[]).unwrap(), shown("7", "null"));
-    // Spans are named only by a change of them or days of their own.
-    let traced =
-        |traces: &str| shown("7", "null").replace("}\n", &format!(",\"traces_days\":{traces}}}\n"));
+    let traced = |traces: &str| {
+        shown("7", "null").replace("\"traces_days\":null", &format!("\"traces_days\":{traces}"))
+    };
     assert_eq!(run(&["--traces", "14"]).unwrap(), traced("14"));
     assert_eq!(run(&[]).unwrap(), traced("14"));
     assert_eq!(run(&["--traces", "default"]).unwrap(), traced("null"));
@@ -480,7 +482,7 @@ fn project_retention_takes_a_slug_that_starts_with_a_dash_after_the_options() {
     run_project(&mut out, command).unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "{\"errors_days\":null,\"logs_days\":7,\"project\":\"-x\"}\n"
+        "{\"errors_days\":null,\"logs_days\":7,\"project\":\"-x\",\"traces_days\":null}\n"
     );
     std::fs::remove_dir_all(&data).unwrap();
 }
@@ -637,15 +639,19 @@ fn help_names_no_trace_command_as_traces_are_unstable() {
 }
 
 #[test]
-fn davy_context_takes_the_traces_flags_and_hides_them() {
-    let mut context = cli().find_subcommand("context").unwrap().clone();
-    let help = context.render_long_help().to_string();
-    assert!(!help.contains("trace"), "{help}");
-    let args = ["davy", "context", "7", "--data", "d", "--unstable-traces"];
+fn davy_context_takes_the_trace_retention() {
+    let args = [
+        "davy",
+        "context",
+        "7",
+        "--data",
+        "d",
+        "--trace-retention-days",
+        "14",
+    ];
     let m = cli().try_get_matches_from(args).unwrap();
     let Command::Context(a) = Command::from_arg_matches(&m).unwrap() else {
         panic!("not context");
     };
-    assert_eq!((a.issue_id, a.traces.unstable_traces), (7, true));
-    assert_eq!(a.traces.trace_retention_days, 30);
+    assert_eq!((a.issue_id, a.traces.trace_retention_days), (7, 14));
 }

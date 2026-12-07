@@ -1,5 +1,4 @@
-//! `davy trace` and `davy traces`, hidden as `--unstable-traces` is: a
-//! trace as a tree, a span search and span stats. Each prints what
+//! `davy trace` and `davy traces`: a trace as a tree, a span search and span stats. Each prints what
 //! [`super::view`] builds, as the MCP tools answer it. See "CLI" under
 //! "Traces" in docs/design.md.
 
@@ -8,7 +7,7 @@ use super::{
     view::{Filter, Order, Read, Reader, SearchView, Shown, Sort, SpanView, StatsView, TraceView},
 };
 use crate::{text, time};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use serde::Serialize;
 use std::{borrow::Cow, io::Write, path::PathBuf};
 
@@ -101,13 +100,9 @@ pub struct Traces {
     pub traces: Flags,
 }
 
-/// The reader of `davy trace` and `davy traces`, which read spans only
-/// as a server with `--unstable-traces` keeps them.
+/// The reader of `davy trace` and `davy traces`.
 fn reader(data: &std::path::Path, flags: Flags) -> Result<Reader> {
-    let days = flags.days()?.ok_or_else(|| {
-        anyhow!("spans are read only with --unstable-traces, as davy serve runs with it")
-    })?;
-    Reader::open(data, days, time::now_ns())
+    Reader::open(data, flags.days()?, time::now_ns())
 }
 
 /// `davy trace`: the tree, or one span with `--span`.

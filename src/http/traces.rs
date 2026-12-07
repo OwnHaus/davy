@@ -1,5 +1,4 @@
-//! The span routes, behind `--unstable-traces` ("Traces" in
-//! `docs/design.md`): the `transaction` and `span` items of an envelope, a
+//! The span routes ("Traces" in `docs/design.md`): the `transaction` and `span` items of an envelope, a
 //! transaction posted to `/store/`, and OTLP's `/v1/traces`, parsed against
 //! a span budget of their own and queued for the trace writer. What is
 //! dropped or refused is counted by reason under the `transaction` and
@@ -36,10 +35,6 @@ use why::{TRACES_OFF, Why};
 // so the queue refuses a batch for want of room now, never for its size.
 const _: () = assert!(QUEUE_BYTES >= body::SPAN_MEMORY);
 const _: () = assert!(QUEUE_SPANS >= MAX_SPANS);
-
-/// The rate limit Davy always sends with traces on: it takes spans and
-/// transactions, and still nothing else [`super::RATE`] names.
-pub const RATE: &str = "86400:replay;profile;profile_chunk:organization";
 
 const LOW_DISK: &str = "davy_low_disk";
 const INVALID: &str = "davy_invalid";

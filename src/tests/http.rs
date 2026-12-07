@@ -31,6 +31,9 @@ struct Server {
     logs: LogInbox,
     budget: Budget,
     usage: crate::usage::Counter,
+    /// The other end of the trace queue of [`server`], held so spans it
+    /// takes stay queued.
+    _spans: Option<crate::traces::store::SpanInbox>,
 }
 
 const BUDGET: usize = 32 << 20;
@@ -50,11 +53,16 @@ impl Reply {
 }
 
 fn server() -> Server {
-    server_with(None)
+    use crate::traces::store::{QUEUE_BYTES, QUEUE_SPANS, TraceQueue, floor::Floor};
+    let (queue, inbox) = TraceQueue::bounded(QUEUE_SPANS, QUEUE_BYTES, Floor::default());
+    Server {
+        _spans: Some(inbox),
+        ..server_with(Traces::new(queue))
+    }
 }
 
-/// [`server`], taking spans when `traces` is given.
-fn server_with(traces: Option<Traces>) -> Server {
+/// [`server`], queueing spans on `traces`.
+fn server_with(traces: Traces) -> Server {
     let c = memory();
     store::create_project(&c, "a").unwrap();
     store::create_project(&c, "b").unwrap();
@@ -99,6 +107,7 @@ fn server_with(traces: Option<Traces>) -> Server {
         logs: log_inbox,
         budget,
         usage,
+        _spans: None,
     }
 }
 

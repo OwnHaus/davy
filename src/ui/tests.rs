@@ -110,7 +110,14 @@ fn build_on(
             "target/no-sourcemaps",
         ))),
         usage: crate::usage::Counter::default(),
-        traces: None,
+        traces: crate::http::Traces::new(
+            crate::traces::store::TraceQueue::bounded(
+                1,
+                1 << 20,
+                crate::traces::store::floor::Floor::default(),
+            )
+            .0,
+        ),
     };
     let public_url = url::Url::parse("https://davy.example/").unwrap();
     let reads = super::issues::Reads::new(

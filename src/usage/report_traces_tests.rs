@@ -1,5 +1,4 @@
-//! Trace days in the report: shown, with the trace part of the forecast,
-//! only on a server with `--unstable-traces`.
+//! Trace days in the report, shown with the trace part of the forecast.
 
 use super::*;
 use crate::{
@@ -21,9 +20,8 @@ fn at(s: &str) -> i64 {
 
 /// shop keeps spans 14 days, received errors, received 900,000 spans of
 /// 500 MB on 2026-11-23 and stored 1,000,000 spans of 400 MB of weight on
-/// each of the 7 days before 2026-11-24, 150 MB on disk each. With
-/// `traces` the server runs with `--unstable-traces`.
-fn report(traces: bool) -> Report {
+/// each of the 7 days before 2026-11-24, 150 MB on disk each.
+fn report() -> Report {
     let mut c = Connection::open_in_memory().unwrap();
     store::init(&mut c).unwrap();
     store::create_project(&c, "shop").unwrap();
@@ -67,7 +65,7 @@ fn report(traces: bool) -> Report {
         since: Some("1d".into()),
         what_if: WhatIf::default(),
         defaults: retention::Defaults {
-            traces: traces.then(|| retention::Days::new(30).unwrap()),
+            traces: retention::Days::new(30).unwrap(),
             ..retention::Defaults::default()
         },
     };
@@ -84,8 +82,8 @@ fn report(traces: bool) -> Report {
 }
 
 #[test]
-fn a_server_that_takes_spans_shows_its_trace_days_and_what_spans_add() {
-    let r = report(true);
+fn the_report_shows_trace_days_and_what_spans_add() {
+    let r = report();
     let v = r.json(false);
     assert_eq!(
         (&v["davy"]["traces_hot"], &v["davy"]["traces_cold"]),
@@ -106,23 +104,6 @@ fn a_server_that_takes_spans_shows_its_trace_days_and_what_spans_add() {
     );
 }
 
-#[test]
-fn a_server_without_the_flag_names_no_trace_day_and_counts_them_fixed() {
-    let r = report(false);
-    let v = r.json(false);
-    assert_eq!(v["davy"].get("traces_hot"), None);
-    assert_eq!(v["davy"].get("traces_cold"), None);
-    assert_eq!(v["basis"].get("traces"), None);
-    let f = r.forecast.as_ref().unwrap();
-    assert_eq!(f.traces, None);
-    // The 1.05 GB of trace days stay as they are; with the flag they grow
-    // to 8 days of 150 MB hot and 7 of 36 MB cold, 1.452 GB.
-    let with = report(true).forecast.unwrap().steady_state;
-    assert_eq!(with - f.steady_state, 402 * MB);
-    // They are other files, as before trace days were named.
-    assert_eq!(v["davy"]["other"], json!(1_050_000_000));
-}
-
 /// The lines of `r` for a terminal that start with `label`.
 fn lines(r: &Report, label: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -136,27 +117,22 @@ fn lines(r: &Report, label: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_terminal_shows_trace_days_and_their_basis_only_with_the_flag() {
+fn a_terminal_shows_trace_days_and_their_basis() {
     assert_eq!(
-        lines(&report(true), "davy "),
+        lines(&report(), "davy "),
         ["davy      logs 0 B (today 0 B), traces 1.1 GB, sqlite 1.0 GB, uploads 0 B, other 0 B"]
     );
     assert_eq!(
-        lines(&report(true), "traces "),
+        lines(&report(), "traces "),
         [
             "traces    1000000 spans a day at 150 B each, measured: bytes per span measured on 7 of 7 days here; 150.0 MB a day until 14 days of spans and today take 1.5 GB"
         ]
     );
-    assert_eq!(
-        lines(&report(false), "davy "),
-        ["davy      logs 0 B (today 0 B), sqlite 1.0 GB, uploads 0 B, other 1.1 GB"]
-    );
-    assert_eq!(lines(&report(false), "traces "), Vec::<String>::new());
 }
 
 #[test]
-fn a_server_that_takes_spans_counts_them_per_project_as_logs() {
-    let v = report(true).json(false);
+fn spans_are_counted_per_project_as_logs() {
+    let v = report().json(false);
     let shop = &v["projects"][0];
     // The window is 1.5 days, from 2026-11-23 to 12:00 the day after.
     assert_eq!(
@@ -181,49 +157,25 @@ fn a_server_that_takes_spans_counts_them_per_project_as_logs() {
 }
 
 #[test]
-fn a_server_without_the_flag_names_no_span_count() {
-    let v = report(false).json(false);
-    let shop = &v["projects"][0];
-    let signals: Vec<&str> = shop["signals"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        signals,
-        ["checkins", "errors", "feedback", "logs", "sessions"]
-    );
-    assert_eq!(shop.get("spans_stored"), None);
-    assert_eq!(shop.get("traces_days"), None);
-}
-
-#[test]
-fn a_terminal_lists_span_rows_only_with_the_flag() {
+fn a_terminal_lists_span_rows() {
     let (spans, keeps) = ("shop                 spans", "shop                 keeps");
     assert_eq!(
-        lines(&report(true), spans),
+        lines(&report(), spans),
         [
             "shop                 spans             900000   500.0 MB       600000   333.3 MB",
             "shop                 spans_stored     1000000   400.0 MB     666666.7   266.7 MB",
         ]
     );
     assert_eq!(
-        lines(&report(true), keeps),
+        lines(&report(), keeps),
         ["shop                 keeps logs 30 days, errors 36500 days, traces 14 days"]
-    );
-    assert_eq!(lines(&report(false), spans), Vec::<String>::new());
-    assert_eq!(
-        lines(&report(false), keeps),
-        ["shop                 keeps logs 30 days, errors 36500 days"]
     );
 }
 
-/// shop has an error quota of 100 and, from a run with the flag, a span
-/// quota of 5,000, a span spike rate of 50/s and a keep rate of 0.5.
+/// shop has an error quota of 100, a span quota of 5,000, a span spike rate of 50/s and a keep rate of 0.5.
 /// Today it stored 10 events and 1,200 spans, and 30 spans were refused
 /// over the quota and 4 with its traces off.
-fn limited(traces: bool) -> Report {
+fn limited() -> Report {
     let mut c = Connection::open_in_memory().unwrap();
     store::init(&mut c).unwrap();
     store::create_project(&c, "shop").unwrap();
@@ -246,7 +198,7 @@ fn limited(traces: bool) -> Report {
         since: Some("1d".into()),
         what_if: WhatIf::default(),
         defaults: retention::Defaults {
-            traces: traces.then(|| retention::Days::new(30).unwrap()),
+            traces: retention::Days::new(30).unwrap(),
             ..retention::Defaults::default()
         },
     };
@@ -256,8 +208,8 @@ fn limited(traces: bool) -> Report {
 }
 
 #[test]
-fn limits_name_spans_only_with_the_flag() {
-    let with = limited(true).json(false);
+fn limits_name_spans() {
+    let with = limited().json(false);
     let limits = &with["projects"][0]["limits"];
     assert_eq!(
         limits["spans"],
@@ -275,37 +227,13 @@ fn limits_name_spans_only_with_the_flag() {
         limits["traces_off_refused_today"],
         json!({"requests": 0, "spans": 4})
     );
-    let without = limited(false).json(false);
-    assert_eq!(
-        without["projects"][0]["limits"],
-        json!({
-            "busy_refused_requests_today": 0,
-            "errors": {"percent": 10, "quota": 100, "refusing": false, "today": 10},
-            "logs": null,
-            "refused_log_requests_today": {"davy_quota": 0, "davy_spike": 0},
-            "refused_today": {"davy_quota": 0, "davy_spike": 0},
-            "resets_at": "2026-11-25T00:00:00Z",
-            "spike": {
-                "errors": {"per_second": 4000, "setting": "default"},
-                "logs": {"per_second": null, "setting": "off"},
-            },
-            "warn_percent": 80,
-        })
-    );
     let shop = "shop                 errors 10 of";
     assert_eq!(
-        lines(&limited(true), shop),
+        lines(&limited(), shop),
         [concat!(
             "shop                 errors 10 of 100 today (10%), spans 1200 of 5000 today (24%), ",
             "spike errors 4000/s (default), logs off, spans 50/s, refused today 0 over quota, ",
             "0 over spike, spans 30 over quota, 0 over spike, traces off refused 4 spans, 0 requests"
-        )]
-    );
-    assert_eq!(
-        lines(&limited(false), shop),
-        [concat!(
-            "shop                 errors 10 of 100 today (10%), spike errors 4000/s (default), ",
-            "logs off, refused today 0 over quota, 0 over spike"
         )]
     );
 }

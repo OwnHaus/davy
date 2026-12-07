@@ -1,5 +1,4 @@
-//! The doctor check `traces`, shown with `--unstable-traces`: the days of
-//! spans, what they take, whether a trace writer runs on them, and every
+//! The doctor check `traces`: the days of spans, what they take, whether a trace writer runs on them, and every
 //! cold block's checksum, as the check `cold` reads cold log files.
 
 use super::{Check, Status, cold::plural, not_ok, ok};

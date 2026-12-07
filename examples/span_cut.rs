@@ -61,7 +61,7 @@ fn main() -> Result<()> {
     let lock = TraceLock::default().with_dir(&davy::traces::store::lock_dir(&root));
     let retention = Retention::new(30, read, lock);
     let start = Instant::now();
-    let writer = TraceWriter::start(root, false, retention, None)?;
+    let writer = TraceWriter::start(root, retention, None)?;
     // The cut is marked under the lock, right after its commit.
     loop {
         let flush = writer.days.take();

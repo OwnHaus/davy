@@ -13,30 +13,23 @@ impl Report {
                 "bytes_per_day": size(bytes_per_day(n.bytes, self.days)),
             })
         };
-        // Spans are named only with `--unstable-traces`.
         let signals: Map<String, Value> = Signal::ALL
             .iter()
             .zip(p.counts)
-            .filter(|(s, _)| self.traces || **s != Signal::Spans)
             .map(|(s, n)| (s.name().to_owned(), count(n)))
             .collect();
-        let mut out = json!({
+        json!({
             "project": p.slug,
             "logs_days": p.logs_days,
             "errors_days": p.errors_days,
+            "traces_days": p.traces_days,
             "signals": signals,
             "logs_stored": count(p.stored),
             "logs_filtered": count(p.filtered),
+            "spans_stored": count(p.spans_stored),
             "errors_discarded": p.discarded,
             "limits": self.limits(p, size),
-        });
-        if let Some(days) = p.traces_days {
-            out["traces_days"] = json!(days);
-        }
-        if let Some(n) = p.spans_stored {
-            out["spans_stored"] = count(n);
-        }
-        out
+        })
     }
 
     /// `p`'s limits as [`crate::quota::status::Status::json`] has them,

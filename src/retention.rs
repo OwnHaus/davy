@@ -6,8 +6,7 @@
 //! `--error-retention-days`, and no project keeps errors longer than
 //! `--max-error-retention-days` when the server has one. The errors are swept by [`errors::sweep`] on
 //! the writer thread, the logs by the log writer, see `src/logs/retention.rs`,
-//! and the spans by the trace writer, see `src/traces/retention.rs`. Spans
-//! and their setting exist only under `--unstable-traces`.
+//! and the spans by the trace writer, see `src/traces/retention.rs`.
 
 pub mod errors;
 mod lock;
@@ -171,9 +170,8 @@ pub struct Defaults {
     /// `--max-error-retention-days`, None without it.
     pub max_errors: Option<Days>,
     pub hot_days: HotDays,
-    /// `--trace-retention-days`, None without `--unstable-traces`: the
-    /// setting is then neither shown nor taken.
-    pub traces: Option<Days>,
+    /// `--trace-retention-days`.
+    pub traces: Days,
 }
 
 impl Default for Defaults {
@@ -183,7 +181,7 @@ impl Default for Defaults {
             errors: Days(DEFAULT_ERROR_DAYS),
             max_errors: None,
             hot_days: HotDays::default(),
-            traces: None,
+            traces: Days(DEFAULT_TRACE_DAYS),
         }
     }
 }
@@ -194,13 +192,6 @@ impl Defaults {
             default: self.errors,
             max: self.max_errors.unwrap_or(Days(MAX_DAYS)),
         }
-    }
-
-    /// The days of spans of a project on the default, the server's
-    /// default without `--unstable-traces` too, which only cuts what an
-    /// earlier run stored.
-    pub fn trace_days(self) -> Days {
-        self.traces.unwrap_or(Days(DEFAULT_TRACE_DAYS))
     }
 }
 
@@ -261,12 +252,8 @@ pub struct Change {
     /// Days of errors to keep, by when Davy received them: events, their issues and user feedback. 1 to 36500, or "default". Leave out to keep it as it is.
     #[cfg_attr(test, ts(optional))]
     pub errors_days: Option<Setting>,
-    /// Days of spans to keep, under `--unstable-traces` only: left out of
-    /// the tool's schema and the web UI's type, and refused without the
-    /// flag, see [`Change::hidden`].
-    #[serde(default)]
-    #[schemars(skip)]
-    #[cfg_attr(test, ts(skip))]
+    /// Days of spans to keep, by when they ended, 1 to 36500, or "default". Leave out to keep it as it is.
+    #[cfg_attr(test, ts(optional))]
     pub traces_days: Option<Setting>,
 }
 
@@ -279,16 +266,6 @@ impl Change {
         }
         Ok(())
     }
-
-    /// The refusal of a change of `traces_days` on a server that takes no
-    /// spans, worded as serde words a field it does not know, so the
-    /// setting stays out of sight without `--unstable-traces`.
-    pub fn hidden(&self, defaults: Defaults) -> Option<String> {
-        (self.traces_days.is_some() && defaults.traces.is_none()).then(|| {
-            "unknown field `traces_days`, expected one of `project`, `logs_days`, `errors_days`"
-                .to_owned()
-        })
-    }
 }
 
 /// A project's own settings as stored, None where it follows the server.
@@ -296,7 +273,6 @@ impl Change {
 pub struct Stored {
     pub logs_days: Option<Days>,
     pub errors_days: Option<Days>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub traces_days: Option<Days>,
 }
 
@@ -319,17 +295,14 @@ pub struct Kept {
     pub server_max: Option<Days>,
 }
 
-/// How long a project keeps its logs and errors, and its spans under
-/// `--unstable-traces`.
+/// How long a project keeps its logs, errors and spans.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Retention {
     pub project: String,
     pub logs: Kept,
     pub errors: Kept,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(skip))]
-    pub traces: Option<Kept>,
+    pub traces: Kept,
 }
 
 impl Retention {
@@ -346,10 +319,11 @@ impl Retention {
             project,
             logs: kept(stored.logs_days, logs, None),
             errors: kept(stored.errors_days, errors, defaults.max_errors),
-            traces: defaults.traces.map(|default| {
-                let days = stored.traces_days.unwrap_or(default);
-                kept(stored.traces_days, days, None)
-            }),
+            traces: kept(
+                stored.traces_days,
+                stored.traces_days.unwrap_or(defaults.traces),
+                None,
+            ),
         }
     }
 }
@@ -467,7 +441,7 @@ pub fn set(c: &Connection, change: &Change, by: By) -> Result<Result<Stored, Str
         return Ok(Err(unknown(&change.project)));
     };
     if after != before {
-        report(by, &change.project, after, change.traces_days.is_some());
+        report(by, &change.project, after);
     }
     Ok(Ok(after))
 }
@@ -501,9 +475,8 @@ fn refusal(c: &Connection, change: &Change, before: Stored, by: By) -> Result<Op
 }
 
 /// One line in the log for each stored change, so it shows who changed
-/// what. It names traces when the change set them or the project keeps
-/// them for days of its own, so a server without spans never names them.
-fn report(by: By, project: &str, now: Stored, traces: bool) {
+/// what.
+fn report(by: By, project: &str, now: Stored) {
     let shown =
         |d: Option<Days>| d.map_or("the default".to_owned(), |d| format!("{} days", d.get()));
     let who = match by {
@@ -511,17 +484,13 @@ fn report(by: By, project: &str, now: Stored, traces: bool) {
         By::Agent(_) => "an agent",
         By::Unlocked(..) => "an agent with destructive changes unlocked",
     };
-    let traces = if traces || now.traces_days.is_some() {
-        format!(", traces {}", shown(now.traces_days))
-    } else {
-        String::new()
-    };
     crate::self_report::info(
         "retention",
         format_args!(
-            "{who} set project {project:?} to logs {}, errors {}{traces}",
+            "{who} set project {project:?} to logs {}, errors {}, traces {}",
             shown(now.logs_days),
             shown(now.errors_days),
+            shown(now.traces_days),
         ),
     );
 }
@@ -550,7 +519,7 @@ fn refused(change: &Change, before: Stored, defaults: Defaults) -> Option<String
             "spans",
             change.traces_days,
             before.traces_days,
-            defaults.trace_days(),
+            defaults.traces,
             None,
         ),
     ];

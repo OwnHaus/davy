@@ -217,9 +217,9 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
 
 /// The pause of the trace writer of the trace directory `traces`. None
 /// when no trace writer with a gate runs there and the gate cannot be made,
-/// as `traces` may not be written: a server without `--unstable-traces`
-/// starts on such a directory and leaves its files as they are, so they
-/// are copied as the other files of the data directory, as before traces.
+/// as `traces` may not be written: a data directory left by a 0.5 server
+/// without `--unstable-traces` may hold such a directory, whose files are
+/// then copied as the other files of the data directory.
 fn trace_pause(traces: &Path) -> Result<Option<Paused>> {
     match Paused::take(traces, pause::TRACE_WRITER) {
         Ok(p) => Ok(Some(p)),

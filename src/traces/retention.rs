@@ -48,9 +48,6 @@ pub struct Retention {
     policy: Policy,
     read: Read,
     pub(super) lock: TraceLock,
-    /// Whether the writer takes spans, so one may still land today or
-    /// tomorrow. Only then do days turn cold.
-    pub(super) ingest: bool,
     /// Days younger than this stay hot. `None` keeps every day hot.
     pub(super) hot_days: Option<u32>,
     /// The cut each day was last swept with, until a span is written to it.
@@ -86,7 +83,6 @@ impl Retention {
             policy: Policy::new(days, HashMap::new()),
             read: Box::new(read),
             lock,
-            ingest: true,
             hot_days: None,
             swept: HashMap::new(),
             marked: HashMap::new(),
@@ -134,7 +130,6 @@ impl Retention {
         found.sort_unstable();
         self.swept.retain(|day, _| found.contains(day));
         self.marked.retain(|day, _| found.contains(day));
-        let ahead = found.last().is_some_and(|d| *d >= day_of(now));
         clean &= state.cold_retention(self, now)?;
         for day in found {
             match self.sweep_day(state, day, now)? {
@@ -150,24 +145,9 @@ impl Retention {
             }
         }
         if clean && self.policy.removes() {
-            state.days.mark(Mark::Pass(self.vouched(now, ahead)));
+            state.days.mark(Mark::Pass(vouched(now)));
         }
         Ok(())
-    }
-
-    /// The day a clean pass at `now` marks: a project removed before it
-    /// has no span left. A 0-day cut takes the days before today, and a
-    /// span that arrived before the removal may end up to a day later, so
-    /// with spans taken, or a day of today or later on the disk, that is
-    /// yesterday. Without either, no span can be on today or later, and a
-    /// pass vouches for today as the log writer's does.
-    fn vouched(&self, now: i64, ahead: bool) -> Date {
-        let today = day_of(now);
-        if self.ingest || ahead {
-            today.yesterday().unwrap_or(today)
-        } else {
-            today
-        }
     }
 
     /// The days in the listing `entries` of the root. Reports what is not
@@ -411,6 +391,15 @@ fn report_entry(e: &anyhow::Error) {
 
 fn report_trash(e: &anyhow::Error) {
     self_report::warn("trace writer", format_args!("emptying the trash: {e:#}"));
+}
+
+/// The day a clean pass at `now` marks: a project removed before it has no
+/// span left. A 0-day cut takes the days before today, and a span that
+/// arrived before the removal may end up to a day later, so that is
+/// yesterday.
+fn vouched(now: i64) -> Date {
+    let today = day_of(now);
+    today.yesterday().unwrap_or(today)
 }
 
 #[cfg(test)]

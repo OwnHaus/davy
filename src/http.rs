@@ -56,7 +56,10 @@ const MAX_RECORDS: usize = 10_000;
 /// Client reports and feedback read from one envelope. An SDK sends one per
 /// envelope, and the rest of a crafted one is skipped.
 const MAX_SDK_ITEMS: usize = 10;
-pub const RATE: &str = "86400:transaction;span;replay;profile;profile_chunk:organization";
+/// What Davy never stores, so SDKs keep it for a day: replays and
+/// profiles. Transactions and spans are stored ("Traces" in
+/// docs/design.md).
+pub const RATE: &str = "86400:replay;profile;profile_chunk:organization";
 
 /// How long a project key found stays trusted, so `davy project remove`
 /// revokes it within this while the server runs.
@@ -139,8 +142,8 @@ pub struct App {
     pub budget: body::Budget,
     /// What ingest accepted, until the next flush.
     pub usage: usage::Counter,
-    /// Span ingest, with `--unstable-traces` only.
-    pub traces: Option<Traces>,
+    /// Span ingest.
+    pub traces: Traces,
 }
 /// Ingest, the `admin` routes, and a 404 for anything else, all with
 /// [`protect`]ive headers.
@@ -157,13 +160,7 @@ pub fn router(app: App, admin: Router) -> Router {
 }
 fn ingest_routes(app: App) -> Router {
     let preflight = || async { StatusCode::NO_CONTENT };
-    // Without traces, SDKs are told to keep their spans for a day.
-    let rate = if app.traces.is_some() {
-        traces::RATE
-    } else {
-        RATE
-    };
-    let mut routes = Router::new()
+    Router::new()
         .route(
             "/api/{project}/envelope/",
             post(envelope).options(preflight),
@@ -178,15 +175,11 @@ fn ingest_routes(app: App) -> Router {
         .route("/v1/logs", post(otlp_ingest).options(preflight))
         .route("/vercel/logs", post(vercel::ingest))
         .route("/api/heartbeat/{token}", get(ping).post(ping))
-        .route("/api/heartbeat/{token}/fail", get(fail).post(fail));
-    if app.traces.is_some() {
-        let otlp = post(traces::otlp_ingest).options(preflight);
-        routes = routes.route("/v1/traces", otlp);
-    }
-    routes
+        .route("/api/heartbeat/{token}/fail", get(fail).post(fail))
+        .route("/v1/traces", post(traces::otlp_ingest).options(preflight))
         .with_state(app)
         .layer(middleware::from_fn(move |req, next| {
-            headers(req, next, rate)
+            headers(req, next, RATE)
         }))
 }
 /// Outside `/ui/` Davy serves only the static pages of `/confirm/`, which
@@ -535,8 +528,8 @@ async fn ingest(
     let usage = app.usage.clone();
     let (parsed, held, spans) = blocking(move || {
         let body = body::decode(bytes, &encoding, &mut held)?;
-        // With traces on, a transaction posted to `/store/` is spans.
-        let transaction = legacy && spans.is_some() && traces::is_transaction(&body);
+        // A transaction posted to `/store/` is spans.
+        let transaction = legacy && traces::is_transaction(&body);
         let mut parsed = Parsed::new(None);
         if !transaction {
             parsed = parse_sentry(&body, project, legacy, &limits, &maps, &mut held, &policy)
@@ -545,14 +538,14 @@ async fn ingest(
                     Ok(parsed)
                 })
                 .inspect_err(|f| {
-                    if spans.is_some() && !legacy {
+                    if !legacy {
                         traces::refuse_envelope(&usage, project, &body, f);
                     }
                 })?;
         }
-        let split = spans
-            .filter(|_| !legacy || transaction)
-            .and_then(|t| traces::split(&body, &t, project, transaction, &limits));
+        let split = (!legacy || transaction)
+            .then(|| traces::split(&body, &spans, project, transaction, &limits))
+            .flatten();
         let capacity = body.capacity();
         drop(body);
         held.release(capacity);
@@ -627,15 +620,8 @@ async fn receive(
         let limits = limit::limits(app, project);
         // A legacy request is one event, refused before its body is read. An
         // envelope is parsed, as a quota or a bucket refuses some of its
-        // items and takes the rest, such as a check-in. With traces on a
-        // legacy body may be a transaction, which only its body tells.
-        if legacy
-            && app.traces.is_none()
-            && let Some(l) = limit::refused(app, project, Signal::Errors, &limits)
-        {
-            let drained = body::drain(raw, &parts.headers, body::COMPRESSED).await;
-            return Ok(Err(body::closing(l.refuse(l.message()), &drained)));
-        }
+        // items and takes the rest, such as a check-in. A legacy body may
+        // be a transaction, which only its body tells, so it is read too.
         (body::read(raw, &mut held).await?, limits)
     };
     Ok(Ok((bytes, encoding, held, limits)))
@@ -685,10 +671,7 @@ async fn accept(
         count(Signal::Checkins);
         queued.applied().await?;
     }
-    match (spans, &app.traces) {
-        (Some(spans), Some(t)) => Ok(traces::accept(app, t, project, spans)),
-        _ => Ok(None),
-    }
+    Ok(spans.and_then(|spans| traces::accept(app, &app.traces, project, spans)))
 }
 #[cfg(test)]
 #[path = "http/key_tests.rs"]

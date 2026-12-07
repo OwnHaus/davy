@@ -49,7 +49,7 @@ fn own_entries(r: &Reply) -> String {
     let retry: u64 = retry_after(r).parse().unwrap();
     assert!((1..=300).contains(&retry), "{retry}");
     let limits = r.headers["x-sentry-rate-limits"].to_str().unwrap();
-    let own = limits.strip_prefix(&format!("{TRACE_RATE}, ")).unwrap();
+    let own = limits.strip_prefix(&format!("{RATE}, ")).unwrap();
     own.replace(&format!("{retry}:"), "S:")
 }
 
@@ -79,7 +79,7 @@ async fn past_the_span_quota_an_error_beside_spans_is_taken() {
     let (r, ()) = tokio::join!(t.s.send(both), store_one(&t.s));
     assert_eq!(r.status, 200, "the error is taken");
     let limits = r.headers["x-sentry-rate-limits"].to_str().unwrap();
-    let own = limits.strip_prefix(&format!("{TRACE_RATE}, ")).unwrap();
+    let own = limits.strip_prefix(&format!("{RATE}, ")).unwrap();
     let (secs, entry) = own.split_once(':').unwrap();
     assert_eq!(entry, "transaction;span:project:davy_quota");
     assert!((1..=300).contains(&secs.parse::<u64>().unwrap()), "{secs}");
@@ -157,7 +157,7 @@ async fn past_the_span_spike_rate_spans_wait_for_the_bucket() {
     let (r, ()) = tokio::join!(t.s.send(both), store_one(&t.s));
     assert_eq!(r.status, 200);
     assert_eq!(
-        r.headers["x-sentry-rate-limits"], TRACE_RATE,
+        r.headers["x-sentry-rate-limits"], RATE,
         "a spike rate is not told on a 200"
     );
 }

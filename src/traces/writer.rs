@@ -1,8 +1,7 @@
 //! The trace writer thread: it takes batches of spans from the trace
 //! queue, writes each span to the day of its end, commits every second,
 //! reads the free space of the data volume every second and runs retention
-//! every minute. Without `--unstable-traces` it runs retention only, so the
-//! spans of a server that once took them still expire.
+//! every minute.
 
 use super::{
     COMMIT_EVERY, QUEUE_BYTES, QUEUE_SPANS, Retention, State,
@@ -88,8 +87,7 @@ impl TraceQueue {
 }
 
 pub struct TraceWriter {
-    /// Where ingest queues spans. Without `--unstable-traces` no one is
-    /// given it, and dropping it stops the thread either way.
+    /// Where ingest queues spans. Dropping it stops the thread.
     pub queue: TraceQueue,
     pub thread: thread::JoinHandle<()>,
     /// What the writer stored and retention cut, for `trace_days`.
@@ -102,67 +100,45 @@ pub struct TraceWriter {
 impl TraceWriter {
     /// Starts the writer of the day indexes in `root`, the trace directory
     /// of a data directory ([`super::dir`]), which cuts spans by
-    /// `retention`. It takes spans only when `ingest`: otherwise it neither
-    /// makes `root` nor reads the free space, and a `root` that is not
-    /// there holds no span. Cold files go to `remote` when there is one,
-    /// and their objects are deleted there when retention cuts them.
-    pub fn start(
-        root: PathBuf,
-        ingest: bool,
-        retention: Retention,
-        remote: Option<Arc<Remote>>,
-    ) -> Result<Self> {
-        let volume = ingest.then_some(floor::statvfs as Volume);
-        Self::spawn(root, volume, Some(retention), remote)
+    /// `retention`. Cold files go to `remote` when there is one, and their
+    /// objects are deleted there when retention cuts them.
+    pub fn start(root: PathBuf, retention: Retention, remote: Option<Arc<Remote>>) -> Result<Self> {
+        Self::spawn(root, floor::statvfs, Some(retention), remote)
     }
 
     /// A writer that takes spans and reads the free space with `volume`,
     /// with no retention.
     pub fn start_on(root: PathBuf, volume: Volume) -> Result<Self> {
-        Self::spawn(root, Some(volume), None, None)
+        Self::spawn(root, volume, None, None)
     }
 
-    /// A writer that takes spans when it has a `volume` to read, and runs
+    /// A writer that reads the free space with `volume`, and runs
     /// `retention` when there is one.
     fn spawn(
         root: PathBuf,
-        volume: Option<Volume>,
+        volume: Volume,
         retention: Option<Retention>,
         remote: Option<Arc<Remote>>,
     ) -> Result<Self> {
         let floor = Floor::default();
-        if let Some(volume) = volume {
-            std::fs::create_dir_all(&root)?;
-            // Read before the queue is handed out, so a volume already
-            // below the floor refuses the first spans too.
-            check_floor(&floor, volume, &root);
-        }
+        std::fs::create_dir_all(&root)?;
+        // Read before the queue is handed out, so a volume already below
+        // the floor refuses the first spans too.
+        check_floor(&floor, volume, &root);
         let (queue, inbox) = TraceQueue::bounded(QUEUE_SPANS, QUEUE_BYTES, floor.clone());
-        let retention = match lock_dir(&root) {
-            Ok(()) => retention,
-            Err(e) if volume.is_some() => return Err(e),
-            Err(e) => {
-                report(LogLevel::Warn, "retention", Err(e));
-                None
-            }
-        };
+        lock_dir(&root)?;
         // Entered before the thread starts, as the log writer's, so a
         // backup that follows the start finds this writer.
         let gate = gate(&root);
         let mut state = State::new(root);
         state.cold.remote = remote;
         let days = state.days.clone();
-        let retention = retention.map(|mut r| {
-            r.ingest = volume.is_some();
-            r
-        });
         let beat = crate::beat::Beat::default();
         let shared = beat.clone();
         let thread = thread::spawn(move || {
             let _gone = shared.guard();
             let _told = Told;
-            let floor = volume.map(|v| (&floor, v));
-            run(state, &inbox, floor, retention, gate, &shared);
+            run(state, &inbox, (&floor, volume), retention, gate, &shared);
         });
         Ok(Self {
             queue,
@@ -201,15 +177,8 @@ impl Schedule {
 }
 
 /// Makes the directory of the trace retention lock in the trace directory
-/// `root`, when `root` is there: a writer that takes no spans makes no
-/// `root`, as it has no span to write or cut. A writer that takes none runs
-/// without retention when it cannot, so a server without
-/// `--unstable-traces` starts on a trace directory it may not write, as
-/// one before traces did.
+/// `root`.
 fn lock_dir(root: &std::path::Path) -> Result<()> {
-    if !root.is_dir() {
-        return Ok(());
-    }
     let dir = super::lock_dir(root);
     std::fs::create_dir_all(&dir).with_context(|| {
         format!(
@@ -219,14 +188,11 @@ fn lock_dir(root: &std::path::Path) -> Result<()> {
     })
 }
 
-/// The backup gate of the trace directory `root`, when `root` is there. A
-/// gate that cannot be opened is reported and the writer writes on without
-/// it, as the log writer does: a backup then refuses the server, as its
-/// spans could change while they are linked.
+/// The backup gate of the trace directory `root`. A gate that cannot be
+/// opened is reported and the writer writes on without it, as the log
+/// writer does: a backup then refuses the server, as its spans could change
+/// while they are linked.
 fn gate(root: &std::path::Path) -> Option<Gate> {
-    if !root.is_dir() {
-        return None;
-    }
     match Gate::open(root, TRACE_WRITER) {
         Ok(gate) => Some(gate),
         Err(e) => {
@@ -236,9 +202,8 @@ fn gate(root: &std::path::Path) -> Option<Gate> {
     }
 }
 
-/// Says so when the trace writer's thread ends in a panic. Without
-/// `--unstable-traces` `/healthz` does not watch it, and only its passes
-/// let a removed project be forgotten.
+/// Says so when the trace writer's thread ends in a panic, besides
+/// `/healthz`: only its passes let a removed project be forgotten.
 struct Told;
 
 impl Drop for Told {
@@ -253,12 +218,12 @@ impl Drop for Told {
 }
 
 /// The writer's loop, on its own thread: until the queue closes it reads
-/// the free space when it takes spans, runs retention when it has one,
-/// takes batches and commits, and waits for backups between turns.
+/// the free space, runs retention when it has one, takes batches and
+/// commits, and waits for backups between turns.
 fn run(
     mut state: State,
     inbox: &SpanInbox,
-    floor: Option<(&Floor, Volume)>,
+    (floor, volume): (&Floor, Volume),
     mut retention: Option<Retention>,
     mut gate: Option<Gate>,
     beat: &crate::beat::Beat,
@@ -277,19 +242,14 @@ fn run(
     };
     loop {
         beat.busy();
-        if let Some((floor, volume)) = floor
-            && Instant::now() >= next_floor
-        {
+        if Instant::now() >= next_floor {
             check_floor(floor, volume, state.root());
             next_floor = Instant::now() + CHECK_EVERY;
         }
         if let Some(retention) = &mut retention {
             schedule.tick(retention, &mut state);
         }
-        let mut until = next_commit;
-        if floor.is_some() {
-            until = until.min(next_floor);
-        }
+        let mut until = next_commit.min(next_floor);
         if retention.is_some() {
             until = until.min(schedule.next);
         }

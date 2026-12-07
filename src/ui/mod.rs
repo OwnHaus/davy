@@ -99,12 +99,8 @@ fn protected(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
 ) -> Router {
-    let traces = retention.traces.is_some();
     Router::new()
-        .route(
-            "/ui/api/me",
-            get(move |person: Extension<Person>| async move { me(person, traces) }),
-        )
+        .route("/ui/api/me", get(me))
         .merge(retention::routes(Arc::clone(&reads), retention))
         .merge(monitors::routes(Arc::clone(&reads)))
         .merge(alerts::routes(Arc::clone(&reads)))
@@ -151,10 +147,9 @@ pub(crate) const PROTECTED: &[(&str, &str)] = &[
 ];
 
 /// Who is logged in, and whether the server shows traces.
-fn me(Extension(person): Extension<Person>, traces: bool) -> Result<Response, Refusal> {
+async fn me(Extension(person): Extension<Person>) -> Result<Response, Refusal> {
     json(&account::Me {
         email: person.email.as_str().to_owned(),
-        traces,
     })
 }
 

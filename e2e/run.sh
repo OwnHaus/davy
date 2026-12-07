@@ -651,13 +651,13 @@ PY
 kill "$PID"; wait "$PID" || true; PID=''
 kill "$PROVIDER"; wait "$PROVIDER" || true; PROVIDER=''
 echo 'sign-in: a provider signs a new person of example.com in with passwords off, the account shows, logout ends the session, a forged callback is refused, and davy doctor finds the key'
-# The trace page, on a server with --unstable-traces: a checkout trace over
-# two projects, its logs and its error event, read in a browser.
+# The trace page: a checkout trace over two projects, its logs and its
+# error event, read in a browser.
 TR="$SCRATCH/traces"
 "$BIN" setup --data "$TR" --public-url "$URL" --listen "127.0.0.1:$PORT" >/dev/null
 WEB_DSN=$("$BIN" project create web --data "$TR" --public-url "$URL")
 API_DSN=$("$BIN" project create api --data "$TR" --public-url "$URL")
-"$BIN" serve --data "$TR" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-traces >"$SCRATCH/traces.log" 2>&1 &
+"$BIN" serve --data "$TR" --listen "127.0.0.1:$PORT" --public-url "$URL" >"$SCRATCH/traces.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi
@@ -668,8 +668,8 @@ read -r TRACE WIDE <<<"$SENT"
 # Spans, logs and the event are each written on their writer's next commit,
 # and the page reads once: wait for all the spec asserts, or stop with why.
 ready() {
-  "$BIN" trace "$TRACE" --data "$TR" --unstable-traces --json >"$SCRATCH/trace.json" 2>"$SCRATCH/trace.err" &&
-    "$BIN" trace "$WIDE" --data "$TR" --unstable-traces --json >"$SCRATCH/wide.json" 2>"$SCRATCH/trace.err" &&
+  "$BIN" trace "$TRACE" --data "$TR" --json >"$SCRATCH/trace.json" 2>"$SCRATCH/trace.err" &&
+    "$BIN" trace "$WIDE" --data "$TR" --json >"$SCRATCH/wide.json" 2>"$SCRATCH/trace.err" &&
     python3 - "$SCRATCH/trace.json" "$SCRATCH/wide.json" <<'PY'
 import json,sys
 t,w=(json.load(open(f)) for f in sys.argv[1:])

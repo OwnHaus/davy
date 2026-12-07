@@ -116,6 +116,15 @@ async fn mcp_tool(app: Router, tool: &str, arguments: serde_json::Value) -> Stri
 
 const MCP_TOKEN: &str = "a-test-token-that-is-long-enough!";
 
+/// A trace queue for an [`App`] whose spans no writer takes.
+fn trace_queue() -> (
+    crate::traces::store::TraceQueue,
+    crate::traces::store::SpanInbox,
+) {
+    use crate::traces::store::{QUEUE_BYTES, TraceQueue, floor::Floor};
+    TraceQueue::bounded(8, QUEUE_BYTES, Floor::default())
+}
+
 /// The join of the log writer blocks a worker, so the test runs on two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[expect(
@@ -128,6 +137,7 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
     let early = Early::install(&data);
     self_report::warn("self report test", "a line from before the writers start");
     let log_writer = LogWriter::start(logs::dir(&data), 30, logs::store::no_overrides()).unwrap();
+    let (spans, _inbox) = trace_queue();
     let (sender, _writes) = crossbeam_channel::bounded(8);
     let app = App {
         keys: Arc::new(Keys::new(store::open(&data).unwrap())),
@@ -136,7 +146,7 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         sourcemaps: Arc::new(sourcemaps::Store::open(&data)),
         budget: body::Budget::new(body::MEMORY),
         usage: Counter::default(),
-        traces: None,
+        traces: super::super::Traces::new(spans.clone()),
     };
     let reporter = early.start(&data, &app);
     self_report::warn("self report test", "the disk under the log store is slow");
@@ -260,6 +270,7 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
     );
     crash::write(&crash::dir(&data), &report).unwrap();
     let early = Early::install(&data);
+    let (spans, _inbox) = trace_queue();
     let writer = store::Writer::start(store::open(&data).unwrap(), 64);
     let log_writer = LogWriter::start(logs::dir(&data), 30, logs::store::no_overrides()).unwrap();
     let app = App {
@@ -269,7 +280,7 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
         sourcemaps: Arc::new(sourcemaps::Store::open(&data)),
         budget: body::Budget::new(body::MEMORY),
         usage: Counter::default(),
-        traces: None,
+        traces: super::super::Traces::new(spans.clone()),
     };
     early.start(&data, &app).stop().await;
     assert_eq!(crash::pending(&crash::dir(&data)).unwrap().len(), 0);
@@ -310,9 +321,9 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
     std::fs::remove_dir_all(&data).unwrap();
 }
 
-/// A server without `--unstable-traces` on a data directory that never held
-/// spans, as every install before traces: its trace writer's first pass
-/// lets a removed project be forgotten once the log writer's has too.
+/// A server on a data directory that never held spans, as every install
+/// before traces: its trace writer's first pass lets a removed project be
+/// forgotten once the log writer's has too.
 #[test]
 fn a_server_without_spans_forgets_a_removed_project() {
     let s = crate::removal::testing::Server::new("serve-forgets-without-spans");
@@ -323,17 +334,8 @@ fn a_server_without_spans_forgets_a_removed_project() {
         [],
     )
     .unwrap();
-    let options = Options {
-        self_report: false,
-        new_issues_per_hour: 100,
-        confirm_email_recipients: false,
-        trusted_proxies: super::super::client::TrustedProxies::new(Vec::new()),
-        reach: net::Reach::Any,
-        traces: false,
-        trace_retention_days: crate::retention::Days::new(30).unwrap(),
-        span_quota_default: None,
-    };
-    let trace_writer = trace_writer(&s.root, &options, None, s.writer.traces.clone()).unwrap();
+    let defaults = crate::retention::Defaults::default();
+    let trace_writer = trace_writer(&s.root, defaults, s.writer.traces.clone()).unwrap();
     let days = crate::usage::IndexDays {
         logs: logs::store::LogDays::default(),
         traces: trace_writer.days.clone(),
@@ -356,7 +358,6 @@ fn a_server_without_spans_forgets_a_removed_project() {
     }
     drop(trace_writer.queue);
     trace_writer.thread.join().unwrap();
-    assert!(!crate::traces::store::dir(&s.root).exists());
     let today = crate::time::day_of(crate::time::now_ns());
     crate::removal::testing::log_pass(&s.c, today);
     s.sweep();

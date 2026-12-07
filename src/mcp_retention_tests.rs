@@ -67,7 +67,7 @@ async fn set_retention_stores_the_change_and_shows_what_is_kept() {
     // Refused before the writer too: nothing to change, or out of range.
     let (text, error) = tool(&s.app, "set_retention", json!({"project": "api"})).await;
     assert!(
-        error && text.starts_with("give logs_days, errors_days or both"),
+        error && text.starts_with("give logs_days, errors_days, traces_days or more"),
         "{text}"
     );
     let (text, error) = tool(
@@ -132,28 +132,34 @@ async fn set_retention_refuses_an_agent_the_default_and_stores_none_of_the_chang
 }
 
 #[tokio::test]
-async fn set_retention_does_not_know_traces_days_on_a_server_without_spans() {
+async fn set_retention_keeps_spans_longer_and_project_status_shows_it() {
     let s = server();
-    // Refused before the writer, as serde refuses a field it does not know.
-    let call = tool(
+    let data = s.data.clone();
+    let writer = std::thread::spawn(move || {
+        let c = store::open(&data).unwrap();
+        let w = next_job(&s.writes);
+        let Job::SetRetention(change, by) = w.job else {
+            panic!("expected a retention job");
+        };
+        let stored = retention::set(&c, &change, by).unwrap();
+        w.done.send(stored.map(drop)).unwrap();
+    });
+    let (text, error) = tool(
         &s.app,
         "set_retention",
         json!({"project": "api", "traces_days": 60}),
-    );
-    let refused = tokio::time::timeout(std::time::Duration::from_secs(10), call)
-        .await
-        .expect("set_retention reached the writer instead of being refused");
+    )
+    .await;
+    assert!(!error, "{text}");
+    let kept: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
-        refused,
-        (
-            "unknown field `traces_days`, expected one of `project`, `logs_days`, `errors_days`"
-                .to_owned(),
-            true
-        )
+        (&kept["traces"]["days"], &kept["traces"]["server_default"]),
+        (&json!(60), &json!(false)),
+        "{text}"
     );
+    writer.join().unwrap();
     let (text, error) = tool(&s.app, "project_status", json!({"slug": "api"})).await;
     assert!(!error, "{text}");
     let status: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(status["retention"].get("traces"), None);
-    assert!(status["retention"].get("logs").is_some(), "{text}");
+    assert_eq!(status["retention"]["traces"]["days"], 60, "{text}");
 }

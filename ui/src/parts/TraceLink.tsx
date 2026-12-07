@@ -1,8 +1,6 @@
-// A trace id that opens its trace, when the server runs with traces. Without
-// them it stays the text it was in 0.5.2.
+// A trace id that opens its trace.
 
 import { Link } from "@tanstack/react-router";
-import { useTraces } from "../api/me";
 import { shown } from "../lib/text";
 
 // SDKs send lower case, but some log lines carry upper case ids; the link
@@ -20,9 +18,8 @@ type Props = {
 };
 
 export function TraceLink({ trace, at, span, text }: Props) {
-  const on = useTraces();
   const words = text ?? shown(trace);
-  if (!on || !TRACE.test(trace) || /^0+$/.test(trace)) return <span className="mono">{words}</span>;
+  if (!TRACE.test(trace) || /^0+$/.test(trace)) return <span className="mono">{words}</span>;
   const open = span !== null && span !== undefined && SPAN.test(span) ? span.toLowerCase() : undefined;
   return (
     <Link className="mono tlink" to="/traces/$id" params={{ id: trace.toLowerCase() }} search={{ at, span: open }}>

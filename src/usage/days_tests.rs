@@ -92,7 +92,6 @@ fn every_project_gets_each_count_per_day_of_the_window() {
         &c,
         None,
         (at("2026-11-23T08:00:00Z"), at("2026-11-25T12:00:00Z")),
-        false,
     )
     .unwrap();
     assert_eq!(
@@ -144,7 +143,6 @@ fn one_project_reads_only_its_own_rows() {
         &c,
         Some("api"),
         (at("2026-11-24T00:00:00Z"), at("2026-11-25T00:00:00Z")),
-        false,
     )
     .unwrap();
     assert_eq!(got.days, ["2026-11-24", "2026-11-25"]);
@@ -163,7 +161,6 @@ fn an_unknown_project_is_refused_by_name() {
         &c,
         Some("nope"),
         (at("2026-11-24T00:00:00Z"), at("2026-11-25T00:00:00Z")),
-        false,
     )
     .unwrap_err();
     assert_eq!(err.to_string(), "unknown project \"nope\"");
@@ -177,7 +174,6 @@ fn a_server_without_projects_has_days_and_no_rows() {
         &c,
         None,
         (at("2026-11-25T00:00:00Z"), at("2026-11-25T23:00:00Z")),
-        false,
     )
     .unwrap();
     assert_eq!(
@@ -218,7 +214,6 @@ fn past_eight_projects_the_rest_are_summed_as_other_with_the_top_three_named() {
         &many(),
         None,
         (at("2026-11-24T00:00:00Z"), at("2026-11-25T00:00:00Z")),
-        false,
     )
     .unwrap();
     assert_eq!(got.names.len(), 12);
@@ -267,7 +262,6 @@ fn a_project_past_the_eighth_asked_for_alone_has_no_other() {
         &many(),
         Some("p11"),
         (at("2026-11-25T00:00:00Z"), at("2026-11-25T00:00:00Z")),
-        false,
     )
     .unwrap();
     assert_eq!(got.projects.len(), 1);
@@ -291,7 +285,7 @@ fn a_client_report_with_davy_s_own_reasons_adds_to_no_count_of_davy() {
     let entries = crate::items::client_report::parse(payload).unwrap();
     let now = at("2026-11-25T12:00:00Z");
     crate::items::client_report::add(&c, 1, now / 1_000_000, &entries).unwrap();
-    let got = days(&c, None, (now, now), false).unwrap();
+    let got = days(&c, None, (now, now)).unwrap();
     let counts = &got.projects[0].counts;
     assert_eq!(counts.limited, [0]);
     assert_eq!(counts.refused, [0]);
@@ -321,7 +315,7 @@ fn a_transaction_davy_refused_counts_once_as_its_spans() {
         )
         .unwrap();
     }
-    let got = days(&c, None, (now, now), false).unwrap();
+    let got = days(&c, None, (now, now)).unwrap();
     let counts = &got.projects[0].counts;
     assert_eq!(counts.limited, [6]);
     assert_eq!(counts.refused, [3]);
@@ -348,21 +342,11 @@ fn with_spans() -> Connection {
 }
 
 #[test]
-fn spans_count_as_stored_weight_and_accepted_records_with_traces() {
+fn spans_count_as_stored_weight_and_accepted_records() {
     let c = with_spans();
     let window = (at("2026-11-23T08:00:00Z"), at("2026-11-25T12:00:00Z"));
-    let got = days(&c, Some("shop"), window, true).unwrap();
+    let got = days(&c, Some("shop"), window).unwrap();
     let shop = &got.projects[0].counts;
     assert_eq!(shop.stored, [5_100, 1_200, 242]);
     assert_eq!(shop.accepted, [12, 30, 0]);
-}
-
-#[test]
-fn spans_are_left_out_without_traces() {
-    let c = with_spans();
-    let window = (at("2026-11-23T08:00:00Z"), at("2026-11-25T12:00:00Z"));
-    let got = days(&c, Some("shop"), window, false).unwrap();
-    let shop = &got.projects[0].counts;
-    assert_eq!(shop.stored, [5_100, 0, 42]);
-    assert_eq!(shop.accepted, [12, 0, 0]);
 }

@@ -93,21 +93,19 @@ fn admin_routes(
     Ok(admin)
 }
 
-/// `/healthz`, on a connection of its own, watching both writers.
+/// `/healthz`, on a connection of its own, watching the three writers.
 fn health(
     data: &std::path::Path,
     writer: &store::Writer,
     log_writer: &LogWriter,
-    traces: Option<&TraceWriter>,
+    traces: &TraceWriter,
 ) -> anyhow::Result<Router> {
-    let mut health = super::health::Health::new(
+    let health = super::health::Health::new(
         store::open(data)?,
         writer.beat.clone(),
         log_writer.beat.clone(),
+        traces.beat.clone(),
     );
-    if let Some(t) = traces {
-        health = health.with_traces(t.beat.clone());
-    }
     Ok(super::health::routes(health))
 }
 
@@ -369,12 +367,6 @@ pub struct Options {
     /// The addresses HTTP checks and webhook and Slack deliveries may
     /// connect to, see src/net.rs.
     pub reach: net::Reach,
-    /// Whether ingest takes spans, see `--unstable-traces`.
-    pub traces: bool,
-    /// The days a project keeps its spans without a setting of its own,
-    /// see `--trace-retention-days`. Spans a server stored under
-    /// `--unstable-traces` expire by it without the flag too.
-    pub trace_retention_days: crate::retention::Days,
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
@@ -402,11 +394,8 @@ pub async fn serve(
     let writer = store::Writer::start_with(store::open(data)?, 1024, issues);
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
-    let hot_days = retention.hot_days.get();
-    let trace_writer = trace_writer(data, &options, hot_days, writer.traces.clone())?;
-    // Spans come in under `--unstable-traces` only.
-    let ingest = options.traces.then_some(&trace_writer);
-    let app = app(data, &writer, &log_writer, ingest)?;
+    let trace_writer = trace_writer(data, retention, writer.traces.clone())?;
+    let app = app(data, &writer, &log_writer, &trace_writer)?;
     let usage = app.usage.clone();
     usage.gate().set_span_default(options.span_quota_default);
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;
@@ -425,7 +414,7 @@ pub async fn serve(
         oidc,
     )?;
     let admin = admin_routes(data, &app, token, public_url, retention, shared)?;
-    let health = health(data, &writer, &log_writer, ingest)?;
+    let health = health(data, &writer, &log_writer, &trace_writer)?;
     let routes = router(app, admin.merge(ui).merge(health));
     let mailing = alert::confirm_task::Mailing {
         smtp,
@@ -472,13 +461,12 @@ pub async fn serve(
     Ok(())
 }
 
-/// The ingest routes' state. Spans go to `traces`, which is there under
-/// `--unstable-traces` only.
+/// The ingest routes' state. Spans go to `traces`.
 fn app(
     data: &std::path::Path,
     writer: &store::Writer,
     log_writer: &LogWriter,
-    traces: Option<&TraceWriter>,
+    traces: &TraceWriter,
 ) -> anyhow::Result<App> {
     Ok(App {
         keys: Arc::new(Keys::new(store::open(data)?)),
@@ -487,44 +475,29 @@ fn app(
         sourcemaps: Arc::new(sourcemaps::Store::open(data)),
         budget: body::Budget::new(body::MEMORY),
         usage: crate::usage::Counter::default(),
-        traces: traces.map(|t| super::Traces::new(t.queue.clone())),
+        traces: super::Traces::new(traces.queue.clone()),
     })
 }
 
 /// The trace writer of `data`, which reads the projects' trace retention
-/// under `lock`. It takes spans under `--unstable-traces` only, and then
-/// turns days older than `hot_days` cold; without the flag it cuts the
-/// spans a server stored with it, hot or cold.
+/// under `lock` and turns days older than the hot days cold.
 fn trace_writer(
     data: &std::path::Path,
-    options: &Options,
-    hot_days: Option<u32>,
+    defaults: crate::retention::Defaults,
     lock: crate::retention::TraceLock,
 ) -> anyhow::Result<TraceWriter> {
+    use logs::store::cold::{Kind, remote};
     let root = crate::traces::store::dir(data);
     let projects = store::open(data)?;
     let retention = crate::traces::store::Retention::new(
-        options.trace_retention_days.get(),
+        defaults.traces.get(),
         move || crate::retention::trace_days(&projects),
         lock.with_dir(&crate::traces::store::lock_dir(&root)),
     )
-    .with_hot_days(hot_days);
-    let remote = trace_remote(&root, options.traces)?;
-    TraceWriter::start(root, options.traces, retention, remote)
-}
-
-/// The object store of the trace directory `root`. Without
-/// `--unstable-traces` one the server may not enter, or a file in its
-/// place, has none, as `davy serve` warned when it read the record.
-fn trace_remote(
-    root: &std::path::Path,
-    unstable_traces: bool,
-) -> anyhow::Result<Option<Arc<logs::store::cold::remote::Remote>>> {
-    use logs::store::cold::{Kind, remote};
-    match remote::Record::read(root) {
-        Err(e) if !unstable_traces && remote::unreachable(&e) => Ok(None),
-        read => read.and_then(|_| remote::of(root, Kind::Spans)),
-    }
+    .with_hot_days(defaults.hot_days.get());
+    remote::Record::read(&root)?;
+    let remote = remote::of(&root, Kind::Spans)?;
+    TraceWriter::start(root, retention, remote)
 }
 
 /// Stops the log and trace writers, then the writer, once the tasks and

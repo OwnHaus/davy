@@ -104,7 +104,7 @@ pub fn status(issues: &[i64], status: &IssueStatus) -> What {
     }
 }
 
-/// A change to how long a project keeps its logs and errors.
+/// A change to how long a project keeps its logs, errors and spans.
 pub fn retention(change: &retention::Change) -> What {
     let days = |s: Option<Setting>| match s {
         None => "unchanged".to_owned(),
@@ -113,8 +113,8 @@ pub fn retention(change: &retention::Change) -> What {
     };
     What {
         project: Some(change.project.clone()),
-        // Traces only when the change sets them, so a server without
-        // spans never names them.
+        // Traces only when the change sets them: most changes are to logs
+        // and errors, and rows written before spans have no traces_days.
         summary: format!(
             "logs {}, errors {}{}",
             days(change.logs_days),

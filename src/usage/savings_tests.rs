@@ -432,7 +432,6 @@ fn data_with_savings(name: &str) -> (PathBuf, i64) {
 /// A report of the 7 days that end at `now`, with no forecast.
 fn week(now: i64) -> Report {
     Report {
-        traces: false,
         since: time::day_of(now).checked_sub(6.days()).unwrap(),
         days: 7.0,
         disk: Err("not measured".into()),

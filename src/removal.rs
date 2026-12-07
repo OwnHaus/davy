@@ -86,8 +86,7 @@ pub struct Size {
 /// retention has not cut yet, and why its row could not go, when it could
 /// not. `logs_cut` is set once the project is being removed: whether a full
 /// log retention pass cut every log of it, counted or not. `traces_cut` is
-/// the same for spans, set only where a server stored spans, under
-/// `--unstable-traces`.
+/// the same for spans.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Left {
     pub rows: BTreeMap<&'static str, i64>,

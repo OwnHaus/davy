@@ -1,5 +1,5 @@
 //! The contract of the trace page's routes, on the fixture trace of two
-//! projects, and that without `--unstable-traces` they are not there.
+//! projects.
 
 use super::{NO_HASH_WAIT, Ui, build_on, ui};
 use crate::{
@@ -27,7 +27,7 @@ fn traced_with(name: &str, end: i64, more: impl FnOnce(&Path)) -> (Ui, String) {
     let data = fixture::data(name, end);
     more(&data);
     let retention = Defaults {
-        traces: Some(Days::new(30).unwrap()),
+        traces: Days::new(30).unwrap(),
         ..Defaults::default()
     };
     let s = build_on(&data, NO_HASH_WAIT, None, retention);
@@ -404,32 +404,17 @@ async fn wrong_ids_hints_and_projects_are_refused() {
 }
 
 #[tokio::test]
-async fn me_says_traces_only_with_the_flag() {
-    let (s, cookie) = traced("ui-trace-me", end());
-    let r = s.get("/ui/api/me", &[("cookie", &cookie)]).await;
-    assert_eq!(r.body, json!({"email": "ann@example.com", "traces": true}));
-}
-
-#[tokio::test]
-async fn without_the_flag_the_routes_are_not_there() {
+async fn every_server_has_the_routes_and_me_names_only_the_email() {
     let s = ui();
     let cookie = s.person("ann@example.com", time::now_ms());
     let c = [("cookie", cookie.as_str())];
     let r = s.get("/ui/api/me", &c).await;
+    assert_eq!(r.body, json!({"email": "ann@example.com"}));
+    let r = s.get(&uri(CHECKOUT, ""), &c).await;
     assert_eq!(
-        r.body,
-        json!({"email": "ann@example.com"}),
-        "as 0.5.2 answers"
+        (r.status, &r.body["total"]),
+        (200, &json!(0)),
+        "{:?}",
+        r.body
     );
-    for uri in [
-        uri(CHECKOUT, ""),
-        uri(CHECKOUT, &format!("/spans/{}", hex(&ROOT))),
-    ] {
-        let r = s.get(&uri, &c).await;
-        assert_eq!(
-            (r.status, &r.body),
-            (404, &json!({"error": "no such route"})),
-            "{uri}"
-        );
-    }
 }

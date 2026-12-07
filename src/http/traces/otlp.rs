@@ -31,9 +31,7 @@ use prost::Message;
 
 /// OTLP's `/v1/traces`, in protobuf or JSON.
 pub(in crate::http) async fn otlp_ingest(State(app): State<App>, req: Request) -> Response {
-    let Some(traces) = app.traces.clone() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+    let traces = app.traces.clone();
     let (parts, raw) = req.into_parts();
     let encoding = Encoding::from_content_type(header_str(&parts.headers, header::CONTENT_TYPE));
     let run = async {

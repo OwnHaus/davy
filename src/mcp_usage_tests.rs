@@ -129,7 +129,9 @@ async fn usage_shows_the_counts_and_the_forecast_with_human_sizes() {
             "logs_filtered",
             "logs_stored",
             "project",
-            "signals"
+            "signals",
+            "spans_stored",
+            "traces_days"
         ]
     );
     assert_stored(&api["logs_stored"]);

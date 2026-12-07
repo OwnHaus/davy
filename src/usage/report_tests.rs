@@ -49,7 +49,6 @@ fn blended() -> Logs {
 
 fn report(logs: Option<Logs>, range: [Option<Date>; 2]) -> Report {
     Report {
-        traces: false,
         since: day("2026-11-24"),
         days: 1.0,
         disk: Ok(Disk {
@@ -111,6 +110,7 @@ fn the_basis_states_its_confidence_and_range_in_json_and_text() {
                 "footprint_ratio": 0.761,
                 "footprint": "fixture",
             },
+            "traces": null,
             "why": "3 of 7 closed log days measured on this server in the last 30; the rest of the ratio comes from the footprint benchmark",
         })
     );
@@ -556,7 +556,7 @@ fn each_project_shows_the_error_events_it_discarded_in_the_window() {
     let mut out = Vec::new();
     r.text(&mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
-    let line = "shop                 keeps logs 30 days, errors 36500 days, discarded 4 error events received\n";
+    let line = "shop                 keeps logs 30 days, errors 36500 days, traces 30 days, discarded 4 error events received\n";
     assert!(text.contains(line), "{text}");
 }
 

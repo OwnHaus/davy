@@ -349,7 +349,7 @@ fn a_first_log_line_does_not_clear_a_failing_errors_forecast() {
     let day = |s: &str| -> Date { s.parse().unwrap() };
     let first = day("2026-11-15");
     let mut input = Input {
-        traces: None,
+        traces: usage::forecast::TraceInput::default(),
         today: day("2026-11-25"),
         closed: Vec::new(),
         davy: 3 * GIB,

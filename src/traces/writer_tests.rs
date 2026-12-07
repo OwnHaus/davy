@@ -116,18 +116,13 @@ fn spans_that_fail_on_the_disk_make_the_writer_failing_until_a_commit_lands() {
 }
 
 #[test]
-fn a_writer_without_spans_starts_where_it_cannot_make_the_retention_lock() {
+fn a_writer_refuses_to_start_where_it_cannot_make_the_retention_lock() {
     let root = scratch("trace-no-lock-dir");
     std::fs::create_dir_all(&root).unwrap();
     // A file where the lock's directory goes, as on a trace directory the
     // server may not write.
     std::fs::write(lock_dir(&root), b"").unwrap();
-    let retention = || {
-        let lock = TraceLock::default().with_dir(&lock_dir(&root));
-        Retention::new(30, || Ok(HashMap::new()), lock)
-    };
-    assert!(TraceWriter::start(root.clone(), true, retention(), None).is_err());
-    let writer = TraceWriter::start(root.clone(), false, retention(), None).unwrap();
-    drop(writer.queue);
-    writer.thread.join().unwrap();
+    let lock = TraceLock::default().with_dir(&lock_dir(&root));
+    let retention = Retention::new(30, || Ok(HashMap::new()), lock);
+    assert!(TraceWriter::start(root.clone(), retention, None).is_err());
 }

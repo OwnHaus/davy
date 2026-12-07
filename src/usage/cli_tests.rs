@@ -111,7 +111,9 @@ fn davy_usage_prints_text_by_default_and_refuses_a_long_window() {
     );
     assert!(text.contains(&shop_stored), "{text}");
     assert!(
-        text.contains("shop                 keeps logs 7 days, errors 36500 days\n"),
+        text.contains(
+            "shop                 keeps logs 7 days, errors 36500 days, traces 30 days\n"
+        ),
         "{text}"
     );
     args.since = "91d".into();

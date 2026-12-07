@@ -106,7 +106,7 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: tool_router(retention),
+        tool_router: tool_router(),
     };
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -130,15 +130,9 @@ pub fn router(
         .layer(middleware::from_fn_with_state(gate, access::require)))
 }
 
-/// Every tool of the server, the trace tools only with
-/// `--unstable-traces`.
-fn tool_router(retention: Defaults) -> ToolRouter<Tools> {
-    let all = Tools::tool_router() + Tools::drop_router() + Tools::ledger_router();
-    if retention.traces.is_some() {
-        all + Tools::trace_router()
-    } else {
-        all
-    }
+/// Every tool of the server.
+fn tool_router() -> ToolRouter<Tools> {
+    Tools::tool_router() + Tools::drop_router() + Tools::ledger_router() + Tools::trace_router()
 }
 
 /// Whether this server has recorded an agent on `/mcp` yet, for the setup
@@ -357,22 +351,19 @@ impl Tools {
     }
 
     #[tool(
-        description = "Keep a project's logs or errors longer: each 1 to 36500 days, or \"default\" for the server's. A shorter retention deletes data for good, and \"default\" for a project with a retention of its own lets a lower default later delete what it keeps: either needs a token a person unlocked for destructive changes, and is refused otherwise and on Davy's own project; a person also makes either change with the CLI or the web UI. Returns, for logs and errors, the days kept, whether they are the server default, and deletes_before: what is older goes within a minute and cannot be restored. When the server has a maximum for errors, errors also gives server_max, and the days kept never exceed it whatever the project set. Errors expire by when Davy received them; an issue whose events have all expired is deleted, and a later event of the same error opens a new issue."
+        description = "Keep a project's logs, errors or spans longer: each 1 to 36500 days, or \"default\" for the server's. A shorter retention deletes data for good, and \"default\" for a project with a retention of its own lets a lower default later delete what it keeps: either needs a token a person unlocked for destructive changes, and is refused otherwise and on Davy's own project; a person also makes either change with the CLI or the web UI. Returns, for logs, errors and traces, the days kept, whether they are the server default, and deletes_before: what is older goes within a minute and cannot be restored. When the server has a maximum for errors, errors also gives server_max, and the days kept never exceed it whatever the project set. Errors expire by when Davy received them; an issue whose events have all expired is deleted, and a later event of the same error opens a new issue. Spans expire by when they ended."
     )]
     async fn set_retention(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(change): Parameters<Change>,
     ) -> Reply {
-        if let Some(why) = change.hidden(self.retention) {
-            return Err(why);
-        }
         if change.logs_days.is_none()
             && change.errors_days.is_none()
             && change.traces_days.is_none()
         {
             return Err(
-                "give logs_days, errors_days or both; project_status shows the current settings"
+                "give logs_days, errors_days, traces_days or more; project_status shows the current settings"
                     .to_owned(),
             );
         }
@@ -445,16 +436,13 @@ impl Tools {
     }
 
     #[tool(
-        description = "The SQL tables (projects, issues, events, releases, issue_hourly, release_sessions, client_reports, user_feedback), what their columns mean, and how to search logs. Read it before writing SQL."
+        description = "The SQL tables (projects, issues, events, releases, issue_hourly, release_sessions, client_reports, user_feedback), what their columns mean, and how to search logs and spans. Read it before writing SQL or a span query."
     )]
     async fn schema(&self) -> Reply {
-        let spans = if self.retention.traces.is_some() {
-            trace_tools::SPAN_NOTES
-        } else {
-            ""
-        };
-        self.blocking(move |data| Ok(query::schema(&query::open(data)?)? + LOG_NOTES + spans))
-            .await
+        self.blocking(move |data| {
+            Ok(query::schema(&query::open(data)?)? + LOG_NOTES + trace_tools::SPAN_NOTES)
+        })
+        .await
     }
 
     #[tool(
@@ -561,15 +549,15 @@ impl Tools {
     }
 
     #[tool(
-        description = "Everything needed to start fixing one issue: the issue, its newest event cut to the useful parts (stack with source lines of in-app frames, breadcrumbs, tags, user, request, runtime), the last 10 events, the releases it appeared in, the logs of the same trace or from just before the error (logs_cold, when they came from cold days, is the cold note of search_logs), and the newest 10 things users wrote about it through the SDK's feedback. A crash of Davy itself is an issue of Davy's own project, its stack the Rust backtrace of the panic. issue.discarded_at is when a person discarded the issue, null when not: Davy counts its new events and stores none, so last_seen and the events stop there while the error may go on."
+        description = "Everything needed to start fixing one issue: the issue, its newest event cut to the useful parts (stack with source lines of in-app frames, breadcrumbs, tags, user, request, runtime), the last 10 events, the releases it appeared in, the logs of the same trace or from just before the error (logs_cold, when they came from cold days, is the cold note of search_logs), the newest 10 things users wrote about it through the SDK's feedback, and trace, the newest event's trace in brief (see schema). A crash of Davy itself is an issue of Davy's own project, its stack the Rust backtrace of the panic. issue.discarded_at is when a person discarded the issue, null when not: Davy counts its new events and stores none, so last_seen and the events stop there while the error may go on."
     )]
     async fn issue_context(&self, Parameters(Issue { issue_id }): Parameters<Issue>) -> Reply {
         let days = self.retention.traces;
         self.blocking(move |data| {
             let c = query::open(data)?;
-            let spans = days.map(|d| context::spans(data, d));
+            let spans = context::spans(data, days);
             json(
-                &context::with_trace(&c, data, issue_id, spans.as_ref())?
+                &context::with_trace(&c, data, issue_id, Some(&spans))?
                     .ok_or_else(|| anyhow::anyhow!("no issue {issue_id}"))?,
             )
         })

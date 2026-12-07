@@ -97,19 +97,13 @@ pub struct Args {
     /// the operator's and may be at any address.
     #[arg(long, value_enum, default_value_t = crate::net::Reach::Any)]
     pub reach: crate::net::Reach,
-    /// Takes spans: transactions and spans in envelopes, and OTLP on
-    /// /v1/traces, into DATA/traces. Unfinished, and hidden until traces
-    /// can be read.
-    #[arg(long, hide = true)]
-    pub unstable_traces: bool,
     /// Spans a project without a quota of its own may store a UTC day, or
-    /// `off` for none; 5000000 when absent. Hidden with --unstable-traces.
-    #[arg(long, value_name = "N", value_parser = crate::quota::cli::count, hide = true)]
+    /// `off` for none; 5000000 when absent.
+    #[arg(long, value_name = "N", value_parser = crate::quota::cli::count)]
     pub span_quota_default: Option<crate::quota::cli::Limit>,
     /// Days of spans a project keeps unless it has a setting of its own, 1
-    /// to 36,500. Hidden with --unstable-traces, and spans an earlier run
-    /// stored are cut by it without the flag too.
-    #[arg(long, value_name = "N", default_value_t = retention::DEFAULT_TRACE_DAYS, hide = true)]
+    /// to 36,500.
+    #[arg(long, value_name = "N", default_value_t = retention::DEFAULT_TRACE_DAYS)]
     pub trace_retention_days: u32,
 }
 
@@ -197,18 +191,14 @@ fn days(flag: &str, n: u32) -> anyhow::Result<retention::Days> {
 }
 
 /// The retention every project without a setting of its own keeps, and
-/// the most days any keeps its errors. `--trace-retention-days` is checked
-/// without `--unstable-traces` too, as the trace writer cuts spans an
-/// earlier run stored by it either way: a 0 is refused, not taken as a
-/// cut of every span.
+/// the most days any keeps its errors.
 fn retention_defaults(args: &Args) -> anyhow::Result<retention::Defaults> {
-    let traces = days("trace-retention-days", args.trace_retention_days)?;
     Ok(retention::Defaults {
         logs: days("log-retention-days", args.log_retention_days)?,
         errors: days("error-retention-days", args.error_retention_days)?,
         max_errors: args.max_error_retention_days,
         hot_days: args.hot_days,
-        traces: args.unstable_traces.then_some(traces),
+        traces: days("trace-retention-days", args.trace_retention_days)?,
     })
 }
 
@@ -248,25 +238,23 @@ pub async fn run(args: Args, inherited: Option<std::net::TcpListener>) -> anyhow
         &settings.public_url,
         retention,
         secrets,
-        options(&args, settings.trusted_proxies)?,
+        options(&args, settings.trusted_proxies),
     )
     .await
 }
 
 /// How the server runs, from the flags and the proxies `resolve` settled.
-fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> anyhow::Result<http::Options> {
-    Ok(http::Options {
+fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
+    http::Options {
         self_report: !args.no_self_report,
         new_issues_per_hour: args.max_new_issues_per_hour,
         confirm_email_recipients: args.confirm_email_recipients,
         trusted_proxies: http::client::TrustedProxies::new(trusted_proxies),
         reach: args.reach,
-        traces: args.unstable_traces,
-        trace_retention_days: days("trace-retention-days", args.trace_retention_days)?,
         span_quota_default: args
             .span_quota_default
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
-    })
+    }
 }
 
 /// Settles the cold store of the flags and registers it for the log
@@ -279,14 +267,9 @@ fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Resu
     };
     let root = crate::logs::dir(&args.data);
     let traces = crate::traces::store::dir(&args.data);
-    // Cold span files go to the store only with `--unstable-traces`; a
-    // record from a server that once took spans keeps its stubs readable
-    // and their objects deleted when retention cuts them.
-    let record = trace_record(&traces, args.unstable_traces)?;
-    let spans = args.unstable_traces || record.is_some();
     let Some(store) = &args.cold_store else {
         remote::refuse_without(&root)?;
-        return remote::refuse(&traces, record.as_ref());
+        return remote::refuse(&traces, remote::Record::read(&traces)?.as_ref());
     };
     let config = cold_store::Config::new(
         store,
@@ -301,39 +284,12 @@ fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Resu
             args.data.join(cold_store::KEY_FILE).display()
         );
     };
-    let mut roots = vec![(root, Kind::Logs)];
-    if spans {
-        roots.push((traces, Kind::Spans));
-    }
-    for (root, kind) in roots {
+    for (root, kind) in [(root, Kind::Logs), (traces, Kind::Spans)] {
         let store_id = remote::settle(&root, &config)?;
         let remote = remote::Remote::new(config.clone(), key.clone(), kind, store_id)?;
         remote::register(&root, std::sync::Arc::new(remote));
     }
     Ok(())
-}
-
-/// The record of the trace directory `traces`. Without `--unstable-traces`
-/// a trace directory the server may not enter, or a file in its place,
-/// holds none and is warned of: a server before traces never looked into
-/// it, and started.
-fn trace_record(
-    traces: &Path,
-    unstable_traces: bool,
-) -> anyhow::Result<Option<crate::logs::store::cold::remote::Record>> {
-    use crate::logs::store::cold::remote;
-    match remote::Record::read(traces) {
-        Err(e) if !unstable_traces && remote::unreachable(&e) => {
-            crate::self_report::warn(
-                "trace writer",
-                format_args!(
-                    "cold store, {e:#}: started without the cold store of the spans, so a cut leaves their objects in it"
-                ),
-            );
-            Ok(None)
-        }
-        read => read,
-    }
 }
 
 #[cfg(test)]

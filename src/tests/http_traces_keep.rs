@@ -57,7 +57,7 @@ async fn keep_is_the_same_per_trace_in_every_project_and_marks_davy_keep() {
     let both = || envelope(&[transaction_in(KEPT), transaction_in(DROPPED)]);
     let a = t.s.send(post(ENVELOPE, &[], both())).await;
     assert_eq!(a.status, 200);
-    assert_eq!(a.headers["x-sentry-rate-limits"], TRACE_RATE);
+    assert_eq!(a.headers["x-sentry-rate-limits"], RATE);
     assert_eq!(queued(&t), (vec![KEPT.to_owned()], true));
     let b = post("/api/2/envelope/?sentry_key=key-b", &[], both());
     assert_eq!(t.s.send(b).await.status, 200);
@@ -107,7 +107,7 @@ async fn keep_0_answers_200_and_holds_back_spans_for_a_day() {
     assert!(r.headers.get("retry-after").is_none());
     assert_eq!(
         r.headers["x-sentry-rate-limits"],
-        format!("{TRACE_RATE}, 3600:transaction;span:project:davy_traces_off").as_str()
+        format!("{RATE}, 3600:transaction;span:project:davy_traces_off").as_str()
     );
     assert_eq!(
         refused(&t.s),

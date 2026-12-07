@@ -1,5 +1,4 @@
-//! The span routes behind `--unstable-traces`: each source, each refusal,
-//! and what each counts.
+//! The span routes: each source, each refusal, and what each counts.
 
 use super::*;
 use crate::{
@@ -20,8 +19,6 @@ use serde_json::{Value, json};
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const ROOT: &str = "00f067aa0ba902b7";
 const CHILD: &str = "b7ad6b7169203331";
-/// The rate limit sent with traces on: spans are no longer refused.
-const TRACE_RATE: &str = "86400:replay;profile;profile_chunk:organization";
 const ENVELOPE: &str = "/api/1/envelope/?sentry_key=key-a";
 const PROTOBUF: &str = "application/x-protobuf";
 const JSON: &str = "application/json";
@@ -41,7 +38,7 @@ fn traced(spans: usize) -> Traced {
     let traces = Traces::new(queue);
     let budget = traces.budget.clone();
     Traced {
-        s: server_with(Some(traces)),
+        s: server_with(traces),
         inbox,
         floor,
         budget,
@@ -168,25 +165,12 @@ fn whole(t: &Traced) -> bool {
 }
 
 #[tokio::test]
-async fn without_the_flag_spans_keep_the_old_answers() {
-    let s = server();
-    let r = s.send(traces(PROTOBUF, spans(1).encode_to_vec())).await;
-    assert_eq!(r.status, 404);
-    let r = s
-        .send(post(ENVELOPE, &[], envelope(&[transaction()])))
-        .await;
-    assert_eq!(r.status, 200);
-    assert_eq!(r.headers["x-sentry-rate-limits"], RATE);
-    assert_eq!(taken(&s), 0);
-}
-
-#[tokio::test]
 async fn each_envelope_source_is_queued_and_counted() {
     let t = traced(100);
     let body = envelope(&[transaction(), single(), container(3, 8)]);
     let r = t.s.send(post(ENVELOPE, &[], body)).await;
     assert_eq!(r.status, 200);
-    assert_eq!(r.headers["x-sentry-rate-limits"], TRACE_RATE);
+    assert_eq!(r.headers["x-sentry-rate-limits"], RATE);
     let batch = t.inbox.try_recv().unwrap();
     assert_eq!((batch.spans.len(), batch.transactions()), (6, 1));
     assert!(batch.spans.iter().all(|s| s.project_id == 1));
@@ -205,7 +189,7 @@ async fn each_otlp_encoding_is_queued() {
     ] {
         let r = t.s.send(traces(content_type, body)).await;
         assert_eq!((r.status, r.content_type()), (200, content_type));
-        assert_eq!(r.headers["x-sentry-rate-limits"], TRACE_RATE);
+        assert_eq!(r.headers["x-sentry-rate-limits"], RATE);
         assert_eq!(t.inbox.try_recv().unwrap().spans.len(), 2);
     }
     assert_eq!(taken(&t.s), 4);

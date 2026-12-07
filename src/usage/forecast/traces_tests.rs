@@ -182,10 +182,10 @@ fn spans_fill_the_disk_beside_logs_until_the_longest_trace_retention() {
     let mut input = filling();
     input.davy += 10_500 * MB;
     input.fixed += 10_500 * MB;
-    input.traces = Some(TraceInput {
+    input.traces = TraceInput {
         now: 10_500 * MB,
         ..self::input(days, closed)
-    });
+    };
     let f = forecast(&input, &WhatIf::default()).unwrap();
     assert_eq!(
         f.traces.map(|t| (t.growth, t.steady_state)),

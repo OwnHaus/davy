@@ -127,7 +127,6 @@ impl Report {
             0 => String::new(),
             b => format!(", cold {}", human(b)),
         };
-        // Without `--unstable-traces` the trace days are counted as other.
         let traces = match (d.traces_hot(), d.trace_cold) {
             (0, 0) => String::new(),
             (hot, 0) => format!(", traces {}", human(hot)),
@@ -177,15 +176,15 @@ impl Report {
             "project", "signal", "records", "bytes", "records/day", "bytes/day"
         )?;
         for p in &self.projects {
-            // Spans are named only with `--unstable-traces`.
             let signals = Signal::ALL
                 .iter()
                 .zip(&p.counts)
-                .filter(|(s, _)| self.traces || **s != Signal::Spans)
                 .map(|(s, n)| (s.name(), n));
-            let rows = signals
-                .chain([("logs_stored", &p.stored), ("logs_filtered", &p.filtered)])
-                .chain(p.spans_stored.as_ref().map(|n| ("spans_stored", n)));
+            let rows = signals.chain([
+                ("logs_stored", &p.stored),
+                ("logs_filtered", &p.filtered),
+                ("spans_stored", &p.spans_stored),
+            ]);
             for (name, n) in rows {
                 writeln!(
                     out,
@@ -201,14 +200,10 @@ impl Report {
                 0 => String::new(),
                 n => format!(", discarded {n} error events received"),
             };
-            let traces = p
-                .traces_days
-                .map(|n| format!(", traces {n} days"))
-                .unwrap_or_default();
             writeln!(
                 out,
-                "{:<20} keeps logs {} days, errors {} days{traces}{discarded}",
-                p.slug, p.logs_days, p.errors_days
+                "{:<20} keeps logs {} days, errors {} days, traces {} days{discarded}",
+                p.slug, p.logs_days, p.errors_days, p.traces_days
             )?;
             if let Some(line) = limits(&p.limits) {
                 writeln!(out, "{:<20} {line}", p.slug)?;

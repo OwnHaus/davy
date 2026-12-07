@@ -44,34 +44,37 @@ async fn listed_tools(app: &Router) -> Vec<Value> {
     reply["result"]["tools"].as_array_mut().unwrap().clone()
 }
 
+/// Every tool the test server lists, sorted.
+const TOOLS: [&str; 20] = [
+    "connect_project",
+    "count_logs",
+    "drop_rule_remove",
+    "drop_rule_shadow",
+    "drop_rules",
+    "get_trace",
+    "issue_context",
+    "ledger",
+    "log_patterns",
+    "mark_fixed",
+    "project_status",
+    "release_health",
+    "schema",
+    "search_logs",
+    "search_spans",
+    "set_retention",
+    "span_stats",
+    "sql",
+    "submit_feedback",
+    "usage",
+];
+
 #[tokio::test]
 async fn no_tool_makes_a_drop_rule_live_or_turns_one_live() {
     let s = server();
     let tools = listed_tools(&s.app).await;
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            "connect_project",
-            "count_logs",
-            "drop_rule_remove",
-            "drop_rule_shadow",
-            "drop_rules",
-            "issue_context",
-            "ledger",
-            "log_patterns",
-            "mark_fixed",
-            "project_status",
-            "release_health",
-            "schema",
-            "search_logs",
-            "set_retention",
-            "sql",
-            "submit_feedback",
-            "usage",
-        ]
-    );
+    assert_eq!(names, TOOLS);
     let shadow = tools
         .iter()
         .find(|t| t["name"] == "drop_rule_shadow")

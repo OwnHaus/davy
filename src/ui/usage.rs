@@ -91,16 +91,10 @@ async fn days(State(s): State<Arc<Usage>>, uri: Uri) -> Result<Response, Refusal
     let now = time::now_ns();
     let since = usage::window(Some(q.get("since").unwrap_or("30d")), now).map_err(Refusal::bad)?;
     let project = q.owned("project");
-    let traces = s.defaults.traces.is_some();
     json(
         &read(&s.reads, move |c, _| {
             known(c, project.as_deref())?;
-            Ok(usage::days::days(
-                c,
-                project.as_deref(),
-                (since, now),
-                traces,
-            )?)
+            Ok(usage::days::days(c, project.as_deref(), (since, now))?)
         })
         .await?,
     )

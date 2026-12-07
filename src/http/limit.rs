@@ -3,8 +3,7 @@
 //! `Retry-After` until midnight UTC or until the signal's bucket takes
 //! items again, at most [`MAX_WAIT`], and an `X-Sentry-Rate-Limits` entry
 //! per refused category, which the [`super::headers`] middleware puts
-//! after Davy's fixed [`super::RATE`], or [`super::traces::RATE`] with
-//! traces on.
+//! after Davy's fixed [`super::RATE`].
 
 use super::{App, Failure};
 use crate::{

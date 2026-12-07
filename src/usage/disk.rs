@@ -128,15 +128,6 @@ impl Disk {
             .saturating_add(self.traces())
             .saturating_add(self.fixed())
     }
-    /// This walk with the trace days counted as other files, as a server
-    /// without `--unstable-traces` names no trace day.
-    #[must_use]
-    pub fn traces_as_other(mut self) -> Self {
-        self.other = self.other.saturating_add(self.traces());
-        self.trace_closed.clear();
-        (self.trace_today, self.trace_cold) = (0, 0);
-        self
-    }
     /// What is neither logs nor spans.
     pub fn fixed(&self) -> u64 {
         self.sqlite

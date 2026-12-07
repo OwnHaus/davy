@@ -44,7 +44,7 @@ pub struct IssueContext {
     pub logs_cold: Option<ColdNote>,
     /// What users wrote about this issue's events, newest first.
     pub feedback: Vec<IssueFeedback>,
-    /// The newest event's trace in brief, only with `--unstable-traces`.
+    /// The newest event's trace in brief, when the event has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<TraceSummary>,
 }
@@ -74,21 +74,20 @@ pub struct Args {
     pub issue_id: i64,
     #[arg(long)]
     pub data: PathBuf,
-    /// Hidden: with `--unstable-traces`, the context has `trace`.
     #[command(flatten)]
     pub traces: Flags,
 }
 
 /// `davy context`: the context of the issue as JSON on `out`, with
-/// `trace` when the flags say the server runs with `--unstable-traces`,
-/// read as the MCP tool reads it. Errs when there is no such issue.
+/// `trace` read as the MCP tool reads it. Errs when there is no such
+/// issue.
 pub fn cli(out: &mut impl Write, args: &Args) -> Result<()> {
     let (id, data) = (args.issue_id, args.data.as_path());
     let days = args.traces.days()?;
     let c = store::open(data)?;
-    let spans = days.map(|d| spans(data, d));
+    let spans = spans(data, days);
     let context =
-        with_trace(&c, data, id, spans.as_ref())?.ok_or_else(|| anyhow!("no issue {id}"))?;
+        with_trace(&c, data, id, Some(&spans))?.ok_or_else(|| anyhow!("no issue {id}"))?;
     writeln!(out, "{}", crate::text::json(&context, true)?)?;
     Ok(())
 }
@@ -303,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn davy_context_gives_the_trace_only_with_the_traces_flag() {
+    fn davy_context_gives_the_trace() {
         use crate::traces::{flags::Flags, hex, view::fixture};
         let end = crate::time::now_ns() - 3_600_000_000_000;
         let data = fixture::data("context-cli-trace", end);
@@ -317,10 +316,7 @@ mod tests {
             cli(&mut out, &args).unwrap();
             serde_json::from_slice::<Value>(&out).unwrap()
         };
-        let on = run(Flags {
-            unstable_traces: true,
-            trace_retention_days: 30,
-        });
+        let on = run(Flags::default());
         assert_eq!(
             on["trace"],
             json!({
@@ -338,10 +334,8 @@ mod tests {
                 "more": "get_trace",
             })
         );
-        let off = run(Flags::default());
-        assert!(off.get("trace").is_none(), "{off}");
-        assert_eq!(off["issue"]["project"], "api");
-        assert_eq!(off["logs"][0]["message"], "lock wait on orders");
+        assert_eq!(on["issue"]["project"], "api");
+        assert_eq!(on["logs"][0]["message"], "lock wait on orders");
         let mut out = Vec::new();
         let unknown = Args {
             issue_id: 99,

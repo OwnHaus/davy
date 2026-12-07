@@ -19,7 +19,7 @@ pub(super) fn day(s: &str) -> Date {
 pub(super) fn errors_only() -> Input {
     let first = day("2026-11-17");
     Input {
-        traces: None,
+        traces: TraceInput::default(),
         today: day("2026-11-24"),
         closed: Vec::new(),
         davy: 3 * GB,

@@ -21,10 +21,11 @@ use tower::ServiceExt;
 
 const ADMIN: &str = "a-test-token-that-is-long-enough!";
 
-const READ_TOOLS: [&str; 12] = [
+const READ_TOOLS: [&str; 15] = [
     "connect_project",
     "count_logs",
     "drop_rules",
+    "get_trace",
     "issue_context",
     "ledger",
     "log_patterns",
@@ -32,6 +33,8 @@ const READ_TOOLS: [&str; 12] = [
     "release_health",
     "schema",
     "search_logs",
+    "search_spans",
+    "span_stats",
     "sql",
     "usage",
 ];
@@ -162,7 +165,6 @@ fn the_table_classifies_every_tool_and_no_other_name() {
     names.sort();
     let all = sorted(&[
         &READ_TOOLS,
-        &["get_trace", "search_spans", "span_stats"],
         &TRIAGE_TOOLS,
         &["set_retention", "drop_rule_live"],
     ]);
