@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Davy: errors, logs, uptime and alerts in one self-hosted binary</title>
-<meta name="description" content="Davy is one self-hosted Rust binary for error tracking, logs, uptime and alerts. Apps keep their Sentry SDK and log shippers. Coding agents use it over MCP. AGPL-3.0.">
+<title>Davy: errors, traces, logs, uptime and alerts in one self-hosted binary</title>
+<meta name="description" content="Davy is one self-hosted Rust binary for error tracking, traces, logs, uptime and alerts. Apps keep their Sentry SDK, OpenTelemetry exporters and log shippers. Coding agents use it over MCP. AGPL-3.0.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 32'%3E%3Cpath d='M4.5 7.5h11v1.6h-11zM4 23.1h12v2.4H4zM3.4 25.5h13.2v4.6c0 .8-.6 1.4-1.4 1.4H4.8c-.8 0-1.4-.6-1.4-1.4z' fill='%231b1f17'/%3E%3Cpath d='M6 9v14M10 9v14M14 9v14' stroke='%231b1f17'/%3E%3Cpath d='M10 15.4c1 1.6 1.7 2.9 1.7 4.1 0 1.2-.8 2-1.7 2s-1.7-.8-1.7-2c0-1.2.7-2.5 1.7-4.1z' fill='%23d98a1f'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
@@ -54,11 +54,11 @@
 
 <section class="hero" id="top" aria-labelledby="h1">
   <div class="plate wrap">
-    <h1 id="h1">Errors, logs, uptime and alerts in&nbsp;one&nbsp;binary.</h1>
+    <h1 id="h1">Errors, traces, logs, uptime and alerts in&nbsp;one&nbsp;binary.</h1>
 
     <div class="hero-grid">
       <div class="hero-text">
-        <p class="lede">Davy runs on your own server. It is one Rust binary of about 30&nbsp;MB, with SQLite and Tantivy inside, and nothing to run next to it. Your apps keep their Sentry SDK and log shippers.</p>
+        <p class="lede">Davy runs on your own server. It is one Rust binary of about 50&nbsp;MB, with SQLite and Tantivy inside, and nothing to run next to it. Your apps keep their Sentry SDK and log shippers.</p>
 
         <div class="prompt">
           <p class="prompt-label">Give your coding agent this prompt in the app's repository:</p>
@@ -164,8 +164,9 @@ Follow docs/install.md in https://github.com/OwnHaus/davy from top to bottom.</c
 </span><span class="l">sourceToken: &lt;key&gt;</span></code></pre></div>
       </div>
       <div class="fit">
-        <h3>OpenTelemetry logs</h3>
+        <h3>OpenTelemetry logs and traces</h3>
         <div class="code-plate"><pre><code><span class="l">OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://davy.example.com/v1/logs
+</span><span class="l">OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://davy.example.com/v1/traces
 </span><span class="l">OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $DAVY_LOG_KEY"</span></code></pre></div>
       </div>
       <div class="aside">
@@ -188,7 +189,7 @@ Follow docs/install.md in https://github.com/OwnHaus/davy from top to bottom.</c
           <tr><td><code>Sentry.AspNetCore</code></td><td>the DSN</td></tr>
           <tr><td><code>sentry-go</code></td><td>the DSN</td></tr>
           <tr><td>pino, Vector, Fluent Bit or another Logtail shipper</td><td>the endpoint and source token</td></tr>
-          <tr><td>an OpenTelemetry log exporter</td><td>two environment variables</td></tr>
+          <tr><td>an OpenTelemetry log or trace exporter</td><td>two environment variables</td></tr>
           <tr><td>a Vercel Log Drain</td><td>the endpoint and a custom header</td></tr>
           <tr><td>Claude Code, Codex or Cursor</td><td>one MCP config from <code>davy mcp-config</code></td></tr>
         </tbody>
@@ -239,7 +240,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
         <div class="code-plate small"><pre><code><span class="dir">→</span> mark_fixed {"issue_id": 1, "release": "pantry-api@2.4.2"}
 <span class="dir">←</span> issue 1 resolved in release pantry-api@2.4.2</code></pre></div>
       </div>
-      <figcaption><span class="fig">Fig. 5.</span> Two of the sixteen tools. The replies are cut short here; <code>mark_fixed</code> answers in exactly these words.</figcaption>
+      <figcaption><span class="fig">Fig. 5.</span> Two of the twenty-one tools. The replies are cut short here; <code>mark_fixed</code> answers in exactly these words.</figcaption>
     </figure>
 
     <figure class="beat b4">
@@ -330,7 +331,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
     </figure>
     <div class="notes">
       <h2 class="runin">Stacks</h2>
-      <p>Minified browser stacks turn back into source through maps uploaded with <code>sentry-cli</code>. Logs written next to an error show up on the error.</p>
+      <p>Minified browser stacks turn back into source through maps uploaded with <code>sentry-cli</code>. Logs written next to an error show up on the error, and so does the trace of the request it broke, as a waterfall of its spans.</p>
       <p>What users write in the SDK's feedback widget shows up on the issue. Release health counts the sessions the SDKs send: crash-free sessions and users per release.</p>
     </div>
   </article>
@@ -378,7 +379,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
       <p>The day the disk fills at the current rate, per project, from the first hour of data. The savings view names the log patterns nobody searches, logs kept longer than anyone reads and the noisiest issues, each with the command that frees the space.</p>
       <div class="code-plate small"><pre><code><span class="l">davy usage --view savings \
 </span><span class="l">  --data /var/lib/davy</span></code></pre></div>
-      <p class="aside">The web UI has the same page, under Usage. Disk and drop rules are on <code>main</code> and come in the next release.</p>
+      <p class="aside">The web UI has the same page, under Usage.</p>
     </div>
     <div class="duo-col">
       <h2 class="runin">Drop rules</h2>
@@ -397,10 +398,12 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
     <p class="agents-alt">or <code>--client codex</code>, <code>--client cursor</code></p>
   </div>
   <h2 id="agents-h" class="say">Your coding agent reads the same flame.</h2>
-  <p class="intro wide">An MCP server with sixteen tools. The agent searches logs, reads an issue with its stack trace, runs read-only SQL and marks the issue fixed. Every operator step is also a CLI command with <code>--json</code>.</p>
+  <p class="intro wide">An MCP server with twenty-one tools. The agent searches logs and spans, reads an issue with its stack trace and the trace of its request, runs read-only SQL and marks the issue fixed. Every operator step is also a CLI command with <code>--json</code>.</p>
 
   <dl class="tools">
-    <div><dt><code>issue_context</code></dt><dd>The stack with source lines, breadcrumbs, releases, the logs around the error and what users wrote about it, in one call.</dd></div>
+    <div><dt><code>issue_context</code></dt><dd>The stack with source lines, breadcrumbs, releases, the logs around the error, the trace of its request and what users wrote about it, in one call.</dd></div>
+    <div><dt><code>get_trace</code></dt><dd>One trace as a tree with its error events and log lines, or one span with every attribute.</dd></div>
+    <div><dt><code>search_spans</code> and <code>span_stats</code></dt><dd>Spans by name, service or attribute, and their counts, error rates and durations, to find what got slow.</dd></div>
     <div><dt><code>search_logs</code></dt><dd>The log search the UI uses. A bare word such as a request ID matches every attribute value.</dd></div>
     <div><dt><code>log_patterns</code></dt><dd>The shapes of the log lines that take the most bytes, with ids, numbers and quoted values masked, to see what fills the logs.</dd></div>
     <div><dt><code>count_logs</code></dt><dd>How many logs match per time bucket, to see how often something happens and since when.</dd></div>
@@ -410,7 +413,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
     <div><dt><code>connect_project</code></dt><dd>An existing project's DSN, SDK setup and a test-event command. <code>project_status</code> then confirms the events arrive.</dd></div>
     <div><dt><code>usage</code></dt><dd>What each project sent and the day the disk fills at the current rate. The savings view names what could take less, with the command that frees it.</dd></div>
     <div><dt><code>drop_rule_shadow</code></dt><dd>Stages a rule that drops log lines nobody reads. It only counts what it would drop until a person makes it live.</dd></div>
-    <div><dt><code>set_retention</code></dt><dd>How many days a project keeps its logs and its errors.</dd></div>
+    <div><dt><code>set_retention</code></dt><dd>How many days a project keeps its logs, its errors and its spans.</dd></div>
     <div><dt><code>submit_feedback</code></dt><dd>Tells whoever runs Davy that a tool was missing or wrong. Davy sends it nowhere else.</dd></div>
   </dl>
 
@@ -467,24 +470,24 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
     <h2 id="inside-h" class="say">One binary. Nothing next&nbsp;to&nbsp;it.</h2>
     <p class="intro">Davy's gauze kept the flame in and the gas out. The binary works the same way: one process and one data directory, with no database server, queue or cache to run beside it.</p>
     <ol class="key">
-      <li><b>A</b><span>Ingest over HTTP: Sentry envelopes, Logtail, OpenTelemetry logs, Vercel Log Drains, heartbeats.</span></li>
+      <li><b>A</b><span>Ingest over HTTP: Sentry envelopes, Logtail, OpenTelemetry logs and traces, Vercel Log Drains, heartbeats.</span></li>
       <li><b>B</b><span>Grouping, and source maps that turn minified stacks back into source.</span></li>
       <li><b>C</b><span>SQLite for issues, events, monitors and alerts. One writer thread.</span></li>
-      <li><b>D</b><span>Tantivy for logs, one index per UTC day.</span></li>
+      <li><b>D</b><span>Tantivy for logs and for spans, one index per UTC day.</span></li>
       <li><b>E</b><span>Uptime checks and the alert sender.</span></li>
       <li><b>F</b><span>The web UI, the CLI and the MCP server.</span></li>
     </ol>
-    <div class="code-plate small ls"><pre tabindex="0" aria-label="Binary sizes of the 0.1.0 release"><code><span class="c">$ wc -c davy-*</span>
- 28383824 davy-aarch64-apple-darwin
- 31375328 davy-aarch64-unknown-linux-musl
- 30034560 davy-x86_64-apple-darwin
- 33172840 davy-x86_64-unknown-linux-musl
-122966552 total</code></pre></div>
+    <div class="code-plate small ls"><pre tabindex="0" aria-label="Binary sizes of the 0.5.3 release"><code><span class="c">$ wc -c davy-*</span>
+ 36513296 davy-aarch64-apple-darwin
+ 51844776 davy-aarch64-unknown-linux-musl
+ 38744032 davy-x86_64-apple-darwin
+ 53938008 davy-x86_64-unknown-linux-musl
+181040112 total</code></pre></div>
     <ul class="facts">
-      <li>28 to 33&nbsp;MB, from the 0.1.0 release. Static builds for Linux on x86_64 and aarch64, builds for macOS on Apple silicon and Intel, and a signed multi-arch image.</li>
+      <li>37 to 54&nbsp;MB, from the 0.5.3 release. Static builds for Linux on x86_64 and aarch64, builds for macOS on Apple silicon and Intel, and a signed multi-arch image.</li>
       <li>Under a burst, ingest answers 429 and the SDKs back off.</li>
       <li>Davy keeps its own warnings and errors as the logs of a project of its own, so your agent searches them like any app's.</li>
-      <li>Errors are kept 100 years and logs 30 days, unless a project or <code>davy serve</code> says otherwise.</li>
+      <li>Errors are kept 100 years, logs and spans 30 days, unless a project or <code>davy serve</code> says otherwise.</li>
     </ul>
   </div>
 </section>
@@ -555,10 +558,10 @@ Follow docs/install.md in https://github.com/OwnHaus/davy from top to bottom.</c
     <p>Every release ships with checksums, a CycloneDX SBOM per binary, build provenance and a signed multi-arch image. Before 0.1.0 the server and the web UI each went through an internal penetration test. The reports list every finding: <a href="https://github.com/OwnHaus/davy/blob/main/docs/security/pentest-0.1.0.md">server</a>, <a href="https://github.com/OwnHaus/davy/blob/main/docs/security/pentest-ui-0.1.0.md">web UI</a>.</p>
   </div>
   <div class="open-b">
-    <h3>What 0.1.0 does not do yet</h3>
+    <h3>What Davy does not do yet</h3>
     <ul>
-      <li>One team per server, no roles or SSO.</li>
-      <li>No tracing or performance monitoring, session replay or dashboards.</li>
+      <li>One team per server, no roles. Sign-in through OpenID Connect, but no SAML or SCIM.</li>
+      <li>No profiling, session replay or dashboards. Traces have a waterfall each but no service map or span search page.</li>
       <li>Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation.</li>
       <li>Monitors, channels and projects are created from the CLI, not the UI.</li>
     </ul>
