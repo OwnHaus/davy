@@ -53,8 +53,9 @@ tracing::error!("Davy test error");
 The [0.49.6 tracing guide](https://docs.rs/sentry-tracing/0.49.6/sentry_tracing/)
 replaces the deprecated combined `sentry_tracing::layer()` with separate
 layers. Use `ErrorLayer` for issues; `LogLayer` (with its `logs` feature) is
-for structured logs. Davy drops transactions and spans, so no `SpanLayer`
-or trace sampling is needed here.
+for structured logs. Davy stores transactions as traces too: `SpanLayer` and
+a `traces_sample_rate` in the client options send them. The e2e suite does
+not send spans from Rust yet.
 
 ## 3. Check
 

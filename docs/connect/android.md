@@ -17,8 +17,9 @@ The [official manual setup](https://docs.sentry.io/platforms/android/manual-setu
 currently documents 8.65.0. Davy has no Android SDK version verified by its
 e2e suite yet. The SDK version above is a documented setup version, not a
 claim that it has passed an Android-to-Davy test. Report the version when
-you verify your device. Only error envelopes and sessions are relevant;
-Davy does not process native crash attachments or performance traces.
+you verify your device. Error envelopes, sessions and transactions from
+`tracesSampleRate` are relevant; Davy does not process native crash
+attachments.
 
 ## 2. Keep the DSN outside committed configuration
 

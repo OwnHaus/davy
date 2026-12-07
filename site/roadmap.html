@@ -57,15 +57,6 @@
     <p class="intro">Each shipped part carries the day it landed on <code>main</code>. The same list is in <a href="https://github.com/OwnHaus/davy/blob/main/roadmap.json">roadmap.json</a>, which this page is written from, and the <a href="https://github.com/OwnHaus/davy/blob/main/CHANGELOG.md">changelog</a> has every detail.</p>
   </header>
   <div class="stages"><!--roadmap:start-->
-    <section class="stage next" aria-labelledby="st-next">
-      <div class="stage-h">
-        <h2 id="st-next">Next</h2>
-        <p>In about this order.</p>
-      </div>
-      <ol class="items">
-        <li id="traces"><h3>Traces</h3><p>Transactions and spans from the Sentry SDKs and OTLP traces, kept per day like logs, linked to errors and logs by trace ID, with a tool for agents.</p></li>
-      </ol>
-    </section>
     <section class="stage later" aria-labelledby="st-later">
       <div class="stage-h">
         <h2 id="st-later">Later</h2>
@@ -75,6 +66,15 @@
         <li id="status-page"><h3>A public status page</h3><p>A page for the people who use your app, built from the uptime checks.</p></li>
         <li id="integrations"><h3>Alert rules and integrations</h3><p>Conditions on issues and logs, issues opened in GitHub and Linear, and alerts to Microsoft Teams and PagerDuty.</p></li>
         <li id="hosted"><h3>A hosted Davy, run by us</h3><p>The same Davy, for teams that would rather not run a server.</p></li>
+      </ol>
+    </section>
+    <section class="stage unreleased" aria-labelledby="st-unreleased">
+      <div class="stage-h">
+        <h2 id="st-unreleased">On main</h2>
+        <p>Shipped since the last release, in the next one.</p>
+      </div>
+      <ol class="items">
+        <li id="traces"><h3>Traces</h3><p>Spans from the Sentry SDKs and OpenTelemetry, linked to errors and logs by trace ID, with three tools for agents and a waterfall in the web UI.</p><time datetime="2026-12-07">Dec 7</time></li>
       </ol>
     </section>
     <section class="stage v0-3-0" aria-labelledby="st-v0-3-0">

@@ -4,10 +4,29 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- Traces. Davy stores the spans the Sentry SDKs send with `tracesSampleRate` (transactions and the v2 span stream of `@sentry/node` 10 and sentry-python 3) and what an OpenTelemetry trace exporter sends to `/v1/traces`, in protobuf or JSON, with the key of the project's DSN. Spans have their own writer, memory and disk floor, so a flood of spans costs no error event or log line.
+- The MCP tools `get_trace` (one trace as a tree with its error events and log lines, or one span with every attribute), `search_spans` and `span_stats` (counts, error rates and durations per name, service, op, project or attribute), all of level read. `issue_context` gives the trace of the newest event: its root, the span that threw with the path down to it, and the slowest spans. `project_status` shows the time of the last span and `retention.traces`.
+- `davy trace` and `davy traces` print the same in a terminal, and `davy context` shows the trace of an issue. The web UI shows each trace as a waterfall at `/ui/traces/ID`, linked from an event and a log line.
+- Spans are kept 30 days: `davy serve --trace-retention-days`, `davy project retention --traces` and `traces_days` of `set_retention` change it. A project stores at most 5,000,000 spans a UTC day: `davy serve --span-quota-default` and `davy project quota --spans` and `--spike-spans` change it. `davy project traces SLUG --keep 0.1` keeps a tenth of a project's traces, whole, and `--keep 0` turns its traces off.
+- `davy usage`, the MCP tool `usage` and the web UI's usage page count spans stored per project, add them to the forecast of when the disk fills, and name each project's span quota and spike. `davy backup` and the cold tier take spans like logs: one `--hot-days` covers both.
+
 ### Changed
 
-- `davy usage`, the MCP tool `usage` and `GET /ui/api/usage` no longer name spans. 0.5.2 and 0.5.3 listed a `spans` signal for each project, always 0, as traces are not released yet. A project's `limits` name no span quota, spike or refused span either, whatever span settings the project holds.
+- The rate limit Davy answers to every SDK request no longer names transactions and spans: it is `86400:replay;profile;profile_chunk:organization`. An SDK that got the old one from 0.5.3 or earlier keeps it for up to 24 hours, so traces start to arrive within a day of the upgrade, or at once when the app restarts.
+- `/v1/traces` takes spans where it answered `404`.
+- `davy usage`, the MCP tool `usage` and `GET /ui/api/usage` name spans again: `spans_stored` and `traces_days` per project, and `basis.traces`, which is `null` without spans.
+- `davy doctor` checks the trace store.
 - The table of `davy usage` has a wider signal column, so the `logs_filtered` row lines up with the others.
+
+### Upgrade notes
+
+- Give Davy 30 seconds to stop. On a stop it writes the spans and logs its queues hold before it exits, which took up to 25 s for a full queue on an Apple M2 Max, and a service manager that kills it sooner loses spans Davy accepted. systemd waits 90 s by default, which `davy systemd-unit` keeps. `docker stop` waits 10 s: use `docker stop --time 30`, `docker run --stop-timeout 30` or `stop_grace_period: 30s` in Compose, as [Docker](docs/docker.md) shows. launchd waits 20 s: the job `davy setup --service launchd` now writes has `ExitTimeOut` 30, and a `~/Library/LaunchAgents/davy.plist` written by an older one needs `<key>ExitTimeOut</key><integer>30</integer>` added inside its `<dict>`, then `launchctl bootout gui/$(id -u)/davy` and `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/davy.plist`.
+- Cold span files are version 2. An older Davy refuses to read them, so after a day of spans turned cold, going back to 0.5.3 loses access to those days of spans until you upgrade again. Errors and logs are unaffected.
+- `davy serve` no longer takes the hidden flag `--unstable-traces`, as every server takes spans now. A command line that still passes it stops with an error, so drop the flag before the upgrade.
+- The database stays at schema version 33, which 0.5.3 brought, so the upgrade runs no migration.
+- An SDK sends spans only with a sample rate: `tracesSampleRate` in JavaScript, `traces_sample_rate` in Python. Apps that already set one start sending spans after the upgrade, up to the span quota of 5,000,000 a project a day. Look at `davy usage` the day after: `davy project traces SLUG --keep 0.1` keeps a tenth of a project's traces, or lower the rate in the app. To store none for a project, run `davy project traces SLUG --keep 0` before the upgrade.
 
 ## 0.5.3 (2026-12-06)
 

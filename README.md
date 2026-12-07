@@ -8,7 +8,7 @@
 <h1 align="center">Davy</h1>
 
 <p align="center">
-  Error tracking, logs, uptime and alerts in one self-hosted binary.<br>
+  Error tracking, traces, logs, uptime and alerts in one self-hosted binary.<br>
   Your existing Sentry SDK and log shippers send to it unchanged.
 </p>
 
@@ -30,16 +30,17 @@
   <img alt="The issue list: errors grouped into issues, each with a 24-hour strip of events, and an inspector with the latest stack trace." src="docs/images/issues-light.png">
 </picture>
 
-Davy replaces Sentry and Better Stack for a team that wants to run its own. It is one Rust binary of about 30 MB, with SQLite and Tantivy inside. There is no database server, queue or cache to run next to it. Apps switch by changing the DSN or the log token, not their code. Coding agents read errors and logs and mark issues fixed over MCP.
+Davy replaces Sentry and Better Stack for a team that wants to run its own. It is one Rust binary of about 30 MB, with SQLite and Tantivy inside. There is no database server, queue or cache to run next to it. Apps switch by changing the DSN or the log token, not their code. Coding agents read errors, traces and logs and mark issues fixed over MCP.
 
 ## What it does
 
 - **Errors.** Takes what the official Sentry SDKs send, groups it into issues and reopens an issue when it comes back in the release that fixed it or a newer one. Minified browser stacks turn back into source through maps uploaded with `sentry-cli`. What users write in the SDK's feedback widget shows up on the issue, and the SDK's client reports say what it dropped before sending. Release health counts the sessions the SDKs send, so crash-free sessions and users show per release.
 - **Logs.** Takes logs from Logtail shippers (pino, Vector, Fluent Bit), OpenTelemetry, Vercel Log Drains and Sentry's logger, with full-text search, a histogram and live tail. Logs next to an error show up on the error.
+- **Traces.** Takes the spans the Sentry SDKs send with a sample rate and what OpenTelemetry trace exporters send, links them to the errors and logs of the same request, and shows each trace as a waterfall. An agent sees which call threw and which one was slow.
 - **Uptime.** HTTP checks with status and keyword, and heartbeats for cron jobs, which also take the cron check-ins of the Sentry SDKs (`Sentry.withMonitor`) with their crontab schedule and time zone.
 - **Alerts.** A notice when an issue is new or regressed and when a monitor goes down or comes back, never on every event. To webhooks (signed), Slack and e-mail.
-- **Agents.** An MCP server with eighteen tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `release_health`, `issue_context`, `mark_fixed`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live` and `ledger`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
-- **Web UI.** Triage issues from the keyboard, read stack traces and breadcrumbs, search logs. Light and dark.
+- **Agents.** An MCP server with twenty-one tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `issue_context`, `mark_fixed`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live` and `ledger`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
+- **Web UI.** Triage issues from the keyboard, read stack traces and breadcrumbs, follow a trace, search logs. Light and dark.
 
 ## Quick start
 
@@ -100,11 +101,11 @@ Run `davy connect my-app --data /var/lib/davy --sdk node` for JSON with the DSN,
 | `Sentry.AspNetCore` | the DSN | [.NET](docs/connect/dotnet.md) |
 | `sentry-go` | the DSN | [Go](docs/connect/go.md) |
 | pino, Vector, Fluent Bit or another Logtail shipper | the endpoint and source token | [Logtail](docs/connect/logtail.md) |
-| an OpenTelemetry log exporter | two environment variables | [OpenTelemetry](docs/connect/opentelemetry.md) |
+| an OpenTelemetry log or trace exporter | two environment variables | [OpenTelemetry](docs/connect/opentelemetry.md) |
 | a Vercel Log Drain | the endpoint and a custom header | [Vercel](docs/connect/vercel.md) |
 | Claude Code, Codex or Cursor | one MCP config from `davy mcp-config` | [Agents](docs/connect/agents.md) |
 
-The tests run the real `@sentry/node` 7 and 10, `@logtail/pino`, the OpenTelemetry exporters, `sentry-cli` and an MCP client against the release binary. The Python and Go SDKs speak the same protocol and are not in the tests yet.
+The tests run the real `@sentry/node` 7 and 10, `@logtail/pino`, the OpenTelemetry exporters, `sentry-cli` and an MCP client against the release binary. The spans of sentry-python 3 are tested from a capture of the real SDK; its errors and the Go SDK speak the same protocol and are not in the tests yet.
 
 ## A look around
 
@@ -126,15 +127,16 @@ Log search takes the same query as `davy logs`. Drag across the histogram to zoo
 
 `davy mcp-config --client claude-code` (or `codex`, `cursor`) prints the config. The agent then gets:
 
-- `issue_context`: the stack with source lines, breadcrumbs, releases, the logs around the error and what users wrote about it, in one call.
+- `issue_context`: the stack with source lines, breadcrumbs, releases, the logs around the error, the trace it happened in and what users wrote about it, in one call.
 - `sql`: one read-only SQLite query, with `schema` to see the tables.
 - `search_logs`: the log search the UI uses. A bare word such as a request ID matches the message and every attribute value.
 - `count_logs`: how many logs match per time bucket, with the filters of `search_logs`, to see how often something happens and since when. With `by` it lists the levels, services, patterns, projects or attribute values with the most logs, such as the status codes a route answered.
 - `log_patterns`: what fills the logs. The line shapes with the most bytes in a window, each with an example, its share and its levels and services. Its id filters `search_logs` and `count_logs`.
+- `get_trace`, `search_spans` and `span_stats`: one trace as a tree, spans by what they did, and counts and durations per group, as [Traces](#traces) shows.
 - `connect_project`: existing project DSN, SDK setup and a test-event command; creating projects requires local `davy connect`.
-- `project_status`: event and issue counts and last event/log times to confirm ingest, and how long the project keeps its logs and errors.
-- `set_retention`: how many days a project keeps its logs and its errors. Errors are kept 100 years and logs 30 days unless a project or `davy serve` says otherwise.
-- `usage`: what each project stores, how fast the logs grow and when the disk fills, with a what-if for another retention or log volume. `davy usage` prints the same in a terminal.
+- `project_status`: event and issue counts and last event, log and span times to confirm ingest, and how long the project keeps its logs, errors and spans.
+- `set_retention`: how many days a project keeps its logs, errors and spans. Errors are kept 100 years, logs and spans 30 days unless a project or `davy serve` says otherwise.
+- `usage`: what each project stores, how fast the logs and spans grow and when the disk fills, with a what-if for another retention or log volume. `davy usage` prints the same in a terminal.
 - `release_health`: crash-free sessions and users per release, from the sessions the SDKs send, to tell whether a new release crashes more than the one before.
 - `mark_fixed`: resolves an issue in a release. It reopens only if the error comes back in that release or a newer one, not from older ones still running.
 - `submit_feedback`: tells whoever runs Davy that a tool was missing or wrong. Davy sends it nowhere else.
@@ -151,9 +153,40 @@ davy logs --data ./data --since 1h --level error --count --by attributes.res.sta
 davy resolve 12 --data ./data --release 1.4.0
 ```
 
+## Traces
+
+Spans show what a request did before it failed: which calls it made, which one was slow and which one threw. Davy takes them from the SDKs that already send it errors, with the same DSN.
+
+- **Sentry SDKs.** Set `tracesSampleRate` in `Sentry.init` (`traces_sample_rate` in Python), such as `1` to send every trace or `0.1` for a tenth. Transactions and the v2 span stream (`traceLifecycle: 'stream'` in JavaScript, the default of sentry-python 3) both work.
+- **OpenTelemetry.** Point the trace exporter at Davy with the key of the project's DSN:
+
+  ```sh
+  export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://davy.example.com/v1/traces
+  export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $DAVY_LOG_KEY"
+  ```
+
+An error event and the log lines written during a request carry its trace id, so `issue_context` gives the trace of the latest event: the root span, the span that threw with the path down to it, and the slowest spans. The web UI shows a waterfall of each trace, linked from an event and from a log line.
+
+Over MCP, an agent gets three more tools:
+
+- `get_trace`: one trace as a tree, with its error events and log lines, or one span with every attribute.
+- `search_spans`: spans by text, service, name, status, duration and time, newest or slowest first.
+- `span_stats`: span counts, error rates and durations per name, service, op, project or attribute, to see which call got slow and since when.
+
+The same is in the CLI:
+
+```sh
+davy trace 4bf92f3577b34da6a3ce929d0e0e4736 --data ./data
+davy traces --data ./data --project my-app --status error --since 1h --order slowest
+davy traces --data ./data --stats --by name --since 24h
+davy project traces my-app --data ./data --keep 0.1
+```
+
+Spans are kept 30 days unless `davy serve --trace-retention-days` or `davy project retention --traces` says otherwise, and a project stores at most 5,000,000 a UTC day unless `--span-quota-default` or `davy project quota --spans` says otherwise. They have their own writer, memory and disk floor, so a flood of spans never costs an error or a log line. `davy usage` shows what they take and adds them to the forecast of when the disk fills.
+
 ## What it does not do yet
 
-Davy is at 0.1.0. One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No tracing or performance monitoring, session replay or dashboards. Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
+Davy is at 0.1.0. One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No profiling, session replay or dashboards, and traces have a waterfall per trace but no service map or span search page. Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
 
 ## Security
 

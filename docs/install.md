@@ -126,7 +126,7 @@ sudo systemctl enable davy
 sudo systemctl restart davy
 ```
 
-`systemctl enable` prints that it created a symlink. The others print nothing. On a Mac, run the commands in `next` instead. If the service does not start, `sudo journalctl -u davy -n 50` shows why.
+`systemctl enable` prints that it created a symlink. The others print nothing. On a stop the server first writes the spans and logs it holds, which can take up to 25 s; systemd waits 90 s before it kills it, so leave `TimeoutStopSec` at that default or above 30 s. On a Mac, run the commands in `next` instead. If the service does not start, `sudo journalctl -u davy -n 50` shows why.
 
 ## 7. TLS
 
