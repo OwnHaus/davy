@@ -610,7 +610,7 @@ fn a_report_says_which_default_log_retention_it_assumed() {
     assert_eq!(r.json(false)["default_log_days"], json!(90));
     let mut text = Vec::new();
     r.text(&mut text).unwrap();
-    let line = "assuming  90 days of logs for projects without their own; give --log-retention-days as davy serve has it\n";
+    let line = "assuming  90 days of logs for projects without their own; give --log-retention-days and --trace-retention-days as davy serve has them\n";
     assert!(String::from_utf8(text).unwrap().contains(line));
     c.execute("UPDATE projects SET log_retention_days = 7", [])
         .unwrap();

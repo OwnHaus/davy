@@ -54,7 +54,7 @@ enum Command {
     /// by DAVY_TOKEN_FILE or DATA/token it also serves MCP at /mcp and takes
     /// source map uploads.
     Serve(davy::serve::Args),
-    /// The apps that send errors and logs, each with its own DSN.
+    /// The apps that send errors, logs and spans, each with its own DSN.
     Project {
         #[command(subcommand)]
         command: Project,
@@ -142,7 +142,7 @@ enum Command {
         json: bool,
     },
     /// Prints what an agent needs to fix an issue as JSON: the issue, its newest
-    /// event, recent events, releases and the logs around it.
+    /// event, recent events, releases, the logs around it and its trace.
     Context(context::Args),
     /// Saves a test panic in DATA/crashes, as a panic of `davy serve` would
     /// be, and exits with 101. `davy serve` records it in Davy's own project.
@@ -227,9 +227,9 @@ enum Project {
     /// whether drain requests must be signed. The secret comes on standard
     /// input and is never printed.
     Vercel(davy::vercel::Args),
-    /// Shows or sets a project's daily quotas, error events and log bytes
-    /// a UTC day, and its spike rates, error events and log records a
-    /// second. Past either, ingest answers 429. A running server applies a
+    /// Shows or sets a project's daily quotas, error events, log bytes and
+    /// spans a UTC day, and its spike rates, error events, log records and
+    /// spans a second. Past either, ingest answers 429. A running server applies a
     /// change within 5 s. A project can pass its quota by the requests in
     /// flight when it reached it, and a hard kill of the server can lose up
     /// to 5 s of counts.
@@ -252,9 +252,10 @@ enum Project {
         #[arg(long)]
         public_url: Option<url::Url>,
     },
-    /// Sets how many days a project keeps its logs and errors, and prints
-    /// its own settings as JSON, null where it follows the server's
-    /// --log-retention-days or --error-retention-days. With no setting it
+    /// Sets how many days a project keeps its logs, errors and spans, and
+    /// prints its own settings as JSON, null where it follows the server's
+    /// --log-retention-days, --error-retention-days or
+    /// --trace-retention-days. With no setting it
     /// only prints them. A running server deletes what is older within a
     /// minute, and an issue goes with its last event.
     Retention {
@@ -280,11 +281,11 @@ enum Project {
         max_error_retention_days: Option<retention::Days>,
     },
     /// Removes a project with its events, issues, user feedback, logs,
-    /// monitors, channels and counts. It shows what goes and asks first,
-    /// or takes --yes. The project's DSN stops working at once, within 5 s
-    /// on a running server, which deletes the data within minutes, its
-    /// logs after the next UTC midnight; a stopped one does at its next
-    /// start. Run again, it prints what is left. Source maps stay.
+    /// spans, monitors, channels and counts. It shows what goes and asks
+    /// first, or takes --yes. The project's DSN stops working at once,
+    /// within 5 s on a running server, which deletes the data within
+    /// minutes, its logs after the next UTC midnight and its spans up to a
+    /// day after that; a stopped one does at its next start. Run again, it prints what is left. Source maps stay.
     Remove(davy::removal::Args),
 }
 /// The command line, with help for the flags most commands share.

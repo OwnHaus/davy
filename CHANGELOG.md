@@ -19,6 +19,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - `davy usage`, the MCP tool `usage` and `GET /ui/api/usage` name spans again: `spans_stored` and `traces_days` per project, and `basis.traces`, which is `null` without spans.
 - `davy doctor` checks the trace store.
 - `/store/` past a quota or the spike rate reads and decompresses the request's body before it answers `429`, as only the body tells an error event from a transaction, which meet different quotas. It drained the body unread before. The key is still checked first, so a request with an unknown key costs no more.
+- A project removed with `davy project remove` takes up to a day longer to be gone: its row goes once a trace retention pass ran on the second UTC day after the removal, as a span may end up to a day after it arrived, where logs alone needed one on the next UTC day. This holds for a project that never sent a span too. Its help says so, and help across the CLI and the MCP instructions names spans where it named logs and errors.
 - The table of `davy usage` has a wider signal column, so the `logs_filtered` row lines up with the others.
 
 ### Upgrade notes

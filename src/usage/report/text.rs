@@ -35,7 +35,7 @@ impl Report {
         if let Some(n) = self.default_log_days {
             writeln!(
                 out,
-                "{:<9} {n} days of logs for projects without their own; give --log-retention-days as davy serve has it",
+                "{:<9} {n} days of logs for projects without their own; give --log-retention-days and --trace-retention-days as davy serve has them",
                 "assuming"
             )?;
         }

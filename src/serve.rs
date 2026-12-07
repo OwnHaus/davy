@@ -53,9 +53,10 @@ pub struct Args {
     /// are confirmed by the server itself.
     #[arg(long)]
     pub confirm_email_recipients: bool,
-    /// Closed days of logs kept as day indexes, searched fastest, 1 to
-    /// 36,500, or `off`. An older day turns into compressed cold files of
-    /// a tenth of its size or less, which the same searches read, slower.
+    /// Closed days of logs and spans kept as day indexes, searched
+    /// fastest, 1 to 36,500, or `off`. An older day turns into compressed
+    /// cold files, a tenth of its size or less for logs, which the same
+    /// searches read, slower.
     #[arg(long, default_value_t = retention::HotDays::default())]
     pub hot_days: retention::HotDays,
     /// The sender of alert e-mail, required when there is an SMTP URL.

@@ -58,7 +58,7 @@ To connect an existing app, call `connect_project`, then send its test_event com
 To triage, list open issues with `sql` (SELECT id,title,event_count,last_seen FROM issues WHERE status='unresolved' ORDER BY last_seen DESC LIMIT 20), \
 then call `issue_context` on one issue. It returns the stack with source lines, breadcrumbs, releases, the logs around the error and what users wrote about it. \
 Call `schema` before writing other SQL. To see how often a log line happens and since when, call `count_logs` before `search_logs`; to see which service, level or attribute value the logs come from, give it `by`. To see what fills the logs, call `log_patterns`. To see whether a release crashes more than the one before, call `release_health`. After a fix ships, call `mark_fixed`. \
-`project_status` shows how long a project keeps its logs and errors, and `set_retention` changes it. \
+`project_status` shows how long a project keeps its logs, errors and spans, and `set_retention` changes it. \
 Davy records its own warnings, errors and crashes in a project of its own, `davy` unless a person took that slug: `project_status` sums up its last 24 hours for any slug and names it in davy.project, `search_logs` with that project reads the lines, and a crash is an issue of level fatal there, which `issue_context` opens. \
 To see what each project stores, how fast it grows and when the disk fills, call `usage`; its what_if shows what another retention or log volume would do. \
 To see what dropping some logs would save, add a shadow rule with `drop_rule_shadow`: it drops nothing and counts, and `drop_rules` shows the result; a person makes a rule live with the command it gives. \
