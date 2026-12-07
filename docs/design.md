@@ -3238,3 +3238,377 @@ Each step is one commit and ends in a test that passes. The routes stayed closed
 - Default retention. 30 days, the same as logs, so one number answers how long Davy keeps a request's story, and the forecast shows what it costs.
 - OTLP exception events stay span events in this milestone and open no issue. Turning them into issues is its own change, with grouping and the duplicates of a service that sends both.
 - The 10 MiB cap for v2 containers stays. It follows the SDK's buffer, and a smaller cap would refuse what the SDK sends by design. What changed is how a container is parsed: into typed spans under a span budget of its own (see "Memory"), so its size costs spans, not errors.
+
+## A public status page
+
+Milestone 6 left status pages out. This section plans them. A status page is a page for the people who use an app, served by the same binary and built from the uptime monitors Davy already runs. A person or an agent writes the incident text, and a person decides what the public reads.
+
+### What an operator gets
+
+- `davy status page add acme --title "Acme"` makes a page at `/status/acme`. `--host status.acme.com` serves it at the root of that host name too, behind the operator's TLS proxy.
+- `davy status component add acme 4 --name "API"` puts monitor 4 on the page as the component "API". Only monitors put on a page show, each under the public name given, never the monitor's own name. The component's history starts on the day it is added. `--with-history` takes in the older days Davy still holds, up to 29.
+- The page shows the overall state, each component's state now, 90 day bars with the uptime of those days, open incidents with their newest updates, scheduled and running maintenance, and the incidents of the last 14 days. One page per notice keeps its whole story.
+- `/status/acme/status.json` gives the same as JSON and `/status/acme/feed.atom` as an Atom feed of published updates. They are the subscriptions of this milestone. A reader, a chat bot or another agent polls them.
+- An agent reads the page and drafts incidents, updates and maintenance over MCP. A draft is never public. A person publishes it with `davy status publish` or from the web UI. An agent publishes only with a full token a person unlocked for publishing, a separate unlock from the one for destructive changes.
+- No JavaScript on the public page. It is one HTML document with its styles inline, cached in memory and served without a database read, so a page that a thousand readers reload during an outage costs Davy what serving static bytes costs.
+- Search engines may index the page. Davy sends no robots rule, and drafts are never reachable.
+
+### Data shape
+
+```rust
+// src/status/mod.rs
+pub struct Page { id: i64, slug: Slug, title: Text<120>, host: Option<StatusHost>, feed_tag: String, version: i64 }
+pub struct Component { id: i64, page: i64, monitor: i64, name: Text<60>, group: Option<Text<60>>, description: Option<Text<200>>, position: i64, history_from: Day }
+pub struct Notice { id: i64, page: i64, kind: Kind, title: Text<120>, impact: Impact, starts_at: i64, ends_at: Option<i64>, published_at: Option<i64>, components: Vec<(i64, Effect)> }
+pub struct Update { id: i64, notice: i64, state: NoticeState, body: Text<2000>, author: Author, change: Option<Change>, created_at: i64, published_at: Option<i64> }
+pub struct Change { impact: Option<Impact>, components: Option<Vec<(i64, Effect)>>, window: Option<(i64, i64)> }
+
+pub enum Kind { Incident, Maintenance }
+pub enum Impact { None, Minor, Major, Critical }
+pub enum Effect { DegradedPerformance, PartialOutage, MajorOutage, UnderMaintenance }
+pub enum NoticeState { Investigating, Identified, Monitoring, Resolved, Scheduled, InProgress, Completed }
+pub enum ComponentState { Operational, DegradedPerformance, PartialOutage, MajorOutage, UnderMaintenance, NoData }
+pub enum Author { Person { name: String }, Cli, Admin, Token { name: String } }
+```
+
+- The values of `Impact`, `ComponentState` and the incident and maintenance states are the ones the widely read status JSON formats use (`operational`, `degraded_performance`, `partial_outage`, `major_outage`; `investigating`, `identified`, `monitoring`, `resolved`; `scheduled`, `in_progress`, `completed`; impact `none` to `critical`). A reader written for those formats understands Davy's values without a table.
+- `Slug` is 1 to 40 characters of `a-z`, `0-9` and `-`, not starting with `-`. `Text<N>` is trimmed text of 1 to N characters with no control character other than a line break. The parser refuses longer text rather than cutting it, as a cut sentence in public reads as a mistake. `Day` is a count of days since 1970-01-01 UTC.
+- `StatusHost` is a DNS name of 1 to 253 characters, lowercased, without a port or a trailing dot. It refuses an IP address, `localhost` and every name ending in `.localhost`, the host of the public URL, and every host the web UI guard or `/mcp` allows (`localhost`, `127.0.0.1`, `::1` and the public host, `src/ui/mod.rs` and `src/mcp.rs`). So a status host never shadows the web UI, MCP or `/healthz` for a caller that reaches them today.
+- The parser checks that a notice's states fit its kind. An incident takes `investigating`, `identified`, `monitoring` and `resolved`, a maintenance `scheduled`, `in_progress` and `completed`. An incident's effects are the first three of `Effect`, a maintenance's effect is always `under_maintenance`. A notice names 1 to 100 components of its own page. A test covers each refusal.
+- An update is a draft until it is published. A notice is a draft until its first update is published. Publishing sets `published_at` on the update, and on the notice when it is the first, in one transaction. A draft's id is always an update id. Discarding the only update of an unpublished notice removes the notice too.
+- The updates of a notice are ordered by `published_at`, then id. Publishing sets `published_at` to the later of the clock and the notice's newest `published_at`, so a clock that steps back cannot reorder them. The notice's state is the state of its newest published update.
+- An update may carry a `Change`: a new impact, a new list of components and effects, or a new maintenance window. Publishing applies it to the notice. Drafts carry no change of their own notice until then.
+- An incident's `starts_at` is the publish time of its first update. A person may give an earlier time at the CLI or in the web UI, no earlier than 29 days back. An agent cannot set it. The incident is open until an update says `resolved`, and a later update with another state opens it again. `ends_at` is the time of the newest `resolved` update while the incident is resolved, and empty while it is open.
+- A maintenance notice has a planned window, `starts_at` to `ends_at`. Its state follows the clock: `scheduled` before the window, `in_progress` inside it, `completed` after it. An update that says `completed` ends it early and sets `ends_at` to its publish time. An update's `Change` moves the window. Neither needs a write when the clock passes a boundary. A window that starts before its publish time needs a person, no earlier than 29 days back. An MCP publish refuses it, as a window in the past takes measured down time out of the uptime.
+- `feed_tag` is set once, when the page is made, from the page's host or else the public URL's host and the day, as `status.acme.com,2026-12-01`. Later changes of the host keep every feed id the same.
+
+### What the public sees of a component
+
+- **Its state now.** It comes from the monitor. `Up` and `Failing` are `operational`, as `Failing` is one failed check that the next check confirms or clears, and a flapping page is worse than a page a few seconds late. `Down` is `major_outage`, set without a person, so the page shows an outage within a second of the writer storing it. `Pending` is `no_data`. A published open incident that names the component makes it at least as bad as its effect. A running published maintenance that names it makes it `under_maintenance`, in place of what its monitor says.
+- **When it shows `no_data` whatever its monitor says.** When its monitor takes check-ins from a DSN (see below), and when the monitor's project is marked for removal, as its checks stop at once.
+- **The page's state** is the worst of its components in this order: `major_outage`, `partial_outage`, `degraded_performance`, `under_maintenance`, `operational`. `no_data` ranks below `operational` and counts only when every component has it. An incident's `impact` is a label on the incident and changes no state, which only effects do.
+
+| Page state | Words | `indicator` |
+|---|---|---|
+| `major_outage` | Major outage | `critical` |
+| `partial_outage` | Partial outage | `major` |
+| `degraded_performance` | Degraded performance | `minor` |
+| `under_maintenance` | Under maintenance | `maintenance` |
+| `operational` | All systems operational | `none` |
+| every component `no_data` | No data yet | `none` |
+
+- **Its last 90 UTC days.** One bar per day (see "History").
+- **Its name, group, description and position**, as given. The monitor's name, id, URL, keyword, heartbeat token, response times and incident reasons never leave the server through a status route. The reasons hold error text such as a connect error, and the names are often internal.
+- A component's id in the JSON is the component's own id, not the monitor's.
+
+Only some monitors can be components. An HTTP monitor is checked by Davy itself, and a heartbeat with a token is driven only by whoever holds the token. A monitor made by a check-in (`source` `sdk`) or one with a `slug` takes check-ins from anyone who holds the project's DSN, which ships inside every browser bundle. A stranger could then paint the public page green or red. `davy status component add` refuses such a monitor and says why. `davy monitor edit --slug` refuses to give a slug to a monitor behind a component and names the pages. The view treats a component whose monitor has a slug or source `sdk` as `no_data` with no bars and no uptime, so a row changed by hand or by a later code path cannot open the hole. `davy monitor edit --url` and `--project` keep the component and its history, as the component is the public thing.
+
+One monitor may sit on several pages, each as its own component. What comes from a page's notices, maintenance and declared effects, is kept per component, so one page's notices never change another page.
+
+### History
+
+Check rows and resolved monitor incidents are kept 30 days ("Monitors" in milestone 6, and "Bounds" under "Cron check-ins"), and a page shows 90. So the writer keeps a daily rollup of each monitor behind a component, made before the rows it reads expire.
+
+- **One function.** The rollup is a fold over one monitor's checks and incidents in time order, for one UTC day `[d, d + 1)`, with the maintenance windows of each component on the monitor. Checks of one monitor are stored in the order of their `at`, as a monitor stays busy until its result is stored. The same fold makes the stored rows and the days the view computes live, so the two cannot disagree.
+- **The parts of a day.** The fold splits each component's day into disjoint parts in this order: unseen, then maintenance, then down, then up. A millisecond belongs to the first part that claims it.
+  - *Unseen*: before the monitor existed or before it was first seen, and for an HTTP monitor each gap between two checks longer than three times the interval in force at the gap's start, past its first interval. That gap is a Davy that was not running. It is unseen even while an incident is open, as no check ran, and the page says the history is measured by this server. A heartbeat is unseen until its first stored check row, as an HTTP monitor is. Each ping stores a check row (`record` in `src/monitor/store.rs`), so the fold reads both kinds the same way and a day's value does not depend on when it is rolled. A heartbeat that was down when Davy stopped stays down until the next ping, as its incident stays open.
+  - *Maintenance*: the overlap with the windows of the component's published maintenance.
+  - *Down*: the overlap with the monitor's incident spans, an open incident counting to the end of the day, as `uptime` in `src/ui/monitors.rs` counts them.
+- **The interval in force.** Migration 34 adds `monitor_every(monitor_id, since, every_s)`. `davy monitor add` and `davy monitor edit --every` write a row in their transaction, and the migration writes one with `since` 0 for every monitor. So a change of interval judges each gap by the interval of its time, also in a backfill. The sweep deletes a row once a newer row of its monitor is older than 30 days.
+- **Midnight and the oldest day.** A gap across midnight is split at midnight, and each part is unseen when the whole gap passes the threshold. The fold of day `d` reads the last check before `d` and the first check from `d + 1`. When the check before `d` is gone, the stretch from midnight to the day's first check is judged alone.
+- **Clock steps.** Every span is clamped to 0 or more and to the day, so a clock that steps back cannot make a negative span.
+- **What is stored.** `status_daily(monitor_id, day, unseen_ms, down_ms)`, the measured values, the same for every page. `status_component_daily(component_id, day, maint_ms, maint_down_ms)`, the maintenance of that component and the down time inside it, written only for a day that maintenance touched. `maint_down_ms` lets the bar's text say "down 12 min, maintenance 30 min" while the percentage leaves maintenance out. The declared effects are not stored. The rebuild computes them from the published incidents, which are kept 400 days.
+- **When a day is rolled.** Day `d` is closed at `d + 1` plus 5 minutes, which is past the 60 s check timeout and any queue the writer drains. Until then the view computes it live (see "Today"). A check stamped 23:59:50 and stored at 00:00:20 lands in its day.
+- **Which days.** The monitor sweep rolls each closed day of each monitor behind a component that has no row yet, from the earliest `history_from` of its components, and no earlier than the day after the cutoff of the last delete of checks. On start that cutoff is 30 days before the newest stored check, as no earlier delete could reach past it. So a Davy stopped for longer than 29 days still rolls the days before its stop on its first sweep.
+- **Order and budget.** The rollup runs first in each sweep, before the deletes, oldest day first across all monitors, in batches of 10 monitor days. It stops when no day is left or 50 ms are spent, and the first batch always runs, as `retention::turns` runs its first round. The deletes of checks and incidents then take the earlier of 30 days ago and the start of the oldest day still to roll as their cutoff. So a day's rows never go before its row is made, also after a long stop or a restore. A rollup that lags holds back the deletes for as long as it lags, and `davy doctor` warns when the oldest day still to roll is more than a day past the 30. Estimate, until the spike measures it: one monitor day of 2,880 checks takes about 1 ms, so a sweep rolls about 50, and `--with-history` on a component rolls its 29 days in one sweep. After a stop of 400 days with 1,000 monitors behind components, the backlog of 429,000 monitor days takes about 24 hours, oldest first.
+- **Rolling again.** A day keeps its row, and nothing deletes a row to roll it again. The table `status_reroll(monitor_id, day)` marks a day to roll again, and the sweep rolls marked days within its budget and then clears the mark. A write marks a day in its own transaction, whether it comes from the CLI in another process, the web UI or MCP. Three writes mark days. A published change of a maintenance window or its components marks every day of the old and the new window. A maintenance published after its window began marks the days of the window. The writer marks the day of a check or a monitor incident change whose time falls in a day that has a row already, which a clock that ran ahead leaves behind. Marks older than the days whose rows are still kept are dropped. Those days stay as they were, and a bar never changes because a monitor's rows expired.
+- **Declared effects.** For each day, the worst effect a published incident names for the component on any part of the day it was open. The effects are the incident's current ones, so a published change of effects recolors all of the incident's days. The rebuild reads at most the newest 500 published notices of a page that overlap the 90 days.
+- **Today.** The cache keeps the fold of today, and of yesterday until its row exists, for each component. Each rebuild feeds it only the checks stored since the last one, so a rebuild reads a few rows per monitor, not a day of them. Today counts gaps for the part of the day that has passed. A check older than the last one fed, or a change of the component's maintenance windows, starts that day's fold again from its rows. A test asserts that the value shown at 23:59 equals the row stored after midnight.
+
+**Uptime.** Over the days shown, with integer milliseconds:
+
+- `seen = sum(day - unseen_ms - maint_ms)` and `down = sum(down_ms - maint_down_ms)`, where `day` is 86,400,000, or for today the part that has passed.
+- The page shows `floor(10_000 * (seen - down) / seen)` hundredths of a percent, so 99.999% shows as 99.99 and never as 100.00. A component with `seen` 0 shows no percentage.
+- Declared effects color a day but do not change the percentage. A declared slowdown is not unavailability, and a measured number stays measured.
+- The monitor page's 30-day figure in the web UI differs for the same days. It counts every millisecond since the monitor was made as seen and knows no maintenance. The public number counts what Davy measured.
+
+**The bar of a day.** One letter from the day's parts and its declared effect, the worst of the two in the order `M`, `m`, `w`, `u`:
+
+| Day | Letter |
+|---|---|
+| `day - unseen_ms` is 0 and nothing declared | `n`, nothing seen |
+| down outside maintenance is 1% or more of `day - unseen_ms - maint_ms`, or declared `partial_outage` or `major_outage` | `M`, major |
+| down outside maintenance above 0, or declared `degraded_performance` | `m`, minor |
+| maintenance above 0 and none of the above | `w`, maintenance |
+| otherwise | `u`, up |
+
+- A day whose seen time is all maintenance is `w` unless declared worse. Days before the component's `history_from` are `n`.
+- Each bar has a text alternative that gives the measured down time and the maintenance: "7 Dec 2026: down 12 min, maintenance 30 min".
+
+### Serving
+
+- **Where the routes sit.** The status routes sit in a dispatch layer around the whole router, outside `protect`, as `protect` replaces `Cache-Control` and `Content-Security-Policy` on every response outside `/ui/` (`src/http.rs`). The layer answers a status route from the cache and never calls the router, and sets its own headers. It is added where `davy serve` builds its router. A test asserts that a status route carries its own `Cache-Control` and CSP, and that an ingest route and `/healthz` still carry `no-store`.
+- **The request's host.** One function, `http::request_host`, gives the host for both the web UI guard and the dispatch. It reads the URI's authority, else the one `Host` header, lowercases it, drops the port and a trailing dot. Two `Host` headers, or one that does not parse, give no host. `X-Forwarded-Host` and `Forwarded` are ignored. The proxy must pass `Host` on unchanged, which Caddy does, and `docs/install.md` gives the line for nginx.
+- **Routes**, `GET` and `HEAD`:
+  - `/status/{slug}`, the page. `/status/{slug}/status.json`, `/status/{slug}/feed.atom`, and `/status/{slug}/incidents/{id}`, one notice with every published update, while it is kept. These answer on any host but a status host.
+  - On a page's host, the same at `/`, `/status.json`, `/feed.atom` and `/incidents/{id}`. Every other path on that host answers `404`, the web UI, the API, ingest, MCP and `/healthz` included, so a host meant for the public reaches nothing else. A proxy's health check uses the main host.
+  - Without a readable host, a status path answers `400` and any other path goes to the router as today.
+- **Refusals.** An unknown slug, a draft notice and a notice of another page answer the same `404`. So do an `{id}` that is not a decimal number, a trailing slash (`/status/acme/`) and a path longer than 256 bytes, read before anything else. Another method answers `405` with `Allow: GET, HEAD`. Query strings are ignored. A table test sends each.
+- **Absolute URLs.** The feed and the notice links name absolute URLs from the page's host as `https://HOST/`, also when the page is reached at `/status/{slug}`. A page without a host uses the public URL. Never the request's `Host`, which a client writes, so a shared cache cannot be fed a page that links elsewhere.
+- **The public host.** `davy status page add --host` and `page edit --host` refuse the public URL's host when the stored settings name it. The public URL may change later or be given only to `davy serve`. So `davy serve` checks at start and at each rebuild, and a page whose host equals the public host is served at `/status/{slug}` only, with a warning in the log and in `davy doctor`.
+- **No credential.** The routes read no cookie, no `Authorization` header and no body, set no cookie, and answer the same bytes to every reader. A test sends a valid session cookie and gets the same body and no `Vary: Cookie`.
+- **Content types.** `text/html; charset=utf-8` for the page and the notice pages, `application/json` for the JSON, which is UTF-8 by definition, and `application/atom+xml; charset=utf-8` for the feed. HTML and XML are written with `write!` into a `String`, through the two escaping functions, with no new crate.
+- **Cache headers.** `Cache-Control: public, max-age=30, stale-while-revalidate=60, stale-if-error=3600` on the pages and the JSON, `max-age=60` on the feed. One hour of stale-if-error keeps a page up through a short stop of Davy, and never shows a reader yesterday's "All systems operational" during today's outage. `Vary: Accept-Encoding` on every status response, as the body is gzip when the request accepts it. A strong `ETag` per encoding, 16 hex characters of the plain bytes' blake3, with `-gz` added for the gzip copy, and `304` on a matching `If-None-Match`. A test asserts both encodings, their tags and `Vary`.
+- **Other headers.** `Access-Control-Allow-Origin: *` on the JSON and the feed only, as the data is public and never comes with a credential. No `Server` header and no version anywhere on the page. `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+- **CSP.** `default-src 'none'; style-src 'sha256-<hash of the page's one style block>'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. The page has no image, so no `img-src`. No script runs, so injected markup could run nothing even if escaping failed.
+- The page does not refresh itself. A meta refresh moves a screen reader's place and is a time limit the reader did not choose. The page says when it last changed and that it changes within a minute of an event, and a reload during an outage is what people do.
+
+### Caching
+
+- One task in `davy serve` keeps a `StatusCache`, which takes `type Tasks` in `src/http/serve.rs` from 6 to 7. For each page it holds the HTML, the JSON and the feed, each as plain bytes, a gzip copy and the two `ETag`s, behind an `RwLock<Arc<Rendered>>` per page whose lock is held only to clone the `Arc`. A request for one of them reads that and nothing else, no SQLite, no rendering and no allocation past the response's headers. A counter of database reads on that path stays 0 in the spike test.
+- **Notice pages** are rendered on request and kept in one LRU of at most 64 entries and 16 MB for the server, keyed by the notice id and the page's `version`, so a monitor going up or down does not empty it. At most 4 misses are read at once for the server, and a request past that gets `503` with `Retry-After: 5`, so known ids cannot queue unbounded reads. A miss reads one notice with at most 50 updates on a blocking thread, and other requests for the same entry wait for that one read. The cache keeps each page's set of published notice ids, at most 1,000, so an unknown id answers `404` without a read. The 0 reads of the spike hold for the page, the JSON and the feed.
+- **The fingerprint.** Every second the task reads, per page, its `version`, the ids of its components and the states of the monitors behind them, in one query. Every write to the status tables bumps the page's `version` in the same transaction, whether it comes from the CLI in another process, the web UI or MCP. A removal that takes components with it, a monitor's or a project's, changes the set of ids, so no `version` bump is needed there. A changed fingerprint rebuilds that page. So a change shows within about a second, as `davy monitor add` does, and a monitor going down shows within a second of the writer storing it.
+- **The minute.** Once a minute the task computes each page's view again, which moves maintenance across its window, today's bar and the folds. It renders and compresses only when the view differs from the last one, so a quiet page costs one view a minute.
+- **A rebuild** reads the page's components with their monitors' states, at most 100 components times 90 rows of `status_daily` and the component's maintenance rows, the published notices that overlap the 90 days with their updates' states and the newest 10 bodies of each notice shown, the feed's 20 updates, and the checks and incidents stored since the folds were last fed. It renders and compresses on a blocking thread. Gzip only, with `flate2`, which Davy has. Brotli would add an encoder crate for a few KB less per reader, and a CDN in front compresses as it likes.
+- `StatusCache::refresh()` runs one fingerprint read and the rebuilds it causes, and returns when they are done. Tests await it instead of waiting for the next second.
+- A CDN or the TLS proxy can cache the page for its `max-age` and serve it stale for an hour if Davy stops, which `docs/install.md` recommends for a page people need when things break.
+
+### Limits
+
+- 20 pages per data directory, 100 components per page, 50 updates per notice, 1,000 published notices kept per page. A person's publish past that deletes the oldest closed notice of the page with its updates. An MCP publish at the limit is refused with "the page holds 1,000 notices, ask a person to publish", so an agent cannot push out a page's history.
+- Drafts per page are counted apart, 20 by tokens, the admin token's included, and 20 by people, so an agent cannot fill the page and block a person's draft.
+- Text, in characters, and so at most four times that in bytes: titles 120, component names and groups 60, descriptions 200, update bodies 2,000.
+- The page and the JSON show at most 10 notices, open ones first, then those closed in the last 14 days, newest first. Each shows its newest 10 updates and links to its notice page for the rest. The feed holds the newest 20 published updates.
+- The body of an update is plain text. Blank lines make paragraphs, nothing else has meaning. No markdown, no HTML, and URLs are not made links, so a mistaken or forged update cannot send readers to another site with one click. One escaping function for HTML and one for XML, each tested with a corpus of markup, `]]>`, quotes and line breaks.
+- Every status write is a writer job or, from the CLI, a direct transaction, as monitors are. The limits are checked inside it, so two writers cannot pass a limit together. A test with two connections at a limit gets the second write refused.
+
+### Memory
+
+- **At the bounds.** HTML escaping turns one character into at most 6 bytes (`&quot;`), and JSON into at most 4. A page at every limit, with every character the worst one, holds about 2.2 MB of HTML (940 KB of 100 components with 90 bars each, 1.2 MB of 10 notices with 10 updates each), 1.1 MB of JSON and 270 KB of feed. That is about 3.6 MB plain and at most 7.2 MB with the gzip copies, which can be no larger. 20 such pages hold about 145 MB, and the notice pages at most 16 MB more, so about 160 MB at the bounds. Estimates. A test in step 6 builds a page at every limit and asserts the bytes the cache holds for it stay under 7.5 MB.
+- **A usual page.** 20 components, 3 notices with bodies of 500 characters: about 160 KB of HTML, 15 KB of it gzipped, 20 KB of JSON and 30 KB of feed, so about 250 KB with the copies. Estimates too. The same test asserts the fixture page stays under 300 KB.
+- The cost is the same for one reader or ten thousand. Under the 2 GB target the bound is small.
+- A rebuild renders one page at a time.
+- A connection costs what any connection to `davy serve` costs. Holding many open is the proxy's job, as below.
+
+### Disk
+
+- `status_daily`: up to 1,000 monitors times 400 days, 400,000 rows of about 30 bytes, about 12 MB at the bounds and about 250 KB for 20 monitors. `status_component_daily` has a row only for a component day that maintenance touched, so kilobytes. `monitor_every` holds about one row per monitor. Pages, components, notices and updates are text people write, also kilobytes.
+- Retention, by the monitor sweep in its batches: rows of `status_daily` and `status_component_daily` older than 400 days, notices closed more than 400 days ago with their updates, and drafts older than 7 days. Removing the last component of a monitor deletes its `status_daily` rows in the same transaction, at most 400. Nothing is kept per reader.
+- Backups take the tables with the database, as every SQLite table.
+
+### Security and abuse
+
+- **What could leak.** Monitor URLs, names, reasons and response times never reach a status route (see "What the public sees"). Drafts never do. The test renders a page whose monitors' names, URLs and reasons hold marker strings, and greps every body of every status route for them.
+- **Who can change what the public reads.** A person through the CLI or the web UI. An agent drafts. Publishing over MCP needs a full token that a person unlocked for publishing, a separate unlock from the one for destructive changes. The column `agent_tokens.publish_unlocked_at` holds it, and `davy token unlock NAME --publish` or the Tokens page of the web UI sets it. No token has it after the upgrade, so no token gains the right to publish without a person's decision. The reason is the one behind the destructive unlock. Once published, text reaches feeds and caches and cannot be taken back, and an agent's prompt carries text that others wrote, from logs and issues, which could make it announce a fake breach or a phishing address. A token unlocked for publishing may draft and publish its own text in one session, and the unlock text says so.
+- **The publish unlock** follows the rules of the destructive one. Only a full token takes it, lowering a token below `full` or revoking it clears it, `davy token lock NAME --publish` clears it alone, and `davy token lock NAME` clears both. The writer reads it again in the transaction that publishes, so a lock while the call waits refuses the publish. The proof `access::Publisher`, which only `Caller::publisher` makes, names the token, as `access::Unlocked` does. The admin token never holds it and cannot publish. Publishes are not destructive changes, so they do not count toward the 2,000 of one destructive unlock, and a test asserts that 2,000 publishes leave a destructive change allowed.
+- **Publishing what was read.** Ids of notices, updates and components use `AUTOINCREMENT`, so a discarded draft's id is never given to another, as issue ids are never reused ("Retention per project"). A preview comes with its digest, 16 hex characters of the blake3 of the notice id, kind, title, impact, state, body, components with their effects and window, as publishing would leave them. `davy status publish`, the web UI's `POST` and `status_publish` carry the digest of the preview the person or agent saw, and the transaction refuses a draft whose digest differs, with "the draft changed, read it again" and the new preview. A test discards and drafts again between the preview and the publish, and edits the notice through another update.
+- **Stale drafts.** Publishing refuses a draft older than the newest published update of its notice, by id, as that update was written after it, and shows that update's text. `davy status publish --force` publishes it anyway. The web UI and MCP have no force.
+- **Who may discard.** A person discards any draft. A token discards only drafts by tokens, the admin token's included, so an agent cannot remove a person's draft.
+- **Authors.** Each update stores `author_kind`, one of `person`, `cli`, `admin` and `token`, as the ledger does, and the person's or token's name copied at draft time, as a revoked token's row goes after 180 days. The admin token may draft, and its drafts show as "admin token", never as a person. A test asserts it.
+- **The ledger** records every status change in its transaction, by MCP above level `read`, by the CLI and by the web UI, with the author and the notice.
+- **Reader floods.** A request costs a memory read and the bandwidth of the reply, so the page stands far more readers than an app being down usually brings. Davy keeps no per address limit, as for sign-ins ("The client's address"). Behind a proxy it was not told to trust it would see one address for everyone. Limits per address and on open connections belong to the proxy or the CDN, which `docs/install.md` shows.
+- **Cache busting.** Query strings are ignored, so random ones cost Davy nothing more than plain requests. Notice ids that do not exist cost no read.
+- **Ids in public URLs.** Notice and component ids come from one sequence per table for the server, so a reader can tell from the gaps how many notices other pages and discarded drafts used. That shows activity, never content, and is accepted.
+- **Custom domains and TLS.** Davy serves plain HTTP behind a TLS proxy and stays that way, with no TLS stack, no ACME client and no certificate keys in the binary. `--host` only tells Davy which page a host name shows. `docs/install.md` gains the Caddy block for a status host, whose automatic certificates cover it.
+- **Where to run it.** A status page on the server whose outage it reports goes down with it. `docs/install.md` says to run Davy elsewhere than the app it watches, and to put a cache in front.
+- **Trust boundaries.** `docs/architecture.md` gains a caller, a reader of a status page with no credential, so "Nine kinds of caller" becomes ten, with its row (public, read only, no input but the path and the host). The rows of agent tokens and of a person in a browser gain publishing. The module list gains `src/status/`. Each row has the tests the table requires: a wrong or missing credential refused on the UI and MCP side, and on the public side that a credential changes nothing.
+
+### Bundle size
+
+- The public page has no script and no font: the system font stack, inline styles under 4 KB, the bars as `<i>` elements with a class each. Budget: under 15 KB with gzip for 20 components, checked by a test in step 6 that renders the fixture page and fails past it.
+- The web UI's drafts page goes in the main bundle, not loaded lazily, as the trace page found a second lazy page costs more than the page ("Web UI" under "Traces"). Budget: under 2 KB with Brotli added to the first visit, measured with `scripts/ui <dir>`. No new UI dependency.
+
+### MCP tools
+
+Four tools, which take the server from 21 tools to 25.
+
+| Tool | Level | Input | Output |
+|---|---|---|---|
+| `status_pages` | `read` | `page?` (slug) | Each page with its URL, state, components (`id`, `name`, `group`, `monitor`, `state`, `uptime_90d`), open and scheduled notices with their updates, and its drafts with their ids, authors, previews and digests. `monitor` is the monitor's id, as the caller can read monitors already. The public JSON never has it. |
+| `status_draft` | `triage` | `page`, then either `notice` (an id) with `state`, `body` and optional `impact`, `components` (`[{id, effect}]`) and for maintenance `starts_at` and `ends_at`, an update of that notice, or `kind`, `title`, `impact`, `components`, `state`, `body` and for maintenance `starts_at` and `ends_at` (RFC 3339), a new notice | `{draft, digest, preview, publish}`. The draft's id, the digest of the preview, the text as the page would show it, and the command a person runs, `davy status publish <id> --digest <digest>`. The description tells the agent to show the person the preview. |
+| `status_publish` | `full`, unlocked for publishing | `draft`, `digest` | The published notice as `status_pages` shows it. Refused without the unlock, for a changed digest, for a stale draft and for a window or start in the past. |
+| `status_discard` | `triage` | `draft` | `{discarded}`. A draft by a token. Nothing published is touched. |
+
+- No tool creates pages or components, or removes or edits what is published. A component picks which monitor the public sees, and a page names a host, so both stay with a person at the CLI, as monitors and channels do.
+- `schema` gains the status tables, and `sql` reads them. Nothing in them is a credential.
+- `status_pages`, the CLI and the web UI show each draft's author. The public routes never do.
+
+### CLI
+
+- The commands write the database directly beside a running server, as `davy monitor add` does, and the cache shows the change within about a second.
+- `davy status page add SLUG --title T [--host H]`, `page edit SLUG [--title] [--host | --no-host]`, `page remove SLUG`, `page list [--json]`.
+- `davy status component add PAGE MONITOR --name N [--group G] [--description D] [--position P] [--with-history]`, `component edit ID ...`, `component remove ID`. `davy monitor remove` names the pages that lose a component, which goes with the monitor, its history too.
+- `davy status incident PAGE --title T --impact minor --component ID[=effect]... --message M [--started TIME]` opens an incident. `davy status update NOTICE --state identified --message M [--impact I] [--component ID[=effect]...]` adds an update. `davy status maintenance PAGE --title T --from TIME --until TIME --component ID... --message M` plans maintenance.
+- Each of the three shows the preview and asks `[y/N]` before it publishes. `--yes` skips the question, and without a terminal it refuses without `--yes`, as `davy drop live` does. `--draft` stores a draft instead and asks nothing. An agent with a shell meets the same question as a person.
+- `davy status drafts [PAGE] [--json]` lists drafts with their preview, author and digest. `davy status publish DRAFT` shows the preview and asks `[y/N]`, and publishes only what it showed, by its digest. `--yes` needs `--digest D`, the digest of a preview the person read elsewhere, so a publish without a question still publishes only read text. `--force` publishes a stale draft. `davy status discard DRAFT`.
+- `davy status show PAGE [--json]` prints the state and components. `--json` prints what `status.json` serves, with absolute URLs from the stored settings.
+- `davy token unlock NAME --publish` and `davy token lock NAME --publish` set and clear the publish unlock.
+
+### JSON
+
+```json
+{"page": {"title": "Acme", "url": "https://status.acme.com/", "updated": "2026-12-07T10:00:00Z"},
+ "status": {"indicator": "major", "description": "Partial outage"},
+ "components": [{"id": 3, "name": "API", "group": "Core", "status": "major_outage", "uptime_90d": 99.95,
+                 "history": {"from": "2026-09-09", "days": "nnnn...uumd", "down_min": [0, 0, 0, 0, "...", 0, 0, 12, 0]}}],
+ "incidents": [{"id": 7, "title": "API errors", "impact": "major", "status": "identified", "started": "...",
+                "url": "https://status.acme.com/incidents/7", "updates_total": 14,
+                "components": [3], "updates": [{"status": "identified", "body": "...", "at": "..."}]}],
+ "maintenance": [{"id": 8, "title": "Database upgrade", "status": "scheduled", "starts": "...", "ends": "...", "components": [3]}]}
+```
+
+- `history.days` holds 90 letters, oldest first, and `history.from` is the day of the first, so the `n`th letter is `from` plus `n` days. The letters are those of "The bar of a day". `down_min` holds 90 numbers, the measured down minutes of each day, rounded up, 0 for an `n` day. A component younger than 90 days, or added without its history, has `n` for the days before `history_from`. 90 days of 20 components stay a few KB.
+- `updates` holds the newest 10 updates of a notice, newest first, `updates_total` all of them, and `url` the notice page.
+- `indicator` and `description` follow the table in "What the public sees of a component". `uptime_90d` is left out when nothing was seen.
+- Times are RFC 3339 in UTC. Null fields are left out.
+
+### Atom feed
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>tag:status.acme.com,2026-12-01:page</id>
+  <title>Acme status</title>
+  <author><name>Acme</name></author>
+  <updated>2026-12-07T10:00:00Z</updated>
+  <link rel="self" href="https://status.acme.com/feed.atom"/>
+  <link rel="alternate" href="https://status.acme.com/"/>
+  <entry>
+    <id>tag:status.acme.com,2026-12-01:update-41</id>
+    <title>API errors: identified</title>
+    <updated>2026-12-07T10:00:00Z</updated>
+    <link rel="alternate" href="https://status.acme.com/incidents/7"/>
+    <content type="text">The database host ran out of disk. We are moving it.</content>
+  </entry>
+</feed>
+```
+
+- One entry per published update, newest first, the newest 20. The entry id is a `tag:` URI of the page's `feed_tag` and the update id, never anything from the request, so it stays the same for the life of the update.
+- The title is the notice's title and the update's state, `updated` the update's `published_at`, the feed's `updated` that of its newest entry. The body is the update's text as `type="text"`, escaped by the XML function.
+
+### Web UI
+
+- `/ui/status`: the pages with a link to each, their components and states, and the drafts with their preview, author and two buttons, Publish and Discard. A person approves an agent's draft from a phone during an outage without a shell. Publish asks once more in a dialog with the preview, and sends its digest.
+- `GET /ui/api/status`, `POST /ui/api/status/drafts/{id}/publish` with `{"digest": "..."}` and `POST /ui/api/status/drafts/{id}/discard`, behind the guard like every UI write, in the `PROTECTED` list. A changed digest or a stale draft answers `409` with the new preview or the newer update.
+- The Tokens page gains the publish unlock beside the destructive one, with its own text.
+- Pages and components are made at the CLI in this milestone. The empty page shows the command.
+
+### Migration 34
+
+```sql
+CREATE TABLE status_pages(id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+  host TEXT UNIQUE, feed_tag TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE status_components(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  page_id INTEGER NOT NULL REFERENCES status_pages(id) ON DELETE CASCADE,
+  monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, grp TEXT, description TEXT, position INTEGER NOT NULL,
+  history_from INTEGER NOT NULL, created_at INTEGER NOT NULL, UNIQUE(page_id, monitor_id));
+CREATE INDEX status_components_monitor ON status_components(monitor_id);
+CREATE TABLE status_notices(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  page_id INTEGER NOT NULL REFERENCES status_pages(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('incident','maintenance')), title TEXT NOT NULL,
+  impact TEXT NOT NULL CHECK(impact IN ('none','minor','major','critical')),
+  starts_at INTEGER NOT NULL, ends_at INTEGER, published_at INTEGER, created_at INTEGER NOT NULL);
+CREATE INDEX status_notices_page ON status_notices(page_id, published_at);
+CREATE TABLE status_notice_components(
+  notice_id INTEGER NOT NULL REFERENCES status_notices(id) ON DELETE CASCADE,
+  component_id INTEGER NOT NULL REFERENCES status_components(id) ON DELETE CASCADE,
+  effect TEXT NOT NULL CHECK(effect IN ('degraded_performance','partial_outage','major_outage','under_maintenance')),
+  PRIMARY KEY(notice_id, component_id)) WITHOUT ROWID;
+CREATE INDEX status_notice_components_component ON status_notice_components(component_id);
+CREATE TABLE status_updates(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  notice_id INTEGER NOT NULL REFERENCES status_notices(id) ON DELETE CASCADE,
+  state TEXT NOT NULL CHECK(state IN ('investigating','identified','monitoring','resolved','scheduled','in_progress','completed')),
+  body TEXT NOT NULL,
+  author_kind TEXT NOT NULL CHECK(author_kind IN ('person','cli','admin','token')), author TEXT NOT NULL,
+  impact TEXT CHECK(impact IN ('none','minor','major','critical')), starts_at INTEGER, ends_at INTEGER,
+  created_at INTEGER NOT NULL, published_at INTEGER);
+CREATE INDEX status_updates_notice ON status_updates(notice_id, published_at);
+CREATE TABLE status_update_components(
+  update_id INTEGER NOT NULL REFERENCES status_updates(id) ON DELETE CASCADE,
+  component_id INTEGER NOT NULL REFERENCES status_components(id) ON DELETE CASCADE,
+  effect TEXT NOT NULL CHECK(effect IN ('degraded_performance','partial_outage','major_outage','under_maintenance')),
+  PRIMARY KEY(update_id, component_id)) WITHOUT ROWID;
+CREATE TABLE status_daily(monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+  day INTEGER NOT NULL, unseen_ms INTEGER NOT NULL, down_ms INTEGER NOT NULL,
+  PRIMARY KEY(monitor_id, day)) WITHOUT ROWID;
+CREATE TABLE status_component_daily(
+  component_id INTEGER NOT NULL REFERENCES status_components(id) ON DELETE CASCADE,
+  day INTEGER NOT NULL, maint_ms INTEGER NOT NULL, maint_down_ms INTEGER NOT NULL,
+  PRIMARY KEY(component_id, day)) WITHOUT ROWID;
+CREATE TABLE status_reroll(monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+  day INTEGER NOT NULL, PRIMARY KEY(monitor_id, day)) WITHOUT ROWID;
+CREATE TABLE monitor_every(monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+  since INTEGER NOT NULL, every_s INTEGER NOT NULL, PRIMARY KEY(monitor_id, since)) WITHOUT ROWID;
+INSERT INTO monitor_every SELECT id, 0, every_s FROM monitors;
+ALTER TABLE agent_tokens ADD COLUMN publish_unlocked_at INTEGER CHECK(publish_unlocked_at IS NULL OR level='full');
+ALTER TABLE agent_tokens ADD COLUMN publish_unlocked_by TEXT;
+```
+
+- `day` and `history_from` are days since 1970-01-01 UTC. An update's `impact`, `starts_at`, `ends_at` and its rows in `status_update_components` are its `Change`. `author` is the person's or token's name, `cli` or `admin token`.
+- The tables are new and the token columns are added empty, so nothing is rewritten and the migration is instant. The insert into `monitor_every` writes one row per monitor, at most a few thousand.
+- The indexes on `status_components(monitor_id)`, `status_notice_components(component_id)` and `status_notices(page_id)` keep the cascades of a monitor, a component and a page to one range each.
+- Pages belong to the server, not a project, so a page can show monitors of several projects. Removing a project removes its monitors, and the cascade their components and history, which the removal test covers. The test that `OWNED` covers every table with a `project_id` column needs nothing, as none of these has one.
+- An older Davy refuses a database at schema 34, as it does every newer schema.
+
+### Spike numbers to measure
+
+`examples/status_spike.rs` builds a data directory with one page of 20 components, 90 days of rollups and 3 open notices, starts `davy serve`'s router in the process, and runs clients over keep-alive connections on loopback for 30 s while the example of log ingest runs beside it and a monitor goes down and up every 5 s. It reports, under `taskpolicy -b` on the M2 Max of the other measurements:
+
+- requests per second and p50 and p99 latency of the gzip page, at 100, 1,000 and 10,000 connections;
+- the resident memory added at 10,000 open connections;
+- the time from the writer storing a monitor change to the page showing it;
+- the rebuild time of a page of 20 and of 100 components, and of the page at every limit;
+- the time one monitor day of 2,880 checks takes to roll;
+- log ingest throughput with and without the readers, which must stay within 5%;
+- the database reads on the request path of the page, the JSON and the feed, which must be 0.
+
+Targets until step 10 measures them, all estimates: 20,000 requests a second at 1,000 connections, p99 under 20 ms, 50 MB added at 10,000 connections, a change visible within 2 s, a rebuild under 5 ms for 20 components, 1 ms to roll a monitor day. The numbers go in this section with how they were taken. No test asserts a time.
+
+### Out of scope
+
+- E-mail subscribers. The confirmation flow of e-mail channels (`/confirm/{token}`, the per mailbox and per server limits) fits them, and they come next with their own design: unsubscribe links, bounces, and a public form that makes Davy send mail to any address someone types.
+- Webhook subscribers from a public form, which would let strangers point Davy at addresses. Operators already have channels.
+- Automatic incidents with text when a component goes down. The component's state shows it within a second, and an agent drafts the words.
+- A per component setting to show only what a person declares, with no automatic `major_outage` from the monitor. Later work.
+- Maintenance that silences alerts. That is "maintenance windows" in the roadmap item of more uptime checks. A status maintenance changes what the public reads, not who is paged.
+- Response time charts, private pages behind a login, custom styles and logos, languages other than English, time zones other than UTC, an import from other status pages, embeddable badges and widgets, and creating pages from the web UI.
+
+### Implementation plan
+
+Each step is one commit and ends in a check that passes. The hidden flag `--unstable-status`, on `davy serve` and on `davy status`, gates every part until step 11. Without it the routes answer `404`, the four tools are not in the router, so the tool count does not change, `/ui/status` and its API answer `404`, and `davy status` refuses. Only tests, `examples/` and `e2e/` set it, so no release between the steps ships half a page.
+
+No test sleeps or waits on wall time. The clock is a parameter of the store, the rollup and the view, the sweep's budget is tested with `Duration::ZERO` as `src/monitor/retention_tests.rs` does, and the cache's tests await `StatusCache::refresh()`. The code goes in `src/status/{mod,store,rollup,view,html,json,atom,cache,cli}.rs`, `src/http/status.rs`, `src/mcp_status.rs` with its router added to `tool_router` in `src/mcp.rs`, and `src/ui/status.rs`, each with its own test file. `src/main.rs` (685 lines) gains one `Command` variant and nothing else, `src/http.rs` (674) gains only `request_host` moved out of the UI guard, and `src/ui/tests.rs` (678) nothing. The HTML is written by small functions per part (head, summary, component, bar row, notice), so no function passes 80 lines and no file 700.
+
+1. **Model and migration 34.** `src/status/mod.rs` with the types, `Slug`, `StatusHost`, `Text<N>`, the kind and state rules and the limits as constants, and the migration. Ends in parser tests with literal values, a refusal test for each `StatusHost` case, and a migration test from schema 33 with a project removal that cascades.
+2. **The store.** `status::store`: add, edit and remove pages and components, draft, publish with the digest, discard, the limits, the version bump, the author columns, the reroll marks, `monitor_every` rows from `monitor add` and `monitor edit --every`, the refusal of `monitor edit --slug` on a component's monitor, and the ledger rows. Ends in tests of each limit, two connections at a limit, the digest after a discard and redraft, a stale draft refused and forced, an agent refused discarding a person's draft, the admin token's draft labeled as such, the slug refusal, and that a later publish keeps the order of updates under a clock that stepped back.
+3. **Daily rollup.** `status::rollup`: the fold, the parts of a day, the rows, the order and budget in the monitor sweep, the held-back deletes, rolling again, and retention of rollups, notices and drafts. Ends in tests with literal values: an incident across midnight, an open incident, maintenance over down time, an HTTP gap while Davy was stopped, an open incident across such a gap counted unseen, a monitor made at noon, a heartbeat never pinged, a gap across midnight, the oldest kept day, a change of `every` in a backfill, a clock that stepped back and one that ran ahead, one monitor on two pages with maintenance on one, a check stamped 23:59:50 and stored 00:00:20, a spent budget that still rolls one batch, a day at the edge rolled before its rows go, and a stop longer than 29 days. A test stops a store for 40 days with 60 component monitors and asserts that no day before the stop loses its rows before its row is made, and a doctor test of the lag warning.
+4. **The view.** `status::view` builds what the public sees from the store and the folds: states, the page state and `indicator`, 90 bars, uptime, declared effects, today and yesterday live, notices filtered to published. Ends in tests that drafts never show, of each monitor state, of the indicator table, of 99.999% shown as 99.99, a day all maintenance, a day all unseen, the bar letters, the value at 23:59 equal to the row stored after midnight, and `no_data` for a monitor given a slug by hand, for an `sdk` monitor and for a project marked for removal.
+5. **CLI.** `status::cli`: pages, components with `--with-history`, incidents, updates, maintenance, drafts, publish, discard and show, behind the flag. Ends in CLI tests on a fixture data directory: each publishing command refusing without a terminal and without `--yes`, `publish --yes` refusing without `--digest`, `--started` refused past 29 days, and the public host refused from the stored settings.
+6. **Rendering.** HTML, JSON and Atom from the view, the two escaping functions, the style block and its CSP hash. Ends in tests of each body against a fixture, the escaping corpus, the leak test with marker strings, the size budget at 20 components, and the cache's bytes for the page at every limit and for the usual page.
+7. **Serving and cache.** `StatusCache` with `refresh()`, the fingerprint task, the notice LRU, the dispatch layer outside `protect`, `request_host` shared with the UI guard, host routing, headers, `ETag`, `Vary` and `304`, gzip, and the trust boundary rows and the module entry in `docs/architecture.md`. Ends in HTTP tests: a write then an awaited `refresh()` shows the change, the status headers and `no-store` everywhere else, `404` for `/ui/`, `/mcp`, `/healthz` and ingest on a status host, `400` for two `Host` headers, `405` and the refusals table, the same body with and without a session cookie, a forged `Host` that changes no link, an unknown notice id with no read, and a removed monitor gone from the page. A first `e2e/status.mjs` in `e2e/run.sh` makes a page over an HTTP monitor with the flag and fetches it once. A test asserts that a fifth concurrent notice miss gets `503` with `Retry-After`, using a store gate the test holds, not a wait.
+8. **Publish unlock and MCP tools.** The `publish_unlocked_at` column in `src/tokens.rs`, `davy token unlock --publish` and `lock --publish`, `access::Publisher`, the four tools in `src/mcp_status.rs`, their `access::need` rows, their rows in the tools and classification tables of "Agent tokens" in this file, their calls in `e2e/mcp.mjs`, the ledger rows and `schema`. Ends in a test per tool and access tests: a triage token drafts, the admin token, a locked full token and a token with only the destructive unlock are refused publishing, a token unlocked for publishing publishes, a lock between the call and the writer refuses it, no token holds the unlock after the migration, and 2,000 publishes leave the destructive budget whole. A test asserts that `status_publish` at 1,000 notices is refused and a person's publish pushes out the oldest closed notice.
+9. **Web UI.** `/ui/status`, its API routes and `PROTECTED` entries, the publish unlock on the Tokens page. Ends in UI tests in `src/ui/status_tests.rs` of publishing a draft, of a `409` for a changed digest, and the bundle size printed by `scripts/ui`.
+10. **Spike measurement.** `examples/status_spike.rs` and its numbers in this section. Ends in a test that the request path of the page, the JSON and the feed makes no database read.
+11. **Open the routes, end to end and docs.** The flag goes. `e2e/status.mjs` grows. It takes the local site down, checks the page, the JSON and the feed, drafts an incident over MCP, publishes it with the CLI with its digest and checks it shows. An axe check of the page in both schemes. `docs/install.md` with the Caddy block, the nginx `Host` line and the cache advice. README, CHANGELOG with an upgrade note on the publish unlock, and the roadmap. Ends in `e2e/run.sh` passing.
+
+### Settled questions
+
+- Subscriptions. The feed and the JSON in this milestone: no state per reader, no mail sent at a stranger's request, nothing to unsubscribe. E-mail comes next, webhooks from a public form never.
+- Who publishes. A person, or a full token a person unlocked for publishing. The unlock is its own, as the destructive unlock was given for changes that delete data, and no person decided that those tokens may speak to the public. No token gains it on upgrade. Publishes do not count toward the destructive budget.
+- A monitor going down turns its component to `major_outage` without a person. A setting to show only what a person declares is later work.
+- A component's history starts on the day it is added. `--with-history` takes in the older days still held, up to 29.
+- Maintenance is left out of the uptime percentage, and the day's text still names the down time inside it.
+- A stop of Davy during an open incident counts as unseen for HTTP monitors. A heartbeat's open incident stays down.
+- One monitor may sit on several pages. Maintenance and declared effects are per component.
+- Every CLI command that publishes asks first, with the `--yes` rule of `davy drop live`.
+- `stale-if-error` is one hour.
+- The admin token may draft, and shows as "admin token".
+- Search engines may index the page. There is no robots rule.
+- No script on the public page and no auto refresh. The page must work when everything else is broken, and a script would need a bundle, a budget and a CSP of its own for nothing a reload does not do.
+- TLS stays with the proxy. Certificates for one more host name are a line of Caddy, and keys and ACME in the binary would be the first TLS server code in it.
+- No per address limits in Davy, as for sign-ins. The proxy sees the real address and Davy may not.
+- Plain text updates without links. A link is the one thing a forged update needs to harm readers.
+- Pages belong to the server, not to a project, so one page can show an app's API and its worker from two projects.
+- Days are UTC, as every count in Davy is. A page's own time zone waits for someone who needs it.
+- Gzip only, with the crate Davy has.

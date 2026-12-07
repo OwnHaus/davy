@@ -34,8 +34,8 @@
     {
       "id": "status-page",
       "title": "A public status page",
-      "what": "A page for the people who use your app, built from the uptime checks.",
-      "status": "later"
+      "what": "A public page per group of uptime monitors, with 90 days of history, incidents, maintenance, an Atom feed and JSON.",
+      "status": "next"
     },
     {
       "id": "integrations",
