@@ -174,7 +174,7 @@ const ERRORS_TEXT: &str = concat!(
     "basis     errors_only, medium confidence: Davy counted no raw log bytes in the last 30 days and the disk holds no closed log day since 2026-11-17, so logs add nothing and the forecast rests on errors alone; confidence is medium as SQLite growth measured bytes per event on 0 of 7 days and the footprint benchmark gives the rest\n",
     "errors    100000 events a day from 1 project at 2100 B each in SQLite, footprint: bytes per event measured on 0 of 7 days of SQLite growth here; the bound takes 2100 B each, 210.0 MB a day\n",
     "\n",
-    "project              signal         records      bytes  records/day  bytes/day\n",
+    "project              signal           records      bytes  records/day  bytes/day\n",
 );
 
 /// What the code answered before servers without logs had a forecast.
@@ -222,7 +222,7 @@ const TEXT: &str = concat!(
     "basis     measured, medium confidence: 7 closed log days measured on this server: the growth is their median size on disk; confidence is medium as errors add over 5% of what the bound adds until the disk fills, or of the room left to the limit within 10 years where it never fills, and SQLite growth measured their bytes per event on 0 of 7 days\n",
     "errors    100000 events a day from 1 project at 2100 B each in SQLite, footprint: bytes per event measured on 0 of 7 days of SQLite growth here; the bound takes 2100 B each, 210.0 MB a day\n",
     "\n",
-    "project              signal         records      bytes  records/day  bytes/day\n",
+    "project              signal           records      bytes  records/day  bytes/day\n",
 );
 
 /// [`errors_server`] 10 GB short of its limit: shop's error retention
@@ -279,7 +279,7 @@ const NEVER_TEXT: &str = concat!(
     "basis     errors_only, medium confidence: Davy counted no raw log bytes in the last 30 days and the disk holds no closed log day since 2026-11-17, so logs add nothing and the forecast rests on errors alone; confidence is medium as SQLite growth measured bytes per event on 0 of 7 days and the footprint benchmark gives the rest\n",
     "errors    100000 events a day from 1 project at 2100 B each in SQLite, footprint: bytes per event measured on 0 of 7 days of SQLite growth here; the bound takes 2100 B each, 210.0 MB a day\n",
     "\n",
-    "project              signal         records      bytes  records/day  bytes/day\n",
+    "project              signal           records      bytes  records/day  bytes/day\n",
 );
 
 /// Shop's first 10 log records today have no log basis: the summary says

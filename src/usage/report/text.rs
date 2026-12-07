@@ -173,7 +173,7 @@ impl Report {
     fn table(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
         writeln!(
             out,
-            "\n{:<20} {:<11} {:>10} {:>10} {:>12} {:>10}",
+            "\n{:<20} {:<13} {:>10} {:>10} {:>12} {:>10}",
             "project", "signal", "records", "bytes", "records/day", "bytes/day"
         )?;
         for p in &self.projects {
@@ -189,7 +189,7 @@ impl Report {
             for (name, n) in rows {
                 writeln!(
                     out,
-                    "{:<20} {name:<11} {:>10} {:>10} {:>12} {:>10}",
+                    "{:<20} {name:<13} {:>10} {:>10} {:>12} {:>10}",
                     p.slug,
                     n.records,
                     human(n.bytes),

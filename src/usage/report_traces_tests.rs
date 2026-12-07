@@ -204,8 +204,8 @@ fn a_terminal_lists_span_rows_only_with_the_flag() {
     assert_eq!(
         lines(&report(true), spans),
         [
-            "shop                 spans           900000   500.0 MB       600000   333.3 MB",
-            "shop                 spans_stored    1000000   400.0 MB     666666.7   266.7 MB",
+            "shop                 spans             900000   500.0 MB       600000   333.3 MB",
+            "shop                 spans_stored     1000000   400.0 MB     666666.7   266.7 MB",
         ]
     );
     assert_eq!(

@@ -103,10 +103,10 @@ fn davy_usage_prints_text_by_default_and_refuses_a_long_window() {
     let why = logs_pending();
     let line = format!("basis     errors_only, low confidence: {why}\n");
     assert!(text.contains(&line), "{text}");
-    let api_errors = format!("{:<20} {:<11} {:>10} {:>10}", "api", "errors", 3, "3.0 KB");
+    let api_errors = format!("{:<20} {:<13} {:>10} {:>10}", "api", "errors", 3, "3.0 KB");
     assert!(text.contains(&api_errors), "{text}");
     let shop_stored = format!(
-        "{:<20} {:<11} {:>10} {:>10}",
+        "{:<20} {:<13} {:>10} {:>10}",
         "shop", "logs_stored", 1_000, "2.0 MB"
     );
     assert!(text.contains(&shop_stored), "{text}");
@@ -224,7 +224,7 @@ fn lines_live_drop_rules_dropped_show_as_logs_filtered() {
     run(&mut out, &args).unwrap();
     let text = String::from_utf8(out).unwrap();
     let row = format!(
-        "{:<20} {:<11} {:>10} {:>10}",
+        "{:<20} {:<13} {:>10} {:>10}",
         "shop", "logs_filtered", 400, "40.0 KB"
     );
     assert!(text.contains(&row), "{text}");
