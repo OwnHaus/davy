@@ -84,7 +84,7 @@ pub const NOTE: &str = "Percentiles come from a histogram and may be off by 1%. 
 /// rate they were kept at.
 pub const NOTE_UNRATED: &str = "Percentiles come from a histogram and may be off by 1%. Counts are of the spans stored, never scaled by a sample rate. sample_rate is left out: some of the spans were stored before Davy kept the rate they were kept at.";
 /// The same with `sample_rate`.
-pub const NOTE_RATED: &str = "Percentiles come from a histogram and may be off by 1%. Counts are of the spans stored, never scaled: sample_rate gives the lowest and highest rate they were kept at, the SDK's sample rate times Davy's keep rate, so count / high to count / low estimates the spans sent.";
+pub const NOTE_RATED: &str = "Percentiles come from a histogram and may be off by 1%. Counts are of the spans stored, never scaled: sample_rate gives the lowest and highest rate they were kept at, the SDK's sample rate times Davy's keep rate, so count / high to count / low estimates the spans sent. A span whose SDK sent no rate counts as 1, so the estimate is then a lower bound.";
 
 impl Reader {
     /// The spans of `project` that end in the window and match `filter`.
