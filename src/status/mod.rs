@@ -7,6 +7,7 @@
 mod model;
 pub mod rollup;
 pub mod store;
+pub mod view;
 
 pub use model::{Author, ComponentState, Effect, Impact, Kind, NoticeState};
 
