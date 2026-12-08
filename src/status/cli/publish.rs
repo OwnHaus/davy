@@ -1,0 +1,427 @@
+//! The commands that speak to the public: incident, update, maintenance
+//! and publish. Each shows the preview and asks `[y/N]` before it
+//! publishes, refuses without a terminal unless `--yes`, and publishes by
+//! the digest of the preview it showed, so only read text goes out.
+
+use super::{print, refused, slug, text, write};
+use crate::{
+    ledger::Who,
+    status::{
+        Change, Effect, Impact, Kind, MAX_BODY, MAX_TITLE, NoticeState,
+        store::{self, NewNotice, NewUpdate, Preview},
+    },
+    time,
+};
+use anyhow::{Context as _, Result, anyhow, bail};
+use clap::Args;
+use rusqlite::Connection;
+use std::{
+    io::{BufRead, Write},
+    path::{Path, PathBuf},
+};
+
+/// What the three publishing commands share.
+#[derive(Args)]
+pub struct Ask {
+    /// Publish without asking.
+    #[arg(long, conflicts_with = "draft")]
+    yes: bool,
+    /// Store a draft and ask nothing. `davy status publish` publishes it.
+    #[arg(long)]
+    draft: bool,
+    #[arg(long)]
+    data: PathBuf,
+}
+
+#[derive(Args)]
+pub struct Incident {
+    /// The page's slug.
+    page: String,
+    /// What the public reads as its headline, such as `API errors`.
+    #[arg(long)]
+    title: String,
+    /// none, minor, major or critical: a label, as only the components'
+    /// effects change their states.
+    #[arg(long)]
+    impact: String,
+    /// A component's ID, with `=` and its effect: degraded_performance,
+    /// partial_outage or major_outage. Without one, minor and none give
+    /// degraded_performance, major partial_outage and critical
+    /// major_outage. Repeat it for each component.
+    #[arg(long = "component", required = true)]
+    components: Vec<String>,
+    /// The first update's text.
+    #[arg(long)]
+    message: String,
+    /// When it began, an RFC 3339 time or a span back such as 2h, at most
+    /// 29 days back. Default: when it is published.
+    #[arg(long)]
+    started: Option<String>,
+    #[command(flatten)]
+    ask: Ask,
+}
+
+#[derive(Args)]
+pub struct Update {
+    /// The notice's ID, from `davy status show`.
+    notice: i64,
+    /// investigating, identified, monitoring or resolved for an incident,
+    /// scheduled, in_progress or completed for a maintenance.
+    #[arg(long)]
+    state: String,
+    /// The update's text.
+    #[arg(long)]
+    message: String,
+    /// A new label for an incident: none, minor, major or critical.
+    #[arg(long)]
+    impact: Option<String>,
+    /// Names the notice's components anew, as incident --component.
+    #[arg(long = "component")]
+    components: Vec<String>,
+    #[command(flatten)]
+    ask: Ask,
+}
+
+#[derive(Args)]
+pub struct Maintenance {
+    /// The page's slug.
+    page: String,
+    /// What the public reads as its headline, such as `Database upgrade`.
+    #[arg(long)]
+    title: String,
+    /// The start of the window, an RFC 3339 time.
+    #[arg(long)]
+    from: String,
+    /// The end of the window, an RFC 3339 time.
+    #[arg(long)]
+    until: String,
+    /// A component's ID. Repeat it for each component.
+    #[arg(long = "component", required = true)]
+    components: Vec<i64>,
+    /// The text of the notice's first update.
+    #[arg(long)]
+    message: String,
+    #[command(flatten)]
+    ask: Ask,
+}
+
+#[derive(Args)]
+pub struct Publish {
+    /// The ID that `davy status drafts` prints.
+    draft: i64,
+    /// The digest of the preview you read. --yes needs it.
+    #[arg(long)]
+    digest: Option<String>,
+    /// Publish without asking. Needs --digest.
+    #[arg(long)]
+    yes: bool,
+    /// Publish a draft older than an update published since.
+    #[arg(long)]
+    force: bool,
+    #[arg(long)]
+    data: PathBuf,
+}
+
+fn impact(s: &str) -> Result<Impact> {
+    Impact::parse(s).ok_or_else(|| anyhow!("--impact is none, minor, major or critical, not {s:?}"))
+}
+
+/// The effect an incident's impact gives a component named without one.
+fn effect_of(impact: Impact) -> Effect {
+    match impact {
+        Impact::None | Impact::Minor => Effect::DegradedPerformance,
+        Impact::Major => Effect::PartialOutage,
+        Impact::Critical => Effect::MajorOutage,
+    }
+}
+
+/// `ID` or `ID=effect`, with `default` when the effect is left out.
+fn component(s: &str, default: Effect) -> Result<(i64, Effect)> {
+    let (id, effect) = s.split_once('=').map_or((s, None), |(id, e)| (id, Some(e)));
+    let id = id
+        .parse::<i64>()
+        .with_context(|| format!("--component is ID or ID=effect, not {s:?}"))?;
+    let effect = match effect {
+        None => default,
+        Some(e) => Effect::parse(e).ok_or_else(|| {
+            anyhow!(
+                "--component {s}: an effect is degraded_performance, partial_outage, \
+                 major_outage or under_maintenance"
+            )
+        })?,
+    };
+    Ok((id, effect))
+}
+
+/// A time flag in Unix milliseconds.
+fn at(flag: &str, s: &str, now: i64) -> Result<i64> {
+    time::instant(s, now.saturating_mul(1_000_000))
+        .map(|ns| ns.div_euclid(1_000_000))
+        .map_err(|why| anyhow!("--{flag}: {why}"))
+}
+
+/// Refuses before anything is written when the command would ask and
+/// there is no terminal to ask on.
+fn can_ask(command: &str, ask: &Ask, terminal: bool) -> Result<()> {
+    if ask.yes || ask.draft || terminal {
+        return Ok(());
+    }
+    bail!(
+        "davy status {command} asks before it publishes, and there is no terminal to ask on: \
+         add --yes to publish, or --draft to store a draft"
+    )
+}
+
+/// Asks `question` on `answer`, `[y/N]`.
+fn yes(err: &mut impl Write, answer: &mut dyn BufRead, question: &str) -> Result<bool> {
+    write!(err, "{question} [y/N] ")?;
+    err.flush()?;
+    let mut line = String::new();
+    answer.read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+pub fn incident(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    a: Incident,
+    now: i64,
+) -> Result<()> {
+    can_ask("incident", &a.ask, answer.is_some())?;
+    let impact = impact(&a.impact)?;
+    let n = NewNotice {
+        page: slug(&a.page)?,
+        kind: Kind::Incident,
+        title: text::<MAX_TITLE>("title", &a.title)?,
+        impact,
+        components: a
+            .components
+            .iter()
+            .map(|s| component(s, effect_of(impact)))
+            .collect::<Result<_>>()?,
+        state: NoticeState::Investigating,
+        body: text::<MAX_BODY>("message", &a.message)?,
+        window: None,
+        started: a.started.map(|s| at("started", &s, now)).transpose()?,
+    };
+    let summary = format!("drafted the incident {}", store::quoted(&a.title));
+    let what = store::about_page(&n.page, &summary);
+    let c = crate::store::open(&a.ask.data)?;
+    let p = write(&c, now, "status_draft", what, |c| {
+        store::draft_notice(c, &Who::Cli, now, &n)
+    })?;
+    then_publish(out, err, answer, &c, &a.ask, &p, now)
+}
+
+pub fn maintenance(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    a: &Maintenance,
+    now: i64,
+) -> Result<()> {
+    can_ask("maintenance", &a.ask, answer.is_some())?;
+    let window = (at("from", &a.from, now)?, at("until", &a.until, now)?);
+    let n = NewNotice {
+        page: slug(&a.page)?,
+        kind: Kind::Maintenance,
+        title: text::<MAX_TITLE>("title", &a.title)?,
+        impact: Impact::None,
+        components: a
+            .components
+            .iter()
+            .map(|id| (*id, Effect::UnderMaintenance))
+            .collect(),
+        state: if window.0 > now {
+            NoticeState::Scheduled
+        } else {
+            NoticeState::InProgress
+        },
+        body: text::<MAX_BODY>("message", &a.message)?,
+        window: Some(window),
+        started: None,
+    };
+    let summary = format!("drafted the maintenance {}", store::quoted(&a.title));
+    let what = store::about_page(&n.page, &summary);
+    let c = crate::store::open(&a.ask.data)?;
+    let p = write(&c, now, "status_draft", what, |c| {
+        store::draft_notice(c, &Who::Cli, now, &n)
+    })?;
+    then_publish(out, err, answer, &c, &a.ask, &p, now)
+}
+
+pub fn update(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    a: &Update,
+    now: i64,
+) -> Result<()> {
+    can_ask("update", &a.ask, answer.is_some())?;
+    let state = NoticeState::parse(&a.state).ok_or_else(|| {
+        anyhow!(
+            "--state is investigating, identified, monitoring or resolved for an incident, \
+             scheduled, in_progress or completed for a maintenance, not {:?}",
+            a.state
+        )
+    })?;
+    let new_impact = a.impact.as_deref().map(impact).transpose()?;
+    let c = crate::store::open(&a.ask.data)?;
+    let Some(notice) = store::notice(&c, a.notice)? else {
+        bail!("no notice {}", a.notice);
+    };
+    let default = match notice.kind {
+        Kind::Maintenance => Effect::UnderMaintenance,
+        Kind::Incident => effect_of(new_impact.unwrap_or(notice.impact)),
+    };
+    let components: Vec<(i64, Effect)> = a
+        .components
+        .iter()
+        .map(|s| component(s, default))
+        .collect::<Result<_>>()?;
+    let u = NewUpdate {
+        notice: a.notice,
+        state,
+        body: text::<MAX_BODY>("message", &a.message)?,
+        change: Change {
+            impact: new_impact,
+            components: (!components.is_empty()).then_some(components),
+            window: None,
+        },
+    };
+    let what = store::about("notice", a.notice, "drafted an update");
+    let p = write(&c, now, "status_draft", what, |c| {
+        store::draft_update(c, &Who::Cli, now, &u)
+    })?;
+    then_publish(out, err, answer, &c, &a.ask, &p, now)
+}
+
+/// After a draft: with `--draft` prints it and stops, else asks unless
+/// `--yes` and publishes it by its digest. A "no" discards it, as the
+/// command was asked to publish and no one asked for a draft.
+fn then_publish(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    c: &Connection,
+    ask: &Ask,
+    p: &Preview,
+    now: i64,
+) -> Result<()> {
+    if ask.draft {
+        print::preview(out, p)?;
+        writeln!(
+            out,
+            "publish it with: davy status publish {} --digest {}",
+            p.draft, p.digest
+        )?;
+        return Ok(());
+    }
+    if !ask.yes {
+        print::preview(err, p)?;
+        let answer = answer.ok_or_else(|| anyhow!("no terminal to ask on"))?;
+        if !yes(err, answer, "publish it?")? {
+            let what = store::about("draft", p.draft, "discarded");
+            write(c, now, "status_discard", what, |c| {
+                store::discard(c, &Who::Cli, p.draft)
+            })?;
+            bail!("not published, and draft {} is discarded", p.draft);
+        }
+    }
+    let what = store::about("draft", p.draft, "published");
+    let done = write(c, now, "status_publish", what, |c| {
+        store::publish(c, &Who::Cli, now, p.draft, &p.digest, false)
+    })?;
+    published(out, &done)
+}
+
+fn published(out: &mut impl Write, p: &Preview) -> Result<()> {
+    writeln!(
+        out,
+        "published update {} of {} {} on status page {}",
+        p.draft,
+        p.kind.as_str(),
+        p.notice,
+        p.page
+    )?;
+    Ok(())
+}
+
+pub fn publish(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    a: Publish,
+    now: i64,
+) -> Result<()> {
+    if a.yes && a.digest.is_none() {
+        bail!(
+            "davy status publish --yes needs --digest D, the digest of the preview you read, \
+             so a publish without a question still publishes only read text"
+        );
+    }
+    if !a.yes && answer.is_none() {
+        bail!(
+            "davy status publish asks before it publishes, and there is no terminal to ask on: \
+             add --yes with --digest D, the digest of the preview you read"
+        );
+    }
+    let c = crate::store::open(&a.data)?;
+    let Some(p) = store::preview(&c, a.draft)? else {
+        bail!("no draft {}", a.draft);
+    };
+    let stale = p.newer.is_some() && !a.force;
+    // A stale draft goes straight to its refusal, which shows the newer
+    // update, as asking first would ask about text that is out of date.
+    if !a.yes && !stale {
+        print::preview(err, &p)?;
+        let answer = answer.ok_or_else(|| anyhow!("no terminal to ask on"))?;
+        if !yes(err, answer, "publish it?")? {
+            bail!("not published, and draft {} is kept", a.draft);
+        }
+    }
+    let digest = a.digest.unwrap_or_else(|| p.digest.clone());
+    let what = store::about("draft", a.draft, "published");
+    let result = store::recorded(&c, &Who::Cli, now, "status_publish", what, |c| {
+        store::publish(c, &Who::Cli, now, a.draft, &digest, a.force)
+    })?;
+    if result.is_err() {
+        refusal(err, &c, &p, &digest, a.yes)?;
+    }
+    published(out, &refused(result)?)
+}
+
+/// Shows what a refused publish needs read: the newer update of a stale
+/// draft, or the preview of a changed one when none was shown.
+fn refusal(
+    err: &mut impl Write,
+    c: &Connection,
+    p: &Preview,
+    digest: &str,
+    yes: bool,
+) -> Result<()> {
+    if let Some(newer) = p.newer {
+        return print::newer(err, c, p.notice, newer);
+    }
+    if let Some(now) = store::preview(c, p.draft)?
+        && now.digest != digest
+        && yes
+    {
+        print::preview(err, &now)?;
+    }
+    Ok(())
+}
+
+pub fn discard(out: &mut impl Write, data: &Path, draft: i64, now: i64) -> Result<()> {
+    let c = crate::store::open(data)?;
+    let what = store::about("draft", draft, "discarded");
+    write(&c, now, "status_discard", what, |c| {
+        store::discard(c, &Who::Cli, draft)
+    })?;
+    writeln!(out, "draft {draft} discarded")?;
+    Ok(())
+}

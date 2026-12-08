@@ -90,6 +90,9 @@ enum Command {
         #[command(subcommand)]
         command: davy::discard::Issue,
     },
+    /// Public status pages. Not finished, so hidden and off.
+    #[command(hide = true)]
+    Status(davy::status::cli::Status),
     /// Drop rules: lines a project's logs drop before they are stored.
     Drop {
         #[command(subcommand)]
@@ -339,6 +342,7 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::Oidc { command } => davy::oidc::cli::run(&mut out.lock(), command)?,
         Command::Token { command } => davy::tokens::cli::run(&mut out.lock(), command)?,
         Command::Issue { command } => davy::discard::run(&mut out.lock(), command)?,
+        Command::Status(args) => davy::status::cli::main(&mut out.lock(), args)?,
         Command::Drop { command } => {
             let stdin = std::io::stdin();
             let mut terminal = std::io::IsTerminal::is_terminal(&stdin).then(|| stdin.lock());

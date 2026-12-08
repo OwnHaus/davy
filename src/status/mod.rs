@@ -4,6 +4,8 @@
 //! build on these, and every part stays behind `--unstable-status` until the
 //! page is opened.
 
+pub mod cli;
+pub mod json;
 mod model;
 pub mod rollup;
 pub mod store;
