@@ -343,7 +343,7 @@ fn edit_page(out: &mut impl Write, a: PageEditArgs, now: i64) -> Result<()> {
     let c = crate::store::open(&a.data)?;
     let what = store::about_page(&s, "changed the page");
     write(&c, now, "status_page_edit", what, |c| {
-        store::edit_page(c, &s, &e)
+        store::edit_page(c, now, &s, &e)
     })?;
     writeln!(out, "status page {} changed", s.as_str())?;
     Ok(())
@@ -385,7 +385,7 @@ fn component(out: &mut impl Write, command: ComponentCommand, now: i64) -> Resul
             let c = crate::store::open(&data)?;
             let what = store::about("component", id, "removed the component");
             write(&c, now, "status_component_remove", what, |c| {
-                store::remove_component(c, id)
+                store::remove_component(c, now, id)
             })?;
             writeln!(out, "component {id} removed")?;
         }
@@ -415,7 +415,7 @@ fn edit_component(out: &mut impl Write, a: ComponentEditArgs, now: i64) -> Resul
     let c = crate::store::open(&a.data)?;
     let what = store::about("component", a.id, "changed the component");
     write(&c, now, "status_component_edit", what, |c| {
-        store::edit_component(c, a.id, &e)
+        store::edit_component(c, now, a.id, &e)
     })?;
     writeln!(out, "component {} changed", a.id)?;
     Ok(())

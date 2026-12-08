@@ -252,7 +252,10 @@ fn a_forty_day_stop_with_sixty_monitors_loses_no_row_before_its_day_is_rolled() 
     }
     // 45 days of 60 monitors in batches of 10.
     assert_eq!(sweeps, 270);
-    assert_eq!(count(&c, "SELECT count(*) FROM checks"), 0);
+    // Each monitor keeps its last check before the oldest day whose
+    // checks are kept, the one at 12:30 of TODAY.
+    assert_eq!(count(&c, "SELECT count(*) FROM checks"), 60);
+    assert_eq!(count(&c, "SELECT count(DISTINCT at) FROM checks"), 1);
     for m in &monitors {
         let r = rows(&c, *m);
         assert_eq!(r.len(), 45);
@@ -403,8 +406,11 @@ fn the_sweep_expires_rollups_closed_notices_drafts_and_old_intervals() {
     retention::prune(&c, NOW, NOW - 40 * DAY_MS, AMPLE).unwrap();
     assert_eq!(count(&c, "SELECT count(*) FROM checks"), 1);
     assert_eq!(count(&c, "SELECT count(*) FROM monitor_every"), 3);
+    // Not held back, the check stays too, as it is the monitor's last
+    // before the oldest day whose checks are kept, and the interval in
+    // force at it with it.
     retention::prune(&c, NOW, i64::MAX, AMPLE).unwrap();
-    assert_eq!(count(&c, "SELECT count(*) FROM checks"), 0);
+    assert_eq!(count(&c, "SELECT count(*) FROM checks"), 1);
     let ids = |sql: &str| -> Vec<i64> {
         c.prepare(sql)
             .unwrap()
@@ -420,6 +426,18 @@ fn the_sweep_expires_rollups_closed_notices_drafts_and_old_intervals() {
         ids("SELECT id FROM status_updates ORDER BY id"),
         [2, 4, 5, 7]
     );
+    assert_eq!(
+        ids("SELECT every_s FROM monitor_every ORDER BY since"),
+        [60, 120, 300]
+    );
+    // A newer check takes its place, and the intervals before it go.
+    c.execute(
+        "INSERT INTO checks(monitor_id,at,ok) VALUES(?1,?2,1)",
+        rusqlite::params![m, NOW - 30 * DAY_MS - HOUR],
+    )
+    .unwrap();
+    retention::prune(&c, NOW, i64::MAX, AMPLE).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM checks"), 1);
     assert_eq!(
         ids("SELECT every_s FROM monitor_every ORDER BY since"),
         [120, 300]

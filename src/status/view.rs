@@ -12,7 +12,7 @@ pub use notices::{FeedEntry, Notice, Said};
 
 use super::{ComponentState, Day, Effect, store};
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// A page as the public sees it at one time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,15 +71,20 @@ pub fn view(c: &Connection, page: i64, now: i64) -> Result<Option<View>> {
     let Some(p) = store::pages(c)?.into_iter().find(|p| p.id == page) else {
         return Ok(None);
     };
-    let (created, added): (i64, Option<i64>) = c.query_row(
-        "SELECT created_at, (SELECT max(created_at) FROM status_components WHERE page_id=?1)
-         FROM status_pages WHERE id=?1",
-        [page],
+    // Each write that changes what the page shows, or takes away a time
+    // it showed, moves `changed_at`, so `updated` never goes back. The
+    // times read here are those that pass without a write: a check, a
+    // window that begins or ends.
+    let (changed, passed): (i64, Option<i64>) = c.query_row(
+        "SELECT changed_at, (SELECT max(CASE WHEN ends_at<=?2 THEN ends_at
+         WHEN starts_at<=?2 THEN starts_at END) FROM status_notices
+         WHERE page_id=?1 AND published_at IS NOT NULL) FROM status_pages WHERE id=?1",
+        params![page, now],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let first = Day(Day::of(now).0 - (DAYS - 1));
     let declared = notices::declared(c, page, first, now)?;
-    let mut updated = created.max(added.unwrap_or(created));
+    let mut updated = changed.max(passed.unwrap_or(changed));
     let mut components = Vec::new();
     for comp in store::components(c, page)? {
         let m = monitor(c, comp.monitor)?;
@@ -108,13 +113,7 @@ pub fn view(c: &Connection, page: i64, now: i64) -> Result<Option<View>> {
     let shown = notices::shown(c, page, now)?;
     let feed = notices::feed(c, page)?;
     let said = feed.first().map(FeedEntry::at);
-    let passed = shown.iter().flat_map(|n| [Some(n.starts_at), n.ends_at]);
-    updated = passed
-        .flatten()
-        .filter(|t| *t <= now)
-        .chain(said)
-        .fold(updated, i64::max)
-        .min(now);
+    updated = said.into_iter().fold(updated, i64::max).min(now);
     Ok(Some(View {
         page,
         slug: p.slug.as_str().to_owned(),

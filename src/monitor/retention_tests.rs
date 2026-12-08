@@ -6,7 +6,8 @@ use std::time::Duration;
 const NOW: i64 = 2_678_400_000;
 
 /// 2,500 expired checks and resolved incidents, 10 recent checks and one
-/// open incident.
+/// open incident. One of the expired checks is the monitor's last before
+/// the oldest day whose checks are kept, which stays.
 fn backlog() -> Connection {
     let c = memory();
     let heartbeat = Target::Heartbeat {
@@ -41,7 +42,7 @@ fn left(c: &Connection) -> (i64, i64) {
 fn a_sweep_with_time_left_deletes_every_expired_batch() {
     let c = backlog();
     retention::prune(&c, NOW, i64::MAX, Duration::from_hours(1)).unwrap();
-    assert_eq!(left(&c), (10, 1));
+    assert_eq!(left(&c), (11, 1));
 }
 
 #[test]

@@ -129,7 +129,7 @@ fn a_page_takes_its_feed_tag_from_its_host_or_the_public_host_once() {
         host: Some(Some(StatusHost::parse("www.acme.com", PUBLIC).unwrap())),
         ..PageEdit::default()
     };
-    edit_page(&c, &slug("acme"), &moved).unwrap().unwrap();
+    edit_page(&c, NOW, &slug("acme"), &moved).unwrap().unwrap();
     let acme = &pages(&c).unwrap()[0];
     assert_eq!(acme.host.as_ref().unwrap().as_str(), "www.acme.com");
     assert_eq!(acme.feed_tag, "status.acme.com,2026-12-07");
@@ -159,7 +159,7 @@ fn a_data_directory_holds_twenty_pages_each_with_its_own_slug_and_host() {
         host: Some(Some(host.clone())),
         ..PageEdit::default()
     };
-    edit_page(&c, &slug("p1"), &edit).unwrap().unwrap();
+    edit_page(&c, NOW, &slug("p1"), &edit).unwrap().unwrap();
     let taken = NewPage {
         host: Some(host),
         ..new_page("p0")
@@ -169,12 +169,12 @@ fn a_data_directory_holds_twenty_pages_each_with_its_own_slug_and_host() {
         Err("status.acme.com shows the page p1 already".to_owned())
     );
     assert_eq!(
-        edit_page(&c, &slug("p2"), &edit).unwrap(),
+        edit_page(&c, NOW, &slug("p2"), &edit).unwrap(),
         Err("status.acme.com shows the page p1 already".to_owned())
     );
-    assert_eq!(edit_page(&c, &slug("p1"), &edit).unwrap(), Ok(()));
+    assert_eq!(edit_page(&c, NOW, &slug("p1"), &edit).unwrap(), Ok(()));
     assert_eq!(
-        edit_page(&c, &slug("nope"), &edit).unwrap(),
+        edit_page(&c, NOW, &slug("nope"), &edit).unwrap(),
         Err("no status page nope".to_owned())
     );
 }
@@ -328,14 +328,14 @@ fn a_component_edit_keeps_what_it_does_not_name() {
         description: Some(Some(text("The public API"))),
         ..ComponentEdit::default()
     };
-    edit_component(&c, ids[0], &e).unwrap().unwrap();
+    edit_component(&c, NOW, ids[0], &e).unwrap().unwrap();
     let e = ComponentEdit {
         name: Some(text("Public API")),
         description: Some(None),
         position: Some(4),
         ..ComponentEdit::default()
     };
-    edit_component(&c, ids[0], &e).unwrap().unwrap();
+    edit_component(&c, NOW, ids[0], &e).unwrap().unwrap();
     let k = &components(&c, page).unwrap()[0];
     assert_eq!(k.name.as_str(), "Public API");
     assert_eq!(k.group.as_ref().map(Text::as_str), Some("Core"));
@@ -343,7 +343,7 @@ fn a_component_edit_keeps_what_it_does_not_name() {
     assert_eq!(k.position, 4);
     assert_eq!(version(&c, page), before + 2);
     assert_eq!(
-        edit_component(&c, 99, &e).unwrap(),
+        edit_component(&c, NOW, 99, &e).unwrap(),
         Err("no component 99".to_owned())
     );
 }
@@ -363,13 +363,13 @@ fn removing_the_last_component_of_a_monitor_takes_its_history() {
          INSERT INTO status_reroll VALUES(1,20790);",
     )
     .unwrap();
-    remove_component(&c, ids[0]).unwrap().unwrap();
+    remove_component(&c, NOW, ids[0]).unwrap().unwrap();
     assert_eq!(count(&c, "SELECT count(*) FROM status_daily"), 2);
     remove_page(&c, &slug("beta")).unwrap().unwrap();
     assert_eq!(count(&c, "SELECT count(*) FROM status_daily"), 0);
     assert_eq!(count(&c, "SELECT count(*) FROM status_reroll"), 0);
     assert_eq!(
-        remove_component(&c, on_beta).unwrap(),
+        remove_component(&c, NOW, on_beta).unwrap(),
         Err(format!("no component {on_beta}"))
     );
     assert_eq!(

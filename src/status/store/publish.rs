@@ -3,7 +3,7 @@
 //! history a moved maintenance marks to roll again.
 
 use super::{
-    Preview, Refused, bump,
+    Preview, Refused, changed,
     draft::{check_started, room_for_update, set_effects},
     guarded, preview,
     read::{self, Head},
@@ -78,7 +78,7 @@ pub fn publish(
         if n.kind == Kind::Maintenance {
             mark_moved(c, p.notice, &n, before, at)?;
         }
-        bump(c, n.page)?;
+        changed(c, n.page, at)?;
         Ok(Ok(p))
     })
 }

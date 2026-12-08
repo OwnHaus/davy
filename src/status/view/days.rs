@@ -152,9 +152,14 @@ pub(super) fn bars(
          WHERE component_id=?1 AND day BETWEEN ?2 AND ?3",
         comp.id,
     )?;
+    // A mark on a day older than the checks kept is dropped by the next
+    // sweep, which keeps that day's row, so the row is what the day shows.
     let marked: HashSet<i64> = c
         .prepare("SELECT day FROM status_reroll WHERE monitor_id=?1 AND day>=?2")?
-        .query_map(params![comp.monitor, first.0], |r| r.get(0))?
+        .query_map(
+            params![comp.monitor, first.0.max(rollup::kept_day(now).0)],
+            |r| r.get(0),
+        )?
         .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::with_capacity(usize::try_from(DAYS)?);
     for d in first.0..=today.0 {

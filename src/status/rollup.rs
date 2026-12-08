@@ -102,8 +102,9 @@ pub fn oldest_due(c: &Connection, at: i64) -> Result<Option<Day>> {
 }
 
 /// The first day of the rows still kept whole at `at`: no delete of
-/// checks reaches past [`KEEP_MS`] before it.
-fn kept_day(at: i64) -> Day {
+/// checks reaches past [`KEEP_MS`] before it, and each monitor keeps its
+/// last check before it, see [`crate::monitor::retention::prune`].
+pub(crate) fn kept_day(at: i64) -> Day {
     Day(Day::of(at.saturating_sub(KEEP_MS)).0 + 1)
 }
 

@@ -462,3 +462,72 @@ fn the_value_at_23_59_equals_the_row_stored_after_midnight() {
         (before.letter, before.down_min(), uptime(&[before]))
     );
 }
+
+/// Ten windows planned ahead are open and start later than any incident,
+/// and an open incident still shows.
+#[test]
+fn ten_scheduled_maintenances_leave_an_open_incident_on_the_page() {
+    let (c, page) = memory();
+    let m = monitor(&c, 1, "api", "up");
+    let api = component(&c, m, "API", NOW - 30 * DAY_MS, false);
+    for week in 1..=10 {
+        let mut work = notice(
+            Kind::Maintenance,
+            &format!("Window {week}"),
+            vec![(api, Effect::UnderMaintenance)],
+        );
+        let from = NOW + week * 7 * DAY_MS;
+        work.window = Some((from, from + HOUR));
+        published(&c, &work, NOW - DAY_MS);
+    }
+    let n = notice(
+        Kind::Incident,
+        "Checkout is failing",
+        vec![(api, Effect::MajorOutage)],
+    );
+    published(&c, &n, NOW - HOUR);
+    let v = seen(&c, page, NOW);
+    assert_eq!(v.state, ComponentState::MajorOutage);
+    let titles: Vec<&str> = v.notices.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Checkout is failing",
+            "Window 1",
+            "Window 2",
+            "Window 3",
+            "Window 4",
+            "Window 5",
+            "Window 6",
+            "Window 7",
+            "Window 8",
+            "Window 9"
+        ]
+    );
+}
+
+/// Of eleven windows planned ahead, the one cut is the furthest away, and
+/// the running one comes first.
+#[test]
+fn the_next_maintenance_is_shown_before_later_ones() {
+    let (c, page) = memory();
+    let m = monitor(&c, 1, "api", "up");
+    let api = component(&c, m, "API", NOW - 30 * DAY_MS, false);
+    for week in 0..=10 {
+        let mut work = notice(
+            Kind::Maintenance,
+            &format!("Window {week}"),
+            vec![(api, Effect::UnderMaintenance)],
+        );
+        let from = NOW - HOUR + week * 7 * DAY_MS;
+        work.window = Some((from, from + 2 * HOUR));
+        published(&c, &work, NOW - DAY_MS);
+    }
+    let v = seen(&c, page, NOW);
+    let titles: Vec<String> = v.notices.iter().map(|n| n.title.clone()).collect();
+    let expected: Vec<String> = (0..10).map(|w| format!("Window {w}")).collect();
+    assert_eq!(titles, expected);
+}
+
+#[path = "view_kept_tests.rs"]
+mod kept;

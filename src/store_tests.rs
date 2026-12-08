@@ -286,7 +286,7 @@ fn removing_a_project_takes_its_components_and_their_history_and_keeps_the_page(
     // A page with a component on the site of `web` (1) and one on the API
     // of `api` (2), each with its history, and an incident on both.
     c.execute_batch(
-        "INSERT INTO status_pages(id, slug, title, feed_tag, created_at) VALUES (1, 'acme', 'Acme', 'acme.com,2026-12-07', 0);
+        "INSERT INTO status_pages(id, slug, title, feed_tag, created_at, changed_at) VALUES (1, 'acme', 'Acme', 'acme.com,2026-12-07', 0, 0);
          INSERT INTO status_components(id, page_id, monitor_id, name, position, history_from, created_at)
            VALUES (1, 1, 1, 'Website', 0, 0, 0), (2, 1, 3, 'API', 1, 0, 0);
          INSERT INTO status_daily VALUES (1, 20793, 0, 0), (1, 20794, 0, 60000), (3, 20794, 0, 0);

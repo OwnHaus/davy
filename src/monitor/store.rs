@@ -369,6 +369,9 @@ pub(super) fn record(
         None => None,
     };
     if let Some(notice) = notice {
+        // The incident's times move the pages' `updated`, and stay in it
+        // after the incident expires.
+        crate::status::store::monitor_changed(c, monitor, at)?;
         alert::store::notify(c, project, &notice, at)?;
     }
     Ok(true)

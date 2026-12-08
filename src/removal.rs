@@ -358,6 +358,9 @@ pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<
             "INSERT INTO removed_projects(id, slug, removed_at) VALUES (?1, ?2, ?3)",
             params![id, slug, at_ms],
         )?;
+        // Its monitors' components show no data from now, and their times
+        // leave the pages' `updated`.
+        crate::status::store::project_changed(tx, id, at_ms)?;
         tx.execute(UNSENT, [id])?;
         let shown = format!("[{slug}] ");
         tx.execute(

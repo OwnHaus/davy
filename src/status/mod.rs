@@ -325,9 +325,12 @@ impl From<&Who> for Author {
 /// no older one is known; an SDK monitor gets none, as a new one does
 /// not. `first_check_at` is the oldest check kept, or the last check
 /// when none is kept, so the rollup tells a monitor never seen from one
-/// whose checks expired.
+/// whose checks expired. A page's `changed_at` is the last time a write
+/// changed what it shows or took away a time it showed, so the `updated`
+/// of the page never goes back.
 pub const MIGRATION: &str = "CREATE TABLE status_pages(id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
-  host TEXT UNIQUE, feed_tag TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+  host TEXT UNIQUE, feed_tag TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  changed_at INTEGER NOT NULL);
 CREATE TABLE status_components(id INTEGER PRIMARY KEY AUTOINCREMENT,
   page_id INTEGER NOT NULL REFERENCES status_pages(id) ON DELETE CASCADE,
   monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,

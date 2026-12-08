@@ -116,13 +116,19 @@ pub(super) fn declared(c: &Connection, page: i64, first: Day, now: i64) -> Resul
     Ok(out)
 }
 
-/// The notices page `page` shows at `now`: at most [`SHOWN`], open ones
-/// first, then those closed in the last 14 days, newest first.
+/// The notices page `page` shows at `now`: at most [`SHOWN`]. Open
+/// incidents come first, newest first, then running and scheduled
+/// maintenance, the next first, then the notices closed in the last 14
+/// days, newest first. So no number of windows planned ahead hides an
+/// incident, and the window cut is the one furthest away.
 pub(super) fn shown(c: &Connection, page: i64, now: i64) -> Result<Vec<Notice>> {
     let mut q = c.prepare(
         "SELECT id, kind, title, impact, starts_at, ends_at FROM status_notices
          WHERE page_id=?1 AND published_at IS NOT NULL AND (ends_at IS NULL OR ends_at>=?3)
-         ORDER BY ends_at IS NULL OR ends_at>?2 DESC, starts_at DESC, id DESC LIMIT ?4",
+         ORDER BY CASE WHEN ends_at IS NOT NULL AND ends_at<=?2 THEN 2
+         WHEN kind='incident' THEN 0 ELSE 1 END,
+         CASE WHEN kind='maintenance' AND (ends_at IS NULL OR ends_at>?2) THEN starts_at END,
+         starts_at DESC, id DESC LIMIT ?4",
     )?;
     let heads: Vec<(i64, String, String, String, i64, Option<i64>)> = q
         .query_map(params![page, now, now - RECENT_MS, SHOWN], |r| {

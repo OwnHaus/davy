@@ -86,11 +86,46 @@ pub fn quoted(title: &str) -> String {
     format!("\"{}\"", cut(title, QUOTED))
 }
 
-/// Tells a running server that page `page` changed.
+/// Tells a running server that page `page` changed, by a write the
+/// public does not see, such as a draft.
 fn bump(c: &Connection, page: i64) -> Result<()> {
     c.execute(
         "UPDATE status_pages SET version=version+1 WHERE id=?1",
         [page],
+    )?;
+    Ok(())
+}
+
+/// Tells a running server that what page `page` shows changed at `now`,
+/// and moves the page's `changed_at` up to `now`.
+fn changed(c: &Connection, page: i64, now: i64) -> Result<()> {
+    c.execute(
+        "UPDATE status_pages SET version=version+1, changed_at=max(changed_at,?2) WHERE id=?1",
+        params![page, now],
+    )?;
+    Ok(())
+}
+
+/// Moves the `changed_at` of each page that shows monitor `monitor` up to
+/// `at`, as its state changed or its times are about to go. A monitor the
+/// public cannot trust moves none, so no stranger moves a page.
+pub fn monitor_changed(c: &Connection, monitor: i64, at: i64) -> Result<()> {
+    c.execute(
+        "UPDATE status_pages SET changed_at=max(changed_at,?2) WHERE id IN (SELECT s.page_id
+         FROM status_components s JOIN monitors m ON m.id=s.monitor_id
+         WHERE s.monitor_id=?1 AND m.source IS NOT 'sdk' AND m.slug IS NULL)",
+        params![monitor, at],
+    )?;
+    Ok(())
+}
+
+/// Moves the `changed_at` of each page that shows a monitor of project
+/// `project` up to `at`, as the project is marked for removal.
+pub fn project_changed(c: &Connection, project: i64, at: i64) -> Result<()> {
+    c.execute(
+        "UPDATE status_pages SET changed_at=max(changed_at,?2) WHERE id IN (SELECT s.page_id
+         FROM status_components s JOIN monitors m ON m.id=s.monitor_id WHERE m.project_id=?1)",
+        params![project, at],
     )?;
     Ok(())
 }
@@ -141,7 +176,8 @@ pub fn add_page(c: &Connection, now: i64, public_host: &str, p: &NewPage) -> Res
             |h| h.as_str().to_owned(),
         );
         c.execute(
-            "INSERT INTO status_pages(slug,title,host,feed_tag,created_at) VALUES(?1,?2,?3,?4,?5)",
+            "INSERT INTO status_pages(slug,title,host,feed_tag,created_at,changed_at)
+             VALUES(?1,?2,?3,?4,?5,?5)",
             params![
                 p.slug.as_str(),
                 p.title.as_str(),
@@ -179,7 +215,7 @@ pub struct PageEdit {
 }
 
 /// Applies `e` to page `slug`.
-pub fn edit_page(c: &Connection, slug: &Slug, e: &PageEdit) -> Result<Refused<()>> {
+pub fn edit_page(c: &Connection, now: i64, slug: &Slug, e: &PageEdit) -> Result<Refused<()>> {
     guarded(c, |c| {
         let page = match page_id(c, slug)? {
             Ok(page) => page,
@@ -202,7 +238,7 @@ pub fn edit_page(c: &Connection, slug: &Slug, e: &PageEdit) -> Result<Refused<()
                 params![page, host.as_ref().map(StatusHost::as_str)],
             )?;
         }
-        bump(c, page)?;
+        changed(c, page, now)?;
         Ok(Ok(()))
     })
 }
@@ -303,7 +339,7 @@ pub fn add_component(c: &Connection, now: i64, n: &NewComponent) -> Result<Refus
             ],
         )?;
         let id = c.last_insert_rowid();
-        bump(c, page)?;
+        changed(c, page, now)?;
         Ok(Ok(id))
     })
 }
@@ -341,7 +377,7 @@ pub struct ComponentEdit {
 }
 
 /// Applies `e` to component `id`. Its monitor and history stay.
-pub fn edit_component(c: &Connection, id: i64, e: &ComponentEdit) -> Result<Refused<()>> {
+pub fn edit_component(c: &Connection, now: i64, id: i64, e: &ComponentEdit) -> Result<Refused<()>> {
     guarded(c, |c| {
         let Some(page) = component_page(c, id)? else {
             return Ok(Err(format!("no component {id}")));
@@ -362,7 +398,7 @@ pub fn edit_component(c: &Connection, id: i64, e: &ComponentEdit) -> Result<Refu
                 e.position
             ],
         )?;
-        bump(c, page)?;
+        changed(c, page, now)?;
         Ok(Ok(()))
     })
 }
@@ -379,7 +415,7 @@ fn component_page(c: &Connection, id: i64) -> Result<Option<i64>> {
 
 /// Removes component `id` with what its page's notices declare of it, and
 /// its monitor's history when no other page shows the monitor.
-pub fn remove_component(c: &Connection, id: i64) -> Result<Refused<()>> {
+pub fn remove_component(c: &Connection, now: i64, id: i64) -> Result<Refused<()>> {
     guarded(c, |c| {
         let row: Option<(i64, i64)> = c
             .query_row(
@@ -393,7 +429,7 @@ pub fn remove_component(c: &Connection, id: i64) -> Result<Refused<()>> {
         };
         c.execute("DELETE FROM status_components WHERE id=?1", [id])?;
         forget_unshown(c, monitor)?;
-        bump(c, page)?;
+        changed(c, page, now)?;
         Ok(Ok(()))
     })
 }
