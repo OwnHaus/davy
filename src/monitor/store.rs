@@ -174,12 +174,11 @@ pub fn ping(c: &Connection, monitor: i64, at: Timestamp, failed: bool) -> Result
 }
 
 /// Opens an incident for each heartbeat that is not down and is past its
-/// `due_at` at `at`, and deletes expired history within
-/// [`super::retention::BUDGET`].
+/// `due_at` at `at`, rolls the status days due, and deletes expired
+/// history within [`super::retention::BUDGET`].
 /// A run that outlived its maximum runtime times out, a monitor with a slug
 /// missed a check-in, and any other heartbeat is late.
 pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
-    let held = crate::status::rollup::roll(c, at, crate::status::rollup::BUDGET)?;
     let late: Vec<(i64, Option<i64>, bool)> = c
         .prepare(
             "SELECT id,CASE WHEN run_started_at+coalesce(max_runtime_s,?2)*1000<?1 THEN coalesce(max_runtime_s,?2) END,
@@ -209,8 +208,29 @@ pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
          AND run_started_at+coalesce(max_runtime_s,?2)*1000<?1",
         params![at, super::checkin_store::default_max_runtime_s()],
     )?;
+    let held = roll(c, at)?;
     super::retention::prune(c, at, held, super::retention::BUDGET)?;
     Ok(())
+}
+
+/// Rolls the status days due at `at` and returns the cutoff the deletes
+/// of checks and incidents take. The sweep shares the writer's
+/// transaction with ingest, so an error in the rollup is undone and
+/// reported here, and the cutoff then keeps every row the rollup reads,
+/// while late heartbeats, the other deletes and the ingest go on.
+fn roll(c: &Connection, at: Timestamp) -> Result<i64> {
+    c.execute_batch("SAVEPOINT rollup")?;
+    match crate::status::rollup::roll(c, at, crate::status::rollup::BUDGET) {
+        Ok(held) => {
+            c.execute_batch("RELEASE rollup")?;
+            Ok(held)
+        }
+        Err(e) => {
+            c.execute_batch("ROLLBACK TO rollup; RELEASE rollup")?;
+            crate::self_report::warn("monitor", format!("the status rollup failed: {e:#}"));
+            Ok(i64::MIN)
+        }
+    }
 }
 
 /// The HTTP monitors due for a check at `now`, the longest waiting first. A
@@ -301,13 +321,7 @@ pub(super) fn record(
         "INSERT INTO checks(monitor_id,at,ok,status,ms,reason) VALUES (?1,?2,?3,?4,?5,?6)",
         params![monitor, at, reason.is_none(), status, ms, reason],
     )?;
-    // A check or an incident change in a day rolled already, which a clock
-    // that ran ahead leaves behind, marks the day to roll again.
-    c.execute(
-        "INSERT OR IGNORE INTO status_reroll(monitor_id,day)
-         SELECT monitor_id, day FROM status_daily WHERE monitor_id=?1 AND day=?2",
-        params![monitor, crate::status::Day::of(at).0],
-    )?;
+    mark_rolled(c, monitor, at, at)?;
     let (next, change) = state.next(outcome);
     c.execute(
         "UPDATE monitors SET state=?2,last_check_at=?3,first_check_at=min(coalesce(first_check_at,?3),?3) WHERE id=?1",
@@ -331,16 +345,19 @@ pub(super) fn record(
         Some(Change::Resolved) => {
             let open = c
                 .query_row(
-                    "SELECT id,reason FROM incidents WHERE monitor_id=?1 AND resolved_at IS NULL",
+                    "SELECT id,reason,started_at FROM incidents WHERE monitor_id=?1 AND resolved_at IS NULL",
                     [monitor],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?)),
                 )
                 .optional()?;
+            if let Some((_, _, started)) = open {
+                mark_rolled(c, monitor, started, at)?;
+            }
             c.execute(
                 "UPDATE incidents SET resolved_at=?2 WHERE monitor_id=?1 AND resolved_at IS NULL",
                 params![monitor, at],
             )?;
-            open.map(|(id, reason)| {
+            open.map(|(id, reason, _)| {
                 Notice::MonitorUp(Incident {
                     id,
                     monitor,
@@ -355,6 +372,20 @@ pub(super) fn record(
         alert::store::notify(c, project, &notice, at)?;
     }
     Ok(true)
+}
+
+/// Marks each day from `from` to `to` that monitor `monitor` has rolled
+/// already to roll again. A check lands in its day, and a resolved
+/// incident changes every day it spans, so a day that a clock running
+/// ahead rolled early is made again with what came after it.
+fn mark_rolled(c: &Connection, monitor: i64, from: Timestamp, to: Timestamp) -> Result<()> {
+    let day = crate::status::Day::of;
+    c.execute(
+        "INSERT OR IGNORE INTO status_reroll(monitor_id,day)
+         SELECT monitor_id, day FROM status_daily WHERE monitor_id=?1 AND day BETWEEN ?2 AND ?3",
+        params![monitor, day(from).0, day(to).0],
+    )?;
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]

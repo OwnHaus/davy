@@ -169,9 +169,10 @@ fn a_day_at_the_edge_is_rolled_before_its_rows_go() {
     // days, and one batch leaves that day of the last monitor unrolled.
     let at = NOW + DAY_MS;
     let held = roll(&c, at, Duration::ZERO).unwrap();
-    assert_eq!(held, Day(TODAY - 29).start());
+    // The deletes keep the last check before that day, at 23:55.
+    assert_eq!(held, Day(TODAY - 29).start() - 5 * MIN);
     retention::prune(&c, at, held, AMPLE).unwrap();
-    assert_eq!(checks_in(&c, last, TODAY - 30), 0);
+    assert_eq!(checks_in(&c, last, TODAY - 30), 1);
     assert_eq!(checks_in(&c, last, TODAY - 29), 144);
     let held = roll(&c, at, AMPLE).unwrap();
     assert_eq!(held, at - KEEP_MS);
@@ -198,7 +199,8 @@ fn a_stop_longer_than_29_days_rolls_every_day_of_it() {
     // Davy stops at 13:00 with the incident open and starts 40 days later.
     let at = NOW + 40 * DAY_MS;
     let held = roll(&c, at, Duration::ZERO).unwrap();
-    assert_eq!(held, Day(TODAY + 10).start());
+    // The last check before the oldest day still to roll, at 12:55.
+    assert_eq!(held, NOW - 5 * MIN);
     roll(&c, at, AMPLE).unwrap();
     let rolled = rows(&c, m);
     assert_eq!(rolled.len(), 40);
@@ -503,4 +505,91 @@ fn the_sweep_bumps_each_page_that_loses_a_notice_or_a_draft() {
         .unwrap();
     assert_eq!(versions, [(pages[0], 11), (pages[1], 11), (pages[2], 10)]);
     assert_eq!(count(&c, "SELECT count(*) FROM status_updates"), 2);
+}
+
+#[test]
+fn a_component_with_history_fills_the_days_below_the_oldest_row_without_a_gap() {
+    let c = memory();
+    page(&c, "status");
+    page(&c, "partners");
+    let m = monitor(&c, "api", 60, NOW - 40 * DAY_MS);
+    checks(&c, m, NOW - 40 * DAY_MS, NOW, HOUR);
+    component(&c, "status", m, NOW - 2 * DAY_MS, false);
+    roll(&c, NOW, AMPLE).unwrap();
+    assert_eq!(rows(&c, m), [(TODAY - 2, 0, 0), (TODAY - 1, 0, 0)]);
+    // A component with history moves the start 27 days earlier. One batch
+    // fills the ten days below the oldest row, newest first, and the
+    // deletes keep 30 days, which reach before the oldest day to roll.
+    component(&c, "partners", m, NOW, true);
+    let held = roll(&c, NOW, Duration::ZERO).unwrap();
+    assert_eq!(held, NOW - KEEP_MS);
+    assert_eq!(rows(&c, m)[0].0, TODAY - 12);
+    assert_eq!(rows(&c, m).len(), 12);
+    assert_eq!(oldest_due(&c, NOW).unwrap(), Some(Day(TODAY - 29)));
+    roll(&c, NOW, AMPLE).unwrap();
+    let r = rows(&c, m);
+    assert_eq!((r.len(), r[0].0), (29, TODAY - 29));
+    assert!(r.iter().all(|r| (r.1, r.2) == (0, 0)), "{r:?}");
+    assert_eq!(oldest_due(&c, NOW).unwrap(), None);
+}
+
+#[test]
+fn a_failed_rollup_is_undone_and_the_sweep_goes_on() {
+    let c = memory();
+    page(&c, "status");
+    let m = monitor(&c, "api", 60, NOW - 40 * DAY_MS);
+    component(&c, "status", m, NOW - 2 * DAY_MS, false);
+    checks(&c, m, NOW - 40 * DAY_MS, NOW, HOUR);
+    let h = heartbeat(&c, "backup", NOW - 40 * DAY_MS);
+    monitors::ping(&c, h, NOW - 2 * HOUR, false).unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO status_reroll VALUES({m},{});
+         CREATE TRIGGER no_rows BEFORE INSERT ON status_daily
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        TODAY - 35
+    ))
+    .unwrap();
+    monitors::sweep(&c, NOW).unwrap();
+    // The rollup's delete of the old mark is undone, the late heartbeat
+    // has its incident, and no check went, not even past 30 days.
+    assert_eq!(marks(&c), [(m, TODAY - 35)]);
+    assert_eq!(count(&c, "SELECT count(*) FROM status_daily"), 0);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM incidents WHERE resolved_at IS NULL"
+        ),
+        1
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM checks"), 40 * 24 + 2);
+}
+
+#[test]
+fn a_resolved_incident_marks_each_day_it_spans_that_rolled_early() {
+    let c = memory();
+    page(&c, "status");
+    let h = heartbeat(&c, "backup", NOW - 3 * DAY_MS);
+    component(&c, "status", h, NOW - 2 * DAY_MS, false);
+    monitors::ping(&c, h, NOW - 2 * DAY_MS, false).unwrap();
+    // A clock two days ahead rolls today and tomorrow early, with no
+    // incident.
+    roll(&c, NOW + 2 * DAY_MS, AMPLE).unwrap();
+    assert_eq!(rows(&c, h)[2..], [(TODAY, 0, 0), (TODAY + 1, 0, 0)]);
+    // Back on time, the heartbeat is late at 14:00 and pinged again on
+    // the day after tomorrow at 06:00, with no ping in between.
+    monitors::sweep(&c, NOW + HOUR).unwrap();
+    assert_eq!(marks(&c), [(h, TODAY)]);
+    let six = Day(TODAY + 2).start() + 6 * HOUR;
+    monitors::ping(&c, h, six, false).unwrap();
+    assert_eq!(marks(&c), [(h, TODAY), (h, TODAY + 1)]);
+    roll(&c, Day(TODAY + 2).end() + CLOSE_MS, AMPLE).unwrap();
+    assert_eq!(
+        rows(&c, h)[2..],
+        [
+            (TODAY, 0, 10 * HOUR),
+            (TODAY + 1, 0, DAY_MS),
+            (TODAY + 2, 0, 6 * HOUR)
+        ]
+    );
+    assert_eq!(marks(&c), []);
 }

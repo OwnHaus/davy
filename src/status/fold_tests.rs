@@ -184,6 +184,23 @@ fn a_change_of_every_in_a_backfill_judges_each_gap_by_its_own_interval() {
 }
 
 #[test]
+fn a_raised_interval_leaves_no_unseen_gap() {
+    let mut i = http();
+    // Each minute until noon, then each hour from the last check, the
+    // first one due an hour after the raise.
+    let last = S + 12 * HOUR - MIN / 2;
+    let hours = (1..12).map(|h| last + h * HOUR);
+    i.checks = minutes(0, 12 * 60).into_iter().chain(hours).collect();
+    i.next = Some(last + 12 * HOUR);
+    i.every = vec![(0, MIN), (S + 12 * HOUR, HOUR)];
+    assert_eq!(parts(&i), (0, 0));
+    // A stop after the raise is judged by the hour: from 15:59:30 to
+    // 23:59:30, unseen past its first hour.
+    i.checks.retain(|t| *t < S + 16 * HOUR);
+    assert_eq!(parts(&i), (7 * HOUR, 0));
+}
+
+#[test]
 fn a_clock_that_stepped_back_makes_no_negative_span() {
     let mut i = http();
     i.incidents = vec![(S + 5 * HOUR, Some(S + 4 * HOUR))];

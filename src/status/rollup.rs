@@ -2,8 +2,9 @@
 //! monitor sweep before the checks and incidents it reads expire. The
 //! sweep rolls each closed day that has no row yet, oldest first across
 //! all monitors, and the days marked to roll again, within its budget.
-//! The deletes of checks and incidents then stop at the oldest day still
-//! to roll, so a day's rows never go before its row is made.
+//! The deletes of checks and incidents then stop at the last check before
+//! the oldest day still to roll, so a day's rows, and the check that
+//! judges its first gap, never go before its row is made.
 
 mod fold;
 
@@ -34,18 +35,29 @@ pub const KEEP_DAYS: i64 = 400;
 /// `again` marks a day that has a row and was marked to roll again.
 type Due = (i64, i64, bool);
 
+/// A monitor with closed days without a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Missing {
+    monitor: i64,
+    /// The day to roll next.
+    next: Day,
+    /// The oldest day without a row.
+    oldest: Day,
+}
+
 /// Rolls the days due at `at` until none is left or `budget` is spent,
 /// and returns the cutoff the deletes of checks and incidents take: the
-/// earlier of [`KEEP_MS`] before `at` and the start of the oldest day
-/// still to roll. The first batch always runs, so a spent budget still
+/// earlier of [`KEEP_MS`] before `at` and, for each monitor with a day
+/// still to roll, its last check before the oldest such day, or else
+/// that day's start. The first batch always runs, so a spent budget still
 /// makes progress.
 pub fn roll(c: &Connection, at: i64, budget: Duration) -> Result<i64> {
     // A mark older than the days whose rows are all kept would roll a
     // day without its checks, so it is dropped and the day stays.
     c.execute("DELETE FROM status_reroll WHERE day<?1", [kept_day(at).0])?;
-    let mut due: BTreeSet<Due> = first_due(c, at)?
+    let mut due: BTreeSet<Due> = missing(c, at, None)?
         .into_iter()
-        .map(|(day, monitor)| (day.0, monitor, false))
+        .map(|m| (m.next.0, m.monitor, false))
         .collect();
     due.extend(marks(c, at)?.into_iter().map(|(day, m)| (day, m, true)));
     let deadline = Instant::now().checked_add(budget);
@@ -60,23 +72,33 @@ pub fn roll(c: &Connection, at: i64, budget: Duration) -> Result<i64> {
                     "DELETE FROM status_reroll WHERE monitor_id=?1 AND day=?2",
                     params![monitor, day],
                 )?;
-            } else if let Some(next) = next_due(c, monitor, at)? {
-                due.insert((next.0, monitor, false));
+            } else if let Some(m) = missing(c, at, Some(monitor))?.pop() {
+                due.insert((m.next.0, monitor, false));
             }
         }
         if due.is_empty() || deadline.is_some_and(|d| Instant::now() >= d) {
             break;
         }
     }
-    let oldest = due.iter().filter(|(_, _, again)| !again).map(|d| d.0).min();
-    let keep = at.saturating_sub(KEEP_MS);
-    Ok(oldest.map_or(keep, |day| keep.min(Day(day).start())))
+    let mut held = at.saturating_sub(KEEP_MS);
+    if due.iter().any(|(_, _, again)| !again) {
+        // The fold of a day reads the monitor's last check before it, so
+        // that check stays too.
+        let mut last =
+            c.prepare_cached("SELECT max(at) FROM checks WHERE monitor_id=?1 AND at<?2")?;
+        for m in missing(c, at, None)? {
+            let start = m.oldest.start();
+            let before: Option<i64> = last.query_row(params![m.monitor, start], |r| r.get(0))?;
+            held = held.min(before.unwrap_or(start));
+        }
+    }
+    Ok(held)
 }
 
 /// The oldest closed day without a row at `at`, of any monitor behind a
 /// component, which `davy doctor` reports when the rollup lags.
 pub fn oldest_due(c: &Connection, at: i64) -> Result<Option<Day>> {
-    Ok(first_due(c, at)?.into_iter().map(|(day, _)| day).min())
+    Ok(missing(c, at, None)?.into_iter().map(|m| m.oldest).min())
 }
 
 /// The first day of the rows still kept whole at `at`: no delete of
@@ -90,54 +112,43 @@ fn last_closed(at: i64) -> Day {
     Day(Day::of(at.saturating_sub(CLOSE_MS)).0 - 1)
 }
 
-/// The oldest closed day without a row of each monitor behind a
-/// component, from the earliest `history_from` of its components and no
-/// earlier than the oldest rollup kept.
-fn first_due(c: &Connection, at: i64) -> Result<Vec<(Day, i64)>> {
-    let monitors: Vec<i64> = c
-        .prepare("SELECT DISTINCT monitor_id FROM status_components")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut out = Vec::with_capacity(monitors.len());
-    for monitor in monitors {
-        if let Some(day) = next_due(c, monitor, at)? {
-            out.push((day, monitor));
+/// Each monitor behind a component with a closed day without a row at
+/// `at`, or monitor `only` alone, in one statement, as the sweep asks
+/// every 10 s. A monitor's days run from the earliest `history_from` of
+/// its components, no earlier than the oldest rollup kept. Rows are made
+/// upward from the newest, below the oldest when a component with
+/// history moved the start earlier, and go when the monitor leaves its
+/// last component, so they never have a gap and the oldest and the newest
+/// row tell what is missing.
+fn missing(c: &Connection, at: i64, only: Option<i64>) -> Result<Vec<Missing>> {
+    let mut q = c.prepare_cached(
+        "SELECT monitor_id, start,
+         (SELECT min(day) FROM status_daily d WHERE d.monitor_id=m.monitor_id AND d.day>=m.start),
+         (SELECT max(day) FROM status_daily d WHERE d.monitor_id=m.monitor_id AND d.day>=m.start)
+         FROM (SELECT monitor_id, max(min(history_from), ?1) AS start FROM status_components
+         WHERE ?2 IS NULL OR monitor_id=?2 GROUP BY monitor_id) m",
+    )?;
+    let rows = q.query_map(params![Day::of(at).0 - KEEP_DAYS, only], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    let closed = last_closed(at).0;
+    let mut out = Vec::new();
+    for row in rows {
+        let (monitor, start, oldest, newest): (i64, i64, Option<i64>, Option<i64>) = row?;
+        let (next, first) = match (oldest, newest) {
+            (Some(oldest), Some(_)) if oldest > start => (oldest - 1, start),
+            (Some(_), Some(newest)) => (newest + 1, newest + 1),
+            _ => (start, start),
+        };
+        if next <= closed {
+            out.push(Missing {
+                monitor,
+                next: Day(next),
+                oldest: Day(first),
+            });
         }
     }
     Ok(out)
-}
-
-/// The oldest closed day without a row of monitor `monitor` at `at`.
-/// Rows are made oldest first, so they run without a gap from the start
-/// to the newest, unless a component with history moved the start
-/// earlier; only then are the rows walked for the gap.
-fn next_due(c: &Connection, monitor: i64, at: i64) -> Result<Option<Day>> {
-    let from: Option<i64> = c.query_row(
-        "SELECT min(history_from) FROM status_components WHERE monitor_id=?1",
-        [monitor],
-        |r| r.get(0),
-    )?;
-    let Some(from) = from else {
-        return Ok(None);
-    };
-    let start = from.max(Day::of(at).0 - KEEP_DAYS);
-    let (rows, newest): (i64, Option<i64>) = c.query_row(
-        "SELECT count(*), max(day) FROM status_daily WHERE monitor_id=?1 AND day>=?2",
-        params![monitor, start],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let next = match newest {
-        None => start,
-        Some(newest) if rows == newest - start + 1 => newest + 1,
-        Some(_) => c.query_row(
-            "SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM status_daily WHERE monitor_id=?1 AND day=?2)
-             THEN ?2 ELSE (SELECT min(d.day)+1 FROM status_daily d WHERE d.monitor_id=?1 AND d.day>=?2
-             AND NOT EXISTS(SELECT 1 FROM status_daily e WHERE e.monitor_id=?1 AND e.day=d.day+1)) END",
-            params![monitor, start],
-            |r| r.get(0),
-        )?,
-    };
-    Ok((next <= last_closed(at).0).then_some(Day(next)))
 }
 
 /// The closed days marked to roll again at `at`. A day a clock that ran

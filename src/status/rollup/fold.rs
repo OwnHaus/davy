@@ -100,8 +100,8 @@ pub fn fold(i: &Input) -> Rolled {
 }
 
 /// The unseen spans: before the monitor existed or was first seen, and
-/// for an HTTP check each gap longer than [`GAP_INTERVALS`] intervals,
-/// past its first one.
+/// for an HTTP check each gap longer than [`GAP_INTERVALS`] times the
+/// largest interval in force during it, past its first one.
 fn unseen(i: &Input, (start, end): Span) -> Vec<Span> {
     let mut checks = i.checks.clone();
     checks.sort_unstable();
@@ -120,7 +120,7 @@ fn unseen(i: &Input, (start, end): Span) -> Vec<Span> {
             // The gap began before midnight, so its first interval is
             // already past.
             let to = first.unwrap_or(next);
-            if to - start > GAP_INTERVALS * every(i, start) {
+            if to - start > GAP_INTERVALS * every(i, start, to) {
                 out.push((start, to));
             }
         }
@@ -131,7 +131,7 @@ fn unseen(i: &Input, (start, end): Span) -> Vec<Span> {
     }
     for pair in checks.windows(2) {
         let [from, to] = [pair[0], pair[1]];
-        let every = every(i, from);
+        let every = every(i, from, to);
         if to - from > GAP_INTERVALS * every {
             out.push((from.saturating_add(every), to));
         }
@@ -139,14 +139,22 @@ fn unseen(i: &Input, (start, end): Span) -> Vec<Span> {
     out
 }
 
-/// The interval in force at `at`, in ms.
-fn every(i: &Input, at: i64) -> i64 {
-    i.every
+/// The largest interval in force from `from` to `to`, in ms. A check is
+/// due by the interval in force when it is due, so a gap in which the
+/// interval was raised is judged by the raised one.
+fn every(i: &Input, from: i64, to: i64) -> i64 {
+    let at_from = i
+        .every
         .iter()
-        .take_while(|(since, _)| *since <= at)
+        .take_while(|(since, _)| *since <= from)
         .last()
         .or(i.every.first())
-        .map_or(0, |(_, ms)| *ms)
+        .map_or(0, |(_, ms)| *ms);
+    i.every
+        .iter()
+        .filter(|(since, _)| (from..to).contains(since))
+        .map(|(_, ms)| *ms)
+        .fold(at_from, i64::max)
 }
 
 /// The incident spans, an open one counting to the end of what is folded.

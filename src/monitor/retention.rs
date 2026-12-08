@@ -117,7 +117,7 @@ const CLASSES: [(&str, i64, bool, bool); 11] = [
 /// Deletes the rows that expired by `at` in rounds of one batch per class,
 /// until no class has a full batch left or `budget` is spent, see
 /// [`crate::retention::turns`]. The rows the rollup reads go no further
-/// back than `held`, the start of its oldest day still to roll.
+/// back than `held`, the cutoff [`crate::status::rollup::roll`] returns.
 pub fn prune(c: &Connection, at: i64, held: i64, budget: Duration) -> Result<()> {
     crate::retention::turns(CLASSES.len(), budget, |class| {
         let Some((sql, keep, waits, pages)) = CLASSES.get(class) else {
