@@ -112,7 +112,7 @@ fn history() -> String {
 fn a_page_with_a_host_links_to_its_root_and_leaves_out_null_fields() {
     let v = page(Some("status.acme.com"));
     let base = base(v.host.as_deref(), &v.slug, None).unwrap();
-    assert_eq!(base, "https://status.acme.com");
+    assert_eq!(base.url, "https://status.acme.com");
     let h = history();
     assert_eq!(
         render(&v, &base).unwrap(),
@@ -144,7 +144,7 @@ fn a_page_without_a_host_links_under_the_public_url_without_a_trailing_slash() {
     let public = Url::parse("https://davy.example.com/").unwrap();
     let v = page(None);
     let base = base(None, &v.slug, Some(&public)).unwrap();
-    assert_eq!(base, "https://davy.example.com/status/acme");
+    assert_eq!(base.url, "https://davy.example.com/status/acme");
     let json: serde_json::Value = serde_json::from_str(&render(&v, &base).unwrap()).unwrap();
     assert_eq!(json["page"]["url"], "https://davy.example.com/status/acme");
     assert_eq!(
@@ -153,7 +153,7 @@ fn a_page_without_a_host_links_under_the_public_url_without_a_trailing_slash() {
     );
     let under = Url::parse("https://example.com/davy/").unwrap();
     assert_eq!(
-        super::base(None, "acme", Some(&under)).unwrap(),
+        super::base(None, "acme", Some(&under)).unwrap().url,
         "https://example.com/davy/status/acme"
     );
 }
@@ -175,8 +175,38 @@ fn uptime_shows_hundredths_rounded_down_by_the_view() {
     let mut v = page(Some("status.acme.com"));
     v.components[0].uptime = Some(9_999);
     v.components[1].uptime = Some(10_000);
-    let json: serde_json::Value =
-        serde_json::from_str(&render(&v, "https://status.acme.com").unwrap()).unwrap();
+    let base = base(v.host.as_deref(), &v.slug, None).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&render(&v, &base).unwrap()).unwrap();
     assert_eq!(json["components"][0]["uptime_90d"], 99.99);
     assert_eq!(json["components"][1]["uptime_90d"], 100.0);
+}
+
+/// The public URL moved to a host a page already had. The web UI serves
+/// that host, so the page links under the public URL, without a slash.
+#[test]
+fn a_page_whose_host_became_the_public_host_links_under_the_public_url() {
+    let public = Url::parse("https://Status.Acme.com/").unwrap();
+    let v = page(Some("status.acme.com"));
+    let base = base(v.host.as_deref(), &v.slug, Some(&public)).unwrap();
+    assert_eq!(
+        base,
+        Base {
+            url: "https://status.acme.com/status/acme".to_owned(),
+            root: false
+        }
+    );
+    let json: serde_json::Value = serde_json::from_str(&render(&v, &base).unwrap()).unwrap();
+    assert_eq!(json["page"]["url"], "https://status.acme.com/status/acme");
+    assert_eq!(
+        json["incidents"][0]["url"],
+        "https://status.acme.com/status/acme/incidents/7"
+    );
+    let other = Url::parse("https://davy.example.com/").unwrap();
+    assert_eq!(
+        super::base(Some("status.acme.com"), "acme", Some(&other)).unwrap(),
+        Base {
+            url: "https://status.acme.com".to_owned(),
+            root: true
+        }
+    );
 }

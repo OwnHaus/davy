@@ -89,10 +89,12 @@ pub struct Maintenance {
     /// What the public reads as its headline, such as `Database upgrade`.
     #[arg(long)]
     title: String,
-    /// The start of the window, an RFC 3339 time.
+    /// The start of the window, an RFC 3339 time. A span such as 2h is
+    /// refused, as "in two hours" and "two hours ago" read alike.
     #[arg(long)]
     from: String,
-    /// The end of the window, an RFC 3339 time.
+    /// The end of the window, an RFC 3339 time. A window that ended is
+    /// published as completed.
     #[arg(long)]
     until: String,
     /// A component's ID. Repeat it for each component.
@@ -160,6 +162,28 @@ fn at(flag: &str, s: &str, now: i64) -> Result<i64> {
         .map_err(|why| anyhow!("--{flag}: {why}"))
 }
 
+/// A time flag in Unix milliseconds, an RFC 3339 time only.
+fn time_at(flag: &str, s: &str) -> Result<i64> {
+    time::parse(s)
+        .and_then(time::nanos)
+        .map(|ns| ns.div_euclid(1_000_000))
+        .ok_or_else(|| {
+            anyhow!("--{flag} is an RFC 3339 time such as 2026-12-08T10:00:00Z, not {s:?}")
+        })
+}
+
+/// The state a maintenance window starts in: by the clock, as the view
+/// reads it.
+fn planned(window: (i64, i64), now: i64) -> NoticeState {
+    if window.0 > now {
+        NoticeState::Scheduled
+    } else if window.1 <= now {
+        NoticeState::Completed
+    } else {
+        NoticeState::InProgress
+    }
+}
+
 /// Refuses before anything is written when the command would ask and
 /// there is no terminal to ask on.
 fn can_ask(command: &str, ask: &Ask, terminal: bool) -> Result<()> {
@@ -225,7 +249,7 @@ pub fn maintenance(
     now: i64,
 ) -> Result<()> {
     can_ask("maintenance", &a.ask, answer.is_some())?;
-    let window = (at("from", &a.from, now)?, at("until", &a.until, now)?);
+    let window = (time_at("from", &a.from)?, time_at("until", &a.until)?);
     let n = NewNotice {
         page: slug(&a.page)?,
         kind: Kind::Maintenance,
@@ -236,11 +260,7 @@ pub fn maintenance(
             .iter()
             .map(|id| (*id, Effect::UnderMaintenance))
             .collect(),
-        state: if window.0 > now {
-            NoticeState::Scheduled
-        } else {
-            NoticeState::InProgress
-        },
+        state: planned(window, now),
         body: text::<MAX_BODY>("message", &a.message)?,
         window: Some(window),
         started: None,
@@ -333,10 +353,27 @@ fn then_publish(
         }
     }
     let what = store::about("draft", p.draft, "published");
-    let done = write(c, now, "status_publish", what, |c| {
+    let result = store::recorded(c, &Who::Cli, now, "status_publish", what, |c| {
         store::publish(c, &Who::Cli, now, p.draft, &p.digest, false)
     })?;
-    published(out, &done)
+    let why = match result {
+        Ok(done) => return published(out, &done),
+        Err(why) => why,
+    };
+    // A draft refused only as stale is kept, as the refusal names it and
+    // the --force that publishes it once the newer update is read. Any
+    // other refusal discards it, as it was stored only to be published.
+    if refusal(err, c, p.draft, &p.digest)? {
+        bail!("{why}");
+    }
+    let what = store::about("draft", p.draft, "discarded");
+    let discarded = store::recorded(c, &Who::Cli, now, "status_discard", what, |c| {
+        store::discard(c, &Who::Cli, p.draft)
+    })?;
+    match discarded {
+        Ok(()) => bail!("{why}; draft {} is discarded", p.draft),
+        Err(kept) => bail!("{why}; draft {} is kept, as {kept}", p.draft),
+    }
 }
 
 fn published(out: &mut impl Write, p: &Preview) -> Result<()> {
@@ -390,30 +427,25 @@ pub fn publish(
         store::publish(c, &Who::Cli, now, a.draft, &digest, a.force)
     })?;
     if result.is_err() {
-        refusal(err, &c, &p, &digest, a.yes)?;
+        refusal(err, &c, a.draft, &digest)?;
     }
     published(out, &refused(result)?)
 }
 
-/// Shows what a refused publish needs read: the newer update of a stale
-/// draft, or the preview of a changed one when none was shown.
-fn refusal(
-    err: &mut impl Write,
-    c: &Connection,
-    p: &Preview,
-    digest: &str,
-    yes: bool,
-) -> Result<()> {
-    if let Some(newer) = p.newer {
-        return print::newer(err, c, p.notice, newer);
+/// Shows what a refused publish needs read: the update published after
+/// the draft, if one was, then the draft's new preview when it is no
+/// longer the one `digest` names. True when the draft is only stale.
+fn refusal(err: &mut impl Write, c: &Connection, draft: i64, digest: &str) -> Result<bool> {
+    let Some(fresh) = store::preview(c, draft)? else {
+        return Ok(false);
+    };
+    if let Some(newer) = fresh.newer {
+        print::newer(err, c, fresh.notice, newer)?;
     }
-    if let Some(now) = store::preview(c, p.draft)?
-        && now.digest != digest
-        && yes
-    {
-        print::preview(err, &now)?;
+    if fresh.digest != digest {
+        print::preview(err, &fresh)?;
     }
-    Ok(())
+    Ok(fresh.newer.is_some() && fresh.digest == digest)
 }
 
 pub fn discard(out: &mut impl Write, data: &Path, draft: i64, now: i64) -> Result<()> {

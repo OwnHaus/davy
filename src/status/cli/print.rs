@@ -244,12 +244,11 @@ pub(super) fn show(
     let c = crate::store::open(data)?;
     let v = view::view(&c, page_id(&c, slug)?, now)?.context("the page just read")?;
     if json {
-        let public = match v.host {
-            Some(_) => None,
-            None => Some(public_url(data)?),
-        };
+        // The public URL is read for a page with a host too, as a host
+        // that has since become the public URL's host links under it.
+        let public = public_url(data)?;
         let base =
-            json::base(v.host.as_deref(), &v.slug, public.as_ref()).map_err(|why| anyhow!(why))?;
+            json::base(v.host.as_deref(), &v.slug, Some(&public)).map_err(|why| anyhow!(why))?;
         writeln!(out, "{}", json::render(&v, &base)?)?;
         return Ok(());
     }

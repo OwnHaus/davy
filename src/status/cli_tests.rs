@@ -49,14 +49,22 @@ fn fixture(name: &str) -> PathBuf {
 /// typed on a terminal or no terminal, and gives the result, stdout and
 /// stderr.
 fn davy(data: &Path, args: &[&str], answer: Option<&str>) -> (Result<(), String>, String, String) {
+    let mut typed = answer.map(|a| Cursor::new(a.as_bytes().to_vec()));
+    asked(data, args, typed.as_mut().map(|t| t as &mut dyn BufRead))
+}
+
+/// As [`davy`], with `answer` read on the terminal.
+fn asked(
+    data: &Path,
+    args: &[&str],
+    answer: Option<&mut dyn BufRead>,
+) -> (Result<(), String>, String, String) {
     let data = data.to_str().unwrap();
     let mut line = vec!["davy", "status", "--unstable-status"];
     line.extend(args);
     line.extend(["--data", data]);
     let Top::Status(status) = Davy::try_parse_from(line).unwrap().command;
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut typed = answer.map(|a| Cursor::new(a.as_bytes().to_vec()));
-    let answer = typed.as_mut().map(|t| t as &mut dyn BufRead);
     let result = run(&mut out, &mut err, answer, status, NOW).map_err(|e| e.to_string());
     let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
     (result, text(out), text(err))
@@ -524,3 +532,6 @@ fn pages_and_components_are_listed_changed_and_shown() {
     );
     std::fs::remove_dir_all(&data).unwrap();
 }
+
+#[path = "cli_edge_tests.rs"]
+mod edge;

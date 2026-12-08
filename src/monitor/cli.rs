@@ -5,7 +5,12 @@
 use super::{CheckUrl, Expect, NewMonitor, Target, checkin::MonitorSlug, edit::Edit, store};
 use crate::{text, time};
 use clap::{ArgGroup, Args, Subcommand};
-use std::{borrow::Cow, io::Write, path::PathBuf, time::Duration};
+use std::{
+    borrow::Cow,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Subcommand)]
 pub enum Monitor {
@@ -22,7 +27,8 @@ pub enum Monitor {
     /// Changes a monitor in place: only the given flags change, and it keeps
     /// its ID, checks, incidents and heartbeat token. Prints what add prints.
     Edit(EditArgs),
-    /// Deletes a monitor with its checks and incidents.
+    /// Deletes a monitor with its checks and incidents, and names each
+    /// status page that loses its component.
     Remove {
         /// The ID that `davy monitor list` prints.
         id: i64,
@@ -131,12 +137,24 @@ pub fn run(out: &mut impl Write, command: Monitor) -> anyhow::Result<()> {
         Monitor::Add(args) => add(out, args)?,
         Monitor::List { data, json } => list(out, &data, json)?,
         Monitor::Edit(args) => edit(out, args)?,
-        Monitor::Remove { id, data } => {
-            anyhow::ensure!(
-                store::remove(&crate::store::open(&data)?, id)?,
-                "no monitor {id}"
-            );
-        }
+        Monitor::Remove { id, data } => remove(out, &data, id, time::now_ms())?,
+    }
+    Ok(())
+}
+
+/// Removes a monitor and names each status page that loses its component,
+/// in one transaction, so the names are the pages the removal changed.
+fn remove(out: &mut impl Write, data: &Path, id: i64, now: i64) -> anyhow::Result<()> {
+    let mut c = crate::store::open(data)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let pages = crate::status::store::monitor_removed(&tx, id, now)?;
+    anyhow::ensure!(store::remove(&tx, id)?, "no monitor {id}");
+    tx.commit()?;
+    for page in pages {
+        writeln!(
+            out,
+            "status page {page} lost the component of monitor {id}, with its history"
+        )?;
     }
     Ok(())
 }
@@ -230,7 +248,7 @@ fn slug(s: &str) -> anyhow::Result<MonitorSlug> {
         .ok_or_else(|| anyhow::anyhow!("a slug is 1 to 50 characters of A-Z a-z 0-9 _ -"))
 }
 
-fn list(out: &mut impl Write, data: &std::path::Path, json: bool) -> anyhow::Result<()> {
+fn list(out: &mut impl Write, data: &Path, json: bool) -> anyhow::Result<()> {
     let monitors = store::list(&crate::store::open(data)?)?;
     if json {
         writeln!(out, "{}", serde_json::to_string(&monitors)?)?;

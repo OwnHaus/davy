@@ -11,17 +11,43 @@ use crate::time::rfc3339_ms;
 use serde::Serialize;
 use url::Url;
 
+/// Where a page's links start, without a trailing slash.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Base {
+    pub url: String,
+    /// Whether `url` is the root of a host of the page's own.
+    pub root: bool,
+}
+
+impl Base {
+    /// The page's own URL. A host's page is its root, `/`; a page under
+    /// the public URL has no trailing slash, which answers 404.
+    #[must_use]
+    pub fn page(&self) -> String {
+        if self.root {
+            format!("{}/", self.url)
+        } else {
+            self.url.clone()
+        }
+    }
+}
+
 /// Where a page's links start: `https://HOST` for a page with a host,
-/// else the public URL with `/status/SLUG`, both without a trailing
-/// slash.
-pub fn base(host: Option<&str>, slug: &str, public: Option<&Url>) -> Result<String, String> {
+/// else the public URL with `/status/SLUG`. A host that has since become
+/// the public URL's host is served as the web UI, so such a page links
+/// under the public URL too.
+pub fn base(host: Option<&str>, slug: &str, public: Option<&Url>) -> Result<Base, String> {
+    let public_host = public.and_then(Url::host_str);
     match (host, public) {
-        (Some(host), _) => Ok(format!("https://{host}")),
-        (None, Some(url)) => Ok(format!(
-            "{}/status/{slug}",
-            url.as_str().trim_end_matches('/')
-        )),
-        (None, None) => Err(format!(
+        (Some(host), _) if !public_host.is_some_and(|p| p.eq_ignore_ascii_case(host)) => Ok(Base {
+            url: format!("https://{host}"),
+            root: true,
+        }),
+        (_, Some(url)) => Ok(Base {
+            url: format!("{}/status/{slug}", url.as_str().trim_end_matches('/')),
+            root: false,
+        }),
+        (_, None) => Err(format!(
             "status page {slug} has no host and no public URL is stored, \
              so its links have nowhere to point: run davy setup --public-url URL"
         )),
@@ -101,13 +127,9 @@ struct Said<'a> {
 }
 
 /// The JSON of view `v`, with links under `base` (see [`base`]).
-pub fn render(v: &View, base: &str) -> serde_json::Result<String> {
-    // A host's page is its root, `/`; a page under the public URL has no
-    // trailing slash, which answers 404.
-    let url = match v.host {
-        Some(_) => format!("{base}/"),
-        None => base.to_owned(),
-    };
+pub fn render(v: &View, base: &Base) -> serde_json::Result<String> {
+    let url = base.page();
+    let base = base.url.as_str();
     let notices = |kind: Kind| -> Vec<Item<'_>> {
         v.notices
             .iter()

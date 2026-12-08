@@ -119,6 +119,19 @@ pub fn monitor_changed(c: &Connection, monitor: i64, at: i64) -> Result<()> {
     Ok(())
 }
 
+/// Moves on each page that shows monitor `monitor`, as the monitor is
+/// about to be removed and its components with it, and names them by
+/// slug.
+pub fn monitor_removed(c: &Connection, monitor: i64, at: i64) -> Result<Vec<String>> {
+    let pages = pages_of_monitor(c, monitor)?;
+    c.execute(
+        "UPDATE status_pages SET version=version+1, changed_at=max(changed_at,?2)
+         WHERE id IN (SELECT page_id FROM status_components WHERE monitor_id=?1)",
+        params![monitor, at],
+    )?;
+    Ok(pages)
+}
+
 /// Moves the `changed_at` of each page that shows a monitor of project
 /// `project` up to `at`, as the project is marked for removal.
 pub fn project_changed(c: &Connection, project: i64, at: i64) -> Result<()> {

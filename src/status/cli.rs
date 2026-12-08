@@ -153,8 +153,9 @@ enum ComponentCommand {
         /// Where it shows on the page, lowest first. Default: last.
         #[arg(long)]
         position: Option<i64>,
-        /// Show the monitor's last 90 days. Without it the bars start
-        /// today, so the public sees no day from before the page named it.
+        /// Show the days Davy still holds of the monitor, up to 29.
+        /// Without it the bars start today, so the public sees no day
+        /// from before the page named it.
         #[arg(long)]
         with_history: bool,
         #[arg(long)]
@@ -296,15 +297,9 @@ fn page(out: &mut impl Write, command: PageCommand, now: i64) -> Result<()> {
                 store::add_page(c, now, public_host(&public), &p)
             })?;
             let host = p.host.as_ref().map(StatusHost::as_str);
-            let base = super::json::base(host, p.slug.as_str(), Some(&public))
-                .map_err(|why| anyhow!(why))?;
-            // A host's page is its root; a page under the public URL has no
-            // trailing slash.
-            let url = if host.is_some() {
-                format!("{base}/")
-            } else {
-                base
-            };
+            let url = super::json::base(host, p.slug.as_str(), Some(&public))
+                .map_err(|why| anyhow!(why))?
+                .page();
             writeln!(
                 out,
                 "status page {} added, id {id}, at {url}",
