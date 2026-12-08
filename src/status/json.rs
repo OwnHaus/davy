@@ -37,7 +37,7 @@ impl Base {
 /// the public URL's host is served as the web UI, so such a page links
 /// under the public URL too.
 pub fn base(host: Option<&str>, slug: &str, public: Option<&Url>) -> Result<Base, String> {
-    let public_host = public.and_then(Url::host_str);
+    let public_host = public.and_then(crate::http::public_host);
     match (host, public) {
         (Some(host), _) if !public_host.is_some_and(|p| p.eq_ignore_ascii_case(host)) => Ok(Base {
             url: format!("https://{host}"),

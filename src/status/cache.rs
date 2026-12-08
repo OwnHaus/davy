@@ -8,6 +8,7 @@
 mod book;
 mod notices;
 
+pub use book::STALE_MS;
 pub use notices::Miss;
 
 use super::{atom, html, json, json::Base, view::View};
@@ -18,7 +19,10 @@ use rusqlite::Connection;
 use std::{
     collections::HashMap,
     io::Write as _,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, RwLock,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 use url::Url;
@@ -27,6 +31,8 @@ use url::Url;
 const EVERY: Duration = Duration::from_secs(1);
 /// Fingerprint reads between two passes that compute every view again.
 const MINUTE: u32 = 60;
+/// The least time between two warnings of the cache.
+const WARN_EVERY_MS: u64 = 60_000;
 
 /// One body as it is served: the plain bytes and their gzip copy, each
 /// with its strong `ETag`, 16 hex characters of the plain bytes' blake3,
@@ -94,6 +100,10 @@ pub struct Served {
     pub id: i64,
     /// The page's `version` when this was read.
     pub version: i64,
+    /// A hash of the ids and names of the components the page shows,
+    /// which a notice page names and a removal by cascade changes without
+    /// a `version` bump.
+    shown: u64,
     pub rendered: Arc<Rendered>,
     view: Arc<View>,
     base: Arc<Base>,
@@ -103,15 +113,22 @@ pub struct Served {
 }
 
 /// One page's place in the cache. A rebuild swaps what it serves, and a
-/// request holds the lock only to clone the `Arc`.
-struct Slot(RwLock<Arc<Served>>);
+/// request holds the lock only to clone the `Arc`. It is empty while the
+/// page has not been built, or its rebuilds have failed for longer than
+/// [`book::STALE_MS`], and its routes then answer 503.
+#[derive(Default)]
+struct Slot(RwLock<Option<Arc<Served>>>);
 
 impl Slot {
-    fn get(&self) -> Arc<Served> {
-        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    fn get(&self) -> Option<Arc<Served>> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(Arc::clone)
     }
 
-    fn set(&self, served: Arc<Served>) {
+    fn set(&self, served: Option<Arc<Served>>) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = served;
     }
 }
@@ -133,6 +150,8 @@ pub struct StatusCache {
     index: RwLock<Arc<Index>>,
     book: Mutex<book::Book>,
     notices: notices::Notices,
+    /// When the cache last warned, by its clock.
+    warned_at: AtomicI64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -150,6 +169,7 @@ impl StatusCache {
             index: RwLock::default(),
             book: Mutex::new(book::Book::new(db)),
             notices: notices::Notices::new(notices),
+            warned_at: AtomicI64::new(i64::MIN),
         })
     }
 
@@ -185,14 +205,36 @@ impl StatusCache {
         Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The page served at the root of `host`, a lowercase host name.
-    pub fn on_host(&self, host: &str) -> Option<Arc<Served>> {
+    /// The page served at the root of `host`, a lowercase host name:
+    /// `None` when no page names it, `Some(None)` when its page is not
+    /// served now.
+    pub fn on_host(&self, host: &str) -> Option<Option<Arc<Served>>> {
         self.index().hosts.get(host).map(|s| s.get())
     }
 
-    /// The page served at `/status/{slug}`.
-    pub fn on_slug(&self, slug: &str) -> Option<Arc<Served>> {
+    /// The page served at `/status/{slug}`, as [`StatusCache::on_host`].
+    pub fn on_slug(&self, slug: &str) -> Option<Option<Arc<Served>>> {
         self.index().slugs.get(slug).map(|s| s.get())
+    }
+
+    /// Warns of `message` to stderr and Davy's own log, at most once a
+    /// minute by the cache's clock, so a failure that lasts does not
+    /// write a line each second or each request. Gives whether it warned.
+    pub fn warn(&self, message: std::fmt::Arguments<'_>) -> bool {
+        let now = (self.clock)();
+        let last = self.warned_at.load(Ordering::Relaxed);
+        if last != i64::MIN && now.abs_diff(last) < WARN_EVERY_MS {
+            return false;
+        }
+        if self
+            .warned_at
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        crate::self_report::warn("status pages", message);
+        true
     }
 
     /// The database reads notice pages made, for the tests that assert a
@@ -217,7 +259,7 @@ pub async fn run(cache: Arc<StatusCache>) {
             cache.refresh().await
         };
         if let Err(e) = pass {
-            crate::self_report::warn("status pages", format_args!("not rebuilt: {e:#}"));
+            cache.warn(format_args!("not rebuilt: {e:#}"));
         }
         n = (n + 1) % MINUTE;
     }

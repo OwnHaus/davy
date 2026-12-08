@@ -35,6 +35,7 @@ pub mod client;
 mod confirm;
 mod health;
 mod heartbeat;
+mod host;
 mod limit;
 mod logs;
 mod sdk;
@@ -44,6 +45,7 @@ mod traces;
 mod vercel;
 use crate::scrub::{Item, Policy};
 use heartbeat::{fail, ping};
+pub use host::{public_host, request_host};
 use logs::{ingest_logs, logtail_ingest, otlp_ingest};
 use sdk::{check_in, scrubbed, scrubbed_records, sdk_item};
 pub use serve::{Listen, Options, Secrets, serve};
@@ -230,29 +232,6 @@ async fn headers(req: Request, next: Next, rate: &'static str) -> Response {
     }
     limit::merge(h, throttled, rate);
     response
-}
-/// The host a request names, for the web UI guard and the status pages:
-/// the URI's authority, else the one `Host` header, lowercased, without
-/// its port, brackets or trailing dot. `None` for two `Host` headers or
-/// one that does not parse. `X-Forwarded-Host` and `Forwarded` are not read.
-pub fn request_host<B>(req: &axum::http::Request<B>) -> Option<String> {
-    let mut hosts = req.headers().get_all(header::HOST).iter();
-    let (host, None) = (hosts.next(), hosts.next()) else {
-        return None;
-    };
-    let named = match req.uri().authority() {
-        Some(authority) => authority.host().to_owned(),
-        None => host?
-            .to_str()
-            .ok()?
-            .parse::<axum::http::uri::Authority>()
-            .ok()?
-            .host()
-            .to_owned(),
-    };
-    let host = named.trim_start_matches('[').trim_end_matches(']');
-    let host = host.strip_suffix('.').unwrap_or(host);
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 pub(crate) type Failure = (StatusCode, String);
 /// A JSON response. axum's `Json` would turn on serde_json's `raw_value`,

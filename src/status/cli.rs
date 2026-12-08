@@ -269,12 +269,13 @@ fn public_url(data: &Path) -> Result<Url> {
     Settings::load(data)?.public_url()
 }
 
-fn public_host(url: &Url) -> &str {
-    url.host_str().unwrap_or_default()
+/// The public URL's host as requests name it, without a trailing dot.
+fn public_host(url: &Url) -> String {
+    crate::http::public_host(url).unwrap_or_default()
 }
 
 fn host(s: &str, public: &Url) -> Result<StatusHost> {
-    StatusHost::parse(s, public_host(public)).map_err(|why| anyhow!("--host: {why}"))
+    StatusHost::parse(s, &public_host(public)).map_err(|why| anyhow!("--host: {why}"))
 }
 
 fn page(out: &mut impl Write, command: PageCommand, now: i64) -> Result<()> {
@@ -294,7 +295,7 @@ fn page(out: &mut impl Write, command: PageCommand, now: i64) -> Result<()> {
             let c = crate::store::open(&data)?;
             let what = store::about_page(&p.slug, "added the page");
             let id = write(&c, now, "status_page_add", what, |c| {
-                store::add_page(c, now, public_host(&public), &p)
+                store::add_page(c, now, &public_host(&public), &p)
             })?;
             let host = p.host.as_ref().map(StatusHost::as_str);
             let url = super::json::base(host, p.slug.as_str(), Some(&public))

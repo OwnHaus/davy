@@ -3,14 +3,20 @@
 //! or, in the pass each minute, when its view did.
 
 use super::{Index, Rendered, Served, Slot, Window};
-use crate::status::{MAX_NOTICES, Page, json, store, view};
+use crate::status::{MAX_NOTICES, Page, StatusHost, json, store, view};
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, params};
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, RwLock},
+    collections::{HashMap, HashSet, hash_map::Entry},
+    sync::Arc,
 };
 use url::Url;
+
+/// How long a page whose rebuilds fail is still served, in milliseconds:
+/// the hour of `stale-if-error` the responses give, so a page that stops
+/// being rebuilt answers 503 from then on rather than serve a state that
+/// may be long gone as current.
+pub const STALE_MS: i64 = 3_600_000;
 
 /// What the task knows of each page between passes, with the connection
 /// it reads through.
@@ -22,10 +28,33 @@ pub struct Book {
 }
 
 struct Kept {
-    mark: blake3::Hash,
+    /// The fingerprint of the last good build, `None` before one or after
+    /// a failure, so the next pass builds the page again.
+    mark: Option<blake3::Hash>,
     slug: String,
     host: Option<String>,
     slot: Arc<Slot>,
+    /// When a pass last found what the slot serves current.
+    good_at: i64,
+}
+
+impl Kept {
+    /// Empties the slot once the page has gone [`STALE_MS`] without a
+    /// good pass at `now`.
+    fn expire(&mut self, now: i64) {
+        if now.saturating_sub(self.good_at) > STALE_MS {
+            self.slot.set(None);
+            self.mark = None;
+        }
+    }
+}
+
+/// A page's fingerprint, read with its slug and host, so a page whose
+/// build fails is still known by both.
+struct Mark {
+    hash: blake3::Hash,
+    slug: String,
+    host: Option<String>,
 }
 
 impl Book {
@@ -40,40 +69,37 @@ impl Book {
     /// Rebuilds each page whose fingerprint changed, or with `minute`
     /// each page whose view changed, at `now`, and drops the pages that
     /// are gone. Gives the new index when a page came, went or moved,
-    /// and the first page's failure after trying every page.
+    /// and the first page's failure after trying every page. A page whose
+    /// build fails keeps its slug and host in the index, so its host
+    /// reaches nothing else, and stops being served after [`STALE_MS`].
     pub fn pass(&mut self, public: &Url, now: i64, minute: bool) -> (Option<Index>, Result<()>) {
         // One read transaction, so the fingerprint and every view read
         // one state of the store.
-        let tx = match self.db.unchecked_transaction() {
-            Ok(tx) => tx,
-            Err(e) => return (None, Err(e.into())),
-        };
-        let (marks, all) = match marks(&tx).and_then(|m| Ok((m, store::pages(&tx)?))) {
+        let read = self.db.unchecked_transaction().map_err(anyhow::Error::from);
+        let (tx, marks) = match read.and_then(|tx| marks(&tx).map(|m| (tx, m))) {
             Ok(read) => read,
-            Err(e) => return (None, Err(e)),
+            Err(e) => {
+                self.pages.values_mut().for_each(|k| k.expire(now));
+                return (None, Err(e));
+            }
+        };
+        let (all, mut failed) = match store::pages(&tx) {
+            Ok(all) => (all, None),
+            Err(e) => (Vec::new(), Some(e)),
         };
         let before = self.pages.len();
         self.pages.retain(|id, _| marks.contains_key(id));
         let mut moved = self.pages.len() != before;
-        let mut failed = None;
-        for page in &all {
-            let Some(&mark) = marks.get(&page.id) else {
-                continue;
-            };
-            let old = self.pages.get(&page.id);
-            if !minute && old.is_some_and(|k| k.mark == mark) {
-                continue;
+        for (id, mark) in &marks {
+            let old = self.pages.remove(id);
+            let was = old.as_ref().map(|k| (k.slug.clone(), k.host.clone()));
+            let page = all.iter().find(|p| p.id == *id);
+            let (kept, e) = turn(&tx, public, mark, page, now, minute, old);
+            moved |= was.is_none_or(|(slug, host)| slug != kept.slug || host != kept.host);
+            if let Some(e) = e {
+                failed.get_or_insert(e.context(format!("page {}", kept.slug)));
             }
-            match build(&tx, public, page, mark, now, old) {
-                Ok(Some(kept)) => {
-                    moved |= old.is_none_or(|k| k.slug != kept.slug || k.host != kept.host);
-                    self.pages.insert(page.id, kept);
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    failed.get_or_insert(e.context(format!("page {}", page.slug.as_str())));
-                }
-            }
+            self.pages.insert(*id, kept);
         }
         drop(tx);
         let index = moved.then(|| self.index(public));
@@ -84,15 +110,12 @@ impl Book {
     /// URL's is served under `/status/{slug}` only, as that host is the
     /// web UI's, with a warning once.
     fn index(&mut self, public: &Url) -> Index {
-        let public_host = public
-            .host_str()
-            .unwrap_or_default()
-            .trim_matches(['[', ']']);
+        let public_host = crate::http::public_host(public).unwrap_or_default();
         let mut index = Index::default();
         for (id, k) in &self.pages {
             index.slugs.insert(k.slug.clone(), Arc::clone(&k.slot));
             match &k.host {
-                Some(host) if host.eq_ignore_ascii_case(public_host) => {
+                Some(host) if host.eq_ignore_ascii_case(&public_host) => {
                     if self.warned.insert(*id) {
                         crate::self_report::warn(
                             "status pages",
@@ -120,92 +143,145 @@ impl Book {
     }
 }
 
-/// Page `page` built again at `now`, or `None` when neither its
-/// fingerprint nor its view changed since `old`. Its bodies are rendered
-/// again only when its view changed, and its notice ids read again only
-/// when its fingerprint did.
+/// The page of `mark` after a pass at `now`, from `old`, what the last
+/// pass left, with the failure of its build. `page` is `None` when the
+/// pages could not be read.
+fn turn(
+    c: &Connection,
+    public: &Url,
+    mark: &Mark,
+    page: Option<&Page>,
+    now: i64,
+    minute: bool,
+    old: Option<Kept>,
+) -> (Kept, Option<anyhow::Error>) {
+    let mut k = old.unwrap_or_else(|| Kept {
+        mark: None,
+        slug: String::new(),
+        host: None,
+        slot: Arc::default(),
+        good_at: now,
+    });
+    k.slug.clone_from(&mark.slug);
+    k.host.clone_from(&mark.host);
+    let marked = k.mark == Some(mark.hash);
+    if marked && !minute {
+        k.good_at = now;
+        return (k, None);
+    }
+    let built = page
+        .context("the page could not be read")
+        .and_then(|page| build(c, public, page, marked, now, k.slot.get().as_ref()));
+    match built {
+        Ok(served) => {
+            if let Some(served) = served {
+                k.slot.set(Some(served));
+            }
+            k.mark = Some(mark.hash);
+            k.good_at = now;
+            (k, None)
+        }
+        Err(e) => {
+            k.mark = None;
+            k.expire(now);
+            (k, Some(e))
+        }
+    }
+}
+
+/// Page `page` built again at `now`, or `None` when its view did not
+/// change since `was` and it is `marked`, its fingerprint unchanged. Its
+/// bodies are rendered again only when its view changed, and its notice
+/// ids read again only when its fingerprint did.
 fn build(
     c: &Connection,
     public: &Url,
     page: &Page,
-    mark: blake3::Hash,
+    marked: bool,
     now: i64,
-    old: Option<&Kept>,
-) -> Result<Option<Kept>> {
+    was: Option<&Arc<Served>>,
+) -> Result<Option<Arc<Served>>> {
     let view = view::view(c, page.id, now)?.context("the page is gone")?;
-    let was = old.map(|k| k.slot.get());
-    let same = was.as_ref().is_some_and(|s| *s.view == view);
-    let marked = old.is_some_and(|k| k.mark == mark);
+    let same = was.is_some_and(|s| *s.view == view);
     if same && marked {
         return Ok(None);
     }
-    let host = page.host.as_ref().map(|h| h.as_str().to_owned());
-    let base = json::base(host.as_deref(), page.slug.as_str(), Some(public))
-        .map_err(anyhow::Error::msg)?;
-    let rendered = match &was {
+    let host = page.host.as_ref().map(StatusHost::as_str);
+    let base = json::base(host, page.slug.as_str(), Some(public)).map_err(anyhow::Error::msg)?;
+    let rendered = match was {
         Some(s) if same => Arc::clone(&s.rendered),
         _ => Arc::new(Rendered::build(&view, &base)?),
     };
-    let notices = match &was {
+    let notices = match was {
         Some(s) if marked => s.notices.clone(),
         _ => published(c, page.id)?,
     };
-    let served = Arc::new(Served {
+    Ok(Some(Arc::new(Served {
         id: page.id,
         version: page.version,
+        shown: shown(&view),
         rendered,
         view: Arc::new(view),
         base: Arc::new(base),
         notices,
-    });
-    let slot = match old {
-        Some(k) => {
-            k.slot.set(served);
-            Arc::clone(&k.slot)
-        }
-        None => Arc::new(Slot(RwLock::new(served))),
-    };
-    Ok(Some(Kept {
-        mark,
-        slug: page.slug.as_str().to_owned(),
-        host,
-        slot,
-    }))
+    })))
 }
 
-/// Each page's fingerprint: its `version`, which every write to the
-/// status tables bumps, and the ids of its components with the states of
-/// their monitors. A removal that takes components with it changes the
-/// ids without a bump.
-fn marks(c: &Connection) -> Result<HashMap<i64, blake3::Hash>> {
+/// A hash of the ids and names of the components `view` shows.
+fn shown(view: &view::View) -> u64 {
+    let mut h = blake3::Hasher::new();
+    for c in &view.components {
+        h.update(&c.id.to_le_bytes());
+        h.update(c.name.as_bytes());
+        h.update(&[0]);
+    }
+    let bytes = h.finalize();
+    let mut first = [0; 8];
+    first.copy_from_slice(&bytes.as_bytes()[..8]);
+    u64::from_le_bytes(first)
+}
+
+/// Each page's fingerprint, with its slug and host: its `version`, which
+/// every write to the status tables bumps, its `changed_at`, which a
+/// project or monitor marked for removal moves without a bump, and the
+/// ids of its components with the states of their monitors. A removal
+/// that takes components with it changes the ids without a bump.
+fn marks(c: &Connection) -> Result<HashMap<i64, Mark>> {
     let mut q = c.prepare(
-        "SELECT p.id, p.version, sc.id, m.state FROM status_pages p
+        "SELECT p.id, p.version, p.changed_at, p.slug, p.host, sc.id, m.state
+         FROM status_pages p
          LEFT JOIN status_components sc ON sc.page_id=p.id
          LEFT JOIN monitors m ON m.id=sc.monitor_id ORDER BY p.id, sc.id",
     )?;
     let mut rows = q.query([])?;
-    let mut hashers: HashMap<i64, blake3::Hasher> = HashMap::new();
+    let mut pages: HashMap<i64, (blake3::Hasher, String, Option<String>)> = HashMap::new();
     while let Some(r) = rows.next()? {
         let page: i64 = r.get(0)?;
-        let version: i64 = r.get(1)?;
-        let h = hashers.entry(page).or_insert_with(|| {
-            let mut h = blake3::Hasher::new();
-            h.update(&version.to_le_bytes());
-            h
-        });
-        if let Some(component) = r.get::<_, Option<i64>>(2)? {
+        let (h, _, _) = match pages.entry(page) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let mut h = blake3::Hasher::new();
+                h.update(&r.get::<_, i64>(1)?.to_le_bytes());
+                h.update(&r.get::<_, i64>(2)?.to_le_bytes());
+                e.insert((h, r.get(3)?, r.get(4)?))
+            }
+        };
+        if let Some(component) = r.get::<_, Option<i64>>(5)? {
             h.update(&component.to_le_bytes());
             h.update(
-                r.get::<_, Option<String>>(3)?
+                r.get::<_, Option<String>>(6)?
                     .unwrap_or_default()
                     .as_bytes(),
             );
             h.update(&[0]);
         }
     }
-    Ok(hashers
+    Ok(pages
         .into_iter()
-        .map(|(id, h)| (id, h.finalize()))
+        .map(|(id, (h, slug, host))| {
+            let hash = h.finalize();
+            (id, Mark { hash, slug, host })
+        })
         .collect())
 }
 

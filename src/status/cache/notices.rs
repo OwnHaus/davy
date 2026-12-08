@@ -1,8 +1,10 @@
 //! Notice pages, read on request: one LRU for the server of at most
 //! [`ENTRIES`] pages and [`BYTES`] bytes, keyed by the notice, the page's
-//! `version` and where a maintenance stands in its window, so a monitor
-//! going up or down does not empty it. At most [`READS`] misses read at
+//! `version`, the components it shows and where a maintenance stands in
+//! its window, so a monitor going up or down does not empty it. At most [`READS`] misses read at
 //! once, and the requests for an entry being read wait for that read.
+//! A read owns its permit and its landing, so a request that goes away
+//! neither frees the permit early nor throws the read away.
 
 use super::{Body, Served, StatusCache, Window, lock};
 use crate::status::{html, view};
@@ -15,7 +17,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use tokio::sync::{OnceCell, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// Notice pages kept.
 const ENTRIES: usize = 64;
@@ -24,11 +26,17 @@ const BYTES: usize = 16 << 20;
 /// Misses read at once for the server.
 const READS: usize = 4;
 
-/// Page, notice, the page's `version`, and the maintenance's phase.
-type Key = (i64, i64, i64, u8);
+/// Page, notice, the page's `version`, the hash of the components it
+/// shows, and the maintenance's phase.
+type Key = (i64, i64, i64, u64, u8);
+
+/// What a read gives: the page, `None` when the notice is gone, or why
+/// it failed.
+type Read = Result<Option<Arc<Body>>, String>;
 
 /// A read that is running, which the requests for its entry wait for.
-type Flight = Arc<OnceCell<Option<Arc<Body>>>>;
+type Flight = watch::Receiver<Option<Read>>;
+type Sender = watch::Sender<Option<Read>>;
 
 /// Why a notice page was not served.
 #[derive(Debug)]
@@ -40,7 +48,7 @@ pub enum Miss {
 
 pub struct Notices {
     db: Mutex<Connection>,
-    permits: Semaphore,
+    permits: Arc<Semaphore>,
     flights: Mutex<HashMap<Key, Flight>>,
     kept: Mutex<Lru>,
     reads: AtomicU64,
@@ -87,11 +95,18 @@ fn phase(window: Window, now: i64) -> u8 {
     }
 }
 
+/// What a request does about a notice page that is not kept.
+enum Join {
+    Kept(Arc<Body>),
+    Wait(Flight),
+    Start(Flight, OwnedSemaphorePermit, Sender),
+}
+
 impl Notices {
     pub fn new(db: Connection) -> Self {
         Self {
             db: Mutex::new(db),
-            permits: Semaphore::new(READS),
+            permits: Arc::new(Semaphore::new(READS)),
             flights: Mutex::default(),
             kept: Mutex::default(),
             reads: AtomicU64::new(0),
@@ -102,21 +117,43 @@ impl Notices {
         self.reads.load(Ordering::Relaxed)
     }
 
-    /// The flight of `key`, joined or started.
-    fn flight(&self, key: Key) -> Flight {
-        Arc::clone(lock(&self.flights).entry(key).or_default())
+    /// The entry of `key`, its flight joined, or a new flight with its
+    /// permit, `None` when every permit is taken. The LRU is read again
+    /// under the lock of the flights, as a read keeps its page before it
+    /// leaves them, so a finished read is never read twice.
+    fn join(&self, key: Key) -> Option<Join> {
+        let mut flights = lock(&self.flights);
+        if let Some(body) = lock(&self.kept).get(&key) {
+            return Some(Join::Kept(body));
+        }
+        // A flight whose read ended without landing, by a panic, is
+        // left behind closed, and a new read takes its place.
+        if let Some(flight) = flights.get(&key)
+            && flight.has_changed().is_ok()
+        {
+            return Some(Join::Wait(flight.clone()));
+        }
+        let permit = Arc::clone(&self.permits).try_acquire_owned().ok()?;
+        let (tx, rx) = watch::channel(None);
+        flights.insert(key, rx.clone());
+        Some(Join::Start(rx, permit, tx))
     }
 
-    /// Ends the flight of `key`, keeping what it read.
-    fn land(&self, key: Key, flight: &Flight) {
+    /// Ends the flight of `key` with `read`: keeps the page, leaves the
+    /// flights, frees the permit and only then wakes the waiters, so a
+    /// waiter that got its page finds the permit free.
+    fn land(&self, key: Key, read: Read, permit: OwnedSemaphorePermit, tx: &Sender) {
+        if let Ok(Some(body)) = &read {
+            lock(&self.kept).put(key, Arc::clone(body));
+        }
+        let mine = tx.subscribe();
         let mut flights = lock(&self.flights);
-        if flights.get(&key).is_some_and(|f| Arc::ptr_eq(f, flight)) {
+        if flights.get(&key).is_some_and(|f| f.same_channel(&mine)) {
             flights.remove(&key);
         }
         drop(flights);
-        if let Some(Some(body)) = flight.get() {
-            lock(&self.kept).put(key, Arc::clone(body));
-        }
+        drop(permit);
+        tx.send_replace(Some(read));
     }
 }
 
@@ -132,27 +169,33 @@ impl StatusCache {
             return Ok(None);
         };
         let now = (self.clock)();
-        let key = (page.id, id, page.version, phase(window, now));
+        let key = (page.id, id, page.version, page.shown, phase(window, now));
         if let Some(body) = lock(&self.notices.kept).get(&key) {
             return Ok(Some(body));
         }
-        let flight = self.notices.flight(key);
-        let read = flight
-            .get_or_try_init(|| async {
-                let Ok(_permit) = self.notices.permits.try_acquire() else {
-                    return Err(Miss::Busy);
-                };
+        let mut flight = match self.notices.join(key) {
+            None => return Err(Miss::Busy),
+            Some(Join::Kept(body)) => return Ok(Some(body)),
+            Some(Join::Wait(flight)) => flight,
+            Some(Join::Start(flight, permit, tx)) => {
                 let me = Arc::clone(self);
                 let page = Arc::clone(page);
-                tokio::task::spawn_blocking(move || me.read_notice(&page, id, now))
-                    .await
-                    .map_err(|e| Miss::Failed(e.to_string()))?
-                    .map_err(|e| Miss::Failed(format!("{e:#}")))
-            })
+                // Not awaited: the read runs to its end and lands even
+                // when the request that started it goes away.
+                drop(tokio::task::spawn_blocking(move || {
+                    let read = me.read_notice(&page, id, now).map_err(|e| format!("{e:#}"));
+                    me.notices.land(key, read, permit, &tx);
+                }));
+                flight
+            }
+        };
+        let read = flight
+            .wait_for(Option::is_some)
             .await
-            .cloned();
-        self.notices.land(key, &flight);
-        read
+            .map_err(|e| Miss::Failed(format!("the read of the notice stopped: {e}")))?
+            .clone();
+        read.unwrap_or_else(|| Err("the read of the notice stopped".to_owned()))
+            .map_err(Miss::Failed)
     }
 
     /// Reads and renders notice `id` of `page` at `now`.

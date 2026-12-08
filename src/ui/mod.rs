@@ -183,11 +183,14 @@ struct Guard {
 
 impl Guard {
     fn new(public_url: &url::Url) -> Self {
-        let public_host = public_url.host_str().map_or("localhost", |host| {
-            host.trim_start_matches('[').trim_end_matches(']')
-        });
+        let public_host = http::public_host(public_url).unwrap_or_else(|| "localhost".to_owned());
         Self {
-            hosts: ["localhost", "127.0.0.1", "::1", public_host].map(str::to_owned),
+            hosts: [
+                "localhost".to_owned(),
+                "127.0.0.1".to_owned(),
+                "::1".to_owned(),
+                public_host,
+            ],
             origin: public_url.origin().ascii_serialization(),
         }
     }

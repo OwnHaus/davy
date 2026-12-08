@@ -38,12 +38,17 @@ pub fn cache(data: &Path, public: &url::Url, on: bool) -> anyhow::Result<Option<
 
 /// The first pass, before the server tells systemd it is ready, so the
 /// first reader finds the pages. A failure is logged and the task tries
-/// again each second.
+/// again each second. A page whose build failed is still known by its
+/// host, which answers 503 on its routes and 404 elsewhere. Only when the
+/// store cannot be read at all is no host known, and a status host then
+/// reaches the router as the main host does, with the web UI and MCP
+/// refusing it: failing the start instead would let a status page stop
+/// ingest and alerting.
 pub async fn warm(cache: Option<&Arc<StatusCache>>) {
     if let Some(cache) = cache
         && let Err(e) = cache.minute().await
     {
-        crate::self_report::warn("status pages", format_args!("not built: {e:#}"));
+        cache.warn(format_args!("not built: {e:#}"));
     }
 }
 
@@ -123,6 +128,12 @@ async fn dispatch(State(cache): State<Arc<StatusCache>>, req: Request, next: Nex
     let Some(page) = page else {
         return refuse(StatusCode::NOT_FOUND, "no such page");
     };
+    let Some(page) = page else {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the page is not built, try again",
+        );
+    };
     answer(&cache, &page, route, req.headers(), head).await
 }
 
@@ -144,7 +155,7 @@ async fn answer(
             Ok(None) => refuse(StatusCode::NOT_FOUND, "no such page"),
             Err(Miss::Busy) => refuse(StatusCode::SERVICE_UNAVAILABLE, "busy, try again"),
             Err(Miss::Failed(e)) => {
-                crate::self_report::warn("status pages", format_args!("notice {id}: {e}"));
+                cache.warn(format_args!("notice {id}: {e}"));
                 refuse(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "the page could not be read",

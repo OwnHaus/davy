@@ -23,7 +23,10 @@ use axum::{
     routing::any,
 };
 use rusqlite::{Connection, params};
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicI64, Ordering},
+    time::Duration,
+};
 use tower::ServiceExt;
 
 /// The time the cache reads, fixed.
@@ -39,6 +42,8 @@ struct Site {
     monitor: i64,
     /// The component of page `acme`, then of page `beta`.
     components: [i64; 2],
+    /// The time the cache reads, [`NOW`] until a test moves it.
+    clock: Arc<AtomicI64>,
     _writer: store::Writer,
 }
 
@@ -62,11 +67,16 @@ impl Reply {
 /// without a host, each with one component over the same HTTP monitor,
 /// "Checkout" and "Login", refreshed once.
 async fn site() -> Site {
+    site_at(MAIN).await
+}
+
+/// [`site`] with the public URL on host `main`.
+async fn site_at(main: &str) -> Site {
     let data = crate::test_support::scratch("status");
     let db = store::open(&data).unwrap();
     let writer = store::Writer::start(store::open(&data).unwrap(), 1);
     let budget = Budget::new(32 << 20);
-    let public = url::Url::parse(&format!("https://{MAIN}/")).unwrap();
+    let public = url::Url::parse(&format!("https://{main}/")).unwrap();
     let ui = crate::ui::serve(
         &data,
         writer.ui.clone(),
@@ -100,7 +110,10 @@ async fn site() -> Site {
         ),
     };
     let (pages, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());
-    let cache = StatusCache::new(pages, notices, public, Box::new(|| NOW));
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let time = Arc::clone(&clock);
+    let read = Box::new(move || time.load(Ordering::Relaxed));
+    let cache = StatusCache::new(pages, notices, public, read);
     let (monitor, components) = seed(&db);
     cache.refresh().await.unwrap();
     Site {
@@ -109,6 +122,7 @@ async fn site() -> Site {
         db,
         monitor,
         components,
+        clock,
         _writer: writer,
     }
 }
@@ -295,7 +309,7 @@ async fn status_routes_carry_their_headers_and_every_other_route_no_store() {
 #[tokio::test]
 async fn each_encoding_has_its_tag_and_a_matching_one_gets_304() {
     let s = site().await;
-    let rendered = Arc::clone(&s.cache.on_host(HOST).unwrap().rendered);
+    let rendered = Arc::clone(&s.cache.on_host(HOST).flatten().unwrap().rendered);
     let plain = s.get(HOST, "/").await;
     assert_eq!(plain.body, rendered.html.plain);
     assert_eq!(plain.header("etag"), rendered.html.etag);
@@ -677,3 +691,6 @@ fn request_host_reads_one_host_and_no_forwarded_one() {
     let absolute = host("http://B.com:1/x", &[("host", "a.com")]);
     assert_eq!(absolute.as_deref(), Some("b.com"));
 }
+
+#[path = "status_cache_tests.rs"]
+mod cache_tests;
