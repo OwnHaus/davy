@@ -855,6 +855,10 @@ assert 'start davy serve with --trusted-proxy 127.0.0.1' in log,log
 print('client address: behind --trusted-proxy a failed sign-in names the address the proxy appended; without it, the peer, and a hint names the flag')
 PY
 node "$ROOT/e2e/reach.mjs" "$BIN" "$SCRATCH/reach"
+# A public status page behind --unstable-status, made with the CLI and
+# fetched once from the server's cache. See "A public status page" in
+# docs/design.md.
+node "$ROOT/e2e/status.mjs" "$BIN" "$SCRATCH/status"
 OPEN=$(find "$SCRATCH/data" "$COLD" "$SPANS" \( -perm -004 -o -perm -040 \) -print)
 [ -z "$OPEN" ] || { echo "readable by other users: $OPEN"; exit 1; }
 echo 'data directories: no file is readable by other users'

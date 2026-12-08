@@ -29,6 +29,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         trusted_proxy: vec![],
         reach: crate::net::Reach::Any,
         span_quota_default: None,
+        unstable_status: false,
     }
 }
 
@@ -338,6 +339,7 @@ fn options_carry_the_flags() {
     flags.confirm_email_recipients = true;
     flags.max_new_issues_per_hour = 7;
     flags.reach = crate::net::Reach::Public;
+    flags.unstable_status = true;
     let options = options(&flags, vec![]);
     assert_eq!(
         (
@@ -345,8 +347,9 @@ fn options_carry_the_flags() {
             options.confirm_email_recipients,
             options.new_issues_per_hour,
             options.reach,
+            options.unstable_status,
         ),
-        (false, true, 7, crate::net::Reach::Public)
+        (false, true, 7, crate::net::Reach::Public, true)
     );
 }
 

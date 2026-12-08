@@ -20,6 +20,7 @@ agent ──HTTP /mcp──> mcp.rs ──reads──> query.rs, context.rs, log
                        ├── mark_fixed ──> store::Writer
                        └── every change and refusal (mcp_access.rs) ──> store::Writer ──> ledger
 CLI (main.rs) ──reads──> store.rs, query.rs, context.rs, logs::store::search
+reader ──HTTP /status──> http/status.rs ──memory only──> status::cache <──rebuilds── status::cache::run (task, each second) ──reads──> data/davy.sqlite
 ```
 
 ## Modules
@@ -43,6 +44,7 @@ CLI (main.rs) ──reads──> store.rs, query.rs, context.rs, logs::store::se
 - `src/sourcemaps/` stores uploaded builds per debug ID (`mod.rs`), unpacks artifact bundles (`bundle.rs`) and rewrites minified frames in an event before it is parsed (`symbolicate.rs`, pure apart from the build lookup).
 - `src/mcp.rs` is the MCP boundary: allowed hosts, and the tools as thin calls into `query`, `context`, `logs::store::search` and the writer queue. `src/mcp_access.rs` admits the admin token or a live agent token, lists the tools the caller's grant reaches and refuses a call above it, asking `access::need`.
 - `src/monitor/` holds uptime monitors: what a monitor watches, its limits and the state machine a check result moves (`mod.rs`), the HTTP check and its scheduler task (`check.rs`), the monitor rows (`store.rs`), and cron check-ins from the Sentry SDKs: the item parser (`checkin.rs`), the schedule with its crontab and time zone (`schedule.rs`) and the writer's rules for a check-in (`checkin_store.rs`). The tables are created by `store.rs` migrations like every other table.
+- `src/status/` holds public status pages: the types, limits and rules (`mod.rs`, `model.rs`), the rows and every write with its limits, version bump and ledger row (`store.rs`, `store/`), the daily rollup the monitor sweep runs (`rollup.rs`, `rollup/fold.rs`), what the public sees, built from the store at a given time (`view.rs`, `view/`), its HTML, JSON and Atom (`html.rs` with `page.css`, `json.rs`, `atom.rs`, pure), the cache `davy serve` answers from, rebuilt when a page's fingerprint changes, with an LRU of notice pages (`cache.rs`, `cache/`), and `davy status` (`cli.rs`, `cli/`). `src/http/status.rs` answers the public routes from the cache, and `http::request_host` is the one reading of a request's host, for it and the web UI guard. See "A public status page" in `design.md`.
 - `src/alert/` holds alert channels: their kinds and signing secret (`mod.rs`), what a notice says and the body each channel kind gets (`notice.rs`, pure), the one message for issue notices that waited together (`digest.rs`, pure), the channel and outbox rows (`store.rs`), the SMTP sender of e-mail rows (`mail.rs`), and the notifier task that sends due rows and stores each result through the writer queue (`deliver.rs`). `store::insert` and `monitor::store` call `alert::store::notify` inside the writer's transaction.
 - `src/net.rs` holds what checks and deliveries share when they reach a URL a user typed: the client, the `Reach` it enforces (any address, or public ones only with `davy serve --reach public`), the User-Agent and the error text that never holds the URL.
 - `src/tasks.rs` holds `poll`, the loop behind each background task in `davy serve` that reads due work from SQLite: one task per key, a limit on how many run, and the result stored through the writer before the key is free.
@@ -61,7 +63,7 @@ CLI (main.rs) ──reads──> store.rs, query.rs, context.rs, logs::store::se
 
 ## Trust boundaries
 
-Nine kinds of caller reach the server. Each route belongs to exactly one.
+Ten kinds of caller reach the server. Each route belongs to exactly one.
 
 | Caller | Credential | Routes | May do |
 |---|---|---|---|
@@ -70,16 +72,17 @@ Nine kinds of caller reach the server. Each route belongs to exactly one.
 | Heartbeat sender, such as a cron job | Heartbeat token, secret, in the path | `/api/heartbeat/{token}`, `/api/heartbeat/{token}/fail` | Record a ping or a failure for the one monitor the token names |
 | Recipient of an e-mail channel | Confirmation token, secret, in the path, from the one mail the server sends; works once, for 24 hours, kept as a hash | `/confirm/{token}` | Confirm the one channel the token was mailed for, with a `POST`; every refusal is the same `404` page |
 | Coding agent | Admin token, secret | `/mcp`, `/api/projects/{project}/scrub` | Read everything, mark issues fixed, keep a project's logs and errors longer, tighten project scrubbing |
-| Coding agent | Agent token, secret, `davy_agent_...` | `/mcp` | What its level reaches: `read` reads everything, `triage` also marks issues fixed and stages shadow drop rules, `full` also keeps data longer. With destructive changes a person unlocked, it also shortens retention and makes drop rules live |
+| Coding agent | Agent token, secret, `davy_agent_...` | `/mcp` | What its level reaches: `read` reads everything, `triage` also marks issues fixed and stages shadow drop rules, `full` also keeps data longer. With destructive changes a person unlocked, it also shortens retention and makes drop rules live. `triage` also drafts status page notices and discards the drafts of tokens, and with publishing a person unlocked, a `full` token also publishes them |
 | `sentry-cli` | Admin token, secret | `/api/0/organizations/{org}/chunk-upload/`, `.../artifactbundle/assemble/` | Write source map builds |
-| Person in a browser | Session cookie `__Host-davy_session`, secret, from a login, a welcome link or a sign-in through the OpenID Connect provider | `/ui/api/*` but login, logout, welcome, `sign-in` and `oidc/*` | Read everything, change the status of issues, set how long a project keeps its logs and errors, change their own password, end their own sessions, change the level of an agent token, unlock or lock its destructive changes, revoke it, and read the ledger |
+| Person in a browser | Session cookie `__Host-davy_session`, secret, from a login, a welcome link or a sign-in through the OpenID Connect provider | `/ui/api/*` but login, logout, welcome, `sign-in` and `oidc/*` | Read everything, change the status of issues, set how long a project keeps its logs and errors, change their own password, end their own sessions, change the level of an agent token, unlock or lock its destructive changes or its publishing, revoke it, read the ledger, and publish or discard status page drafts |
+| Reader of a public status page | None | `/status/{slug}` with its `status.json`, `feed.atom` and `incidents/{id}` on any host but a page's own, and on a page's host `/`, `/status.json`, `/feed.atom` and `/incidents/{id}`, where every other path answers `404` | Read what a page shows the public, the same bytes for every reader: its components' states and its published notices, never a monitor's name, URL or reason, nor a draft. The path and the host are the only input; no cookie, `Authorization` header or body is read, and a credential sent changes nothing. Behind the hidden `--unstable-status` until the page is finished |
 | Supervisor, load balancer or Docker | None | `/healthz` | Learn whether the server serves, its database answers and its writers turn: `200` or `503` with `ok` or `fail` per check, an answer at most 1 s old, nothing more |
 
-The pages under `/ui/` and the login, logout, welcome, `sign-in` and `oidc/*` routes need no credential. The admin token opens nothing under `/ui/`, and the session cookie opens nothing outside it. A UI write also needs `Content-Type: application/json` and the exact `Origin` of the public URL.
+The pages under `/ui/` and the login, logout, welcome, `sign-in` and `oidc/*` routes need no credential. The admin token opens nothing under `/ui/`, and the session cookie opens nothing outside it. The status routes are answered from memory by a layer around the whole router (`src/http/status.rs`), before the web UI, MCP, ingest and `/healthz`, none of which a page's host reaches. A UI write also needs `Content-Type: application/json` and the exact `Origin` of the public URL.
 
 No route trusts a header for the caller's address. The client's address, which sign-in log lines name, is the peer of the TCP connection, or, from a peer named with `--trusted-proxy`, the rightmost `X-Forwarded-For` address that is not a trusted proxy; `client_addr` in `src/http/client.rs` is the one place it is worked out.
 
-The CLI is a tenth caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
+The CLI is an eleventh caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
 
 ## Invariants
 

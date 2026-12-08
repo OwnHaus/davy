@@ -193,23 +193,8 @@ impl Guard {
     }
 
     fn host_allowed(&self, req: &Request) -> bool {
-        let mut hosts = req.headers().get_all(header::HOST).iter();
-        let (host, None) = (hosts.next(), hosts.next()) else {
-            return false;
-        };
-        let named = req
-            .uri()
-            .authority()
-            .map(|a| a.host().to_owned())
-            .or_else(|| {
-                let value = host?.to_str().ok()?;
-                let authority: axum::http::uri::Authority = value.parse().ok()?;
-                Some(authority.host().to_owned())
-            });
-        named.is_some_and(|host| {
-            let host = host.trim_start_matches('[').trim_end_matches(']');
-            self.hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
-        })
+        http::request_host(req)
+            .is_some_and(|host| self.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)))
     }
 
     fn write_allowed(&self, req: &Request) -> bool {

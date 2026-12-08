@@ -2,6 +2,7 @@
 //! them in order on shutdown.
 
 use super::{App, Keys, body, router};
+use crate::status::cache::StatusCache;
 use crate::{
     alert,
     logs::{
@@ -109,7 +110,7 @@ fn health(
     Ok(super::health::routes(health))
 }
 
-type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 6];
+type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 7];
 
 /// The usage flusher, stopped between two sends rather than aborted, so a
 /// job it sent is never left without an answer.
@@ -142,7 +143,7 @@ fn tasks(
     Outbound { mailing, reach }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
-    (log_writer, traces): (&LogWriter, &TraceWriter),
+    (log_writer, traces, status): (&LogWriter, &TraceWriter, Option<Arc<StatusCache>>),
 ) -> anyhow::Result<(Tasks, Flusher)> {
     let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
     self_report::info(
@@ -205,6 +206,7 @@ fn tasks(
             ("confirmations", tokio::spawn(confirmations)),
             ("drop rules", tokio::spawn(drops)),
             ("quotas", tokio::spawn(quotas)),
+            ("status pages", tokio::spawn(super::status::keep(status))),
         ],
         Flusher {
             stop,
@@ -370,6 +372,9 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
+    /// Whether the public status pages answer, see src/http/status.rs.
+    /// Hidden until they are finished.
+    pub unstable_status: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -415,7 +420,8 @@ pub async fn serve(
     )?;
     let admin = admin_routes(data, &app, token, public_url, retention, shared)?;
     let health = health(data, &writer, &log_writer, &trace_writer)?;
-    let routes = router(app, admin.merge(ui).merge(health));
+    let status = super::status::cache(data, public_url, options.unstable_status)?;
+    let routes = super::status::layer(router(app, admin.merge(ui).merge(health)), status.clone());
     let mailing = alert::confirm_task::Mailing {
         smtp,
         confirm: options.confirm_email_recipients,
@@ -432,8 +438,9 @@ pub async fn serve(
         },
         public_url,
         &usage,
-        (&log_writer, &trace_writer),
+        (&log_writer, &trace_writer, status.clone()),
     )?;
+    super::status::warm(status.as_ref()).await;
     // After the tasks: building their clients can still fail, as under
     // `--reach public` without the host's addresses, and systemd must not
     // hear READY from a server that then exits.
