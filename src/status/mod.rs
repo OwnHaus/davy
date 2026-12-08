@@ -4,7 +4,12 @@
 //! build on these, and every part stays behind `--unstable-status` until the
 //! page is opened.
 
+pub mod atom;
+pub mod cache;
 pub mod cli;
+#[cfg(test)]
+mod fixture;
+pub mod html;
 pub mod json;
 mod model;
 pub mod rollup;

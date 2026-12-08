@@ -3,9 +3,9 @@
 //! components and their days. Every query names `published_at`, so a
 //! draft never reaches the view.
 
-use crate::status::{DAY_MS, Day, Effect, Impact, Kind, NoticeState};
+use crate::status::{DAY_MS, Day, Effect, Impact, Kind, MAX_UPDATES, NoticeState};
 use anyhow::{Context as _, Result};
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// Notices a page shows.
 pub const SHOWN: i64 = 10;
@@ -130,56 +130,81 @@ pub(super) fn shown(c: &Connection, page: i64, now: i64) -> Result<Vec<Notice>> 
          CASE WHEN kind='maintenance' AND (ends_at IS NULL OR ends_at>?2) THEN starts_at END,
          starts_at DESC, id DESC LIMIT ?4",
     )?;
-    let heads: Vec<(i64, String, String, String, i64, Option<i64>)> = q
-        .query_map(params![page, now, now - RECENT_MS, SHOWN], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?
+    let heads: Vec<Head> = q
+        .query_map(params![page, now, now - RECENT_MS, SHOWN], head)?
         .collect::<rusqlite::Result<_>>()?;
-    let mut out = Vec::with_capacity(heads.len());
-    for (id, kind, title, impact, starts_at, ends_at) in heads {
-        let kind = Kind::parse(&kind).with_context(|| format!("kind {kind}"))?;
-        let (updates, updates_total) = updates(c, id)?;
-        let state = match kind {
-            Kind::Incident => updates
-                .first()
-                .map_or(NoticeState::Investigating, |u| u.state),
-            Kind::Maintenance if ends_at.is_some_and(|end| end <= now) => NoticeState::Completed,
-            Kind::Maintenance if starts_at <= now => NoticeState::InProgress,
-            Kind::Maintenance => NoticeState::Scheduled,
-        };
-        out.push(Notice {
-            id,
-            kind,
-            title,
-            impact: Impact::parse(&impact).with_context(|| format!("impact {impact}"))?,
-            state,
-            starts_at,
-            ends_at,
-            components: components(c, id)?,
-            updates,
-            updates_total,
-        });
-    }
-    Ok(out)
+    heads
+        .into_iter()
+        .map(|h| notice(c, h, now, UPDATES))
+        .collect()
 }
 
-/// The newest [`UPDATES`] published updates of notice `notice`, newest
-/// first, and how many it has.
-fn updates(c: &Connection, notice: i64) -> Result<(Vec<Said>, i64)> {
+/// A notice's row: id, kind, title, impact, start and end.
+type Head = (i64, String, String, String, i64, Option<i64>);
+
+fn head(r: &Row<'_>) -> rusqlite::Result<Head> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+    ))
+}
+
+/// The published notice `id` of page `page` at `now`, with its newest
+/// [`MAX_UPDATES`] published updates, or `None` when the page has no
+/// such published notice.
+pub(super) fn one(c: &Connection, page: i64, id: i64, now: i64) -> Result<Option<Notice>> {
+    let row: Option<Head> = c
+        .query_row(
+            "SELECT id, kind, title, impact, starts_at, ends_at FROM status_notices
+             WHERE id=?1 AND page_id=?2 AND published_at IS NOT NULL",
+            params![id, page],
+            head,
+        )
+        .optional()?;
+    row.map(|h| notice(c, h, now, MAX_UPDATES)).transpose()
+}
+
+/// The notice of row `head` at `now`, with its newest `keep` updates.
+fn notice(c: &Connection, head: Head, now: i64, keep: i64) -> Result<Notice> {
+    let (id, kind, title, impact, starts_at, ends_at) = head;
+    let kind = Kind::parse(&kind).with_context(|| format!("kind {kind}"))?;
+    let (updates, updates_total) = updates(c, id, keep)?;
+    let state = match kind {
+        Kind::Incident => updates
+            .first()
+            .map_or(NoticeState::Investigating, |u| u.state),
+        Kind::Maintenance if ends_at.is_some_and(|end| end <= now) => NoticeState::Completed,
+        Kind::Maintenance if starts_at <= now => NoticeState::InProgress,
+        Kind::Maintenance => NoticeState::Scheduled,
+    };
+    Ok(Notice {
+        id,
+        kind,
+        title,
+        impact: Impact::parse(&impact).with_context(|| format!("impact {impact}"))?,
+        state,
+        starts_at,
+        ends_at,
+        components: components(c, id)?,
+        updates,
+        updates_total,
+    })
+}
+
+/// The newest `keep` published updates of notice `notice`, newest first,
+/// and how many it has.
+fn updates(c: &Connection, notice: i64, keep: i64) -> Result<(Vec<Said>, i64)> {
     let newest = c
         .prepare(
             "SELECT id, state, body, published_at FROM status_updates
              WHERE notice_id=?1 AND published_at IS NOT NULL
              ORDER BY published_at DESC, id DESC LIMIT ?2",
         )?
-        .query_map(params![notice, UPDATES], |r| said(r, 0))?
+        .query_map(params![notice, keep], |r| said(r, 0))?
         .collect::<rusqlite::Result<_>>()?;
     let total = c.query_row(
         "SELECT count(*) FROM status_updates WHERE notice_id=?1 AND published_at IS NOT NULL",

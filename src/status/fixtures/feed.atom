@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>tag:status.acme.com,2026-12-01:page</id>
+  <title>Acme status</title>
+  <author><name>Acme</name></author>
+  <updated>2026-12-07T12:30:00Z</updated>
+  <link rel="self" href="https://status.acme.com/feed.atom"/>
+  <link rel="alternate" href="https://status.acme.com/"/>
+  <entry>
+    <id>tag:status.acme.com,2026-12-01:update-9</id>
+    <title>API errors: identified</title>
+    <updated>2026-12-07T12:30:00Z</updated>
+    <link rel="alternate" href="https://status.acme.com/incidents/7"/>
+    <content type="text">A bad deploy.
+We roll it back.
+
+  Next update in 30 minutes.</content>
+  </entry>
+  <entry>
+    <id>tag:status.acme.com,2026-12-01:update-10</id>
+    <title>Database upgrade: scheduled</title>
+    <updated>2026-12-07T12:29:00Z</updated>
+    <link rel="alternate" href="https://status.acme.com/incidents/8"/>
+    <content type="text">Ten minutes.</content>
+  </entry>
+  <entry>
+    <id>tag:status.acme.com,2026-12-01:update-8</id>
+    <title>API errors: investigating</title>
+    <updated>2026-12-07T12:00:00Z</updated>
+    <link rel="alternate" href="https://status.acme.com/incidents/7"/>
+    <content type="text">Looking.</content>
+  </entry>
+</feed>

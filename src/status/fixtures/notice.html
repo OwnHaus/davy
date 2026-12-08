@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme: API errors</title>
+<link rel="canonical" href="https://status.acme.com/incidents/7">
+<link rel="alternate" type="application/atom+xml" href="https://status.acme.com/feed.atom">
+<style>:root{color-scheme:light dark;--bg:#fbfaf7;--ink:#1b1915;--mute:#5c574e;--n:#dcd8cf;--u:#2d8049;--w:#3a68ad;--m:#b97a0c;--p:#c95a1d;--M:#c2312c}
+@media(prefers-color-scheme:dark){:root{--bg:#131210;--ink:#f1efea;--mute:#aaa49a;--n:#34312c;--u:#3e9e60;--w:#6b98dc;--m:#d9a038;--p:#e27a3c;--M:#e5544c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:46rem;margin:0 auto;padding:3.5rem 1.5rem 4rem}
+a{color:inherit;text-underline-offset:.2em}
+h1{font-size:1.125rem;font-weight:600;margin:0 0 2.5rem}
+h2{font-size:1rem;font-weight:600;margin:3.5rem 0 1.25rem}
+h3{font-size:1rem;font-weight:600;margin:0}
+p{margin:0}
+.sum{display:flex;align-items:center;gap:.75rem;font-size:2rem;line-height:1.15;font-weight:650;letter-spacing:-.015em}
+.sum:before,.k:before{content:"";flex:none;width:.6em;height:.6em;border-radius:2px;background:var(--k)}
+.s-o{--k:var(--u)}.s-d{--k:var(--m)}.s-p{--k:var(--p)}.s-M{--k:var(--M)}.s-w{--k:var(--w)}.s-n{--k:var(--n)}
+.upd,.cd,.cf,.meta,.note,.k{color:var(--mute)}
+.upd{margin-top:.75rem}
+header{margin-bottom:3.5rem}
+.g{color:var(--mute);font-weight:500;margin:2rem 0 .25rem}
+.cs{list-style:none;margin:0;padding:0}
+.c{padding:1rem 0}
+.ch{display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
+.k{display:inline-flex;align-items:center;gap:.45rem;font-size:.875rem;white-space:nowrap}
+.k:before{width:.65rem;height:.65rem}
+.cd{font-size:.875rem}
+.bars{display:flex;gap:2px;height:2.25rem;margin:.6rem 0 .4rem}
+.bars i{flex:1;min-width:0;position:relative;border-radius:1.5px;background:var(--n)}
+.bars .u{background:var(--u)}.bars .w{background:var(--w)}.bars .m{background:var(--m)}.bars .M{background:var(--M)}
+.bars b{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;font:400 .8125rem/1.3 system-ui,sans-serif}
+.bars i:hover b{width:auto;height:auto;overflow:visible;clip-path:none;bottom:calc(100% + 6px);left:0;z-index:1;padding:.35rem .55rem;border-radius:4px;background:var(--ink);color:var(--bg)}
+.bars i:nth-child(n+46):hover b{left:auto;right:0}
+.cf{display:flex;justify-content:space-between;font-size:.8125rem}
+.nt{margin:0 0 2.5rem}
+.nt h2,.nt h3{font-size:1.0625rem;margin:0}
+.nt h1{font-size:1.5rem;line-height:1.2;margin:0}
+.back{font-size:.875rem;color:var(--mute);margin:0 0 2rem}
+.meta{font-size:.875rem;margin:.2rem 0 1rem}
+.ups{list-style:none;margin:0;padding:0}
+.ups li{display:grid;grid-template-columns:9.5rem 1fr;gap:.25rem 1.25rem;margin:0 0 1rem}
+.ups time{color:var(--mute);font-size:.875rem;padding-top:.1rem}
+.ups p{white-space:pre-line;overflow-wrap:anywhere}
+.ups p+p{margin-top:.6rem}
+.ups b{display:block;font-weight:600}
+.note{font-size:.875rem}
+footer{margin-top:4rem;display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;font-size:.875rem;color:var(--mute)}
+@media(max-width:34rem){main{padding:2rem 1.25rem 3rem}.sum{font-size:1.5rem}.bars{gap:1px}.ups li{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<p class="back"><a href="https://status.acme.com/">Acme status</a></p>
+<article class="nt"><h1>API errors</h1><p class="meta">Major impact, identified. Since 7 Dec 2026, 12:00. Affects API, Web.</p><ol class="ups">
+<li><time datetime="2026-12-07T12:30:00Z">7 Dec 2026, 12:30</time><div><b>Identified</b><p>A bad deploy.
+We roll it back.</p><p>Next update in 30 minutes.</p></div></li>
+<li><time datetime="2026-12-07T12:00:00Z">7 Dec 2026, 12:00</time><div><b>Investigating</b><p>Looking.</p></div></li>
+</ol></article>
+<footer><a href="https://status.acme.com/feed.atom">Atom feed</a><a href="https://status.acme.com/status.json">JSON</a><span>Times are UTC.</span></footer>
+</main>
+</body>
+</html>

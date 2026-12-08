@@ -10,7 +10,7 @@ mod notices;
 pub use days::{Bar, DAYS, Letter, Parts, letter, uptime};
 pub use notices::{FeedEntry, Notice, Said};
 
-use super::{ComponentState, Day, Effect, store};
+use super::{ComponentState, Day, Effect, NoticeState, store};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -129,6 +129,14 @@ pub fn view(c: &Connection, page: i64, now: i64) -> Result<Option<View>> {
     }))
 }
 
+/// The published notice `id` of page `page` as its own page shows it at
+/// `now`, with every published update the store keeps, or `None` when
+/// the page has no such published notice. A draft and a notice of another
+/// page are both `None`.
+pub fn notice(c: &Connection, page: i64, id: i64, now: i64) -> Result<Option<Notice>> {
+    notices::one(c, page, id, now)
+}
+
 /// What the view reads of monitor `id`.
 fn monitor(c: &Connection, id: i64) -> Result<Monitor> {
     let row = c
@@ -238,6 +246,22 @@ impl ComponentState {
             Self::DegradedPerformance => "minor",
             Self::UnderMaintenance => "maintenance",
             Self::Operational | Self::NoData => "none",
+        }
+    }
+}
+
+impl NoticeState {
+    /// The words of the state on a page and in the feed.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Investigating => "Investigating",
+            Self::Identified => "Identified",
+            Self::Monitoring => "Monitoring",
+            Self::Resolved => "Resolved",
+            Self::Scheduled => "Scheduled",
+            Self::InProgress => "In progress",
+            Self::Completed => "Completed",
         }
     }
 }
