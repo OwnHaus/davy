@@ -10,7 +10,7 @@ mod notices;
 pub use days::{Bar, DAYS, Letter, Parts, letter, uptime};
 pub use notices::{FeedEntry, Notice, Said};
 
-use super::{ComponentState, Day, Effect, NoticeState, store};
+use super::{ComponentState, Day, Effect, NoticeState, rollup::Folds, store};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -68,6 +68,12 @@ struct Monitor {
 /// Page `page` as the public sees it at `now`, or `None` when no such
 /// page exists.
 pub fn view(c: &Connection, page: i64, now: i64) -> Result<Option<View>> {
+    view_with(c, page, now, &mut Folds::default())
+}
+
+/// [`view`] through `folds`, which the status cache keeps between
+/// rebuilds and has fed for this one.
+pub fn view_with(c: &Connection, page: i64, now: i64, folds: &mut Folds) -> Result<Option<View>> {
     let Some(p) = store::pages(c)?.into_iter().find(|p| p.id == page) else {
         return Ok(None);
     };
@@ -92,7 +98,7 @@ pub fn view(c: &Connection, page: i64, now: i64) -> Result<Option<View>> {
         let bars = if m.open {
             days::nothing(first)
         } else {
-            days::bars(c, &comp, first, now, &mine)?
+            days::bars(c, &comp, first, now, &mine, folds, m.removing)?
         };
         if !(m.open || m.removing) {
             updated = [m.first_check_at, m.changed_at]

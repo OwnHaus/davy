@@ -242,6 +242,12 @@ impl StatusCache {
     pub fn reads(&self) -> u64 {
         self.notices.reads()
     }
+
+    /// The check rows the folds of the rebuilds read, for the tests that
+    /// bound a rebuild's work.
+    pub fn check_rows(&self) -> u64 {
+        lock(&self.book).check_rows()
+    }
 }
 
 /// The task of `davy serve` that keeps `cache`: a fingerprint read each

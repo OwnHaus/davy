@@ -3,7 +3,7 @@
 //! or, in the pass each minute, when its view did.
 
 use super::{Index, Rendered, Served, Slot, Window};
-use crate::status::{MAX_NOTICES, Page, StatusHost, json, store, view};
+use crate::status::{MAX_NOTICES, Page, StatusHost, json, rollup::Folds, store, view};
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, params};
 use std::{
@@ -23,6 +23,8 @@ pub const STALE_MS: i64 = 3_600_000;
 pub struct Book {
     db: Connection,
     pages: HashMap<i64, Kept>,
+    /// The folds of today and yesterday, fed at the start of each pass.
+    folds: Folds,
     /// The pages whose host is the public URL's, each warned of once.
     warned: HashSet<i64>,
 }
@@ -62,6 +64,7 @@ impl Book {
         Self {
             db,
             pages: HashMap::new(),
+            folds: Folds::default(),
             warned: HashSet::new(),
         }
     }
@@ -76,7 +79,11 @@ impl Book {
         // One read transaction, so the fingerprint and every view read
         // one state of the store.
         let read = self.db.unchecked_transaction().map_err(anyhow::Error::from);
-        let (tx, marks) = match read.and_then(|tx| marks(&tx).map(|m| (tx, m))) {
+        let folds = &mut self.folds;
+        let (tx, marks) = match read.and_then(|tx| {
+            folds.feed(&tx, now)?;
+            marks(&tx).map(|m| (tx, m))
+        }) {
             Ok(read) => read,
             Err(e) => {
                 self.pages.values_mut().for_each(|k| k.expire(now));
@@ -90,11 +97,18 @@ impl Book {
         let before = self.pages.len();
         self.pages.retain(|id, _| marks.contains_key(id));
         let mut moved = self.pages.len() != before;
+        let mut p = Pass {
+            c: &tx,
+            folds: &mut self.folds,
+            public,
+            now,
+            minute,
+        };
         for (id, mark) in &marks {
             let old = self.pages.remove(id);
             let was = old.as_ref().map(|k| (k.slug.clone(), k.host.clone()));
             let page = all.iter().find(|p| p.id == *id);
-            let (kept, e) = turn(&tx, public, mark, page, now, minute, old);
+            let (kept, e) = turn(&mut p, mark, page, old);
             moved |= was.is_none_or(|(slug, host)| slug != kept.slug || host != kept.host);
             if let Some(e) = e {
                 failed.get_or_insert(e.context(format!("page {}", kept.slug)));
@@ -104,6 +118,11 @@ impl Book {
         drop(tx);
         let index = moved.then(|| self.index(public));
         (index, failed.map_or(Ok(()), Err))
+    }
+
+    /// How many check rows the folds have read.
+    pub fn check_rows(&self) -> u64 {
+        self.folds.rows()
     }
 
     /// The pages by slug and by host. A page whose host is the public
@@ -143,18 +162,25 @@ impl Book {
     }
 }
 
-/// The page of `mark` after a pass at `now`, from `old`, what the last
-/// pass left, with the failure of its build. `page` is `None` when the
-/// pages could not be read.
-fn turn(
-    c: &Connection,
-    public: &Url,
-    mark: &Mark,
-    page: Option<&Page>,
+/// What every page of a pass reads through.
+struct Pass<'a> {
+    c: &'a Connection,
+    folds: &'a mut Folds,
+    public: &'a Url,
     now: i64,
     minute: bool,
+}
+
+/// The page of `mark` after pass `p`, from `old`, what the last pass
+/// left, with the failure of its build. `page` is `None` when the pages
+/// could not be read.
+fn turn(
+    p: &mut Pass<'_>,
+    mark: &Mark,
+    page: Option<&Page>,
     old: Option<Kept>,
 ) -> (Kept, Option<anyhow::Error>) {
+    let now = p.now;
     let mut k = old.unwrap_or_else(|| Kept {
         mark: None,
         slug: String::new(),
@@ -165,13 +191,13 @@ fn turn(
     k.slug.clone_from(&mark.slug);
     k.host.clone_from(&mark.host);
     let marked = k.mark == Some(mark.hash);
-    if marked && !minute {
+    if marked && !p.minute {
         k.good_at = now;
         return (k, None);
     }
     let built = page
         .context("the page could not be read")
-        .and_then(|page| build(c, public, page, marked, now, k.slot.get().as_ref()));
+        .and_then(|page| build(p, page, marked, k.slot.get().as_ref()));
     match built {
         Ok(served) => {
             if let Some(served) = served {
@@ -189,32 +215,30 @@ fn turn(
     }
 }
 
-/// Page `page` built again at `now`, or `None` when its view did not
+/// Page `page` built again in pass `p`, or `None` when its view did not
 /// change since `was` and it is `marked`, its fingerprint unchanged. Its
 /// bodies are rendered again only when its view changed, and its notice
 /// ids read again only when its fingerprint did.
 fn build(
-    c: &Connection,
-    public: &Url,
+    p: &mut Pass<'_>,
     page: &Page,
     marked: bool,
-    now: i64,
     was: Option<&Arc<Served>>,
 ) -> Result<Option<Arc<Served>>> {
-    let view = view::view(c, page.id, now)?.context("the page is gone")?;
+    let view = view::view_with(p.c, page.id, p.now, p.folds)?.context("the page is gone")?;
     let same = was.is_some_and(|s| *s.view == view);
     if same && marked {
         return Ok(None);
     }
     let host = page.host.as_ref().map(StatusHost::as_str);
-    let base = json::base(host, page.slug.as_str(), Some(public)).map_err(anyhow::Error::msg)?;
+    let base = json::base(host, page.slug.as_str(), Some(p.public)).map_err(anyhow::Error::msg)?;
     let rendered = match was {
         Some(s) if same => Arc::clone(&s.rendered),
         _ => Arc::new(Rendered::build(&view, &base)?),
     };
     let notices = match was {
         Some(s) if marked => s.notices.clone(),
-        _ => published(c, page.id)?,
+        _ => published(p.c, page.id)?,
     };
     Ok(Some(Arc::new(Served {
         id: page.id,

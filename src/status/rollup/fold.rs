@@ -75,8 +75,14 @@ const GAP_INTERVALS: i64 = 3;
 /// every span is clamped to the day and to `now`, so a clock that stepped
 /// back makes no negative span.
 pub fn fold(i: &Input) -> Rolled {
+    fold_seen(i, &Seen::of(&i.checks, &i.every))
+}
+
+/// [`fold`] with the day's checks taken from `seen`, as the status cache
+/// keeps them between rebuilds. `i.checks` is not read.
+pub fn fold_seen(i: &Input, seen: &Seen) -> Rolled {
     let day = (i.day.start(), i.day.end().min(i.now));
-    let unseen = clamp(unseen(i, day), day);
+    let unseen = clamp(unseen(i, seen, day), day);
     let down = minus(&clamp(down(i, day), day), &unseen);
     let components = i
         .components
@@ -99,58 +105,94 @@ pub fn fold(i: &Input) -> Rolled {
     }
 }
 
+/// What the fold needs of a day's checks: the first, the last, and the
+/// unseen gaps between each check and the next. It can be fed checks in
+/// order one at a time, so a day is not read again for each new check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    first: Option<i64>,
+    last: Option<i64>,
+    gaps: Vec<Span>,
+}
+
+impl Seen {
+    /// The checks at `checks`, in any order, judged by the intervals
+    /// `every`, as [`Input::every`] has them.
+    #[must_use]
+    pub fn of(checks: &[i64], every: &[(i64, i64)]) -> Self {
+        let mut sorted = checks.to_vec();
+        sorted.sort_unstable();
+        let mut seen = Self::default();
+        for at in sorted {
+            seen.feed(at, every);
+        }
+        seen
+    }
+
+    /// Takes the check at `at`. Gives `false` and takes nothing when it is
+    /// before the last check taken, as the gaps around it are then judged
+    /// again from the day's rows.
+    pub fn feed(&mut self, at: i64, every: &[(i64, i64)]) -> bool {
+        match self.last {
+            Some(last) if at < last => return false,
+            Some(last) => self.gaps.extend(gap(every, last, at)),
+            None => self.first = Some(at),
+        }
+        self.last = Some(at);
+        true
+    }
+}
+
 /// The unseen spans: before the monitor existed or was first seen, and
 /// for an HTTP check each gap longer than [`GAP_INTERVALS`] times the
 /// largest interval in force during it, past its first one.
-fn unseen(i: &Input, (start, end): Span) -> Vec<Span> {
-    let mut checks = i.checks.clone();
-    checks.sort_unstable();
-    let first = checks.first().copied();
+fn unseen(i: &Input, seen: &Seen, (start, end): Span) -> Vec<Span> {
     let mut out = vec![(start, i.created_at)];
     if i.before == Before::Never {
-        out.push((start, first.unwrap_or(end)));
+        out.push((start, seen.first.unwrap_or(end)));
     }
     if !i.http {
         return out;
     }
     let next = i.next.unwrap_or(i.now);
     match i.before {
-        Before::Check(at) => checks.insert(0, at),
+        Before::Check(at) => out.extend(gap(&i.every, at, seen.first.unwrap_or(next))),
         Before::Gone => {
             // The gap began before midnight, so its first interval is
             // already past.
-            let to = first.unwrap_or(next);
-            if to - start > GAP_INTERVALS * every(i, start, to) {
+            let to = seen.first.unwrap_or(next);
+            if to - start > GAP_INTERVALS * every(&i.every, start, to) {
                 out.push((start, to));
             }
         }
         Before::Never => {}
     }
-    if !checks.is_empty() {
-        checks.push(next);
+    if let Some(last) = seen.last {
+        out.extend(gap(&i.every, last, next));
     }
-    for pair in checks.windows(2) {
-        let [from, to] = [pair[0], pair[1]];
-        let every = every(i, from, to);
-        if to - from > GAP_INTERVALS * every {
-            out.push((from.saturating_add(every), to));
-        }
-    }
+    out.extend_from_slice(&seen.gaps);
     out
 }
 
-/// The largest interval in force from `from` to `to`, in ms. A check is
-/// due by the interval in force when it is due, so a gap in which the
-/// interval was raised is judged by the raised one.
-fn every(i: &Input, from: i64, to: i64) -> i64 {
-    let at_from = i
-        .every
+/// The unseen part of the gap from a check at `from` to the next at `to`:
+/// what passes its first interval when it is longer than
+/// [`GAP_INTERVALS`] intervals.
+fn gap(intervals: &[(i64, i64)], from: i64, to: i64) -> Option<Span> {
+    let every = every(intervals, from, to);
+    (to - from > GAP_INTERVALS * every).then(|| (from.saturating_add(every), to))
+}
+
+/// The largest interval of `intervals` in force from `from` to `to`, in
+/// ms. A check is due by the interval in force when it is due, so a gap
+/// in which the interval was raised is judged by the raised one.
+fn every(intervals: &[(i64, i64)], from: i64, to: i64) -> i64 {
+    let at_from = intervals
         .iter()
         .take_while(|(since, _)| *since <= from)
         .last()
-        .or(i.every.first())
+        .or(intervals.first())
         .map_or(0, |(_, ms)| *ms);
-    i.every
+    intervals
         .iter()
         .filter(|(since, _)| (from..to).contains(since))
         .map(|(_, ms)| *ms)

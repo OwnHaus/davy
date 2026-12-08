@@ -126,13 +126,17 @@ pub fn uptime(bars: &[Bar]) -> Option<i64> {
 }
 
 /// The bars of component `comp` from `first` to the day of `now`, with
-/// the effects its page's incidents declare of it.
+/// the effects its page's incidents declare of it, the days without a
+/// row folded through `folds`. With `whole`, for a monitor whose checks
+/// are being deleted, each such day is read whole.
 pub(super) fn bars(
     c: &Connection,
     comp: &Component,
     first: Day,
     now: i64,
     declared: &[&Declared],
+    folds: &mut rollup::Folds,
+    whole: bool,
 ) -> Result<Vec<Bar>> {
     let today = Day::of(now);
     let pairs = |sql: &str, id: i64| -> Result<HashMap<i64, (i64, i64)>> {
@@ -179,7 +183,7 @@ pub(super) fn bars(
                     maint_down_ms,
                 }
             }
-            _ => live(c, comp, day, now)?,
+            _ => live(c, comp, day, now, folds, whole)?,
         };
         let worst = worst_declared(declared, day, now);
         out.push(Bar {
@@ -193,8 +197,15 @@ pub(super) fn bars(
 
 /// Day `day` of component `comp` from the fold, as the sweep would store
 /// it, counted up to `now`.
-fn live(c: &Connection, comp: &Component, day: Day, now: i64) -> Result<Parts> {
-    let r = rollup::read(c, comp.monitor, day, now)?;
+fn live(
+    c: &Connection,
+    comp: &Component,
+    day: Day,
+    now: i64,
+    folds: &mut rollup::Folds,
+    whole: bool,
+) -> Result<Parts> {
+    let r = folds.read(c, comp.monitor, day, now, whole)?;
     let mine = r.components.iter().find(|d| d.component == comp.id);
     Ok(Parts {
         length_ms: (day.end().min(now) - day.start()).max(0),

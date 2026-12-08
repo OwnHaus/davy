@@ -238,3 +238,37 @@ async fn a_status_host_whose_page_is_not_built_reaches_nothing_else() {
     }
     assert!(s.get(HOST, "/").await.text().contains("acme title"));
 }
+
+#[tokio::test]
+async fn a_rebuild_reads_only_the_checks_stored_since_the_last_pass() {
+    let s = site().await;
+    let yesterday = crate::status::Day(crate::status::Day::of(NOW).0 - 1);
+    // A check each minute from yesterday's midnight to now.
+    s.db.execute(
+        "WITH RECURSIVE t(at) AS (SELECT ?2 UNION ALL SELECT at+60000 FROM t WHERE at+60000<?3)
+         INSERT INTO checks(monitor_id,at,ok) SELECT ?1, at, 1 FROM t",
+        params![s.monitor, yesterday.start(), NOW],
+    )
+    .unwrap();
+    let rows = s.cache.check_rows();
+    s.cache.minute().await.unwrap();
+    assert_eq!(
+        s.cache.check_rows() - rows,
+        1440 + 854,
+        "each check once, though both pages show the monitor"
+    );
+    s.cache.minute().await.unwrap();
+    assert_eq!(s.cache.check_rows() - rows, 1440 + 854);
+    // A check stored late, older than the last one fed.
+    s.db.execute(
+        "INSERT INTO checks(monitor_id,at,ok) VALUES(?1,?2,1)",
+        params![s.monitor, NOW - 90_000],
+    )
+    .unwrap();
+    s.cache.minute().await.unwrap();
+    assert_eq!(
+        s.cache.check_rows() - rows,
+        1440 + 854 + 1 + 855,
+        "today read again, once for both pages"
+    );
+}

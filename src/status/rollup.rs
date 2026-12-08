@@ -7,8 +7,10 @@
 //! judges its first gap, never go before its row is made.
 
 mod fold;
+mod live;
 
-pub use fold::{Before, ComponentDay, Input, Rolled, Span, fold};
+pub use fold::{Before, ComponentDay, Input, Rolled, Seen, Span, fold, fold_seen};
+pub use live::Folds;
 
 use super::Day;
 use crate::monitor::retention::KEEP_MS;
@@ -193,6 +195,13 @@ pub fn read(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Rolled> 
 
 /// What the fold of day `day` of monitor `monitor` reads, at `now`.
 fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
+    let mut i = frame(c, monitor, day, now)?;
+    i.checks = checks(c, monitor, day)?;
+    Ok(i)
+}
+
+/// [`input`] without the checks in the day, which are most of its rows.
+fn frame(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
     let (start, end) = (day.start(), day.end());
     let (kind, created_at, every_s, first): (String, i64, i64, Option<i64>) = c
         .query_row(
@@ -203,7 +212,8 @@ fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
         .optional()?
         .with_context(|| format!("no monitor {monitor}"))?;
     let at = |sql: &str, t: i64| -> Result<Option<i64>> {
-        Ok(c.query_row(sql, params![monitor, t], |r| r.get(0))?)
+        Ok(c.prepare_cached(sql)?
+            .query_row(params![monitor, t], |r| r.get(0))?)
     };
     let before = match at(
         "SELECT max(at) FROM checks WHERE monitor_id=?1 AND at<?2",
@@ -213,16 +223,12 @@ fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
         None if first.is_none_or(|first| first >= start) => Before::Never,
         None => Before::Gone,
     };
-    let checks = c
-        .prepare("SELECT at FROM checks WHERE monitor_id=?1 AND at>=?2 AND at<?3")?
-        .query_map(params![monitor, start, end], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
     let next = at(
         "SELECT min(at) FROM checks WHERE monitor_id=?1 AND at>=?2",
         end,
     )?;
     let mut every: Vec<(i64, i64)> = c
-        .prepare(
+        .prepare_cached(
             "SELECT since, every_s*1000 FROM monitor_every WHERE monitor_id=?1 ORDER BY since",
         )?
         .query_map([monitor], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -231,7 +237,7 @@ fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
         every.push((0, every_s.saturating_mul(1000)));
     }
     let incidents = c
-        .prepare(
+        .prepare_cached(
             "SELECT started_at, resolved_at FROM incidents WHERE monitor_id=?1 AND started_at<?3
              AND (resolved_at IS NULL OR resolved_at>?2)",
         )?
@@ -243,7 +249,7 @@ fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
         created_at,
         http: kind == "http",
         before,
-        checks,
+        checks: Vec::new(),
         next,
         every,
         incidents,
@@ -251,14 +257,22 @@ fn input(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
     })
 }
 
+/// The times of monitor `monitor`'s checks in day `day`.
+fn checks(c: &Connection, monitor: i64, day: Day) -> Result<Vec<i64>> {
+    let mut q =
+        c.prepare_cached("SELECT at FROM checks WHERE monitor_id=?1 AND at>=?2 AND at<?3")?;
+    let rows = q.query_map(params![monitor, day.start(), day.end()], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Each component on monitor `monitor` with the windows of its published
 /// maintenance that touch day `day`.
 fn windows(c: &Connection, monitor: i64, day: Day) -> Result<Vec<(i64, Vec<Span>)>> {
     let components: Vec<i64> = c
-        .prepare("SELECT id FROM status_components WHERE monitor_id=?1 ORDER BY id")?
+        .prepare_cached("SELECT id FROM status_components WHERE monitor_id=?1 ORDER BY id")?
         .query_map([monitor], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut q = c.prepare(
+    let mut q = c.prepare_cached(
         "SELECT n.starts_at, n.ends_at FROM status_notices n
          JOIN status_notice_components x ON x.notice_id=n.id
          WHERE x.component_id=?1 AND n.kind='maintenance' AND n.published_at IS NOT NULL

@@ -611,3 +611,6 @@ fn a_resolved_incident_marks_each_day_it_spans_that_rolled_early() {
     );
     assert_eq!(marks(&c), []);
 }
+
+#[path = "rollup_live_tests.rs"]
+mod live;
