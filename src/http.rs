@@ -49,6 +49,7 @@ pub use host::{mcp_hosts, public_host, public_origin, request_host};
 use logs::{ingest_logs, logtail_ingest, otlp_ingest};
 use sdk::{check_in, scrubbed, scrubbed_records, sdk_item};
 pub use serve::{Listen, Options, Secrets, serve};
+pub use status::layer as status_layer;
 pub use traces::Traces;
 
 /// Sentry's limit for one event or log item, so a client that works with Sentry fits.
