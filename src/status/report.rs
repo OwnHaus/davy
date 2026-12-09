@@ -8,6 +8,7 @@ use serde::Serialize;
 /// A draft as publishing would leave its notice, with its author and the
 /// digest a publish carries.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "StatusDraft"))]
 pub struct Report<'a> {
     draft: i64,
     notice: i64,
@@ -19,20 +20,25 @@ pub struct Report<'a> {
     body: &'a str,
     components: Vec<DraftComponent<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     starts: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     ends: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     started: Option<String>,
     author_kind: &'static str,
     author: &'a str,
     created: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     newer: Option<i64>,
     digest: &'a str,
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "StatusDraftComponent"))]
 pub struct DraftComponent<'a> {
     id: i64,
     name: &'a str,

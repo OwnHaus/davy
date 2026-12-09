@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { get, post, queries } from "../api/client";
+import { meQuery } from "../api/me";
 import type { AgentToken, Level, TokenChange } from "../api/types";
 import { useNow } from "../lib/live";
 import { plural } from "../lib/text";
@@ -25,12 +26,13 @@ const REACH: Record<Level, string> = {
 
 const tokensQuery = { queryKey: ["tokens"], queryFn: () => get<AgentToken[]>("/tokens"), refetchInterval: 30_000 };
 
-/** A row's open question: unlock or revoke, before it is sent. */
-type Asking = { name: string; what: "unlock" | "revoke" } | null;
+/** A row's open question, before it is sent. */
+type Asking = { name: string; what: "unlock" | "publish" | "revoke" } | null;
 
 export function Tokens() {
   const now = useNow();
   const tokens = useQuery(tokensQuery);
+  const me = useQuery(meQuery);
   const [asking, setAsking] = useState<Asking>(null);
   const change = useMutation({
     mutationFn: (body: TokenChange) => post<AgentToken[]>("/tokens", body),
@@ -43,6 +45,8 @@ export function Tokens() {
   const all = tokens.data ?? [];
   const live = all.filter((t) => t.revoked_at === null);
   const revoked = all.filter((t) => t.revoked_at !== null);
+  // Publishing matters only with status pages, or while a token still holds the unlock.
+  const publishing = me.data?.status_pages === true || live.some((t) => t.publish);
 
   useEffect(() => {
     document.title = "Tokens - Davy";
@@ -53,7 +57,7 @@ export function Tokens() {
       <main className="page" aria-label="Agent tokens" aria-busy={tokens.isFetching || change.isPending}>
         <h1 className="ph">Agent tokens</h1>
         <p className="lede">
-          Each agent connects to MCP with a token of its own. Its level says what it may change. Destructive changes stay locked until a person unlocks them for one token of level full.{" "}
+          Each agent connects to MCP with a token of its own. Its level says what it may change. Destructive changes stay locked until a person unlocks them for one token of level full.{publishing ? " Publishing to status pages is unlocked the same way, on its own." : ""}{" "}
           <Link to="/ledger">The ledger</Link> shows what each token did.
         </p>
         <section className="sec" aria-labelledby="live">
@@ -67,7 +71,7 @@ export function Tokens() {
           ) : live.length === 0 ? (
             <NoTokens />
           ) : (
-            <LiveTokens tokens={live} now={now} asking={asking} busy={change.isPending} onAsk={setAsking} onChange={(body) => change.mutate(body)} />
+            <LiveTokens tokens={live} now={now} publishing={publishing} asking={asking} busy={change.isPending} onAsk={setAsking} onChange={(body) => change.mutate(body)} />
           )}
           {change.error ? (
             <p className="problem" role="alert">
@@ -101,20 +105,23 @@ function NoTokens() {
 type RowProps = {
   tokens: AgentToken[];
   now: number;
+  /** Whether the Publishing column is shown. */
+  publishing: boolean;
   asking: Asking;
   busy: boolean;
   onAsk: (a: Asking) => void;
   onChange: (body: TokenChange) => void;
 };
 
-function LiveTokens({ tokens, now, asking, busy, onAsk, onChange }: RowProps) {
+function LiveTokens({ tokens, now, publishing, asking, busy, onAsk, onChange }: RowProps) {
   return (
     <div className="tscroll">
-      <table className="iss plain">
+      <table className={publishing ? "iss plain pubcol" : "iss plain"}>
         <colgroup>
           <col className="w-token" />
           <col className="w-levels" />
           <col />
+          {publishing ? <col /> : null}
           <col className="w-used" />
           <col className="w-acts" />
         </colgroup>
@@ -123,6 +130,7 @@ function LiveTokens({ tokens, now, asking, busy, onAsk, onChange }: RowProps) {
             <th scope="col">Name</th>
             <th scope="col">Level</th>
             <th scope="col">Destructive changes</th>
+            {publishing ? <th scope="col">Publishing</th> : null}
             <th scope="col">Last used</th>
             <th scope="col">
               <span className="sr-only">Revoke</span>
@@ -131,7 +139,7 @@ function LiveTokens({ tokens, now, asking, busy, onAsk, onChange }: RowProps) {
         </thead>
         <tbody>
           {tokens.map((t) => (
-            <TokenRow key={t.name} token={t} now={now} asking={asking?.name === t.name ? asking.what : null} busy={busy} onAsk={onAsk} onChange={onChange} />
+            <TokenRow key={t.name} token={t} now={now} publishing={publishing} asking={asking?.name === t.name ? asking.what : null} busy={busy} onAsk={onAsk} onChange={onChange} />
           ))}
         </tbody>
       </table>
@@ -139,9 +147,9 @@ function LiveTokens({ tokens, now, asking, busy, onAsk, onChange }: RowProps) {
   );
 }
 
-type TokenRowProps = Omit<RowProps, "tokens" | "asking"> & { token: AgentToken; asking: "unlock" | "revoke" | null };
+type TokenRowProps = Omit<RowProps, "tokens" | "asking"> & { token: AgentToken; asking: NonNullable<Asking>["what"] | null };
 
-function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProps) {
+function TokenRow({ token: t, now, publishing, asking, busy, onAsk, onChange }: TokenRowProps) {
   const name = t.name;
   return (
     <tr>
@@ -165,7 +173,7 @@ function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProp
           ))}
         </div>
       </td>
-      <td>
+      <td className={asking === "unlock" ? "ask" : undefined}>
         {asking === "unlock" ? (
           <Confirm
             says={`${name} may then shorten retention and make drop rules live, which deletes data.`}
@@ -175,9 +183,42 @@ function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProp
             onNo={() => onAsk(null)}
           />
         ) : (
-          <Destructive token={t} now={now} busy={busy} onUnlock={() => onAsk({ name, what: "unlock" })} onLock={() => onChange({ do: "lock", name })} />
+          <Unlock
+            on={t.destructive}
+            by={t.unlocked_by}
+            at={t.unlocked_at}
+            level={t.level}
+            now={now}
+            busy={busy}
+            onUnlock={() => onAsk({ name, what: "unlock" })}
+            onLock={() => onChange({ do: "lock", name })}
+          />
         )}
       </td>
+      {publishing ? (
+        <td className={asking === "publish" ? "ask" : undefined}>
+          {asking === "publish" ? (
+            <Confirm
+              says={`${name} may then publish to status pages, which readers see at once.`}
+              yes="Unlock"
+              busy={busy}
+              onYes={() => onChange({ do: "unlock_publish", name })}
+              onNo={() => onAsk(null)}
+            />
+          ) : (
+            <Unlock
+              on={t.publish}
+              by={t.publish_unlocked_by}
+              at={t.publish_unlocked_at}
+              level={t.level}
+              now={now}
+              busy={busy}
+              onUnlock={() => onAsk({ name, what: "publish" })}
+              onLock={() => onChange({ do: "lock_publish", name })}
+            />
+          )}
+        </td>
+      ) : null}
       <td className="rel" title={t.used_at ? stamp(t.used_at) : undefined}>
         {t.used_at ? agoLong(t.used_at, now) : <span className="dim">never</span>}
       </td>
@@ -194,14 +235,26 @@ function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProp
   );
 }
 
-function Destructive({ token: t, now, busy, onUnlock, onLock }: { token: AgentToken; now: number; busy: boolean; onUnlock: () => void; onLock: () => void }) {
-  if (t.destructive) {
+type UnlockProps = {
+  on: boolean;
+  by: string | null;
+  at: string | null;
+  level: Level;
+  now: number;
+  busy: boolean;
+  onUnlock: () => void;
+  onLock: () => void;
+};
+
+/** One unlock of a token, destructive changes or publishing: who set it, and the button that flips it. */
+function Unlock({ on, by, at, level, now, busy, onUnlock, onLock }: UnlockProps) {
+  if (on) {
     return (
       <span className="inline">
         <span className="problem">unlocked</span>
-        <span className="dim" title={t.unlocked_at ? stamp(t.unlocked_at) : undefined}>
-          by {t.unlocked_by ?? "someone"}
-          {t.unlocked_at ? `, ${agoLong(t.unlocked_at, now)}` : ""}
+        <span className="dim" title={at ? stamp(at) : undefined}>
+          by {by ?? "someone"}
+          {at ? `, ${agoLong(at, now)}` : ""}
         </span>
         <button type="button" className="btn" disabled={busy} onClick={onLock}>
           Lock
@@ -209,7 +262,7 @@ function Destructive({ token: t, now, busy, onUnlock, onLock }: { token: AgentTo
       </span>
     );
   }
-  const full = t.level === "full";
+  const full = level === "full";
   return (
     <span className="inline">
       <span>locked</span>
@@ -220,7 +273,7 @@ function Destructive({ token: t, now, busy, onUnlock, onLock }: { token: AgentTo
   );
 }
 
-function Confirm({ says, yes, busy, onYes, onNo }: { says: string; yes: string; busy: boolean; onYes: () => void; onNo: () => void }) {
+export function Confirm({ says, yes, busy, onYes, onNo }: { says: string; yes: string; busy: boolean; onYes: () => void; onNo: () => void }) {
   return (
     <span className="inline" role="group" aria-label={says}>
       <span>{says}</span>

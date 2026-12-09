@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { post } from "../api/client";
-import type { Me, Welcome as WelcomeBody } from "../api/types";
+import type { Welcome as WelcomeBody, Welcomed } from "../api/types";
 import { Lone, enter, said } from "./Login";
 
 let secret = "";
@@ -37,7 +37,7 @@ export function Welcome() {
     setProblem(null);
     try {
       // The answer is the person, and the cookie it sets logs them in.
-      await post<Me>("/welcome", body);
+      await post<Welcomed>("/welcome", body);
       secret = "";
       setProblem(await enter("/ui/"));
     } catch (err) {

@@ -334,7 +334,7 @@ async fn only_a_token_unlocked_for_publishing_publishes() {
     let publish = json!({"draft": drafted["draft"], "digest": drafted["digest"]});
     let refusal = |name: &str, held: &str| {
         format!(
-            "status_publish needs level full with publishing unlocked, and the token \"{name}\" holds {held}. A person changes a token's level, and unlocks publishing, with davy token unlock --publish."
+            "status_publish needs level full with publishing unlocked, and the token \"{name}\" holds {held}. A person changes a token's level, and unlocks publishing, on the Tokens page of the web UI or with davy token unlock --publish."
         )
     };
     for (token, want) in [

@@ -251,7 +251,7 @@ impl Caller {
                 "A person changes a token's level, and unlocks destructive changes, on the Tokens page of the web UI or with davy token"
             }
             (Actor::Token { .. }, true) => {
-                "A person changes a token's level, and unlocks publishing, with davy token unlock --publish"
+                "A person changes a token's level, and unlocks publishing, on the Tokens page of the web UI or with davy token unlock --publish"
             }
         };
         format!(

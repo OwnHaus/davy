@@ -271,7 +271,7 @@ pub fn publishing(c: &Connection, name: &str) -> Result<bool> {
 
 /// The refusal of a publish whose token was locked or revoked after the
 /// call was admitted.
-pub const NO_LONGER_PUBLISHING: &str = "the token was locked or revoked while the call waited for the writer, so nothing was published: a person unlocks publishing again with davy token unlock --publish";
+pub const NO_LONGER_PUBLISHING: &str = "the token was locked or revoked while the call waited for the writer, so nothing was published: a person unlocks publishing again on the Tokens page of the web UI or with davy token unlock --publish";
 
 const COLUMNS: &str = "name, level, unlocked_at, unlocked_by, created_at, used_at, revoked_at, publish_unlocked_at, publish_unlocked_by FROM agent_tokens";
 

@@ -52,6 +52,7 @@ pub struct Reads {
     pub(super) searches: Arc<Semaphore>,
     writes: store::Sender,
     usage: crate::usage::Shared,
+    status: Option<Arc<crate::status::cache::StatusCache>>,
 }
 
 impl Reads {
@@ -63,6 +64,7 @@ impl Reads {
             searches: Arc::new(Semaphore::new(SEARCHES)),
             writes,
             usage: crate::usage::Shared::default(),
+            status: None,
         }
     }
 
@@ -72,6 +74,18 @@ impl Reads {
     #[must_use]
     pub fn with_usage(self, usage: crate::usage::Shared) -> Self {
         Self { usage, ..self }
+    }
+
+    /// The same, with the status pages of `--unstable-status`, whose
+    /// routes are there only with it.
+    #[must_use]
+    pub fn with_status(self, status: Option<Arc<crate::status::cache::StatusCache>>) -> Self {
+        Self { status, ..self }
+    }
+
+    /// The status pages' cache, with `--unstable-status` only.
+    pub(super) fn status(&self) -> Option<&Arc<crate::status::cache::StatusCache>> {
+        self.status.as_ref()
     }
 
     /// The last disk walk and the places for usage reads.

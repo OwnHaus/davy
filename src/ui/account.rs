@@ -40,6 +40,16 @@ const LINK_GONE: &str = "this link was used or is older than 24 hours, ask for a
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Me {
     pub email: String,
+    /// Whether the server runs with `--unstable-status`, which shows the
+    /// Status page and the publish unlock of tokens.
+    pub status_pages: bool,
+}
+
+/// Who a welcome link logged in.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Welcomed {
+    email: String,
 }
 
 /// Who logged in, and the page under `/ui/` to go to.
@@ -255,7 +265,7 @@ async fn welcome(State(local): State<Arc<Local>>, body: Body) -> Result<Response
     let email = session
         .map(|s| s.person.email.to_string())
         .unwrap_or_default();
-    signed_in(&secret, &Me { email })
+    signed_in(&secret, &Welcomed { email })
 }
 
 /// The session the request came with. The session check ran first.

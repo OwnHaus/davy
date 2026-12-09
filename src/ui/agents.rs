@@ -41,10 +41,30 @@ pub fn routes(reads: Arc<Reads>) -> Router {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "do", rename_all = "lowercase")]
 pub enum TokenChange {
-    Level { name: String, level: Level },
-    Unlock { name: String },
-    Lock { name: String },
-    Revoke { name: String },
+    Level {
+        name: String,
+        level: Level,
+    },
+    Unlock {
+        name: String,
+    },
+    /// Locks both unlocks, as `davy token lock` does.
+    Lock {
+        name: String,
+    },
+    /// Lets the token publish to status pages, an unlock of its own.
+    #[serde(rename = "unlock_publish")]
+    UnlockPublish {
+        name: String,
+    },
+    /// Locks publishing alone.
+    #[serde(rename = "lock_publish")]
+    LockPublish {
+        name: String,
+    },
+    Revoke {
+        name: String,
+    },
 }
 
 /// A page of the ledger.
@@ -113,6 +133,14 @@ fn token_change(asked: TokenChange, by: &str, at: i64) -> Result<Change, Refusal
             at,
         },
         TokenChange::Lock { name } => Change::Lock {
+            name: checked(name)?,
+        },
+        TokenChange::UnlockPublish { name } => Change::UnlockPublish {
+            name: checked(name)?,
+            by: by.to_owned(),
+            at,
+        },
+        TokenChange::LockPublish { name } => Change::LockPublish {
             name: checked(name)?,
         },
         TokenChange::Revoke { name } => Change::Revoke {

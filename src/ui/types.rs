@@ -3,7 +3,7 @@
 //! side follows.
 
 use super::{
-    account::{LoggedIn, Login, Me, NewPassword, Welcome},
+    account::{LoggedIn, Login, Me, NewPassword, Welcome, Welcomed},
     agents::{LedgerPage, TokenChange},
     alerts::{Delivery, Notification, NotificationPage},
     connect::{Endpoints, ProjectKey, Setup, Step},
@@ -11,6 +11,10 @@ use super::{
     logs::{ColdCut, LogHistogram, LogPage},
     monitors::{Check, Hour, Incident, MonitorDetail, MonitorKind, MonitorPage, MonitorRow},
     oidc::SignInOptions,
+    status::{
+        StatusComponent, StatusConflict, StatusNewer, StatusNotice, StatusPage, StatusPages,
+        StatusPublish, StatusPublished,
+    },
     traces::{SpanPage, TracePage},
 };
 use crate::{
@@ -23,6 +27,7 @@ use crate::{
     logs::{LogLevel, LogSource},
     monitor::State,
     retention::{Change, Kept, Retention, ServerDefault, Setting},
+    status::report::{DraftComponent, Report},
     store::{IssueDetail, ReleaseCount},
     tokens,
     traces::view::{Error as TraceError, Shown, Truncated},
@@ -47,6 +52,7 @@ fn file() -> String {
         decl::<Login>(&c),
         decl::<LoggedIn>(&c),
         decl::<Welcome>(&c),
+        decl::<Welcomed>(&c),
         decl::<NewPassword>(&c),
         decl::<SignInOptions>(&c),
         decl::<Sort>(&c),
@@ -117,7 +123,23 @@ fn file() -> String {
         decl::<TracePage>(&c),
         decl::<SpanPage>(&c),
     ];
-    format!("{HEADER}{}", decls.concat())
+    format!("{HEADER}{}{}", decls.concat(), status(&c).concat())
+}
+
+/// The types of the Status page, last in the file.
+fn status(c: &Config) -> [String; 10] {
+    [
+        decl::<StatusPages<'static>>(c),
+        decl::<StatusPage<'static>>(c),
+        decl::<StatusComponent<'static>>(c),
+        decl::<StatusNotice<'static>>(c),
+        decl::<Report<'static>>(c),
+        decl::<DraftComponent<'static>>(c),
+        decl::<StatusPublish>(c),
+        decl::<StatusPublished>(c),
+        decl::<StatusConflict<'static>>(c),
+        decl::<StatusNewer<'static>>(c),
+    ]
 }
 
 #[test]

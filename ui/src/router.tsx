@@ -11,6 +11,7 @@ import { Monitor } from "./pages/Monitor";
 import { Monitors } from "./pages/Monitors";
 import { Projects } from "./pages/Projects";
 import { SetupPage } from "./pages/Setup";
+import { StatusPages } from "./pages/StatusPages";
 import { Tokens } from "./pages/Tokens";
 import { Trace } from "./pages/Trace";
 import { NotFound, setupOpen, setupQuery } from "./pages/Shell";
@@ -52,6 +53,7 @@ const routes = [
   createRoute({ getParentRoute: () => root, path: "/monitors/$id", component: Monitor }),
   createRoute({ getParentRoute: () => root, path: "/alerts", validateSearch: alertsSearch, component: Alerts }),
   createRoute({ getParentRoute: () => root, path: "/projects", validateSearch: projectsSearch, component: Projects }),
+  createRoute({ getParentRoute: () => root, path: "/status", component: StatusPages }),
   createRoute({ getParentRoute: () => root, path: "/tokens", component: Tokens }),
   createRoute({ getParentRoute: () => root, path: "/ledger", validateSearch: ledgerSearch, component: Ledger }),
   // The usage page draws its own charts and loads only when opened.

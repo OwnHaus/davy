@@ -85,6 +85,7 @@ async fn site_at(main: &str) -> Site {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         None,
+        None,
     )
     .unwrap();
     let beat = crate::beat::Beat::default;

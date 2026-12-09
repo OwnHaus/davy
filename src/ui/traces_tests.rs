@@ -30,7 +30,7 @@ fn traced_with(name: &str, end: i64, more: impl FnOnce(&Path)) -> (Ui, String) {
         traces: Days::new(30).unwrap(),
         ..Defaults::default()
     };
-    let s = build_on(&data, NO_HASH_WAIT, None, retention);
+    let s = build_on(&data, NO_HASH_WAIT, None, retention, None);
     let cookie = s.person("ann@example.com", time::now_ms());
     (s, cookie)
 }
@@ -404,12 +404,13 @@ async fn wrong_ids_hints_and_projects_are_refused() {
 }
 
 #[tokio::test]
-async fn every_server_has_the_routes_and_me_names_only_the_email() {
+async fn every_server_has_the_routes_and_me_names_no_trace_flag() {
     let s = ui();
     let cookie = s.person("ann@example.com", time::now_ms());
     let c = [("cookie", cookie.as_str())];
     let r = s.get("/ui/api/me", &c).await;
-    assert_eq!(r.body, json!({"email": "ann@example.com"}));
+    let me = json!({"email": "ann@example.com", "status_pages": false});
+    assert_eq!(r.body, me);
     let r = s.get(&uri(CHECKOUT, ""), &c).await;
     assert_eq!(
         (r.status, &r.body["total"]),

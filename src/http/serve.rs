@@ -411,6 +411,7 @@ pub async fn serve(
     // tool and the web UI together, and the gate the MCP tool asks what
     // it refuses now.
     let shared = crate::usage::Shared::with_gate(Arc::clone(usage.gate()));
+    let status = super::status::cache(data, public_url, options.unstable_status)?;
     let ui = crate::ui::serve(
         data,
         writer.ui.clone(),
@@ -419,8 +420,8 @@ pub async fn serve(
         retention,
         shared.clone(),
         oidc,
+        status.clone(),
     )?;
-    let status = super::status::cache(data, public_url, options.unstable_status)?;
     let admin = admin_routes(
         data,
         &app,

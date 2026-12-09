@@ -1,13 +1,20 @@
 // Made from the Rust types by `DAVY_WRITE_TYPES=1 cargo test ui::types`.
 // Do not edit.
 
-export type Me = { email: string, };
+export type Me = { email: string, 
+/**
+ * Whether the server runs with `--unstable-status`, which shows the
+ * Status page and the publish unlock of tokens.
+ */
+status_pages: boolean, };
 
 export type Login = { email: string, password: string, next?: string, };
 
 export type LoggedIn = { email: string, next: string, };
 
 export type Welcome = { secret: string, password: string, };
+
+export type Welcomed = { email: string, };
 
 export type NewPassword = { current: string, new: string, };
 
@@ -538,7 +545,7 @@ publish: boolean, publish_unlocked_by: string | null, publish_unlocked_at: strin
  */
 used_at: string | null, revoked_at: string | null, };
 
-export type TokenChange = { "do": "level", name: string, level: Level, } | { "do": "unlock", name: string, } | { "do": "lock", name: string, } | { "do": "revoke", name: string, };
+export type TokenChange = { "do": "level", name: string, level: Level, } | { "do": "unlock", name: string, } | { "do": "lock", name: string, } | { "do": "unlock_publish", name: string, } | { "do": "lock_publish", name: string, } | { "do": "revoke", name: string, };
 
 export type ActorKind = "admin" | "token" | "person" | "cli";
 
@@ -647,3 +654,65 @@ unscanned_to: string | null,
 left_out: number, };
 
 export type SpanPage = { trace_id: string, span: SpanRow, };
+
+export type StatusPages = { pages: Array<StatusPage>, };
+
+export type StatusPage = { slug: string, title: string, 
+/**
+ * Where readers find it.
+ */
+url: string, 
+/**
+ * The worst state of its components, as `StatusComponent.state`.
+ */
+state: string, 
+/**
+ * The words the page shows for `state`.
+ */
+words: string, updated: string, 
+/**
+ * False while the page is not built and its readers get 503.
+ */
+served: boolean, 
+/**
+ * The page's host when it is the web UI's own host, which keeps the
+ * web UI, so the page is served at `url` instead.
+ */
+host_taken: string | null, components: Array<StatusComponent>, 
+/**
+ * Open notices first, then those closed in the last 14 days.
+ */
+notices: Array<StatusNotice>, drafts: Array<StatusDraft>, };
+
+export type StatusComponent = { id: number, name: string, group: string | null, 
+/**
+ * The monitor behind it.
+ */
+monitor: number | null, 
+/**
+ * operational, degraded_performance, partial_outage, major_outage,
+ * under_maintenance or no_data.
+ */
+state: string, 
+/**
+ * Percent over the days the page shows, when anything was seen.
+ */
+uptime_90d: number | null, };
+
+export type StatusNotice = { id: number, kind: string, title: string, state: string, words: string, url: string, };
+
+export type StatusDraft = { draft: number, notice: number, page: string, kind: string, title: string, impact: string, state: string, body: string, components: Array<StatusDraftComponent>, starts?: string, ends?: string, started?: string, author_kind: string, author: string, created: string, newer?: number, digest: string, };
+
+export type StatusDraftComponent = { id: number, name: string, effect: string, };
+
+export type StatusPublish = { digest: string, };
+
+export type StatusPublished = { draft: number, notice: number, 
+/**
+ * The notice's page, when it could be read again after the publish.
+ */
+url: string | null, };
+
+export type StatusConflict = { error: string, newer: StatusNewer | null, preview: StatusDraft | null, };
+
+export type StatusNewer = { id: number, state: string, words: string, body: string, published: string | null, };

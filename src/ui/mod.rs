@@ -13,6 +13,7 @@ mod monitors;
 mod oidc;
 mod retention;
 pub mod session;
+mod status;
 #[cfg(test)]
 mod tests;
 mod traces;
@@ -49,7 +50,9 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 /// The routes under `/ui` of the server on `data`. `writes` is the writer's
 /// UI queue, `budget` the memory budget of ingest, `usage` the last disk
 /// walk and the places for usage reads, shared with the MCP tool `usage`,
-/// `sso` the OpenID Connect provider people may sign in through.
+/// `sso` the OpenID Connect provider people may sign in through, and
+/// `status` the status pages' cache, with `--unstable-status` only.
+#[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub fn serve(
     data: &Path,
     writes: store::Sender,
@@ -58,9 +61,12 @@ pub fn serve(
     retention: crate::retention::Defaults,
     usage: crate::usage::Shared,
     sso: Option<crate::oidc::Provider>,
+    status: Option<Arc<crate::status::cache::StatusCache>>,
 ) -> anyhow::Result<Router> {
     let local = Local::new(store::open(data)?, writes.clone()).with_sso(sso)?;
-    let reads = Reads::new(store::open(data)?, data.to_owned(), budget, writes).with_usage(usage);
+    let reads = Reads::new(store::open(data)?, data.to_owned(), budget, writes)
+        .with_usage(usage)
+        .with_status(status);
     Ok(router(
         Arc::new(local),
         Arc::new(reads),
@@ -99,8 +105,13 @@ fn protected(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
 ) -> Router {
+    let status = reads
+        .status()
+        .map(|cache| status::routes(Arc::clone(&reads), Arc::clone(cache), public_url));
     Router::new()
         .route("/ui/api/me", get(me))
+        .with_state(Arc::clone(&reads))
+        .merge(status.unwrap_or_default())
         .merge(retention::routes(Arc::clone(&reads), retention))
         .merge(monitors::routes(Arc::clone(&reads)))
         .merge(alerts::routes(Arc::clone(&reads)))
@@ -143,13 +154,20 @@ pub(crate) const PROTECTED: &[(&str, &str)] = &[
     ("POST", "/ui/api/retention"),
     ("GET", "/ui/api/usage"),
     ("GET", "/ui/api/usage/days"),
+    ("GET", "/ui/api/status"),
+    ("POST", "/ui/api/status/drafts/1/publish"),
+    ("POST", "/ui/api/status/drafts/1/discard"),
     ("GET", "/ui/api/nowhere"),
 ];
 
-/// Who is logged in, and whether the server shows traces.
-async fn me(Extension(person): Extension<Person>) -> Result<Response, Refusal> {
+/// Who is logged in, and whether the server has status pages.
+async fn me(
+    State(reads): State<Arc<Reads>>,
+    Extension(person): Extension<Person>,
+) -> Result<Response, Refusal> {
     json(&account::Me {
         email: person.email.as_str().to_owned(),
+        status_pages: reads.status().is_some(),
     })
 }
 

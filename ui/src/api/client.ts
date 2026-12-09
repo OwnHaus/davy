@@ -7,6 +7,8 @@ export class Refused extends Error {
     message: string,
     /** Seconds from `Retry-After`, when Davy said how long to wait. */
     readonly retryAfter: number | null = null,
+    /** The whole JSON body, for a refusal that says more than `error`. */
+    readonly said: unknown = null,
   ) {
     super(message);
   }
@@ -35,7 +37,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
     const said: unknown = await res.json().catch(() => null);
     const error = said && typeof said === "object" && "error" in said ? String(said.error) : res.statusText;
     const wait = Number.parseInt(res.headers.get("retry-after") ?? "", 10);
-    throw new Refused(res.status, error || `Davy answered ${res.status}`, Number.isFinite(wait) ? wait : null);
+    throw new Refused(res.status, error || `Davy answered ${res.status}`, Number.isFinite(wait) ? wait : null, said);
   }
   return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
 }

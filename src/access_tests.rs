@@ -187,7 +187,7 @@ fn a_refusal_names_both_levels_and_who_raises_them() {
     );
     assert_eq!(
         token("ops", Level::Full, true).refusal("status_publish", PUBLISH),
-        "status_publish needs level full with publishing unlocked, and the token \"ops\" holds full with destructive changes unlocked. A person changes a token's level, and unlocks publishing, with davy token unlock --publish."
+        "status_publish needs level full with publishing unlocked, and the token \"ops\" holds full with destructive changes unlocked. A person changes a token's level, and unlocks publishing, on the Tokens page of the web UI or with davy token unlock --publish."
     );
     assert_eq!(
         Caller::admin().refusal("status_publish", PUBLISH),
