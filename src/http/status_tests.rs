@@ -77,6 +77,11 @@ async fn site_at(main: &str) -> Site {
     let writer = store::Writer::start(store::open(&data).unwrap(), 1);
     let budget = Budget::new(32 << 20);
     let public = url::Url::parse(&format!("https://{main}/")).unwrap();
+    let (pages, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let time = Arc::clone(&clock);
+    let read = Box::new(move || time.load(Ordering::Relaxed));
+    let cache = StatusCache::new(pages, notices, public.clone(), read);
     let ui = crate::ui::serve(
         &data,
         writer.ui.clone(),
@@ -85,7 +90,7 @@ async fn site_at(main: &str) -> Site {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         None,
-        None,
+        Arc::clone(&cache),
     )
     .unwrap();
     let beat = crate::beat::Beat::default;
@@ -110,15 +115,10 @@ async fn site_at(main: &str) -> Site {
             .0,
         ),
     };
-    let (pages, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());
-    let clock = Arc::new(AtomicI64::new(NOW));
-    let time = Arc::clone(&clock);
-    let read = Box::new(move || time.load(Ordering::Relaxed));
-    let cache = StatusCache::new(pages, notices, public, read);
     let (monitor, components) = seed(&db);
     cache.refresh().await.unwrap();
     Site {
-        app: layer(crate::http::router(app, admin), Some(Arc::clone(&cache))),
+        app: layer(crate::http::router(app, admin), Arc::clone(&cache)),
         cache,
         db,
         monitor,
@@ -629,38 +629,6 @@ async fn a_fifth_notice_miss_waits_for_none_and_gets_503() {
         s.get(HOST, &format!("/incidents/{}", ids[4])).await.status,
         200
     );
-}
-
-#[tokio::test]
-async fn without_the_flag_a_status_path_is_the_routers_404() {
-    let data = crate::test_support::scratch("status-off");
-    let writer = store::Writer::start(store::open(&data).unwrap(), 1);
-    let app = App {
-        budget: Budget::new(1 << 20),
-        keys: Arc::new(Keys::new(store::open(&data).unwrap())),
-        sender: writer.sender.clone(),
-        logs: LogQueue::bounded(1, 1 << 20).0,
-        sourcemaps: Arc::new(crate::sourcemaps::Store::open(Path::new(
-            "target/no-sourcemaps",
-        ))),
-        usage: crate::usage::Counter::default(),
-        traces: crate::http::Traces::new(
-            crate::traces::store::TraceQueue::bounded(
-                1,
-                1 << 20,
-                crate::traces::store::floor::Floor::default(),
-            )
-            .0,
-        ),
-    };
-    let off = layer(crate::http::router(app, Router::new()), None);
-    let request = Http::get("/status/acme")
-        .header("host", MAIN)
-        .body(Body::empty())
-        .unwrap();
-    let r = off.oneshot(request).await.unwrap();
-    assert_eq!(r.status(), 404);
-    assert_eq!(r.headers()["cache-control"], "no-store");
 }
 
 #[test]

@@ -40,9 +40,6 @@ const LINK_GONE: &str = "this link was used or is older than 24 hours, ask for a
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Me {
     pub email: String,
-    /// Whether the server runs with `--unstable-status`, which shows the
-    /// Status page and the publish unlock of tokens.
-    pub status_pages: bool,
 }
 
 /// Who a welcome link logged in.

@@ -1,8 +1,7 @@
 //! A public status page ("A public status page" in `docs/design.md`): the
 //! shapes of pages, components, notices and their updates, the parsers that
 //! hold their limits, and migration 34. The store, the rollup and the view
-//! build on these, and every part stays behind `--unstable-status` until the
-//! page is opened.
+//! build on these.
 
 pub mod atom;
 pub mod cache;

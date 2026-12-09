@@ -1,8 +1,8 @@
 //! The contract of the status routes: a person reads the pages and their
 //! drafts, publishes a draft with the digest of the preview they read, and
-//! discards drafts. The routes are there only with `--unstable-status`.
+//! discards drafts.
 
-use super::{NO_HASH_WAIT, PROTECTED, Ui, build_on, request, ui};
+use super::{NO_HASH_WAIT, PROTECTED, Ui, build_on, request};
 use crate::{
     access::Level,
     ledger::Who,
@@ -40,13 +40,7 @@ async fn site() -> Site {
     let cache = StatusCache::new(db, notices, public, Box::new(time::now_ms));
     cache.refresh().await.unwrap();
     let defaults = crate::retention::Defaults::default();
-    let ui = build_on(
-        &data,
-        NO_HASH_WAIT,
-        None,
-        defaults,
-        Some(Arc::clone(&cache)),
-    );
+    let ui = build_on(&data, NO_HASH_WAIT, None, defaults, Arc::clone(&cache));
     let cookie = ui.person(ANN, time::now_ms());
     Site {
         data,
@@ -402,7 +396,7 @@ async fn a_person_discards_any_draft() {
 }
 
 #[tokio::test]
-async fn the_status_routes_need_a_person_and_the_flag() {
+async fn the_status_routes_need_a_person() {
     let s = site().await;
     let status: Vec<_> = PROTECTED
         .iter()
@@ -415,22 +409,6 @@ async fn the_status_routes_need_a_person_and_the_flag() {
         assert_eq!(
             (r.status, r.body),
             (401, json!({"error": "log in first"})),
-            "{uri}"
-        );
-    }
-    let me = s.ui.get("/ui/api/me", &[("cookie", &s.cookie)]).await;
-    assert_eq!(me.body, json!({"email": ANN, "status_pages": true}));
-
-    let off = ui();
-    let cookie = off.person(ANN, time::now_ms());
-    for (method, uri) in &status {
-        let req = request(method, uri, &[("cookie", &cookie)])
-            .body(Body::from("{\"digest\":\"0123456789abcdef\"}"))
-            .unwrap();
-        let r = off.send(req).await;
-        assert_eq!(
-            (r.status, r.body),
-            (404, json!({"error": "no such route"})),
             "{uri}"
         );
     }
@@ -448,8 +426,8 @@ async fn a_writer_that_cannot_write_answers_503_to_try_again() {
         s.data.clone(),
         crate::http::body::Budget::new(1 << 20),
         writes,
-    )
-    .with_status(Some(Arc::clone(&s.cache)));
+        Arc::clone(&s.cache),
+    );
     let app = super::super::router(
         Arc::new(local),
         Arc::new(reads),

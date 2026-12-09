@@ -1,4 +1,4 @@
-//! The router `davy serve --unstable-status` builds, in this process, on
+//! The router `davy serve` builds, in this process, on
 //! a port of its own: the store writer, the log writer, ingest, the web
 //! UI and the status layer in front. The status cache's two connections
 //! count every step SQLite runs on them, so a read on the request path
@@ -79,7 +79,7 @@ pub async fn start(data: &Path) -> Result<Server> {
         davy::retention::Defaults::default(),
         davy::usage::Shared::default(),
         None,
-        Some(Arc::clone(&cache)),
+        Arc::clone(&cache),
     )?;
     let app = App {
         keys: Arc::new(Keys::new(store::open(data)?)),
@@ -90,7 +90,7 @@ pub async fn start(data: &Path) -> Result<Server> {
         usage: davy::usage::Counter::default(),
         traces: Traces::new(TraceQueue::bounded(1, 1 << 20, Floor::default()).0),
     };
-    let routes = status_layer(router(app, ui), Some(Arc::clone(&cache)));
+    let routes = status_layer(router(app, ui), Arc::clone(&cache));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let service = client::service(routes, TrustedProxies::default());

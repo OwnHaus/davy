@@ -46,7 +46,7 @@ pub(in crate::mcp) const TRIAGE_TOOLS: [&str; 4] = [
     "submit_feedback",
 ];
 
-/// The status page tools, which only `--unstable-status` adds.
+/// The status page tools.
 pub(in crate::mcp) const STATUS_TOOLS: [&str; 4] = [
     "status_discard",
     "status_draft",
@@ -59,28 +59,20 @@ pub(in crate::mcp) struct Server {
     pub(in crate::mcp) data: PathBuf,
     /// Applies the jobs, as in `davy serve`.
     pub(in crate::mcp) writer: store::Writer,
-    /// The page cache, with `--unstable-status`.
-    pub(in crate::mcp) status: Option<Arc<StatusCache>>,
+    /// The status pages' cache.
+    pub(in crate::mcp) status: Arc<StatusCache>,
 }
 
 /// A store with project `api` and a writer, `/mcp` with the admin token
 /// `admin`.
-fn server(admin: Option<&str>) -> Server {
-    server_with(admin, false)
-}
-
-/// [`server`] with the status page cache of `--unstable-status`, or
-/// without it as `davy serve` runs by default.
-pub(in crate::mcp) fn server_with(admin: Option<&str>, status: bool) -> Server {
+pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
     let writer = store::Writer::start(store::open(&data).unwrap(), 64);
     let public = url::Url::parse("https://davy.example/").unwrap();
-    let status = status.then(|| {
-        let (db, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());
-        StatusCache::new(db, notices, public.clone(), Box::new(time::now_ms))
-    });
+    let (db, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());
+    let status = StatusCache::new(db, notices, public.clone(), Box::new(time::now_ms));
     let app = router(
         data.clone(),
         writer.sender.clone(),
@@ -207,29 +199,6 @@ fn the_table_classifies_every_tool_and_no_other_name() {
     for name in &names {
         assert!(need(name).is_some(), "{name} has no need");
     }
-}
-
-#[tokio::test]
-async fn each_token_lists_the_tools_its_level_reaches() {
-    let s = server(Some(ADMIN));
-    let read = s.token("reader", Level::Read, false);
-    let triage = s.token("triager", Level::Triage, false);
-    let full = s.token("ops", Level::Full, false);
-    let unlocked = s.token("trusted", Level::Full, true);
-    assert_eq!(s.tools(&read).await, sorted(&[&READ_TOOLS]));
-    assert_eq!(
-        s.tools(&triage).await,
-        sorted(&[&READ_TOOLS, &TRIAGE_TOOLS])
-    );
-    let full_tools = sorted(&[&READ_TOOLS, &TRIAGE_TOOLS, &["set_retention"]]);
-    assert_eq!(s.tools(&full).await, full_tools);
-    assert_eq!(s.tools(ADMIN).await, full_tools);
-    let all = sorted(&[
-        &READ_TOOLS,
-        &TRIAGE_TOOLS,
-        &["set_retention", "drop_rule_live"],
-    ]);
-    assert_eq!(s.tools(&unlocked).await, all);
 }
 
 #[tokio::test]

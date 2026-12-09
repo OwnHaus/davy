@@ -106,9 +106,6 @@ pub struct Args {
     /// to 36,500.
     #[arg(long, value_name = "N", default_value_t = retention::DEFAULT_TRACE_DAYS)]
     pub trace_retention_days: u32,
-    /// Answers the public status pages, which are not finished.
-    #[arg(long, hide = true)]
-    pub unstable_status: bool,
 }
 
 /// What the server listens on and where it is reached.
@@ -259,7 +256,6 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
         span_quota_default: args
             .span_quota_default
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
-        unstable_status: args.unstable_status,
     }
 }
 

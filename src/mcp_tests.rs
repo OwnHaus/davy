@@ -42,16 +42,18 @@ fn server_at(public: &str, usage: usage::Shared) -> Server {
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
     let (tx, writes) = ledger_writer(&data);
+    let public = url::Url::parse(public).unwrap();
+    let status = crate::http::status::cache(&data, &public).unwrap();
     Server {
         data: data.clone(),
         app: router(
             data,
             tx.clone(),
             Some(Token::new(SECRET)),
-            &url::Url::parse(public).unwrap(),
+            &public,
             Defaults::default(),
             usage,
-            None,
+            status,
         )
         .unwrap(),
         writes,

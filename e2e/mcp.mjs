@@ -11,12 +11,11 @@ await client.connect(transport)
 
 const { tools } = await client.listTools()
 // The admin token reaches no tool that discards an issue, shortens a
-// retention or makes a drop rule live: the savings view and the drop tools
-// only show the command for a person to run. drop_rule_live is for an agent
-// token a person unlocked, see src/mcp_access_tests.rs. This server runs
-// without --unstable-status, so no status page tool is listed; status.mjs
-// calls them on a server with the flag.
-assert.deepEqual(tools.map(t => t.name).sort(), ['connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'submit_feedback', 'usage'])
+// retention, makes a drop rule live or publishes to a status page: the
+// savings view and the drop tools only show the command for a person to
+// run. drop_rule_live and status_publish are for an agent token a person
+// unlocked, see src/mcp_status_tests.rs. status.mjs calls the status tools.
+assert.deepEqual(tools.map(t => t.name).sort(), ['connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage'])
 
 async function call(name, args) {
   const result = await client.callTool({ name, arguments: args })

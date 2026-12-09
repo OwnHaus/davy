@@ -1,7 +1,7 @@
 //! The contract of the trace page's routes, on the fixture trace of two
 //! projects.
 
-use super::{NO_HASH_WAIT, Ui, build_on, ui};
+use super::{NO_HASH_WAIT, Ui, build_on, status_cache, ui};
 use crate::{
     retention::{Days, Defaults},
     time,
@@ -30,7 +30,7 @@ fn traced_with(name: &str, end: i64, more: impl FnOnce(&Path)) -> (Ui, String) {
         traces: Days::new(30).unwrap(),
         ..Defaults::default()
     };
-    let s = build_on(&data, NO_HASH_WAIT, None, retention, None);
+    let s = build_on(&data, NO_HASH_WAIT, None, retention, status_cache(&data));
     let cookie = s.person("ann@example.com", time::now_ms());
     (s, cookie)
 }
@@ -409,7 +409,7 @@ async fn every_server_has_the_routes_and_me_names_no_trace_flag() {
     let cookie = s.person("ann@example.com", time::now_ms());
     let c = [("cookie", cookie.as_str())];
     let r = s.get("/ui/api/me", &c).await;
-    let me = json!({"email": "ann@example.com", "status_pages": false});
+    let me = json!({"email": "ann@example.com"});
     assert_eq!(r.body, me);
     let r = s.get(&uri(CHECKOUT, ""), &c).await;
     assert_eq!(

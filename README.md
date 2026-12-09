@@ -39,7 +39,8 @@ Davy replaces Sentry and Better Stack for a team that wants to run its own. It i
 - **Traces.** Takes the spans the Sentry SDKs send with a sample rate and what OpenTelemetry trace exporters send, links them to the errors and logs of the same request, and shows each trace as a waterfall. An agent sees which call threw and which one was slow.
 - **Uptime.** HTTP checks with status and keyword, and heartbeats for cron jobs, which also take the cron check-ins of the Sentry SDKs (`Sentry.withMonitor`) with their crontab schedule and time zone.
 - **Alerts.** A notice when an issue is new or regressed and when a monitor goes down or comes back, never on every event. To webhooks (signed), Slack and e-mail.
-- **Agents.** An MCP server with twenty-one tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `issue_context`, `mark_fixed`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live` and `ledger`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
+- **Status pages.** A public page over chosen monitors with 90 days of history, incidents and maintenance, JSON and an Atom feed, on a host of its own if you like. Agents draft notices; a person publishes them.
+- **Agents.** An MCP server with twenty-five tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `issue_context`, `mark_fixed`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live`, `ledger`, `status_pages`, `status_draft`, `status_publish` and `status_discard`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
 - **Web UI.** Triage issues from the keyboard, read stack traces and breadcrumbs, follow a trace, search logs. Light and dark.
 
 ## Quick start
@@ -141,6 +142,7 @@ Log search takes the same query as `davy logs`. Drag across the histogram to zoo
 - `mark_fixed`: resolves an issue in a release. It reopens only if the error comes back in that release or a newer one, not from older ones still running.
 - `submit_feedback`: tells whoever runs Davy that a tool was missing or wrong. Davy sends it nowhere else.
 - `ledger`: what agents and people changed through Davy, newest first, with who asked and how it ended.
+- `status_pages`, `status_draft`, `status_publish` and `status_discard`: read the status pages, draft an incident, update or maintenance, and publish a draft once a person unlocked the token for it. A person can publish any draft from the web UI or `davy status publish`.
 
 The same is in the CLI:
 
@@ -186,7 +188,7 @@ Spans are kept 30 days unless `davy serve --trace-retention-days` or `davy proje
 
 ## What it does not do yet
 
-One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No profiling, session replay or dashboards, and traces have a waterfall per trace but no service map or span search page. Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
+One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No profiling, session replay or dashboards, and traces have a waterfall per trace but no service map or span search page. Uptime has no regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Status pages have no e-mail subscribers, and their drafts are written in the CLI or by agents, not the UI. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
 
 ## Security
 

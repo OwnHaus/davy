@@ -158,14 +158,16 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         .await
         .unwrap();
 
+    let public = url::Url::parse("https://davy.example/").unwrap();
+    let status = crate::http::status::cache(&data, &public).unwrap();
     let mcp = mcp::router(
         data.clone(),
         sender,
         Some(Token::new(MCP_TOKEN)),
-        &url::Url::parse("https://davy.example/").unwrap(),
+        &public,
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
-        None,
+        status,
     )
     .unwrap();
     let early = mcp_tool(
@@ -286,14 +288,16 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
     early.start(&data, &app).stop().await;
     assert_eq!(crash::pending(&crash::dir(&data)).unwrap().len(), 0);
 
+    let public = url::Url::parse("https://davy.example/").unwrap();
+    let status = crate::http::status::cache(&data, &public).unwrap();
     let mcp = mcp::router(
         data.clone(),
         writer.sender.clone(),
         Some(Token::new(MCP_TOKEN)),
-        &url::Url::parse("https://davy.example/").unwrap(),
+        &public,
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
-        None,
+        status,
     )
     .unwrap();
     let found = mcp_tool(

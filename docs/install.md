@@ -421,6 +421,39 @@ The server holds a marker in the bucket while it uploads and deletes, so two ser
 
 A restored copy shares the bucket with the server it came from. So does a copy of the data directory made file by file, with `rsync`, `cp -a`, a volume or VM snapshot or a copied Docker volume: unlike `davy backup` it carries `logs/cold/.holder`, the data directory's id in the marker, and each process adds an id of its own, so the two servers still tell each other apart. Start `davy serve` on a copy only to replace that server for good, and stop the old one first. The copy takes the marker over once the old server stopped: at once when it stopped cleanly, 15 minutes after its last renewal otherwise. A server that started while the other still renews waits, and tries again as soon as 15 minutes passed since the other's last renewal; while the other keeps renewing, it tries, and warns, ever less often, down to once an hour. One that finds its renewal refused stops writing, with a warning under "cold store" in Davy's own project. From then on it uploads into the same prefix and deletes the object of each file its own retention cuts, objects the old server may still read. The old server, started again, uploads and deletes nothing while the copy holds the marker. As `davy serve` refuses the copy without the flags or with another bucket or prefix, a restore drill serves nothing: [A restore drill](#a-restore-drill) checks a copy with commands that leave the bucket alone.
 
+## A public status page
+
+A status page shows the public the state of chosen monitors and the incidents and maintenance a person published. Make a page and give it a component per monitor; `davy monitor list --data /var/lib/davy` prints the monitor IDs:
+
+<!-- e2e: skip, the test has no monitor -->
+```sh
+sudo runuser -u davy -- davy status page add acme --title "Acme" --host status.acme.com --data /var/lib/davy
+sudo runuser -u davy -- davy status component add acme 3 --name API --data /var/lib/davy
+```
+
+Without `--host` the page is served under the public URL at `/status/acme`, with no change to the proxy. With `--host`, the page answers at `/` on that name, and that name reaches nothing else: the web UI, MCP, ingest and `/healthz` answer `404` there. Point the name at this server in DNS and add it to Caddy beside Davy's own block, then validate and reload as in step 7:
+
+<!-- e2e: skip, the test has no public name -->
+```sh
+sudo cp -p /etc/caddy/Caddyfile /etc/caddy/Caddyfile.davy
+sudo tee -a /etc/caddy/Caddyfile.davy > /dev/null <<'EOF'
+status.acme.com {
+	reverse_proxy 127.0.0.1:8000
+}
+EOF
+sudo caddy validate --config /etc/caddy/Caddyfile.davy --adapter caddyfile && sudo mv /etc/caddy/Caddyfile.davy /etc/caddy/Caddyfile && sudo systemctl reload caddy
+```
+
+Davy picks the page by the `Host` header, which Caddy passes on unchanged. nginx replaces it with the upstream's name unless the `location` that proxies to Davy says:
+
+```nginx
+proxy_set_header Host $host;
+```
+
+The page, its `status.json` and its `feed.atom` send a strong `ETag` and a short `max-age` (30 s, 60 s for the feed), so browsers and a CDN in front take most of the reads. A proxy cache may keep them, keyed by `Host` and path, with `Accept-Encoding` as the response's `Vary` says. Never cache `/ui` or `/mcp`: they answer per person and per token.
+
+Incidents, updates and maintenance start as drafts. `davy status incident`, `update` and `maintenance` write one on the server, show its preview and ask before they publish it; `--draft` keeps it for later. An agent writes drafts over MCP. A person cannot write a draft in the web UI yet: its Status page shows each draft's preview and publishes or discards it, and so do `davy status drafts`, `publish` and `discard`. An agent token publishes only after a person unlocked it with `davy token unlock NAME --publish`.
+
 ## Health checks
 
 `/healthz` tells a supervisor, an uptime monitor or a load balancer whether the server serves: `200` with `{"status":"ok"}`, or `503` when the database does not answer within 2 s, a writer has been stuck for 2 minutes, or the store writer's last 3 writes failed on the disk, as on a full or read-only one, with `ok` or `fail` for `database`, `writer`, `log writer` and `trace writer`. It needs no credential, says nothing more, reuses its answer for a second and counts as no ingest, so polling it every few seconds costs nothing. A server under more ingest than it takes answers `429` to senders and stays healthy. `davy healthcheck` asks it without curl, on the address setup wrote, and exits 1 when the answer is not `200`:

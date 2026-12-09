@@ -4,9 +4,19 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- Public status pages. `davy status page add` makes a page and `davy status component add` puts a monitor on it under a public name; the page never shows the monitor's name, URL or error. Each page shows its components' states with 90 days of history and uptime, open and recent incidents and planned maintenance, and serves `status.json` and an Atom feed beside it. A page is served under the public URL at `/status/SLUG`, or at `/` on a host of its own with `--host`, where nothing else of Davy answers. It is built once a second at most and served from memory with gzip, `ETag` and a short `max-age`, so readers never touch the database. [A public status page](docs/install.md#a-public-status-page) has the proxy setup.
+- Incidents, updates and maintenance start as drafts, from `davy status incident`, `update` and `maintenance` or from an agent. A person publishes a draft with the digest of the preview they read: in the CLI with `davy status publish`, or on the new Status page of the web UI, which also discards drafts. A person cannot write a draft in the web UI yet.
+- The MCP tools `status_pages` (level read), `status_draft` and `status_discard` (triage), and `status_publish`, for a token of level full that a person unlocked with `davy token unlock NAME --publish`. The Tokens page of the web UI shows and changes that unlock in a Publishing column.
+
 ### Changed
 
-- The upgrade migrates the database to schema version 34: the tables of status pages, their components, notices and daily history, a table of each monitor's past check intervals, and two empty columns of `agent_tokens` for a publish unlock. Nothing reads them yet. The migration writes one row per monitor and rewrites nothing, so it takes no time. Like every upgrade it waits for the old server to stop, and an older Davy refuses the database after it.
+- The upgrade migrates the database to schema version 34: the tables of status pages, their components, notices and daily history, a table of each monitor's past check intervals, and two empty columns of `agent_tokens` for the publish unlock. The migration writes one row per monitor and rewrites nothing, so it takes no time. Like every upgrade it waits for the old server to stop, and an older Davy refuses the database after it.
+
+### Upgrade notes
+
+- No agent token can publish to a status page after the upgrade, whatever its level and its unlock for destructive changes. A person unlocks one with `davy token unlock NAME --publish` or on the Tokens page. The unlock never expires. It ends with `davy token lock NAME`, `davy token lock NAME --publish`, a change of the token's level, or `davy token revoke NAME`.
 
 ## 0.6.0 (2026-12-07)
 

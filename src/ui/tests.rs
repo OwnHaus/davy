@@ -5,6 +5,7 @@ use crate::{
     accounts::{INVITE_MS, SESSION_MAX_MS, Secret, hash_password, store as accounts},
     http::{App, Keys, body::Budget},
     logs::store::LogQueue,
+    retention::Defaults,
     store, time,
 };
 use axum::{
@@ -80,23 +81,24 @@ fn ui_with(hash_wait: Duration) -> Ui {
 /// [`ui_with`] whose people sign in through `sso` too.
 fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
     let data = crate::test_support::scratch("ui");
-    build_on(
-        &data,
-        hash_wait,
-        sso,
-        crate::retention::Defaults::default(),
-        None,
-    )
+    let status = status_cache(&data);
+    build_on(&data, hash_wait, sso, Defaults::default(), status)
 }
 
-/// [`build`] on the data directory `data`, with the server's `retention`,
-/// and its status pages when it runs with `--unstable-status`.
+/// The status pages' cache of `data`, as `davy serve` makes it.
+fn status_cache(data: &std::path::Path) -> Arc<crate::status::cache::StatusCache> {
+    let public = url::Url::parse("https://davy.example/").unwrap();
+    crate::http::status::cache(data, &public).unwrap()
+}
+
+/// [`build`] on the data directory `data`, with the server's `retention`
+/// and its status pages' cache `status`.
 fn build_on(
     data: &std::path::Path,
     hash_wait: Duration,
     sso: Option<crate::oidc::Provider>,
-    retention: crate::retention::Defaults,
-    status: Option<Arc<crate::status::cache::StatusCache>>,
+    retention: Defaults,
+    status: Arc<crate::status::cache::StatusCache>,
 ) -> Ui {
     let db = store::open(data).unwrap();
     let writer = store::Writer::start(store::open(data).unwrap(), 1);
@@ -133,8 +135,8 @@ fn build_on(
         data.to_owned(),
         ingest.clone(),
         writer.ui.clone(),
-    )
-    .with_status(status);
+        status,
+    );
     let reads = Arc::new(reads);
     let routes = super::router(
         Arc::clone(&local),
@@ -273,10 +275,7 @@ async fn every_protected_route_needs_a_live_session() {
     let me = s.get("/ui/api/me", &[("cookie", &live)]).await;
     assert_eq!(
         (me.status, me.body),
-        (
-            200,
-            json!({ "email": "ann@example.com", "status_pages": false })
-        )
+        (200, json!({ "email": "ann@example.com" }))
     );
     let bearer = "Bearer a-test-token-that-is-long-enough!";
     let refused: [&[(&str, &str)]; 5] = [
@@ -485,12 +484,13 @@ fn without_writer(data: &std::path::Path, public_url: &str) -> Router {
         data.to_owned(),
         Budget::new(1 << 20),
         writes,
+        status_cache(data),
     );
     super::router(
         local,
         Arc::new(reads),
         &url::Url::parse(public_url).unwrap(),
-        crate::retention::Defaults::default(),
+        Defaults::default(),
     )
 }
 

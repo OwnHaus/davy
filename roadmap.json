@@ -35,7 +35,9 @@
       "id": "status-page",
       "title": "A public status page",
       "what": "A public page per group of uptime monitors, with 90 days of history, incidents, maintenance, an Atom feed and JSON.",
-      "status": "next"
+      "status": "shipped",
+      "version": "unreleased",
+      "date": "2026-12-09"
     },
     {
       "id": "integrations",

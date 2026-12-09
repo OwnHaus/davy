@@ -52,11 +52,19 @@ pub struct Reads {
     pub(super) searches: Arc<Semaphore>,
     writes: store::Sender,
     usage: crate::usage::Shared,
-    status: Option<Arc<crate::status::cache::StatusCache>>,
+    status: Arc<crate::status::cache::StatusCache>,
 }
 
 impl Reads {
-    pub fn new(db: Connection, data: PathBuf, budget: body::Budget, writes: store::Sender) -> Self {
+    /// Reads of `db` and `data`, writes through `writes`, and the status
+    /// pages of `status`, whose routes refresh it after each write.
+    pub fn new(
+        db: Connection,
+        data: PathBuf,
+        budget: body::Budget,
+        writes: store::Sender,
+        status: Arc<crate::status::cache::StatusCache>,
+    ) -> Self {
         Self {
             db: Mutex::new(db),
             data,
@@ -64,7 +72,7 @@ impl Reads {
             searches: Arc::new(Semaphore::new(SEARCHES)),
             writes,
             usage: crate::usage::Shared::default(),
-            status: None,
+            status,
         }
     }
 
@@ -84,16 +92,9 @@ impl Reads {
         Self { usage, ..self }
     }
 
-    /// The same, with the status pages of `--unstable-status`, whose
-    /// routes are there only with it.
-    #[must_use]
-    pub fn with_status(self, status: Option<Arc<crate::status::cache::StatusCache>>) -> Self {
-        Self { status, ..self }
-    }
-
-    /// The status pages' cache, with `--unstable-status` only.
-    pub(super) fn status(&self) -> Option<&Arc<crate::status::cache::StatusCache>> {
-        self.status.as_ref()
+    /// The status pages' cache.
+    pub(super) fn status(&self) -> &Arc<crate::status::cache::StatusCache> {
+        &self.status
     }
 
     /// The last disk walk and the places for usage reads.

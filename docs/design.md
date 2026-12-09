@@ -3438,7 +3438,7 @@ Four tools, which take the server from 21 tools to 25.
 - No tool creates pages or components, or removes or edits what is published. A component picks which monitor the public sees, and a page names a host, so both stay with a person at the CLI, as monitors and channels do.
 - `schema` gains the status tables, and `sql` reads them. Nothing in them is a credential.
 - `status_pages`, the CLI and the web UI show each draft's author. The public routes never do.
-- A server without `--unstable-status` neither lists nor runs the four tools, and a call is `tool not found`, until the flag goes in step 11. So an agent never drafts for pages that nothing serves.
+- Until step 11 the four tools sat behind the hidden `--unstable-status`, so an agent never drafted for pages that nothing served. Since then every server lists them to the tokens their grant reaches.
 - The writer stores each call's ledger row in the transaction that makes its change, refused or done, as for a destructive change, so a publish never lands without its row. A write without the row's recorder is refused before it reaches the writer. After a write the call rebuilds the page cache before it answers, so the next reader sees the publish.
 
 ### CLI
@@ -3504,7 +3504,7 @@ Four tools, which take the server from 21 tools to 25.
 - `GET /ui/api/status` shows each page as the cache built it for its readers, so a poll reads only the status tables: the pages, their components and the drafts, never a check row. `served` is false while the cache has no build, when readers get `503`; the page then has a null state, no components and no notices, but still lists its drafts. `host_taken` is a host that is the public URL's own, so the page links under `/status/SLUG`.
 - `updates` lists the published notices that drafts on the page update, so a draft of a notice the page no longer shows, as it closed long ago, is still labelled an update. A page whose drafts cannot be read has `unread` true and no drafts, the server log says why, and the other pages stay usable.
 - A poll that fails keeps the last list on screen, and any open question with it, and shows a small notice of how old it is with Try again. The Tokens page does the same.
-- `GET /ui/api/me` gains `status_pages`, true only with `--unstable-status`, so the bar shows Status and the Tokens page shows its Publishing column only then. The Tokens page shows the column also while a token holds the unlock without the flag, so a person can lock it. Its API takes `unlock_publish` and `lock_publish` with or without the flag, as `davy token unlock --publish` does. The welcome route answers `{"email"}`, its own type, no longer `Me`.
+- The bar shows Status and the Tokens page its Publishing column. Until step 11 both waited for `status_pages` in `GET /ui/api/me`, true only with `--unstable-status`; since then `me` answers `{"email"}` alone. The Tokens API takes `unlock_publish` and `lock_publish`, as `davy token unlock --publish` does.
 - The Tokens page gains the publish unlock beside the destructive one, with its own text, and only for a token of level `full`. Lock in the Destructive changes column locks publishing too, so while publishing is unlocked it asks first and says so.
 - Pages and components are made at the CLI in this milestone, and so is a person's own draft. The empty page shows the commands.
 
@@ -3637,7 +3637,7 @@ No test asserts a time.
 
 ### Implementation plan
 
-Each step is one commit and ends in a check that passes. The hidden flag `--unstable-status`, on `davy serve` and on `davy status`, gates every part until step 11. Without it the routes answer `404`, the four tools are not in the router, so the tool count does not change, `/ui/status` and its API answer `404`, and `davy status` refuses. Only tests, `examples/` and `e2e/` set it, so no release between the steps ships half a page.
+Each step is one commit and ends in a check that passes. The hidden flag `--unstable-status`, on `davy serve` and on `davy status`, gated every part until step 11 removed it. Without it the routes answered `404`, the four tools were not in the router, `/ui/status` and its API answered `404`, and `davy status` refused. Only tests, `examples/` and `e2e/` set it, so no release between the steps shipped half a page.
 
 No test sleeps or waits on wall time. The clock is a parameter of the store, the rollup and the view, the sweep's budget is tested with `Duration::ZERO` as `src/monitor/retention_tests.rs` does, and the cache's tests await `StatusCache::refresh()`. The code goes in `src/status/{mod,store,rollup,view,html,json,atom,cache,cli}.rs`, `src/http/status.rs`, `src/mcp_status.rs` with its router added to `tool_router` in `src/mcp.rs`, and `src/ui/status.rs`, each with its own test file. `src/main.rs` (685 lines) gains one `Command` variant and nothing else, `src/http.rs` (674) gains only `request_host` moved out of the UI guard, and `src/ui/tests.rs` (678) nothing. The HTML is written by small functions per part (head, summary, component, bar row, notice), so no function passes 80 lines and no file 700.
 

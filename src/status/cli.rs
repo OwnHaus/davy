@@ -1,7 +1,6 @@
 //! `davy status`: public status pages, written from the host. Like `davy
 //! monitor`, it writes the database from its own process beside a running
-//! server, each change in one transaction with its ledger row. The hidden
-//! `--unstable-status` turns it on until the page is finished.
+//! server, each change in one transaction with its ledger row.
 
 mod print;
 mod publish;
@@ -23,9 +22,6 @@ use url::Url;
 /// `davy status`.
 #[derive(Args)]
 pub struct Status {
-    /// Turns on `davy status`, which is not finished.
-    #[arg(long, global = true, hide = true)]
-    unstable_status: bool,
     #[command(subcommand)]
     command: Sub,
 }
@@ -218,10 +214,6 @@ pub fn run(
     args: Status,
     now: i64,
 ) -> Result<()> {
-    anyhow::ensure!(
-        args.unstable_status,
-        "davy status is not finished, so it is off in this release"
-    );
     match args.command {
         Sub::Page { command } => page(out, command, now),
         Sub::Component { command } => component(out, command, now),

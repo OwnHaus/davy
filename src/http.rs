@@ -40,7 +40,7 @@ mod limit;
 mod logs;
 mod sdk;
 mod serve;
-mod status;
+pub(crate) mod status;
 mod traces;
 mod vercel;
 use crate::scrub::{Item, Policy};

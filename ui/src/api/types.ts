@@ -1,12 +1,7 @@
 // Made from the Rust types by `DAVY_WRITE_TYPES=1 cargo test ui::types`.
 // Do not edit.
 
-export type Me = { email: string, 
-/**
- * Whether the server runs with `--unstable-status`, which shows the
- * Status page and the publish unlock of tokens.
- */
-status_pages: boolean, };
+export type Me = { email: string, };
 
 export type Login = { email: string, password: string, next?: string, };
 

@@ -2,7 +2,7 @@
 //! them, who drafts and who publishes, and the rows they leave.
 
 use super::super::{
-    access::tests::{ADMIN, READ_TOOLS, STATUS_TOOLS, Server, TRIAGE_TOOLS, server_with, sorted},
+    access::tests::{ADMIN, READ_TOOLS, STATUS_TOOLS, Server, TRIAGE_TOOLS, server, sorted},
     ledger_rows,
 };
 use crate::{
@@ -59,7 +59,7 @@ fn acme(c: &Connection) -> i64 {
 
 /// A server with the status tools and page `acme`, and its component.
 fn status_server() -> (Server, i64) {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let component = acme(&store::open(&s.data).unwrap());
     (s, component)
 }
@@ -124,20 +124,7 @@ fn count(s: &Server, sql: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn without_the_flag_no_status_tool_is_listed_or_found() {
-    let s = server_with(Some(ADMIN), false);
-    let publisher = s.publisher("ops");
-    let tools = s.tools(&publisher).await;
-    assert!(tools.iter().all(|t| !t.starts_with("status_")), "{tools:?}");
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                      "params": {"name": "status_pages", "arguments": {}}});
-    let (status, body) = s.post(Some(&publisher), call).await;
-    assert_eq!(status, 200);
-    assert_eq!(body["error"]["message"], "tool not found");
-}
-
-#[tokio::test]
-async fn with_the_flag_each_token_lists_the_status_tools_its_grant_reaches() {
+async fn each_token_lists_the_tools_its_grant_reaches() {
     let (s, _) = status_server();
     let read = s.token("reader", Level::Read, false);
     let triage = s.token("triager", Level::Triage, false);
@@ -323,7 +310,7 @@ async fn an_update_is_drafted_only_for_a_published_notice_of_its_page() {
 #[tokio::test]
 async fn only_a_token_unlocked_for_publishing_publishes() {
     let (s, component) = status_server();
-    let cache = s.status.clone().unwrap();
+    let cache = Arc::clone(&s.status);
     cache.refresh().await.unwrap();
     let before = cache.on_slug("acme").unwrap().unwrap().version;
     let triage = s.token("triager", Level::Triage, false);

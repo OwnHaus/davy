@@ -81,9 +81,8 @@ log_patterns lists the shapes of the lines with the most bytes; pass a row's id 
 /// must come from loopback or `public_url`, which stops DNS rebinding.
 /// Projects without a retention of their own keep what `retention` says,
 /// and `usage` holds the last disk walk and the places for usage reads,
-/// shared with the web UI. The status page tools are there only with
-/// `status`, the cache of `--unstable-status`, which they refresh after
-/// each write.
+/// shared with the web UI. The status page tools refresh `status`, the
+/// pages' cache, after each write.
 pub fn router(
     data: PathBuf,
     writes: store::Sender,
@@ -91,7 +90,7 @@ pub fn router(
     public_url: &url::Url,
     retention: Defaults,
     usage: usage::Shared,
-    status: Option<Arc<StatusCache>>,
+    status: Arc<StatusCache>,
 ) -> anyhow::Result<Router> {
     let public_origin = crate::http::public_origin(public_url);
     let gate = Arc::new(access::Gate {
@@ -105,7 +104,7 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: tool_router(status.is_some()),
+        tool_router: tool_router(),
         status,
     };
     let config = StreamableHttpServerConfig::default()
@@ -130,17 +129,13 @@ pub fn router(
         .layer(middleware::from_fn_with_state(gate, access::require)))
 }
 
-/// Every tool of the server, the status page tools only with `status`.
-fn tool_router(status: bool) -> ToolRouter<Tools> {
-    let all = Tools::tool_router()
+/// Every tool of the server.
+fn tool_router() -> ToolRouter<Tools> {
+    Tools::tool_router()
         + Tools::drop_router()
         + Tools::ledger_router()
-        + Tools::trace_router();
-    if status {
-        all + Tools::status_router()
-    } else {
-        all
-    }
+        + Tools::trace_router()
+        + Tools::status_router()
 }
 
 /// Whether this server has recorded an agent on `/mcp` yet, for the setup
@@ -174,8 +169,8 @@ struct Tools {
     /// by every session and the web UI.
     usage: usage::Shared,
     tool_router: ToolRouter<Self>,
-    /// The status pages' cache, with `--unstable-status` only.
-    status: Option<Arc<StatusCache>>,
+    /// The status pages' cache.
+    status: Arc<StatusCache>,
 }
 
 #[derive(Deserialize, JsonSchema)]

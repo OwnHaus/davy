@@ -26,14 +26,11 @@ const NO_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 const RETRY_AFTER: &str = "5";
 
 /// The cache of `data`'s status pages, linking pages without a host under
-/// `public`, or `None` without `--unstable-status`.
-pub fn cache(data: &Path, public: &url::Url, on: bool) -> anyhow::Result<Option<Arc<StatusCache>>> {
-    if !on {
-        return Ok(None);
-    }
+/// `public`.
+pub fn cache(data: &Path, public: &url::Url) -> anyhow::Result<Arc<StatusCache>> {
     let (db, notices) = (crate::store::open(data)?, crate::store::open(data)?);
     let clock = Box::new(crate::time::now_ms);
-    Ok(Some(StatusCache::new(db, notices, public.clone(), clock)))
+    Ok(StatusCache::new(db, notices, public.clone(), clock))
 }
 
 /// The first pass, before the server tells systemd it is ready, so the
@@ -44,29 +41,20 @@ pub fn cache(data: &Path, public: &url::Url, on: bool) -> anyhow::Result<Option<
 /// reaches the router as the main host does, with the web UI and MCP
 /// refusing it: failing the start instead would let a status page stop
 /// ingest and alerting.
-pub async fn warm(cache: Option<&Arc<StatusCache>>) {
-    if let Some(cache) = cache
-        && let Err(e) = cache.minute().await
-    {
+pub async fn warm(cache: &Arc<StatusCache>) {
+    if let Err(e) = cache.minute().await {
         cache.warn(format_args!("not built: {e:#}"));
     }
 }
 
-/// The task that keeps `cache`, which waits for ever without one.
-pub async fn keep(cache: Option<Arc<StatusCache>>) {
-    match cache {
-        Some(cache) => cache::run(cache).await,
-        None => std::future::pending().await,
-    }
+/// The task that keeps `cache`.
+pub async fn keep(cache: Arc<StatusCache>) {
+    cache::run(cache).await;
 }
 
-/// `router` with the status routes of `cache` in front, or `router` alone
-/// without the flag, where those paths answer the router's 404.
-pub fn layer(router: Router, cache: Option<Arc<StatusCache>>) -> Router {
-    match cache {
-        Some(cache) => router.layer(middleware::from_fn_with_state(cache, dispatch)),
-        None => router,
-    }
+/// `router` with the status routes of `cache` in front.
+pub fn layer(router: Router, cache: Arc<StatusCache>) -> Router {
+    router.layer(middleware::from_fn_with_state(cache, dispatch))
 }
 
 /// What a status path names on its page.

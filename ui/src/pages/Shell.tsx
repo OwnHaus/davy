@@ -56,7 +56,9 @@ export function Shell({ crumb, keys, note, rail, inspector, children }: ShellPro
           <Link to="/monitors" data-text="Uptime">
             Uptime
           </Link>
-          <StatusLink />
+          <Link to="/status" data-text="Status">
+            Status
+          </Link>
           <Link to="/alerts" data-text="Alerts">
             Alerts
           </Link>
@@ -132,17 +134,6 @@ function Account() {
 export const setupQuery = { queryKey: ["setup"], queryFn: () => get<Setup>("/setup"), staleTime: 60_000 };
 
 export const setupOpen = (setup: Setup | undefined) => setup?.steps.some((s) => s.required && s.at === null) ?? false;
-
-/** The Status page, on a server that runs with `--unstable-status`. */
-function StatusLink() {
-  const me = useQuery(meQuery);
-  if (!me.data?.status_pages) return null;
-  return (
-    <Link to="/status" data-text="Status">
-      Status
-    </Link>
-  );
-}
 
 function SetupLink() {
   const setup = useQuery(setupQuery);

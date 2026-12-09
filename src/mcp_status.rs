@@ -1,4 +1,4 @@
-//! The MCP tools for status pages, there only with `--unstable-status`:
+//! The MCP tools for status pages:
 //! an agent reads the pages, drafts notices and updates, and discards its
 //! drafts. A token a person unlocked for publishing publishes them;
 //! otherwise the answer names the `davy status publish` command a person
@@ -257,10 +257,9 @@ impl Tools {
     /// once. A failure warns, at most once a minute, and the cache's own
     /// pass tries again within a second.
     async fn refresh(&self) {
-        if let Some(cache) = &self.status
-            && let Err(e) = cache.refresh().await
-        {
-            cache.warn(format_args!("not refreshed after an MCP write: {e:#}"));
+        if let Err(e) = self.status.refresh().await {
+            self.status
+                .warn(format_args!("not refreshed after an MCP write: {e:#}"));
         }
     }
 

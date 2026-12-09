@@ -24,14 +24,16 @@ async fn server(token: Option<&str>) -> Url {
         let data = scratch("doctor");
         crate::store::open(&data).unwrap();
         let (writes, _) = crossbeam_channel::bounded(1);
+        let public = Url::parse("http://127.0.0.1/").unwrap();
+        let status = crate::http::status::cache(&data, &public).unwrap();
         let mcp = crate::mcp::router(
             data,
             writes,
             Some(Token::new(t)),
-            &Url::parse("http://127.0.0.1/").unwrap(),
+            &public,
             retention::Defaults::default(),
             usage::Shared::default(),
-            None,
+            status,
         );
         app = app.merge(mcp.unwrap());
     }

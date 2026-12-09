@@ -121,7 +121,7 @@ async fn the_page_the_json_and_the_feed_read_nothing_from_the_database() {
     cache.refresh().await.unwrap();
     // Behind the layer, a request that reaches the router answers 418.
     let teapot = Router::new().fallback(|| async { StatusCode::IM_A_TEAPOT });
-    let app = layer(teapot, Some(Arc::clone(&cache)));
+    let app = layer(teapot, Arc::clone(&cache));
     let served = cache.on_slug("acme").unwrap().unwrap();
     let r = &served.rendered;
     let before = steps.load(Ordering::Relaxed);

@@ -45,7 +45,7 @@ fn fixture(name: &str) -> PathBuf {
     data
 }
 
-/// Runs `davy status --unstable-status ARGS --data DATA`, with `answer`
+/// Runs `davy status ARGS --data DATA`, with `answer`
 /// typed on a terminal or no terminal, and gives the result, stdout and
 /// stderr.
 fn davy(data: &Path, args: &[&str], answer: Option<&str>) -> (Result<(), String>, String, String) {
@@ -60,7 +60,7 @@ fn asked(
     answer: Option<&mut dyn BufRead>,
 ) -> (Result<(), String>, String, String) {
     let data = data.to_str().unwrap();
-    let mut line = vec!["davy", "status", "--unstable-status"];
+    let mut line = vec!["davy", "status"];
     line.extend(args);
     line.extend(["--data", data]);
     let Top::Status(status) = Davy::try_parse_from(line).unwrap().command;
@@ -119,17 +119,6 @@ fn digest(data: &Path, draft: i64) -> String {
         .find(|d| d["draft"] == draft)
         .unwrap();
     mine["digest"].as_str().unwrap().to_owned()
-}
-
-#[test]
-fn without_the_flag_davy_status_refuses() {
-    let argv = ["davy", "status", "page", "list", "--data", "/nowhere"];
-    let Top::Status(status) = Davy::try_parse_from(argv).unwrap().command;
-    let err = run(&mut Vec::new(), &mut Vec::new(), None, status, NOW).unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "davy status is not finished, so it is off in this release"
-    );
 }
 
 #[test]

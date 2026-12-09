@@ -90,8 +90,8 @@ enum Command {
         #[command(subcommand)]
         command: davy::discard::Issue,
     },
-    /// Public status pages. Not finished, so hidden and off.
-    #[command(hide = true)]
+    /// Public status pages: components over monitors, incidents and
+    /// maintenance, each published by a person.
     Status(davy::status::cli::Status),
     /// Drop rules: lines a project's logs drop before they are stored.
     Drop {

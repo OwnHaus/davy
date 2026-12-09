@@ -65,7 +65,7 @@ fn admin_routes(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
     shared: crate::usage::Shared,
-    status: Option<Arc<StatusCache>>,
+    status: Arc<StatusCache>,
 ) -> anyhow::Result<Router> {
     // `/mcp` answers agent tokens without an admin token too; the scrub
     // settings and the upload answer the admin token only.
@@ -145,7 +145,7 @@ fn tasks(
     Outbound { mailing, reach }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
-    (log_writer, traces, status): (&LogWriter, &TraceWriter, Option<Arc<StatusCache>>),
+    (log_writer, traces, status): (&LogWriter, &TraceWriter, Arc<StatusCache>),
 ) -> anyhow::Result<(Tasks, Flusher)> {
     let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
     self_report::info(
@@ -374,9 +374,6 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
-    /// Whether the public status pages answer, see src/http/status.rs.
-    /// Hidden until they are finished.
-    pub unstable_status: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -411,7 +408,7 @@ pub async fn serve(
     // tool and the web UI together, and the gate the MCP tool asks what
     // it refuses now.
     let shared = crate::usage::Shared::with_gate(Arc::clone(usage.gate()));
-    let status = super::status::cache(data, public_url, options.unstable_status)?;
+    let status = super::status::cache(data, public_url)?;
     let ui = crate::ui::serve(
         data,
         writer.ui.clone(),
@@ -451,7 +448,7 @@ pub async fn serve(
         &usage,
         (&log_writer, &trace_writer, status.clone()),
     )?;
-    super::status::warm(status.as_ref()).await;
+    super::status::warm(&status).await;
     // After the tasks: building their clients can still fail, as under
     // `--reach public` without the host's addresses, and systemd must not
     // hear READY from a server that then exits.
