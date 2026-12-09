@@ -8,7 +8,7 @@ import { announce, useNow } from "../lib/live";
 import { shown, webUrl } from "../lib/text";
 import { agoLong, stamp } from "../lib/time";
 import { Shell, type KeyHint } from "./Shell";
-import { Confirm } from "./Tokens";
+import { Confirm, Stale } from "./Tokens";
 
 const KEYS: KeyHint[] = [];
 
@@ -62,10 +62,11 @@ export function StatusPages() {
             Each page shows its readers the state of its components and the notices a person published. Agents and the CLI write drafts, which readers never see. Read each draft here, then publish or discard it.{" "}
             <Link to="/ledger">The ledger</Link> shows who did.
           </p>
-          {pages.error ? (
-            <p className="none">{pages.error.message}</p>
-          ) : pages.isPending ? (
+          {pages.error && pages.data ? <Stale error={pages.error} at={pages.dataUpdatedAt} now={now} busy={pages.isFetching} onRetry={() => void pages.refetch()} /> : null}
+          {pages.isPending ? (
             <p className="none">Loading status pages</p>
+          ) : !pages.data ? (
+            <p className="none">{pages.error?.message}</p>
           ) : all.length === 0 ? (
             <NoPages />
           ) : (

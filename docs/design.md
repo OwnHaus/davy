@@ -3503,8 +3503,9 @@ Four tools, which take the server from 21 tools to 25.
 - The answer to a publish is `{"draft", "notice", "url"}`, the link built from the public URL, never the request's `Host`. When the read after the publish fails, `url` is `null` and the publish is still reported, as it landed.
 - `GET /ui/api/status` shows each page as the cache built it for its readers, so a poll reads only the status tables: the pages, their components and the drafts, never a check row. `served` is false while the cache has no build, when readers get `503`; the page then has a null state, no components and no notices, but still lists its drafts. `host_taken` is a host that is the public URL's own, so the page links under `/status/SLUG`.
 - `updates` lists the published notices that drafts on the page update, so a draft of a notice the page no longer shows, as it closed long ago, is still labelled an update. A page whose drafts cannot be read has `unread` true and no drafts, the server log says why, and the other pages stay usable.
+- A poll that fails keeps the last list on screen, and any open question with it, and shows a small notice of how old it is with Try again. The Tokens page does the same.
 - `GET /ui/api/me` gains `status_pages`, true only with `--unstable-status`, so the bar shows Status and the Tokens page shows its Publishing column only then. The Tokens page shows the column also while a token holds the unlock without the flag, so a person can lock it. Its API takes `unlock_publish` and `lock_publish` with or without the flag, as `davy token unlock --publish` does. The welcome route answers `{"email"}`, its own type, no longer `Me`.
-- The Tokens page gains the publish unlock beside the destructive one, with its own text, and only for a token of level `full`.
+- The Tokens page gains the publish unlock beside the destructive one, with its own text, and only for a token of level `full`. Lock in the Destructive changes column locks publishing too, so while publishing is unlocked it asks first and says so.
 - Pages and components are made at the CLI in this milestone, and so is a person's own draft. The empty page shows the commands.
 
 ### Migration 34

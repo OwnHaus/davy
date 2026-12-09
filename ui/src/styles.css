@@ -411,6 +411,7 @@ tr.more td { padding: 10px 14px; height: auto; border-bottom: 0; }
 .ctx:first-of-type h4 { margin-top: 0; }
 .btn.push { margin-left: auto; }
 .problem { color: var(--lv-error); }
+.stale { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 14px; line-height: 1.5; }
 
 /* Login, welcome and not found */
 .lone { height: 100vh; overflow: auto; max-width: 400px; margin: 0 auto; padding: 14vh 20px 40px; }

@@ -27,7 +27,7 @@ const REACH: Record<Level, string> = {
 const tokensQuery = { queryKey: ["tokens"], queryFn: () => get<AgentToken[]>("/tokens"), refetchInterval: 30_000 };
 
 /** A row's open question, before it is sent. */
-type Asking = { name: string; what: "unlock" | "publish" | "revoke" } | null;
+type Asking = { name: string; what: "unlock" | "lock" | "publish" | "revoke" } | null;
 
 export function Tokens() {
   const now = useNow();
@@ -64,10 +64,11 @@ export function Tokens() {
           <h3 id="live">
             Live<span>{live.length ? `${live.length} ${plural(live.length, "token")}` : ""}</span>
           </h3>
-          {tokens.error ? (
-            <p className="none">{tokens.error.message}</p>
-          ) : tokens.isPending ? (
+          {tokens.error && tokens.data ? <Stale error={tokens.error} at={tokens.dataUpdatedAt} now={now} busy={tokens.isFetching} onRetry={() => void tokens.refetch()} /> : null}
+          {tokens.isPending ? (
             <p className="none">Loading tokens</p>
+          ) : !tokens.data ? (
+            <p className="none">{tokens.error?.message}</p>
           ) : live.length === 0 ? (
             <NoTokens />
           ) : (
@@ -173,7 +174,7 @@ function TokenRow({ token: t, now, publishing, asking, busy, onAsk, onChange }: 
           ))}
         </div>
       </td>
-      <td className={asking === "unlock" ? "ask" : undefined}>
+      <td className={asking === "unlock" || asking === "lock" ? "ask" : undefined}>
         {asking === "unlock" ? (
           <Confirm
             says={`${name} may then shorten retention and make drop rules live, which deletes data.`}
@@ -182,6 +183,8 @@ function TokenRow({ token: t, now, publishing, asking, busy, onAsk, onChange }: 
             onYes={() => onChange({ do: "unlock", name })}
             onNo={() => onAsk(null)}
           />
+        ) : asking === "lock" ? (
+          <Confirm says={`Lock ${name}? This locks publishing too.`} yes="Lock" busy={busy} onYes={() => onChange({ do: "lock", name })} onNo={() => onAsk(null)} />
         ) : (
           <Unlock
             on={t.destructive}
@@ -191,7 +194,7 @@ function TokenRow({ token: t, now, publishing, asking, busy, onAsk, onChange }: 
             now={now}
             busy={busy}
             onUnlock={() => onAsk({ name, what: "unlock" })}
-            onLock={() => onChange({ do: "lock", name })}
+            onLock={() => (t.publish ? onAsk({ name, what: "lock" }) : onChange({ do: "lock", name }))}
           />
         )}
       </td>
@@ -270,6 +273,20 @@ function Unlock({ on, by, at, level, now, busy, onUnlock, onLock }: UnlockProps)
         Unlock
       </button>
     </span>
+  );
+}
+
+/** A refresh that failed while the page still shows what it read before: the page stays, and this says so. */
+export function Stale({ error, at, now, busy, onRetry }: { error: Error; at: number; now: number; busy: boolean; onRetry: () => void }) {
+  return (
+    <p className="problem stale" role="alert">
+      <span>
+        Not refreshed: {error.message.replace(/\.$/, "")}. This is what Davy read {agoLong(new Date(at).toISOString(), now)}.
+      </span>
+      <button type="button" className="btn" disabled={busy} onClick={onRetry}>
+        Try again
+      </button>
+    </p>
   );
 }
 
