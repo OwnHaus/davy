@@ -7,6 +7,7 @@ mod agents;
 mod alerts;
 mod assets;
 mod connect;
+mod gzip;
 pub mod issues;
 mod logs;
 mod monitors;
@@ -121,6 +122,7 @@ fn protected(
             any(|| async { refuse(StatusCode::NOT_FOUND, "no such route") }),
         )
         .merge(account::protected(local))
+        .layer(middleware::from_fn(gzip::json))
 }
 
 #[cfg(test)]

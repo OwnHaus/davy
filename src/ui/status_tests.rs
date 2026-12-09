@@ -513,3 +513,6 @@ async fn a_person_unlocks_and_locks_publishing_for_a_token() {
 
 #[path = "status_list_tests.rs"]
 mod list;
+
+#[path = "gzip_tests.rs"]
+mod gzip;

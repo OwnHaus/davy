@@ -262,7 +262,7 @@ fn refuse(status: StatusCode, why: &'static str) -> Response {
 }
 
 /// Whether `Accept-Encoding` takes gzip with a weight above 0.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     list(headers, header::ACCEPT_ENCODING).any(|item| {
         let mut parts = item.split(';').map(str::trim);
         let name = parts.next().unwrap_or_default();

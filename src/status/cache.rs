@@ -36,7 +36,8 @@ const WARN_EVERY_MS: u64 = 60_000;
 
 /// One body as it is served: the plain bytes and their gzip copy, each
 /// with its strong `ETag`, 16 hex characters of the plain bytes' blake3,
-/// `-gz` added for the copy.
+/// `-gz` added for the copy. The copy uses gzip's fast level: every
+/// rebuild packs all bodies again, and the size budgets hold at that level.
 #[derive(Clone, Debug)]
 pub struct Body {
     pub plain: Bytes,
@@ -47,7 +48,7 @@ pub struct Body {
 
 impl Body {
     pub fn new(plain: Vec<u8>) -> Result<Self> {
-        let mut gz = GzEncoder::new(Vec::with_capacity(plain.len() / 4), Compression::default());
+        let mut gz = GzEncoder::new(Vec::with_capacity(plain.len() / 4), Compression::fast());
         gz.write_all(&plain)?;
         let gzip = gz.finish()?;
         let hex = blake3::hash(&plain).to_hex();
