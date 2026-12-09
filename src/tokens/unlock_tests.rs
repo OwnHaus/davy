@@ -158,3 +158,45 @@ fn the_writer_reads_the_unlock_again_and_marks_the_row_by_what_was_done() {
         ]
     );
 }
+
+/// The web UI's Lock goes through the writer: its row says it ended
+/// publishing too when the token was unlocked for it, read in the
+/// transaction that locks.
+#[test]
+fn a_lock_through_the_writer_names_the_publishing_it_ended() {
+    let mut c = memory();
+    let parsed = Name::parse("ops").unwrap();
+    create(&c, &parsed, Level::Full, T).unwrap().unwrap();
+    let publish = Change::UnlockPublish {
+        name: "ops".into(),
+        by: "ann@example.com".into(),
+        at: T,
+    };
+    super::apply(&c, &publish).unwrap().unwrap();
+    let mut lock = || {
+        let change = Change::Lock { name: "ops".into() };
+        let who = Who::Person("ann@example.com".into());
+        let entry = Entry::of(who, "token_lock", crate::ledger::describe::token(&change));
+        let job = Job::Recorded {
+            job: Box::new(Job::Token(change)),
+            entry,
+        };
+        let (done, _) = tokio::sync::oneshot::channel();
+        store::write_batch(&mut c, &[Write { job, done }]).remove(0)
+    };
+    assert_eq!(lock(), Ok(()));
+    assert_eq!(lock(), Ok(()));
+    let mut q = c.prepare("SELECT summary FROM ledger ORDER BY id").unwrap();
+    let got: Vec<String> = q
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        got,
+        [
+            "locked destructive changes and publishing",
+            "locked destructive changes"
+        ]
+    );
+}

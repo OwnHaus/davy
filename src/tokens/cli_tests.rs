@@ -176,6 +176,8 @@ fn the_publish_unlock_is_set_and_cleared_apart_from_the_destructive_one() {
     out(unlock("ops", true)).unwrap();
     out(lock(false)).unwrap();
     assert_eq!(out(list()).unwrap(), listed("-"));
+    // A plain lock ends publishing too, and says so only when it did.
+    out(lock(false)).unwrap();
     let c = crate::query::open(&data).unwrap();
     let rows: Vec<(String, String)> = crate::ledger::list(&c, None, None, 50)
         .unwrap()
@@ -193,6 +195,7 @@ fn the_publish_unlock_is_set_and_cleared_apart_from_the_destructive_one() {
             row("token_unlock", "unlocked destructive changes"),
             row("token_lock", "locked publishing"),
             row("token_unlock", "unlocked publishing"),
+            row("token_lock", "locked destructive changes and publishing"),
             row("token_lock", "locked destructive changes"),
         ]
     );

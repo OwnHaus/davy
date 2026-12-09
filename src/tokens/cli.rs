@@ -127,12 +127,12 @@ pub fn run(out: &mut impl Write, command: Token) -> anyhow::Result<()> {
         Token::Lock { name, data, .. } => (data, name.clone(), Change::Lock { name }),
     };
     let c = crate::store::open_current(&data)?;
-    let entry = Entry::of(
-        Who::Cli,
-        describe::token_action(&change),
-        describe::token(&change),
-    );
-    ledger::recorded(&c, entry, |c| apply(c, &change))?.map_err(anyhow::Error::msg)?;
+    ledger::recorded_as(&c, |c| {
+        let what = describe::token_now(c, &change)?;
+        let entry = Entry::of(Who::Cli, describe::token_action(&change), what);
+        Ok((apply(c, &change)?, Some(entry)))
+    })?
+    .map_err(anyhow::Error::msg)?;
     let token = one(&c, &name)?.context("token vanished")?;
     let v = if matches!(change, Change::UnlockPublish { .. }) {
         serde_json::json!({ "token": token, "note": PUBLISH_NOTE })

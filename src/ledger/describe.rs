@@ -253,6 +253,20 @@ pub fn token(change: &tokens::Change) -> What {
     named(name, summary)
 }
 
+/// [`token`] as the store stands before `change` applies: a lock of a
+/// token unlocked for publishing ends that unlock too, and says so.
+pub fn token_now(c: &rusqlite::Connection, change: &tokens::Change) -> anyhow::Result<What> {
+    if let tokens::Change::Lock { name } = change
+        && tokens::publishing(c, name)?
+    {
+        return Ok(named(
+            name,
+            "locked destructive changes and publishing".to_owned(),
+        ));
+    }
+    Ok(token(change))
+}
+
 /// A token added at `level`.
 pub fn token_added(name: &str, level: crate::access::Level) -> What {
     named(name, format!("added at level {}", level.as_str()))

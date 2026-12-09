@@ -259,6 +259,16 @@ pub fn publish_refusal(c: &Connection, proof: Publisher) -> Result<Option<String
     Ok((!live).then(|| NO_LONGER_PUBLISHING.to_owned()))
 }
 
+/// Whether the live token `name` is unlocked for publishing. A
+/// [`Change::Lock`] ends that unlock too, and its row says so.
+pub fn publishing(c: &Connection, name: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_tokens WHERE name=?1 AND revoked_at IS NULL AND publish_unlocked_at IS NOT NULL)",
+        [name],
+        |r| r.get(0),
+    )?)
+}
+
 /// The refusal of a publish whose token was locked or revoked after the
 /// call was admitted.
 pub const NO_LONGER_PUBLISHING: &str = "the token was locked or revoked while the call waited for the writer, so nothing was published: a person unlocks publishing again with davy token unlock --publish";

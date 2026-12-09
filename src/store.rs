@@ -467,6 +467,18 @@ fn deletes(c: &Connection, job: &Job) -> Result<bool> {
         _ => false,
     })
 }
+/// `entry` of a [`Job::Recorded`] as the store stands before its job:
+/// marked destructive only when the job would delete data, see
+/// [`deletes`], and for a token's lock that also ends its publish unlock,
+/// saying so.
+fn found(c: &Connection, job: &Job, entry: &crate::ledger::Entry) -> Result<crate::ledger::Entry> {
+    let mut found = entry.clone();
+    found.destructive = entry.destructive && deletes(c, job)?;
+    if let Job::Token(change) = job {
+        found.summary = crate::ledger::describe::token_now(c, change)?.summary;
+    }
+    Ok(found)
+}
 /// Stores the events of one request.
 fn ingest<'a>(
     c: &Connection,
@@ -566,10 +578,10 @@ fn run<'a>(
         Job::Status(job) => crate::status::job::apply(c, job),
         Job::Ledger(entry) => Ok(Ok(crate::ledger::add(c, entry)?)),
         Job::Recorded { job, entry } => {
-            let deletes = entry.destructive && deletes(c, job)?;
+            let found = found(c, job, entry)?;
             let outcome = apply(c, job, latest, issues)?;
-            let mut row = entry.clone().of_result(&outcome);
-            row.destructive = deletes && outcome.is_ok();
+            let mut row = found.of_result(&outcome);
+            row.destructive &= outcome.is_ok();
             crate::ledger::add(c, &row)?;
             Ok(outcome)
         }
