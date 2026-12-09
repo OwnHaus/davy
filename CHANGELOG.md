@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.7.0 (2026-12-09)
+
 ### Added
 
 - Public status pages. `davy status page add` makes a page and `davy status component add` puts a monitor on it under a public name; the page never shows the monitor's name, URL or error. Each page shows its components' states with 90 days of history and uptime, open and recent incidents and planned maintenance, and serves `status.json` and an Atom feed beside it. A page is served under the public URL at `/status/SLUG`, or at `/` on a host of its own with `--host`, where nothing else of Davy answers. It is built once a second at most and served from memory with gzip, `ETag` and a short `max-age`, so readers never touch the database. [A public status page](docs/install.md#a-public-status-page) has the proxy setup.
