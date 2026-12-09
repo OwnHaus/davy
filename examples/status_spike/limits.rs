@@ -166,33 +166,55 @@ fn session(c: &Connection, now: i64) -> Result<String> {
 }
 
 /// The web UI's poll of the status list, one request at a time on one
-/// keep-alive connection, `runs` times.
+/// keep-alive connection, 200 times with gzip and 200 without.
 async fn poll(server: &Server, data: &std::path::Path, out: &mut impl Write) -> Result<()> {
     let cookie = session(&store::open(data)?, davy::time::now_ms())?;
-    let request = format!(
-        "GET /ui/api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\nCookie: {cookie}\r\n\r\n"
-    )
-    .into_bytes();
+    for encoding in ["gzip", "identity"] {
+        let request = format!(
+            "GET /ui/api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: {encoding}\r\nCookie: {cookie}\r\n\r\n"
+        )
+        .into_bytes();
+        polls(server, &request, encoding, out).await?;
+    }
+    Ok(())
+}
+
+/// 200 exchanges of `request` in a row on one connection, and the size
+/// of the last body.
+async fn polls(
+    server: &Server,
+    request: &[u8],
+    encoding: &str,
+    out: &mut impl Write,
+) -> Result<()> {
     let mut stream = tokio::net::TcpStream::connect(server.addr).await?;
     let mut buf = Vec::new();
     let mut micros = Vec::new();
     let started = Instant::now();
     for _ in 0..200 {
         let start = Instant::now();
-        let status = load::exchange(&mut stream, &request, &mut buf).await?;
+        let status = load::exchange(&mut stream, request, &mut buf).await?;
         anyhow::ensure!(status == 200, "the status list answered {status}");
         micros.push(u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX));
     }
     let took = started.elapsed();
     micros.sort_unstable();
+    let head = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .context("no end of the head")?;
+    let packed = std::str::from_utf8(&buf[..head])?
+        .to_ascii_lowercase()
+        .contains("content-encoding: gzip");
     writeln!(
         out,
-        "  GET /ui/api/status at the limits, 200 in a row: p50 {} us, p99 {} us, max {} us, {:.0} a second, response {} B",
+        "  GET /ui/api/status at the limits, Accept-Encoding {encoding}, 200 in a row: p50 {} us, p99 {} us, max {} us, {:.0} a second, body {} B{}",
         load::percentile(&micros, 0.5),
         load::percentile(&micros, 0.99),
         micros.last().copied().unwrap_or(0),
         200.0 / took.as_secs_f64(),
-        buf.len(),
+        buf.len() - head - 4,
+        if packed { " gzipped" } else { "" },
     )?;
     Ok(())
 }

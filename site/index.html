@@ -240,7 +240,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
         <div class="code-plate small"><pre><code><span class="dir">→</span> mark_fixed {"issue_id": 1, "release": "pantry-api@2.4.2"}
 <span class="dir">←</span> issue 1 resolved in release pantry-api@2.4.2</code></pre></div>
       </div>
-      <figcaption><span class="fig">Fig. 5.</span> Two of the twenty-one tools. The replies are cut short here; <code>mark_fixed</code> answers in exactly these words.</figcaption>
+      <figcaption><span class="fig">Fig. 5.</span> Two of the twenty-five tools. The replies are cut short here; <code>mark_fixed</code> answers in exactly these words.</figcaption>
     </figure>
 
     <figure class="beat b4">
@@ -356,7 +356,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
   <div class="duo wrap">
     <div class="duo-col">
       <h2 class="runin">Uptime</h2>
-      <p>HTTP checks with status and keyword, and heartbeats for cron jobs. Heartbeats also take the cron check-ins of the Sentry SDKs (<code>Sentry.withMonitor</code>) with their crontab schedule and time zone.</p>
+      <p>HTTP checks with status and keyword, and heartbeats for cron jobs. Heartbeats also take the cron check-ins of the Sentry SDKs (<code>Sentry.withMonitor</code>) with their crontab schedule and time zone. A public status page shows chosen monitors with 90 days of history, incidents and maintenance; agents draft the notices and a person publishes them.</p>
       <div class="code-plate small"><pre><code><span class="l">davy monitor add my-app api --keyword ok \
 </span><span class="l">  --url https://api.example.com/health \
 </span><span class="l">  --data /var/lib/davy
@@ -398,7 +398,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
     <p class="agents-alt">or <code>--client codex</code>, <code>--client cursor</code></p>
   </div>
   <h2 id="agents-h" class="say">Your coding agent reads the same flame.</h2>
-  <p class="intro wide">An MCP server with twenty-one tools. The agent searches logs and spans, reads an issue with its stack trace and the trace of its request, runs read-only SQL and marks the issue fixed. Every operator step is also a CLI command with <code>--json</code>.</p>
+  <p class="intro wide">An MCP server with twenty-five tools. The agent searches logs and spans, reads an issue with its stack trace and the trace of its request, runs read-only SQL, marks the issue fixed and drafts the notice for the status page. Every operator step is also a CLI command with <code>--json</code>.</p>
 
   <dl class="tools">
     <div><dt><code>issue_context</code></dt><dd>The stack with source lines, breadcrumbs, releases, the logs around the error, the trace of its request and what users wrote about it, in one call.</dd></div>
@@ -562,7 +562,7 @@ Follow docs/install.md in https://github.com/OwnHaus/davy from top to bottom.</c
     <ul>
       <li>One team per server, no roles. Sign-in through OpenID Connect, but no SAML or SCIM.</li>
       <li>No profiling, session replay or dashboards. Traces have a waterfall each but no service map or span search page.</li>
-      <li>Uptime has no status pages, regions, TCP, DNS or TLS expiry checks, and no on-call or escalation.</li>
+      <li>Uptime has no regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Status pages have no e-mail subscribers.</li>
       <li>Monitors, channels and projects are created from the CLI, not the UI.</li>
     </ul>
     <!--roadmap-now:start--><p class="open-next"><a href="roadmap.html">The roadmap</a> has the rest, with dates.</p><!--roadmap-now:end-->
