@@ -663,15 +663,17 @@ export type StatusPage = { slug: string, title: string,
  */
 url: string, 
 /**
- * The worst state of its components, as `StatusComponent.state`.
+ * The worst state of its components, as `StatusComponent.state`,
+ * null while the page is not built.
  */
-state: string, 
+state: string | null, 
 /**
  * The words the page shows for `state`.
  */
-words: string, updated: string, 
+words: string | null, updated: string | null, 
 /**
- * False while the page is not built and its readers get 503.
+ * False while the page is not built and its readers get no page. Its
+ * state, components and notices are then empty.
  */
 served: boolean, 
 /**
@@ -682,7 +684,17 @@ host_taken: string | null, components: Array<StatusComponent>,
 /**
  * Open notices first, then those closed in the last 14 days.
  */
-notices: Array<StatusNotice>, drafts: Array<StatusDraft>, };
+notices: Array<StatusNotice>, drafts: Array<StatusDraft>, 
+/**
+ * The published notices that drafts here update. A draft of any
+ * other notice makes a new one.
+ */
+updates: Array<number>, 
+/**
+ * The drafts could not be read, so none are listed. Davy's own log
+ * says why.
+ */
+unread: boolean, };
 
 export type StatusComponent = { id: number, name: string, group: string | null, 
 /**

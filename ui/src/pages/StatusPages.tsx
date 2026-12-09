@@ -101,13 +101,15 @@ function PageSection({ page: p, now }: { page: StatusPage; now: number }) {
           </a>
         ) : null}
       </div>
-      <p className="spstate">
-        <span className={stateClass(p.state)}>{p.words}</span>
-        <span className="dim" title={stamp(p.updated)}>
-          updated {agoLong(p.updated, now)}
-        </span>
-      </p>
-      {p.served ? null : <p className="problem">Readers get 503 now, as the page is not built. Davy builds it within a second of a change, so if this stays, the server log says why.</p>}
+      {p.state && p.updated ? (
+        <p className="spstate">
+          <span className={stateClass(p.state)}>{p.words}</span>
+          <span className="dim" title={stamp(p.updated)}>
+            updated {agoLong(p.updated, now)}
+          </span>
+        </p>
+      ) : null}
+      {p.served ? null : <p className="problem">Readers cannot see this page now, as it is not built. Davy builds it within a second of a change, so if this stays, the server log says why.</p>}
       {p.host_taken ? (
         <p className="hint">
           The host {p.host_taken} is the web UI's own, so readers find this page at {p.url} instead.
@@ -130,8 +132,9 @@ function PageSection({ page: p, now }: { page: StatusPage; now: number }) {
         </p>
       ) : null}
       <h3>
-        Drafts<span>{p.drafts.length ? `${p.drafts.length} waiting` : "none waiting"}</span>
+        Drafts<span>{p.unread ? "not read" : p.drafts.length ? `${p.drafts.length} waiting` : "none waiting"}</span>
       </h3>
+      {p.unread ? <p className="problem">The drafts of this page could not be read. The server log says why.</p> : null}
       {p.drafts.map((d) => (
         <DraftCard key={d.draft} draft={d} page={p} now={now} onPublished={setDone} />
       ))}
@@ -224,7 +227,7 @@ function DraftCard({ draft, page, now, onPublished }: CardProps) {
     },
   });
   const busy = publish.isPending || discard.isPending;
-  const update = page.notices.some((n) => n.id === d.notice);
+  const update = page.updates.includes(d.notice);
   const host = webUrl(page.url) ? new URL(page.url).host : page.url;
   return (
     <article className="draft" aria-labelledby={`dr-${d.draft}`}>

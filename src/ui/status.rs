@@ -11,12 +11,12 @@ use crate::{
     ledger::{What, Who},
     status::{
         StatusHost,
-        cache::StatusCache,
+        cache::{Served, StatusCache},
         job::{Change, Job as StatusJob},
         json::{self as public, Base},
         report::{self, Report},
         store::{self, Preview},
-        view::{self, Notice, View},
+        view::{Notice, View},
     },
     store::{self as writer, Job},
     time,
@@ -77,12 +77,14 @@ pub struct StatusPage<'a> {
     pub title: &'a str,
     /// Where readers find it.
     pub url: String,
-    /// The worst state of its components, as `StatusComponent.state`.
-    pub state: &'static str,
+    /// The worst state of its components, as `StatusComponent.state`,
+    /// null while the page is not built.
+    pub state: Option<&'static str>,
     /// The words the page shows for `state`.
-    pub words: &'static str,
-    pub updated: String,
-    /// False while the page is not built and its readers get 503.
+    pub words: Option<&'static str>,
+    pub updated: Option<String>,
+    /// False while the page is not built and its readers get no page. Its
+    /// state, components and notices are then empty.
     pub served: bool,
     /// The page's host when it is the web UI's own host, which keeps the
     /// web UI, so the page is served at `url` instead.
@@ -91,6 +93,12 @@ pub struct StatusPage<'a> {
     /// Open notices first, then those closed in the last 14 days.
     pub notices: Vec<StatusNotice<'a>>,
     pub drafts: Vec<Report<'a>>,
+    /// The published notices that drafts here update. A draft of any
+    /// other notice makes a new one.
+    pub updates: Vec<i64>,
+    /// The drafts could not be read, so none are listed. Davy's own log
+    /// says why.
+    pub unread: bool,
 }
 
 #[derive(Serialize)]
@@ -160,18 +168,70 @@ pub struct StatusNewer<'a> {
     pub published: Option<String>,
 }
 
-/// Every page as its readers see it now, with its drafts.
+/// Every page as its readers see it now, from the views the page cache
+/// keeps, with its drafts. Only the drafts and the monitor behind each
+/// component are read from the store, so a poll costs a few rows however
+/// many checks the pages fold.
 async fn list(State(s): State<Arc<Pages>>, uri: Uri) -> Result<Response, Refusal> {
     super::issues::Query::parse(&uri, &[])?;
-    let (cache, public_url) = (Arc::clone(&s.cache), s.public_url.clone());
-    // A page the cache does not know yet was just made, and the next
-    // pass, within a second, builds it.
-    let served = move |slug: &str| !matches!(cache.on_slug(slug), Some(None));
-    let body = s
-        .reads
-        .run(move |c| pages(c, &public_url, &served, time::now_ms()))
-        .await?;
-    Ok(json_bytes(StatusCode::OK, body))
+    let stored = s.reads.run(stored).await?;
+    for p in &stored {
+        if let Err(e) = &p.rows {
+            let slug = p.page.slug.as_str();
+            s.cache.warn(format_args!(
+                "the drafts of page {slug} could not be read: {e:#}"
+            ));
+        }
+    }
+    let built: Vec<_> = stored
+        .iter()
+        .map(|p| s.cache.on_slug(p.page.slug.as_str()).flatten())
+        .collect();
+    let pages = stored
+        .iter()
+        .zip(&built)
+        .map(|(p, b)| page(p, b.as_deref(), &s.public_url))
+        .collect::<anyhow::Result<_>>()
+        .map_err(http::internal)?;
+    json(&StatusPages { pages })
+}
+
+/// What the list reads of one page from the store.
+struct Stored {
+    page: crate::status::Page,
+    rows: anyhow::Result<Rows>,
+}
+
+/// A page's drafts, and the monitor behind each of its components, by
+/// component.
+struct Rows {
+    monitors: HashMap<i64, i64>,
+    drafts: Vec<Preview>,
+}
+
+/// Every page with its rows, read in one transaction, so a page removed
+/// meanwhile is read whole or not at all. A page whose rows fail keeps
+/// the error, and the others are still read.
+fn stored(c: &Connection) -> anyhow::Result<Vec<Stored>> {
+    let tx = c.unchecked_transaction()?;
+    let pages = store::pages(&tx)?
+        .into_iter()
+        .map(|page| {
+            let rows = rows(&tx, page.id);
+            Stored { page, rows }
+        })
+        .collect();
+    tx.commit()?;
+    Ok(pages)
+}
+
+fn rows(c: &Connection, page: i64) -> anyhow::Result<Rows> {
+    let monitors = store::components(c, page)?
+        .into_iter()
+        .map(|s| (s.id, s.monitor))
+        .collect();
+    let drafts = store::drafts(c, Some(page))?;
+    Ok(Rows { monitors, drafts })
 }
 
 fn json_bytes(status: StatusCode, body: Vec<u8>) -> Response {
@@ -180,56 +240,58 @@ fn json_bytes(status: StatusCode, body: Vec<u8>) -> Response {
     response
 }
 
-/// [`StatusPages`] at `now` as JSON, `served` telling which pages are
-/// served.
-fn pages(
-    c: &Connection,
+/// Page `p` with what the cache built of it, `built`, which is `None`
+/// while the cache has no build and readers get no page.
+fn page<'a>(
+    p: &'a Stored,
+    built: Option<&'a Served>,
     public_url: &url::Url,
-    served: &dyn Fn(&str) -> bool,
-    now: i64,
-) -> anyhow::Result<Vec<u8>> {
-    let all = store::pages(c)?;
-    let mut read = Vec::with_capacity(all.len());
-    for p in &all {
-        let v = view::view(c, p.id, now)?.ok_or_else(|| anyhow!("page {} is gone", p.id))?;
-        let base = base(p, public_url)?;
-        let monitors: HashMap<i64, i64> = store::components(c, p.id)?
-            .into_iter()
-            .map(|s| (s.id, s.monitor))
-            .collect();
-        read.push((p, v, base, monitors, store::drafts(c, Some(p.id))?));
-    }
-    let pages = read
+) -> anyhow::Result<StatusPage<'a>> {
+    let base = base(&p.page, public_url)?;
+    let v = built.map(|b| &*b.view);
+    let (monitors, drafts) = match &p.rows {
+        Ok(r) => (Some(&r.monitors), r.drafts.as_slice()),
+        Err(_) => (None, &[][..]),
+    };
+    let mut updates: Vec<i64> = drafts
         .iter()
-        .map(|(p, v, base, monitors, drafts)| StatusPage {
-            slug: p.slug.as_str(),
-            title: p.title.as_str(),
-            url: base.page(),
-            state: v.state.as_str(),
-            words: v.state.words(),
-            updated: time::rfc3339_ms(v.updated),
-            served: served(p.slug.as_str()),
-            host_taken: p
-                .host
-                .as_ref()
-                .map(StatusHost::as_str)
-                .filter(|_| !base.root),
-            components: components(v, monitors),
-            notices: v.notices.iter().map(|n| notice(n, base)).collect(),
-            drafts: drafts.iter().map(report::draft).collect(),
-        })
+        .filter(|d| d.update)
+        .map(|d| d.notice)
         .collect();
-    Ok(serde_json::to_vec(&StatusPages { pages })?)
+    updates.sort_unstable();
+    updates.dedup();
+    Ok(StatusPage {
+        slug: p.page.slug.as_str(),
+        title: p.page.title.as_str(),
+        url: base.page(),
+        state: v.map(|v| v.state.as_str()),
+        words: v.map(|v| v.state.words()),
+        updated: v.map(|v| time::rfc3339_ms(v.updated)),
+        served: v.is_some(),
+        host_taken: p
+            .page
+            .host
+            .as_ref()
+            .map(StatusHost::as_str)
+            .filter(|_| !base.root),
+        components: v.map(|v| components(v, monitors)).unwrap_or_default(),
+        notices: v
+            .map(|v| v.notices.iter().map(|n| notice(n, &base)).collect())
+            .unwrap_or_default(),
+        drafts: drafts.iter().map(report::draft).collect(),
+        updates,
+        unread: p.rows.is_err(),
+    })
 }
 
-fn components<'a>(v: &'a View, monitors: &HashMap<i64, i64>) -> Vec<StatusComponent<'a>> {
+fn components<'a>(v: &'a View, monitors: Option<&HashMap<i64, i64>>) -> Vec<StatusComponent<'a>> {
     v.components
         .iter()
         .map(|s| StatusComponent {
             id: s.id,
             name: &s.name,
             group: s.group.as_deref(),
-            monitor: monitors.get(&s.id).copied(),
+            monitor: monitors.and_then(|m| m.get(&s.id)).copied(),
             state: s.state.as_str(),
             uptime_90d: s
                 .uptime

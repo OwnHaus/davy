@@ -31,6 +31,9 @@ pub struct Preview {
     /// The newest published update of the notice, when it came after the
     /// draft. Publishing such a stale draft needs `--force`.
     pub newer: Option<i64>,
+    /// Its notice is published, so publishing the draft adds an update to
+    /// what readers see instead of a new notice.
+    pub update: bool,
     /// 16 hex characters of the blake3 of what the preview shows.
     pub digest: String,
 }
@@ -192,6 +195,7 @@ pub fn preview(c: &Connection, draft: i64) -> Result<Option<Preview>> {
         author: u.author,
         created_at: u.created_at,
         newer,
+        update: n.published_at.is_some(),
         digest: String::new(),
     };
     p.digest = digest(&p);

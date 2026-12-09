@@ -68,6 +68,14 @@ impl Reads {
         }
     }
 
+    /// The read connection, for the tests that watch what a route reads.
+    #[cfg(test)]
+    pub(super) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The same, with `usage` as the last disk walk and the places for
     /// usage reads, so the usage page shares both with the MCP tool
     /// `usage`.

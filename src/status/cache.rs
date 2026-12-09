@@ -110,7 +110,8 @@ pub struct Served {
     /// cascade changes without a `version` bump.
     shown: u64,
     pub rendered: Arc<Rendered>,
-    view: Arc<View>,
+    /// What the bodies were rendered from.
+    pub view: Arc<View>,
     base: Arc<Base>,
     /// The page's published notices, the newest [`super::MAX_NOTICES`],
     /// so an id that is not here answers 404 without a read.

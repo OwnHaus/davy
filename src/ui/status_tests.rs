@@ -532,3 +532,6 @@ async fn a_person_unlocks_and_locks_publishing_for_a_token() {
         .map(|r| r.map(str::to_owned))
     );
 }
+
+#[path = "status_list_tests.rs"]
+mod list;
