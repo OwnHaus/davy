@@ -1,7 +1,9 @@
 //! Notice pages, read on request: one LRU for the server of at most
-//! [`ENTRIES`] pages and [`BYTES`] bytes, keyed by the notice, the page's
-//! `version`, the components it shows and where a maintenance stands in
-//! its window, so a monitor going up or down does not empty it. At most [`READS`] misses read at
+//! [`ENTRIES`] pages and [`BYTES`] bytes, keyed by what a notice page
+//! shows: the notice and when it was last published, what it shows of
+//! its page, and where a maintenance stands in its window. A monitor
+//! going up or down, a draft or a discard does not empty it; a publish
+//! makes its notice's page a miss. At most [`READS`] misses read at
 //! once, and the requests for an entry being read wait for that read.
 //! A read owns its permit and its landing, so a request that goes away
 //! neither frees the permit early nor throws the read away.
@@ -26,8 +28,8 @@ const BYTES: usize = 16 << 20;
 /// Misses read at once for the server.
 const READS: usize = 4;
 
-/// Page, notice, the page's `version`, the hash of the components it
-/// shows, and the maintenance's phase.
+/// Page, notice, when the notice was last published, the hash of what
+/// it shows of its page, and the maintenance's phase.
 type Key = (i64, i64, i64, u64, u8);
 
 /// What a read gives: the page, `None` when the notice is gone, or why
@@ -165,11 +167,11 @@ impl StatusCache {
         page: &Arc<Served>,
         id: i64,
     ) -> Result<Option<Arc<Body>>, Miss> {
-        let Some(&window) = page.notices.get(&id) else {
+        let Some(&(window, published)) = page.notices.get(&id) else {
             return Ok(None);
         };
         let now = (self.clock)();
-        let key = (page.id, id, page.version, page.shown, phase(window, now));
+        let key = (page.id, id, published, page.shown, phase(window, now));
         if let Some(body) = lock(&self.notices.kept).get(&key) {
             return Ok(Some(body));
         }

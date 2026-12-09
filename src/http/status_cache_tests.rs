@@ -272,3 +272,46 @@ async fn a_rebuild_reads_only_the_checks_stored_since_the_last_pass() {
         "today read again, once for both pages"
     );
 }
+
+/// A draft and a discard bump the page's `version` but show nothing new,
+/// so a kept notice page stays kept. A publish of its notice makes it a
+/// miss, and the draft's text shows only then.
+#[tokio::test]
+async fn drafts_keep_the_notice_pages_kept_and_a_publish_reads_its_page_again() {
+    use crate::status::{
+        Change,
+        store::{NewUpdate, discard, draft_update},
+    };
+    let s = site().await;
+    let id = s.notice(false, "Outage", false);
+    s.cache.refresh().await.unwrap();
+    let path = format!("/incidents/{id}");
+    assert!(s.get(HOST, &path).await.text().contains("Looking."));
+    let reads = s.cache.reads();
+    let update = |body: &str| NewUpdate {
+        notice: id,
+        state: NoticeState::Identified,
+        body: Text::parse(body).unwrap(),
+        change: Change::default(),
+    };
+    for _ in 0..3 {
+        let d = draft_update(&s.db, &who(), NOW, &update("Draft only."))
+            .unwrap()
+            .unwrap();
+        discard(&s.db, &who(), d.draft).unwrap().unwrap();
+        s.cache.refresh().await.unwrap();
+        assert!(!s.get(HOST, &path).await.text().contains("Draft only."));
+    }
+    let kept = draft_update(&s.db, &who(), NOW, &update("Found it."))
+        .unwrap()
+        .unwrap();
+    s.cache.refresh().await.unwrap();
+    assert!(!s.get(HOST, &path).await.text().contains("Found it."));
+    assert_eq!(s.cache.reads(), reads, "drafts and discards cost no read");
+    publish(&s.db, &who(), NOW, kept.draft, &kept.digest, false)
+        .unwrap()
+        .unwrap();
+    s.cache.refresh().await.unwrap();
+    assert!(s.get(HOST, &path).await.text().contains("Found it."));
+    assert_eq!(s.cache.reads(), reads + 1);
+}

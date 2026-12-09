@@ -2,7 +2,7 @@
 //! every page, and a page is built again when its fingerprint changed
 //! or, in the pass each minute, when its view did.
 
-use super::{Index, Rendered, Served, Slot, Window};
+use super::{Index, Published, Rendered, Served, Slot};
 use crate::status::{MAX_NOTICES, Page, StatusHost, json, rollup::Folds, store, view};
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, params};
@@ -243,7 +243,7 @@ fn build(
     Ok(Some(Arc::new(Served {
         id: page.id,
         version: page.version,
-        shown: shown(&view),
+        shown: shown(&view, &base),
         rendered,
         view: Arc::new(view),
         base: Arc::new(base),
@@ -251,9 +251,15 @@ fn build(
     })))
 }
 
-/// A hash of the ids and names of the components `view` shows.
-fn shown(view: &view::View) -> u64 {
+/// A hash of what a notice page of `view` at `base` shows of its page:
+/// the title, the URL, and the ids and names of the components.
+fn shown(view: &view::View, base: &json::Base) -> u64 {
     let mut h = blake3::Hasher::new();
+    for part in [&view.title, &base.url] {
+        h.update(part.as_bytes());
+        h.update(&[0]);
+    }
+    h.update(&[u8::from(base.root)]);
     for c in &view.components {
         h.update(&c.id.to_le_bytes());
         h.update(c.name.as_bytes());
@@ -310,15 +316,22 @@ fn marks(c: &Connection) -> Result<HashMap<i64, Mark>> {
 }
 
 /// The newest [`MAX_NOTICES`] published notices of page `page`, each with
-/// its window while it is maintenance.
-fn published(c: &Connection, page: i64) -> Result<HashMap<i64, Window>> {
+/// its window while it is maintenance and when its newest update was
+/// published. A publish moves that time up for its notice alone, and a
+/// draft moves nothing, so a draft keeps every notice page kept.
+fn published(c: &Connection, page: i64) -> Result<HashMap<i64, Published>> {
     let mut q = c.prepare(
-        "SELECT id, kind='maintenance', starts_at, ends_at FROM status_notices
+        "SELECT id, kind='maintenance', starts_at, ends_at,
+         (SELECT max(u.published_at) FROM status_updates u WHERE u.notice_id=n.id)
+         FROM status_notices n
          WHERE page_id=?1 AND published_at IS NOT NULL ORDER BY id DESC LIMIT ?2",
     )?;
     let rows = q.query_map(params![page, MAX_NOTICES], |r| {
         let window = r.get::<_, bool>(1)?.then_some((r.get(2)?, r.get(3)?));
-        Ok((r.get(0)?, window))
+        Ok((
+            r.get(0)?,
+            (window, r.get::<_, Option<i64>>(4)?.unwrap_or(0)),
+        ))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

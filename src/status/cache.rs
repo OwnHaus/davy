@@ -94,22 +94,27 @@ impl Rendered {
 /// state by the clock. An incident has none.
 type Window = Option<(i64, Option<i64>)>;
 
+/// A published notice as its page reads it: its window while it is
+/// maintenance, and when its newest update was published, which every
+/// publish of the notice moves up and nothing else moves.
+type Published = (Window, i64);
+
 /// What a request reads of one page: its three bodies, and what its
 /// notice pages are rendered from.
 pub struct Served {
     pub id: i64,
     /// The page's `version` when this was read.
     pub version: i64,
-    /// A hash of the ids and names of the components the page shows,
-    /// which a notice page names and a removal by cascade changes without
-    /// a `version` bump.
+    /// A hash of what a notice page shows of its page: the title, the
+    /// URL, and the ids and names of the components, which a removal by
+    /// cascade changes without a `version` bump.
     shown: u64,
     pub rendered: Arc<Rendered>,
     view: Arc<View>,
     base: Arc<Base>,
     /// The page's published notices, the newest [`super::MAX_NOTICES`],
     /// so an id that is not here answers 404 without a read.
-    notices: HashMap<i64, Window>,
+    notices: HashMap<i64, Published>,
 }
 
 /// One page's place in the cache. A rebuild swaps what it serves, and a
