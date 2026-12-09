@@ -33,6 +33,15 @@ probe.close()
 const url = `http://127.0.0.1:${davyPort}`
 const pageUrl = `${url}/status/shop`
 const davy = (...args) => execFileSync(bin, [...args, '--data', data], { encoding: 'utf8' }).trim()
+/** A davy command that must fail: its exit code and what it wrote. */
+function davyFails(...args) {
+  try {
+    execFileSync(bin, [...args, '--data', data], { encoding: 'utf8', stdio: 'pipe' })
+  } catch (error) {
+    return { status: error.status, out: error.stdout, err: error.stderr }
+  }
+  assert.fail(`davy ${args.join(' ')} succeeded`)
+}
 
 // davy status links pages under the public URL that setup records.
 davy('setup', '--public-url', url, '--listen', `127.0.0.1:${davyPort}`)
@@ -42,6 +51,7 @@ davy('status', 'page', 'add', 'shop', '--title', 'Shop')
 davy('status', 'component', 'add', 'shop', monitor, '--name', 'Checkout')
 const triager = JSON.parse(davy('token', 'add', 'e2e-status-triage', '--level', 'triage')).secret
 const publisher = JSON.parse(davy('token', 'add', 'e2e-status-publish', '--level', 'full')).secret
+const locked = JSON.parse(davy('token', 'add', 'e2e-status-full', '--level', 'full')).secret
 assert.equal(JSON.parse(davy('token', 'unlock', 'e2e-status-publish', '--publish')).token.publish, true)
 
 async function connect(secret) {
@@ -109,7 +119,9 @@ try {
 
   const triage = await connect(triager)
   const ops = await connect(publisher)
+  const full = await connect(locked)
   assert.deepEqual(triage.names, ['status_discard', 'status_draft', 'status_pages'])
+  assert.deepEqual(full.names, ['status_discard', 'status_draft', 'status_pages'])
   assert.deepEqual(ops.names, ['status_discard', 'status_draft', 'status_pages', 'status_publish'])
   const [shop] = JSON.parse((await triage.call('status_pages', { page: 'shop' })).text).pages
   assert.deepEqual([shop.components[0].name, String(shop.components[0].monitor)], ['Checkout', monitor])
@@ -123,8 +135,20 @@ try {
   assert.equal(drafted.publish, `davy status publish ${drafted.draft} --digest ${drafted.digest}`)
   const unseen = await read()
   assert.ok(![unseen.html, JSON.stringify(unseen.json), unseen.feed].some(b => b.includes('Checkout is down')), 'a draft reached a reader')
+  const unlockWords = 'A person changes a token\'s level, and unlocks publishing, on the Tokens page of the web UI or with davy token unlock --publish.'
   const refused = await triage.call('status_publish', { draft: drafted.draft, digest: drafted.digest })
   assert.equal(refused.isError, true)
+  assert.equal(refused.text, `status_publish needs level full with publishing unlocked, and the token "e2e-status-triage" holds triage. ${unlockWords}`)
+  const notUnlocked = await full.call('status_publish', { draft: drafted.draft, digest: drafted.digest })
+  assert.equal(notUnlocked.isError, true)
+  assert.equal(notUnlocked.text, `status_publish needs level full with publishing unlocked, and the token "e2e-status-full" holds full. ${unlockWords}`)
+  const wrong = drafted.digest.replace(/^./, c => (c === '0' ? '1' : '0'))
+  const stale = davyFails('status', 'publish', String(drafted.draft), '--digest', wrong, '--yes')
+  assert.notEqual(stale.status, 0)
+  assert.match(stale.err, /the draft changed, read it again/)
+  assert.ok(stale.err.includes(`digest: ${drafted.digest}`), stale.err)
+  assert.equal(JSON.parse((await triage.call('status_pages', { page: 'shop' })).text).pages[0].incidents.length, 0)
+  console.log('status page: status_publish is refused to a triage token and to a full token without the publish unlock, and a wrong --digest is refused')
 
   const said = davy('status', 'publish', String(drafted.draft), '--digest', drafted.digest, '--yes')
   assert.match(said, new RegExp(`^published update ${drafted.draft} of incident \\d+ on status page shop$`))
@@ -144,7 +168,7 @@ try {
   const resolved = await read()
   assert.equal(resolved.json.incidents[0].status, 'resolved')
   assert.ok(resolved.feed.includes('<title>Checkout is down: resolved</title>'), resolved.feed)
-  await Promise.all([triage.client.close(), ops.client.close()])
+  await Promise.all([triage.client.close(), ops.client.close(), full.client.close()])
   console.log('status page: a token unlocked for publishing resolves the incident over MCP')
 
   const e2e = path.dirname(fileURLToPath(import.meta.url))
