@@ -26,6 +26,12 @@ updates:
     groups:
       e2e:
         patterns: ["*"]
+    ignore:
+      # The source map test replays what sentry-cli 3 sends (fixtures/sentry-cli-3).
+      # @sentry/cli 4 is a new tool whose command is `sentry`, not `sentry-cli`,
+      # so it comes in with its own test and fixture rather than in this group.
+      - dependency-name: "@sentry/cli"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /ui
     schedule:
