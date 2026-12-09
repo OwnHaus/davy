@@ -434,3 +434,19 @@ fn a_head_check_takes_no_keyword() {
     }
     assert!(target(Method::Head, &[], None, Expect::Status).is_ok());
 }
+
+#[test]
+fn only_the_safe_headers_follow_to_another_origin_also_written_with_an_underscore() {
+    let safe = |lines: &[&str]| Headers::parse(lines).unwrap().only_safe();
+    let cases = [
+        (&["Accept: text/html", "PRAGMA: no-cache"][..], true),
+        (&["User_Agent: probe/1"][..], true),
+        (&["accept_language: en"][..], true),
+        (&["Accept: text/html", "X-Trace: 1"][..], false),
+        (&["Authorization: Bearer sk_live_51secret"][..], false),
+        (&[][..], true),
+    ];
+    for (lines, want) in cases {
+        assert_eq!(safe(lines), want, "{lines:?}");
+    }
+}

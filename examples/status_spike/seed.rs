@@ -44,13 +44,13 @@ fn monitors(c: &Connection, count: usize, prefix: &str, now: i64) -> Result<Vec<
     let made = Day(Day::of(now).0 - DAYS - 1).start();
     let mut ids = Vec::with_capacity(count);
     for i in 0..count {
-        let target = Target::Http {
-            url: ok(CheckUrl::parse(&format!(
+        let target = Target::Http(davy::monitor::http::HttpTarget::get(
+            ok(CheckUrl::parse(&format!(
                 "https://{prefix}{i}.example/health"
             )))?,
-            expect: Expect::Status,
-            timeout: Duration::from_secs(10),
-        };
+            Expect::Status,
+            Duration::from_secs(10),
+        ));
         let m = ok(NewMonitor::new(
             &format!("{prefix} {i}"),
             target,

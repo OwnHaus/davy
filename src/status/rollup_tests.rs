@@ -40,11 +40,11 @@ fn page(c: &Connection, slug: &str) -> i64 {
 /// An HTTP monitor of project 1 checked each `every` minutes, made at
 /// `made`.
 fn monitor(c: &Connection, name: &str, every: u64, made: i64) -> i64 {
-    let target = Target::Http {
-        url: CheckUrl::parse("https://shop.example/health").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://shop.example/health").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new(name, target, Some(Duration::from_mins(every))).unwrap();
     monitors::add(c, 1, &m, made).unwrap().id
 }

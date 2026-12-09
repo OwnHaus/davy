@@ -66,11 +66,11 @@ fn acme(c: &Connection) -> (i64, i64) {
     pages::add_page(c, time::now_ms(), "davy.example", &page)
         .unwrap()
         .unwrap();
-    let target = Target::Http {
-        url: CheckUrl::parse("https://acme.example/health").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://acme.example/health").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new("API", target, Some(Duration::from_mins(1))).unwrap();
     let monitor = monitors::add(c, 1, &m, time::now_ms()).unwrap().id;
     let component = NewComponent {

@@ -115,7 +115,7 @@ fn an_upgrade_to_traces_makes_a_removal_in_progress_wait_for_its_spans() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 34);
+    assert_eq!(version, 35);
     let cut: (i64, i64) = c
         .query_row(
             "SELECT logs_cut, traces_cut FROM removed_projects WHERE id=2",
@@ -237,7 +237,7 @@ fn the_upgrade_to_status_pages_keeps_each_interval_and_unlocks_no_token() {
     let root = crate::test_support::scratch("store-status");
     drop(at_traces(&root));
     let c = open(&root).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 34);
+    assert_eq!(count(&c, "PRAGMA user_version"), 35);
     let every: Vec<(i64, i64, i64)> = c
         .prepare("SELECT monitor_id, since, every_s FROM monitor_every ORDER BY monitor_id")
         .unwrap()
@@ -341,5 +341,52 @@ fn removing_a_project_takes_its_components_and_their_history_and_keeps_the_page(
     assert_eq!(left("status_pages", "id"), [1]);
     assert_eq!(left("status_notices", "id"), [1]);
     assert_eq!(left("status_updates", "id"), [1]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_upgrade_to_http_requests_keeps_each_http_monitor_a_plain_get() {
+    let root = crate::test_support::scratch("store-http");
+    let before = MIGRATIONS
+        .iter()
+        .position(|m| *m == crate::monitor::http_store::MIGRATION)
+        .unwrap();
+    assert_eq!(before, 34);
+    std::fs::create_dir_all(&root).unwrap();
+    let c = Connection::open(root.join(DB_FILE)).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    for sql in &MIGRATIONS[..before] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.execute_batch(
+        "PRAGMA user_version=34;
+         INSERT INTO projects(id,slug,public_key,created_at) VALUES (1,'web','k1',0);
+         INSERT INTO monitors(id, project_id, name, kind, url, expect, keyword, timeout_s, every_s, state, created_at)
+           VALUES (1, 1, 'site', 'http', 'https://example.com/health', 'keyword', 'ok', 5, 60, 'up', 0);
+         INSERT INTO monitors(id, project_id, name, kind, every_s, state, created_at, heartbeat_token)
+           VALUES (2, 1, 'cron', 'heartbeat', 300, 'up', 0, '0123456789abcdef0123456789abcdef');",
+    )
+    .unwrap();
+    drop(c);
+    let c = open(&root).unwrap();
+    assert_eq!(count(&c, "PRAGMA user_version"), 35);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM monitors WHERE method IS NULL AND headers IS NULL
+             AND body IS NULL AND statuses IS NULL AND redirects IS NULL"
+        ),
+        2
+    );
+    assert_eq!(
+        crate::monitor::http_store::read(&c, 1).unwrap(),
+        Some(crate::monitor::http::HttpTarget::get(
+            crate::monitor::CheckUrl::parse("https://example.com/health").unwrap(),
+            crate::monitor::Expect::Keyword("ok".into()),
+            std::time::Duration::from_secs(5),
+        ))
+    );
+    assert_eq!(crate::monitor::http_store::read(&c, 2).unwrap(), None);
+    drop(c);
     std::fs::remove_dir_all(&root).unwrap();
 }

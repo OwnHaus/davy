@@ -99,11 +99,11 @@ fn credential_columns_read_as_null() {
     );
     let site = crate::monitor::NewMonitor::new(
         "Site",
-        crate::monitor::Target::Http {
-            url: crate::monitor::CheckUrl::parse("https://shop.example/health?token=x").unwrap(),
-            expect: crate::monitor::Expect::Status,
-            timeout: Duration::from_secs(5),
-        },
+        crate::monitor::Target::Http(crate::monitor::http::HttpTarget::get(
+            crate::monitor::CheckUrl::parse("https://shop.example/health?token=x").unwrap(),
+            crate::monitor::Expect::Status,
+            Duration::from_secs(5),
+        )),
         None,
     )
     .unwrap();

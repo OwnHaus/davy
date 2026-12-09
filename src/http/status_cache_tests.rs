@@ -207,11 +207,11 @@ async fn a_status_host_whose_page_is_not_built_reaches_nothing_else() {
         host: Some(StatusHost::parse(GAMMA, MAIN).unwrap()),
     };
     add_page(&s.db, NOW, MAIN, &page).unwrap().unwrap();
-    let target = Target::Http {
-        url: CheckUrl::parse("https://gamma.example/health").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://gamma.example/health").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new("gamma health", target, Some(Duration::from_mins(1))).unwrap();
     let monitor = monitors::add(&s.db, 1, &m, NOW - DAY_MS).unwrap().id;
     let c = NewComponent {

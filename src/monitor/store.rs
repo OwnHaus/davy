@@ -1,15 +1,15 @@
 //! Monitor rows. The tables are created by the migrations in `crate::store`.
 
 use super::{
-    Change, CheckUrl, Expect, HeartbeatToken, NewMonitor, Outcome, Reason, State, Target,
-    check::{Checked, Http},
+    Change, Expect, HeartbeatToken, NewMonitor, Outcome, Reason, State, Target,
+    check::{Checked, Due},
     checkin::MonitorSlug,
 };
 use crate::{
     alert::{self, Incident, Notice},
     event::Timestamp,
 };
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use rusqlite::{
     Connection, OptionalExtension, params,
     types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef},
@@ -46,17 +46,13 @@ pub(super) fn slug_free(c: &Connection, project: i64, slug: &str) -> Result<()> 
 pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Result<Added> {
     let secs = |d: std::time::Duration| d.as_secs().cast_signed();
     let (kind, url, expect, keyword, token, timeout, grace, target, slug) = match &m.target {
-        Target::Http {
-            url,
-            expect,
-            timeout,
-        } => {
-            let (expect, keyword) = expect_columns(expect);
-            let timeout = Some(secs(*timeout));
-            let target = url.as_str().to_owned();
+        Target::Http(http) => {
+            let (expect, keyword) = expect_columns(http.expect());
+            let timeout = Some(secs(http.timeout()));
+            let target = http.url().as_str().to_owned();
             (
                 "http",
-                Some(url.as_str()),
+                Some(http.url().as_str()),
                 Some(expect),
                 keyword,
                 None,
@@ -112,6 +108,9 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
         "a data directory holds at most {MAX_MONITORS} monitors"
     );
     let id = c.last_insert_rowid();
+    if let Target::Http(http) = &m.target {
+        super::http_store::write(c, id, Some(http))?;
+    }
     // The interval in force from now, which the status rollup judges each
     // gap between checks by.
     c.execute(
@@ -235,42 +234,19 @@ fn roll(c: &Connection, at: Timestamp) -> Result<i64> {
 
 /// The HTTP monitors due for a check at `now`, the longest waiting first. A
 /// monitor is due `every` after its last check, or 10 s after it while it is
-/// `Failing`, and at once when it was never checked.
-pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Http>> {
-    let mut q = c.prepare(
-        "SELECT id,url,expect,keyword,timeout_s FROM monitors WHERE kind='http' AND (last_check_at IS NULL
+/// `Failing`, and at once when it was never checked. Each is its id only,
+/// as a check reads its row when it starts.
+pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
+    let mut q = c.prepare_cached(
+        "SELECT id FROM monitors WHERE kind='http' AND (last_check_at IS NULL
          OR last_check_at+CASE state WHEN 'failing' THEN ?2 ELSE every_s*1000 END<=?1)
         AND project_id NOT IN (SELECT id FROM removed_projects)
          ORDER BY coalesce(last_check_at,0),id",
     )?;
     let rows = q.query_map(params![now, CONFIRM_AFTER_MS], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, Option<i64>>(4)?,
-        ))
+        Ok(Due { id: r.get(0)? })
     })?;
-    rows.map(|row| {
-        let (id, url, expect, keyword, timeout) = row?;
-        let url = url
-            .as_deref()
-            .map(CheckUrl::parse)
-            .with_context(|| format!("HTTP monitor {id} has no URL"))?
-            .map_err(|e| anyhow::anyhow!("HTTP monitor {id}: {e}"))?;
-        let expect = stored_expect(id, expect.as_deref(), keyword)?;
-        let timeout = timeout
-            .and_then(|s| u64::try_from(s).ok())
-            .with_context(|| format!("HTTP monitor {id} has no timeout"))?;
-        Ok(Http {
-            id,
-            url,
-            expect,
-            timeout: std::time::Duration::from_secs(timeout),
-        })
-    })
-    .collect()
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Stores the result of an HTTP check that started at `at`. False when the

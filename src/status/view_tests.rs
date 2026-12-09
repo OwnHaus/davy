@@ -40,11 +40,11 @@ fn memory() -> (Connection, i64) {
 /// An HTTP monitor of project `project` checked every 10 minutes, made
 /// 40 days ago, in state `state`.
 fn monitor(c: &Connection, project: i64, name: &str, state: &str) -> i64 {
-    let target = Target::Http {
-        url: CheckUrl::parse("https://shop.example/health").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://shop.example/health").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new(name, target, Some(Duration::from_mins(10))).unwrap();
     let id = monitors::add(c, project, &m, NOW - 40 * DAY_MS).unwrap().id;
     c.execute(

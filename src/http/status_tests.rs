@@ -135,11 +135,11 @@ fn slug(s: &str) -> Slug {
 /// Pages `acme` and `beta`, the monitor and the pages' components.
 fn seed(c: &Connection) -> (i64, [i64; 2]) {
     store::create_project(c, "shop").unwrap();
-    let target = Target::Http {
-        url: CheckUrl::parse("https://shop.example/health").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://shop.example/health").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new("shop health", target, Some(Duration::from_mins(1))).unwrap();
     let monitor = monitors::add(c, 1, &m, NOW - 2 * DAY_MS).unwrap().id;
     for (name, host) in [("acme", Some(HOST)), ("beta", None)] {

@@ -4,6 +4,8 @@
 use super::{
     CheckUrl, Expect, NewMonitor, Target,
     checkin::MonitorSlug,
+    http::HttpTarget,
+    http_store,
     store::{self, Added},
 };
 use crate::{
@@ -54,7 +56,7 @@ impl Stored {
     fn slug(&self) -> Option<&MonitorSlug> {
         match &self.target {
             Target::Heartbeat { slug, .. } => slug.as_ref(),
-            Target::Http { .. } => None,
+            Target::Http(_) => None,
         }
     }
 }
@@ -100,7 +102,7 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Added> 
         carry_incident(c, id, project, &m.name, now)?;
     }
     let target = match &m.target {
-        Target::Http { url, .. } => url.as_str().to_owned(),
+        Target::Http(http) => http.url().as_str().to_owned(),
         Target::Heartbeat { .. } => {
             let token = old
                 .token
@@ -114,22 +116,29 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Added> 
 /// The stored monitor with `e` applied, held to the limits of `add`.
 fn merged(id: i64, old: &Stored, e: &Edit) -> Result<NewMonitor> {
     let target = match &old.target {
-        Target::Http {
-            url,
-            expect,
-            timeout,
-        } => {
+        Target::Http(http) => {
             if e.changes_heartbeat() {
                 bail!(
                     "monitor {id} is an HTTP check, so it has no grace period or slug. \
                      A monitor keeps its kind: add a heartbeat and remove this one"
                 );
             }
-            Target::Http {
-                url: e.url.clone().unwrap_or_else(|| url.clone()),
-                expect: e.expect.clone().unwrap_or_else(|| expect.clone()),
-                timeout: e.timeout.unwrap_or(*timeout),
-            }
+            // What the edit does not name stays as stored, and the rules
+            // between the fields hold for the result, so a keyword is
+            // refused on a HEAD check.
+            Target::Http(
+                HttpTarget::new(
+                    e.url.clone().unwrap_or_else(|| http.url().clone()),
+                    http.method(),
+                    http.headers().clone(),
+                    http.body().cloned(),
+                    e.expect.clone().unwrap_or_else(|| http.expect().clone()),
+                    http.statuses().cloned(),
+                    http.redirects(),
+                    e.timeout.unwrap_or(http.timeout()),
+                )
+                .map_err(anyhow::Error::msg)?,
+            )
         }
         Target::Heartbeat { grace, slug } => {
             if e.changes_http() {
@@ -170,13 +179,11 @@ fn rename(c: &Connection, id: i64, old: &Stored, e: &Edit) -> Result<Added> {
     })
 }
 
-/// The columns `url`, `expect`, `keyword` and `timeout_s` of an HTTP check.
-type HttpColumns = (Option<String>, Option<String>, Option<String>, Option<i64>);
-
 fn read(c: &Connection, id: i64) -> Result<Option<Stored>> {
     let row = c
         .query_row(
-            "SELECT project_id,source='sdk',name,every_s,heartbeat_token,grace_s,slug,kind='http',url,expect,keyword,timeout_s
+            "SELECT project_id,source='sdk',name,every_s,heartbeat_token,grace_s,slug,kind='http',
+             url,method,headers,body,expect,keyword,statuses,redirects,timeout_s
              FROM monitors WHERE id=?1",
             [id],
             |r| {
@@ -192,21 +199,19 @@ fn read(c: &Connection, id: i64) -> Result<Option<Stored>> {
                         slug: slug.as_deref().and_then(MonitorSlug::parse),
                     },
                 };
-                let http: HttpColumns = (r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?);
-                Ok((stored, r.get::<_, bool>(7)?.then_some(http)))
+                let http = r
+                    .get::<_, bool>(7)?
+                    .then(|| http_store::Raw::at(r, 8))
+                    .transpose()?;
+                Ok((stored, http))
             },
         )
         .optional()?;
     let Some((mut stored, http)) = row else {
         return Ok(None);
     };
-    if let Some((url, expect, keyword, timeout)) = http {
-        stored.target = Target::Http {
-            url: CheckUrl::parse(url.as_deref().unwrap_or_default())
-                .map_err(|e| anyhow::anyhow!("HTTP monitor {id}: {e}"))?,
-            expect: store::stored_expect(id, expect.as_deref(), keyword)?,
-            timeout: secs(timeout),
-        };
+    if let Some(raw) = http {
+        stored.target = Target::Http(raw.target(id)?);
     }
     Ok(Some(stored))
 }
@@ -220,15 +225,11 @@ fn secs(s: Option<i64>) -> Duration {
 fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
     let secs = |d: Duration| d.as_secs().cast_signed();
     let (url, expect, keyword, timeout, grace, slug) = match &m.target {
-        Target::Http {
-            url,
-            expect,
-            timeout,
-        } => {
-            let (expect, keyword) = store::expect_columns(expect);
-            let timeout = Some(secs(*timeout));
+        Target::Http(http) => {
+            let (expect, keyword) = store::expect_columns(http.expect());
+            let timeout = Some(secs(http.timeout()));
             (
-                Some(url.as_str()),
+                Some(http.url().as_str()),
                 Some(expect),
                 keyword,
                 timeout,
@@ -257,7 +258,11 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
             slug
         ],
     )?;
-    Ok(())
+    let http = match &m.target {
+        Target::Http(http) => Some(http),
+        Target::Heartbeat { .. } => None,
+    };
+    http_store::write(c, id, http)
 }
 
 /// Tells the channels of the new project about the incident a moved monitor

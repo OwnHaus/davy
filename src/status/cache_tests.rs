@@ -80,11 +80,11 @@ fn leaky() -> (Connection, i64, i64, i64) {
     let page = add_page(&c, NOW - 40 * DAY_MS, "davy.acme.com", &p)
         .unwrap()
         .unwrap();
-    let target = Target::Http {
-        url: CheckUrl::parse("https://url-host-q7.example/health?k=url-host-q7").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://url-host-q7.example/health?k=url-host-q7").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new("mon-name-q7", target, Some(Duration::from_mins(10))).unwrap();
     let m = monitors::add(&c, 1, &m, NOW - 40 * DAY_MS).unwrap().id;
     c.execute(

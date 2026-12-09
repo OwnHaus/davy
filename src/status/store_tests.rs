@@ -38,11 +38,11 @@ pub(super) fn count(c: &Connection, sql: &str) -> i64 {
 
 /// An HTTP monitor of project 1 checked every minute, made at `now`.
 pub(super) fn http(c: &Connection, name: &str, now: i64) -> i64 {
-    let target = Target::Http {
-        url: CheckUrl::parse("https://shop.example/health").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://shop.example/health").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new(name, target, Some(Duration::from_mins(1))).unwrap();
     monitors::add(c, 1, &m, now).unwrap().id
 }

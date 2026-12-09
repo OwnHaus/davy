@@ -63,11 +63,11 @@ fn memory() -> rusqlite::Connection {
 }
 
 fn http(url: &str, expect: Expect) -> Target {
-    Target::Http {
-        url: CheckUrl::parse(url).unwrap(),
+    Target::Http(http::HttpTarget::get(
+        CheckUrl::parse(url).unwrap(),
         expect,
-        timeout: Duration::from_secs(10),
-    }
+        Duration::from_secs(10),
+    ))
 }
 
 #[test]
@@ -110,10 +110,12 @@ fn every(name: &str, target: Target, every: Option<u64>) -> Result<u64, String> 
 fn an_http_monitor_is_held_to_its_limits() {
     let url = "https://shop.example/";
     let status = || http(url, Expect::Status);
-    let timeout = |secs| Target::Http {
-        url: CheckUrl::parse(url).unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(secs),
+    let timeout = |secs| {
+        Target::Http(http::HttpTarget::get(
+            CheckUrl::parse(url).unwrap(),
+            Expect::Status,
+            Duration::from_secs(secs),
+        ))
     };
     assert_eq!(every("API", status(), None), Ok(60));
     assert_eq!(every("API", timeout(1), Some(30)), Ok(30));
@@ -468,21 +470,13 @@ fn an_incident_queues_monitor_down_and_then_monitor_up() {
 
 #[test]
 fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
-    use super::check::{Checked, Http};
+    use super::check::{Checked, Due};
     let c = memory();
     let m = NewMonitor::new("API", http("http://a.test/", Expect::Status), None).unwrap();
     let id = store::add(&c, 1, &m, 0).unwrap().id;
     backup(&c);
     let due = |now| -> Vec<i64> { store::due(&c, now).unwrap().iter().map(|h| h.id).collect() };
-    assert_eq!(
-        store::due(&c, 0).unwrap(),
-        [Http {
-            id,
-            url: CheckUrl::parse("http://a.test/").unwrap(),
-            expect: Expect::Status,
-            timeout: Duration::from_secs(10),
-        }]
-    );
+    assert_eq!(store::due(&c, 0).unwrap(), [Due { id }]);
     let up = Checked {
         outcome: Outcome::Up,
         status: Some(200),

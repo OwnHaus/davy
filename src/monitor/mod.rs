@@ -19,11 +19,16 @@ pub mod expiry;
 #[cfg(test)]
 mod expiry_tests;
 pub mod http;
+pub mod http_store;
+#[cfg(test)]
+mod http_store_tests;
 #[cfg(test)]
 mod http_tests;
 pub mod name;
 #[cfg(test)]
 mod name_tests;
+#[cfg(test)]
+mod request_tests;
 pub(crate) mod retention;
 #[cfg(test)]
 mod retention_tests;
@@ -105,11 +110,7 @@ pub enum Expect {
 /// A heartbeat with a slug also takes the SDK check-ins for that slug.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    Http {
-        url: CheckUrl,
-        expect: Expect,
-        timeout: Duration,
-    },
+    Http(http::HttpTarget),
     Heartbeat {
         grace: Duration,
         slug: Option<checkin::MonitorSlug>,
@@ -140,15 +141,13 @@ impl NewMonitor {
         let name = monitor_name(name)?;
         let within = |d: Duration, (low, high): (Duration, Duration)| (low..=high).contains(&d);
         let every = match &target {
-            Target::Http {
-                expect, timeout, ..
-            } => {
+            Target::Http(http) => {
+                let (expect, timeout) = (http.expect(), http.timeout());
                 let every = every.unwrap_or(Duration::from_mins(1));
                 if !within(every, HTTP_EVERY) {
                     return Err("an HTTP check runs every 30s to 24h".into());
                 }
-                if *timeout < Duration::from_secs(1) || *timeout > MAX_TIMEOUT || *timeout >= every
-                {
+                if timeout < Duration::from_secs(1) || timeout > MAX_TIMEOUT || timeout >= every {
                     return Err(
                         "the timeout must be 1s to 60s and shorter than the interval".into(),
                     );
@@ -197,6 +196,21 @@ pub enum Reason {
     /// A run started by an `in_progress` check-in did not end within its
     /// maximum runtime, in minutes.
     TimedOut(u64),
+    /// An HTTP check got a redirect it does not follow.
+    Redirect(RedirectFailure),
+    /// The row of an HTTP monitor holds a request Davy cannot read, so no
+    /// request went out.
+    Unreadable,
+}
+
+/// Why an HTTP check did not follow a redirect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RedirectFailure {
+    /// A monitor that sends credentials follows only within its origin.
+    OtherOrigin,
+    /// `POST`, `PUT`, `PATCH` and `DELETE` never follow, as each would
+    /// repeat or change its effect at a URL the operator did not name.
+    Method(http::Method),
 }
 
 impl std::fmt::Display for Reason {
@@ -212,6 +226,13 @@ impl std::fmt::Display for Reason {
             Self::Failed => f.write_str("failure ping"),
             Self::Missed => f.write_str("missed check-in"),
             Self::TimedOut(minutes) => write!(f, "run timed out after {minutes} min"),
+            Self::Redirect(RedirectFailure::OtherOrigin) => {
+                f.write_str("redirect to another origin, not followed with credentials")
+            }
+            Self::Redirect(RedirectFailure::Method(m)) => {
+                write!(f, "redirect not followed for {}", m.as_str())
+            }
+            Self::Unreadable => f.write_str("stored request cannot be read"),
         }
     }
 }

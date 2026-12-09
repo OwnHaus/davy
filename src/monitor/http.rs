@@ -33,6 +33,15 @@ const FRAMING: [&str; 9] = [
     "upgrade",
     "expect",
 ];
+/// Headers that carry no credential, so a monitor that sends only these
+/// follows a redirect to another origin as one without headers does.
+const SAFE: [&str; 5] = [
+    "accept",
+    "accept-language",
+    "cache-control",
+    "pragma",
+    "user-agent",
+];
 /// Proxies read these as where a request came from and what it asked for.
 const FORWARDING: [&str; 9] = [
     "forwarded",
@@ -119,12 +128,26 @@ impl Method {
         }
     }
 
+    /// `GET`, `HEAD` and `OPTIONS` follow redirects. The others never do,
+    /// as each would repeat or change its effect at a URL the operator did
+    /// not name.
+    #[must_use]
+    pub fn follows_redirects(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Options)
+    }
+
     /// `GET` and `HEAD` give a body no meaning, and an `OPTIONS` check has
     /// no use for one.
     #[must_use]
     pub fn takes_body(self) -> bool {
         matches!(self, Self::Post | Self::Put | Self::Patch | Self::Delete)
     }
+}
+
+/// `name` as the lists of names hold it. Some servers read `_` in a name as
+/// `-`, so `X_Real_IP` reaches an app as `X-Real-IP` and is compared as that.
+fn folded(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
 }
 
 /// A header name as it was given, compared without regard to case.
@@ -141,9 +164,7 @@ impl HeaderName {
                 "a header name holds 1 to {MAX_HEADER_NAME} letters, digits and !#$%&'*+-.^_`|~"
             ));
         }
-        // Some servers read `_` in a name as `-`, so `X_Real_IP` reaches an
-        // app as `X-Real-IP` and is compared as that.
-        let lower = s.to_ascii_lowercase().replace('_', "-");
+        let lower = folded(s);
         if FRAMING.contains(&lower.as_str()) || lower.starts_with("proxy-") {
             return Err(format!(
                 "the header {s} is set from the URL and the body, so a check does not send it"
@@ -245,14 +266,16 @@ impl Headers {
         self.names().any(|n| n.eq_ignore_ascii_case(name))
     }
 
+    /// True when every header is on the safe list, `Accept`,
+    /// `Accept-Language`, `Cache-Control`, `Pragma` and `User-Agent`, so
+    /// none is a credential and a redirect may take them to another origin.
+    #[must_use]
+    pub fn only_safe(&self) -> bool {
+        self.names()
+            .all(|name| SAFE.contains(&folded(name).as_str()))
+    }
+
     /// Each name with its value. Only the checker and the store read them.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the checker and the store read it from step 2 of More kinds of uptime checks"
-        )
-    )]
     pub(crate) fn reveal(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0
             .iter()
@@ -294,13 +317,6 @@ impl Body {
     }
 
     /// The bytes. Only the checker and the store read them.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the checker and the store read it from step 2 of More kinds of uptime checks"
-        )
-    )]
     pub(crate) fn reveal(&self) -> &[u8] {
         self.0.reveal()
     }
@@ -376,7 +392,8 @@ impl fmt::Display for Statuses {
 }
 
 /// What an HTTP monitor sends and how it judges the answer. Only
-/// [`HttpTarget::new`] builds one, so the rules between the fields hold.
+/// [`HttpTarget::new`] and [`HttpTarget::get`] build one, so the rules
+/// between the fields hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpTarget {
     url: CheckUrl,
@@ -431,6 +448,23 @@ impl HttpTarget {
             redirects,
             timeout,
         })
+    }
+
+    /// A `GET` without headers or body that follows redirects and counts
+    /// every status below 400 as up, as every HTTP monitor before
+    /// migration 35 checks.
+    #[must_use]
+    pub fn get(url: CheckUrl, expect: Expect, timeout: Duration) -> Self {
+        Self {
+            url,
+            method: Method::Get,
+            headers: Headers::default(),
+            body: None,
+            expect,
+            statuses: None,
+            redirects: true,
+            timeout,
+        }
     }
 
     pub fn url(&self) -> &CheckUrl {

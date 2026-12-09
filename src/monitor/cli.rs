@@ -167,15 +167,15 @@ fn add(out: &mut impl Write, args: Add) -> anyhow::Result<()> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let project = crate::store::live_project(&tx, &args.project)?.map_err(anyhow::Error::msg)?;
     let target = match args.url {
-        Some(url) => Target::Http {
-            url: CheckUrl::parse(&url).map_err(anyhow::Error::msg)?,
-            expect: match (args.keyword, args.no_keyword) {
+        Some(url) => Target::Http(super::http::HttpTarget::get(
+            CheckUrl::parse(&url).map_err(anyhow::Error::msg)?,
+            match (args.keyword, args.no_keyword) {
                 (Some(k), _) => Expect::Keyword(k),
                 (None, Some(k)) => Expect::NoKeyword(k),
                 (None, None) => Expect::Status,
             },
-            timeout: args.timeout.unwrap_or(super::DEFAULT_TIMEOUT),
-        },
+            args.timeout.unwrap_or(super::DEFAULT_TIMEOUT),
+        )),
         None => Target::Heartbeat {
             grace: args.grace.unwrap_or(super::DEFAULT_GRACE),
             slug: args.slug.as_deref().map(slug).transpose()?,

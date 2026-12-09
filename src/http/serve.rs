@@ -161,7 +161,8 @@ fn tasks(
     );
     let checker = monitor::check::run(
         store::open(data)?,
-        monitor::check::client(reach)?,
+        monitor::check::readers(data)?,
+        monitor::check::Clients::new(reach)?,
         sender.clone(),
         CHECK_EVERY,
     );

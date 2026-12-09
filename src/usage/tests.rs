@@ -210,11 +210,11 @@ fn the_migration_goes_down_and_up_again() {
     // 20, the drain secret, 21, Davy's own project, 22, savings, 23,
     // drop rules, 24, quotas, 25, agent tokens, 26, the ledger, 27, its caps,
     // 28, which go with the ledger, sign-in through a provider, 29, e-mail
-    // confirmations, 30, the issue caps, 31, removed projects, 32, and
-    // traces, 33.
-    let before = store::SCHEMA_VERSION - 17;
+    // confirmations, 30, the issue caps, 31, removed projects, 32,
+    // traces, 33, status pages, 34, and HTTP requests, 35.
+    let before = store::SCHEMA_VERSION - 18;
     c.execute_batch(&format!(
-        "{status} {traces} {removal} {cap} {confirm} {} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
+        "{http} {status} {traces} {removal} {cap} {confirm} {} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
         crate::accounts::sso::UNDO,
         crate::ledger::UNDO,
         crate::tokens::UNDO,
@@ -224,6 +224,7 @@ fn the_migration_goes_down_and_up_again() {
         savings::UNDO,
         crate::self_report::own::UNDO,
         crate::vercel::UNDO,
+        http = crate::monitor::http_store::UNDO,
         status = crate::status::UNDO,
         traces = crate::traces::UNDO,
         removal = crate::removal::UNDO,

@@ -1,13 +1,15 @@
-use super::check::{Checked, Http, check, client, run};
+use super::check::{Checked, Clients, Due, check, check_and_store, due, readers, run};
+use super::http::HttpTarget;
+use super::http_store::ReadError;
 use super::{CheckUrl, Expect, NewMonitor, Outcome, Reason, State, Target, store};
-use crate::net::{self, Reach};
+use crate::net::Reach;
 use axum::{
     Router,
     http::{HeaderMap, StatusCode, header::REFERER},
     response::Redirect,
     routing::get,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// A local site with one route per case.
 async fn site() -> String {
@@ -59,24 +61,23 @@ async fn site() -> String {
 
 /// A check with a timeout no loaded machine reaches, so only the slow route
 /// times out, and only where a test shortens it.
-fn http(url: &str, expect: Expect) -> Http {
-    Http {
-        id: 1,
-        url: CheckUrl::parse(url).unwrap(),
+fn http(url: &str, expect: Expect) -> HttpTarget {
+    HttpTarget::get(
+        CheckUrl::parse(url).unwrap(),
         expect,
-        timeout: Duration::from_secs(30),
-    }
+        Duration::from_secs(30),
+    )
 }
 
 /// The outcome and status of one check, without its time.
 async fn outcome(url: &str, expect: Expect) -> (Outcome, Option<u16>) {
-    outcome_with(&client(Reach::Any).unwrap(), url, expect).await
+    outcome_with(&Clients::new(Reach::Any).unwrap(), url, expect).await
 }
 
-async fn outcome_with(client: &net::Client, url: &str, expect: Expect) -> (Outcome, Option<u16>) {
+async fn outcome_with(clients: &Clients, url: &str, expect: Expect) -> (Outcome, Option<u16>) {
     let Checked {
         outcome, status, ..
-    } = check(client, &http(url, expect)).await;
+    } = check(clients, &http(url, expect)).await;
     (outcome, status)
 }
 
@@ -152,7 +153,7 @@ async fn a_public_reach_refuses_a_local_address_by_literal_by_name_and_on_a_redi
     let site = site().await;
     let port: u16 = site.rsplit(':').next().unwrap().parse().unwrap();
     let local = ([127, 0, 0, 1], port).into();
-    let public = net::Client::resolving(Reach::Public, 5, "site.test", local).unwrap();
+    let public = Clients::resolving(Reach::Public, "site.test", local).unwrap();
     let stand_in = format!("http://site.test:{port}");
     let judged = [
         format!("{stand_in}/ok"),
@@ -182,7 +183,7 @@ async fn a_public_reach_refuses_a_local_address_by_literal_by_name_and_on_a_redi
             refused,
         ]
     );
-    let any = client(Reach::Any).unwrap();
+    let any = Clients::new(Reach::Any).unwrap();
     for hop in ["to-literal", "to-name", "to-userinfo"] {
         let reached = outcome_with(&any, &format!("{site}/{hop}"), Expect::Status).await;
         assert_eq!(reached, (Outcome::Up, Some(200)), "{hop}");
@@ -193,7 +194,7 @@ async fn a_public_reach_refuses_a_local_address_by_literal_by_name_and_on_a_redi
 async fn a_public_reach_tells_a_name_without_an_answer_from_a_private_one_by_nothing() {
     let site = site().await;
     let port = site.rsplit(':').next().unwrap();
-    let public = client(Reach::Public).unwrap();
+    let public = Clients::new(Reach::Public).unwrap();
     let mut got = Vec::new();
     for url in [
         "http://nothing.invalid/ok",
@@ -204,7 +205,7 @@ async fn a_public_reach_tells_a_name_without_an_answer_from_a_private_one_by_not
     let refused = (Outcome::Down(Reason::NotPublic), None);
     assert_eq!(got, [refused.clone(), refused]);
     let any = outcome_with(
-        &client(Reach::Any).unwrap(),
+        &Clients::new(Reach::Any).unwrap(),
         "http://nothing.invalid/ok",
         Expect::Status,
     )
@@ -218,11 +219,12 @@ async fn a_public_reach_tells_a_name_without_an_answer_from_a_private_one_by_not
 #[tokio::test]
 async fn a_slow_response_is_a_timeout() {
     let slow = format!("{}/slow", site().await);
-    let short = Http {
-        timeout: Duration::from_millis(500),
-        ..http(&slow, Expect::Status)
-    };
-    let checked = check(&client(Reach::Any).unwrap(), &short).await;
+    let short = HttpTarget::get(
+        CheckUrl::parse(&slow).unwrap(),
+        Expect::Status,
+        Duration::from_millis(500),
+    );
+    let checked = check(&Clients::new(Reach::Any).unwrap(), &short).await;
     assert_eq!(checked.outcome, Outcome::Down(Reason::Timeout));
     assert_eq!(checked.status, None);
     assert!((500..1500).contains(&checked.ms), "{}", checked.ms);
@@ -244,17 +246,18 @@ async fn the_scheduler_checks_a_new_monitor_and_stores_the_result() {
     let dir = crate::test_support::scratch("check");
     let c = crate::store::open(&dir).unwrap();
     crate::store::create_project(&c, "shop").unwrap();
-    let target = Target::Http {
-        url: CheckUrl::parse(&format!("{}/down", site().await)).unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(5),
-    };
+    let target = Target::Http(HttpTarget::get(
+        CheckUrl::parse(&format!("{}/down", site().await)).unwrap(),
+        Expect::Status,
+        Duration::from_secs(5),
+    ));
     let m = NewMonitor::new("API", target, None).unwrap();
     let id = store::add(&c, 1, &m, 0).unwrap().id;
     let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8);
     let scheduler = tokio::spawn(run(
         crate::store::open(&dir).unwrap(),
-        client(Reach::Any).unwrap(),
+        readers(&dir).unwrap(),
+        Clients::new(Reach::Any).unwrap(),
         writer.sender.clone(),
         Duration::from_millis(10),
     ));
@@ -285,4 +288,111 @@ async fn the_scheduler_checks_a_new_monitor_and_stores_the_result() {
         .await
         .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A store in a scratch directory with a project, its writer and the
+/// checker's readers.
+struct Checker {
+    dir: std::path::PathBuf,
+    c: rusqlite::Connection,
+    writer: crate::store::Writer,
+    readers: Arc<super::http_store::Readers>,
+}
+
+impl Checker {
+    fn start(name: &str) -> Self {
+        let dir = crate::test_support::scratch(name);
+        let c = crate::store::open(&dir).unwrap();
+        crate::store::create_project(&c, "shop").unwrap();
+        let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8);
+        let readers = Arc::new(readers(&dir).unwrap());
+        Self {
+            dir,
+            c,
+            writer,
+            readers,
+        }
+    }
+
+    fn add(&self, name: &str, url: &str) -> i64 {
+        let target = Target::Http(http(url, Expect::Status));
+        let m = NewMonitor::new(name, target, None).unwrap();
+        store::add(&self.c, 1, &m, 0).unwrap().id
+    }
+
+    async fn check(&self, id: i64) {
+        let clients = Clients::new(Reach::Any).unwrap();
+        let sender = self.writer.sender.clone();
+        check_and_store(clients, Arc::clone(&self.readers), Due { id }, sender).await;
+    }
+
+    fn checks(&self, id: i64) -> Vec<(bool, Option<i64>, Option<String>)> {
+        self.c
+            .prepare("SELECT ok,status,reason FROM checks WHERE monitor_id=?1")
+            .unwrap()
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    async fn stop(self) {
+        let Self { dir, c, writer, .. } = self;
+        drop(writer.sender);
+        drop(writer.ui);
+        tokio::task::spawn_blocking(move || writer.thread.join().unwrap())
+            .await
+            .unwrap();
+        drop(c);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_row_davy_cannot_read_is_down_without_a_request_and_the_others_are_still_checked() {
+    let site = site().await;
+    let k = Checker::start("check-unreadable");
+    let broken = k.add("API", &format!("{site}/ok"));
+    let healthy = k.add("Shop", &format!("{site}/ok"));
+    k.c.execute(
+        "UPDATE monitors SET headers=?2 WHERE id=?1",
+        (broken, r#"[["Host","sk_live_51secret"]]"#),
+    )
+    .unwrap();
+    k.check(broken).await;
+    let down = (
+        false,
+        None,
+        Some("stored request cannot be read".to_owned()),
+    );
+    assert_eq!(k.checks(broken), [down]);
+    assert_eq!(store::list(&k.c).unwrap()[0].state, State::Failing);
+    // It waits for its next check as any failing monitor does, so it no
+    // longer comes first.
+    assert_eq!(due(&k.c, &k.readers, 0).unwrap(), [Due { id: healthy }]);
+    k.check(healthy).await;
+    assert_eq!(k.checks(healthy), [(true, Some(200), None)]);
+    k.stop().await;
+}
+
+#[tokio::test]
+async fn a_row_sqlite_fails_to_read_stores_nothing_and_waits_a_minute() {
+    let site = site().await;
+    let k = Checker::start("check-database");
+    let failed = k.add("API", &format!("{site}/ok"));
+    let other = k.add("Shop", &format!("{site}/ok"));
+    k.c.execute_batch("ALTER TABLE monitors DROP COLUMN body")
+        .unwrap();
+    k.check(failed).await;
+    assert_eq!(k.checks(failed), []);
+    // It waits a minute from the start of the check, so the other monitors
+    // take the checks in flight meanwhile.
+    assert_eq!(due(&k.c, &k.readers, 0).unwrap(), [Due { id: other }]);
+    let both = [Due { id: failed }, Due { id: other }];
+    assert_eq!(due(&k.c, &k.readers, i64::MAX).unwrap(), both);
+    let read = k.readers.read(failed, 7).await;
+    assert!(matches!(read, Err(ReadError::Database(_))), "{read:?}");
+    assert_eq!(due(&k.c, &k.readers, 6).unwrap(), [Due { id: other }]);
+    assert_eq!(due(&k.c, &k.readers, 7).unwrap(), both);
+    k.stop().await;
 }

@@ -1,6 +1,6 @@
 //! What HTTP checks and alert deliveries share when they reach a URL a
-//! user typed: the client, the addresses it may connect to, and the error
-//! text that never holds the URL.
+//! user typed: the client, the addresses it may connect to, the redirects
+//! it follows, and the error text that never holds the URL.
 
 use anyhow::Context as _;
 use reqwest::{
@@ -200,6 +200,29 @@ impl std::fmt::Display for NotPublic {
 
 impl std::error::Error for NotPublic {}
 
+/// The error of a redirect to another origin, from a client that follows
+/// only within the origin of its first request.
+#[derive(Debug)]
+pub struct OtherOrigin;
+
+impl std::fmt::Display for OtherOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("redirect to another origin")
+    }
+}
+
+impl std::error::Error for OtherOrigin {}
+
+/// Which redirects a client follows, fixed when it is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Follow {
+    /// Up to this many, to any origin. With 0, a redirect is the answer.
+    Any(usize),
+    /// Up to this many, each within the origin of the first request, the
+    /// same scheme, host and port.
+    Origin(usize),
+}
+
 /// Resolves a name to the addresses `Reach::Public` allows. The connection
 /// goes to what this returns, so a second DNS answer cannot swap in another
 /// address.
@@ -249,24 +272,32 @@ impl Client {
     /// With `Reach::Public`, fails when the addresses of this host cannot be
     /// read.
     pub fn new(reach: Reach, redirects: usize) -> anyhow::Result<Self> {
-        Self::build(reach, redirects, |builder| builder)
+        Self::build(reach, Follow::Any(redirects), |builder| builder)
+    }
+
+    /// Like `new`, and a redirect to another origin fails with
+    /// [`OtherOrigin`], so headers that carry a credential stay on the
+    /// origin they were set for.
+    pub fn within_origin(reach: Reach, redirects: usize) -> anyhow::Result<Self> {
+        Self::build(reach, Follow::Origin(redirects), |builder| builder)
     }
 
     /// Like `new`, and never through a proxy the environment names.
     pub fn without_proxy(reach: Reach, redirects: usize) -> anyhow::Result<Self> {
-        Self::build(reach, redirects, ClientBuilder::no_proxy)
+        Self::build(reach, Follow::Any(redirects), ClientBuilder::no_proxy)
     }
 
-    /// Like `new`, with `name` resolving to `addr` without the reach check,
-    /// so a test can stand in a public host for a local server.
+    /// Like `new` or `within_origin`, with `name` resolving to `addr`
+    /// without the reach check, so a test can stand in a public host for a
+    /// local server.
     #[cfg(test)]
     pub(crate) fn resolving(
         reach: Reach,
-        redirects: usize,
+        follow: Follow,
         name: &str,
         addr: SocketAddr,
     ) -> anyhow::Result<Self> {
-        Self::build(reach, redirects, |builder| builder.resolve(name, addr))
+        Self::build(reach, follow, |builder| builder.resolve(name, addr))
     }
 
     /// Like `new`, through the proxy at `proxy` as a caller's own setting,
@@ -274,12 +305,12 @@ impl Client {
     #[cfg(test)]
     pub(crate) fn proxied(reach: Reach, proxy: &str) -> anyhow::Result<Self> {
         let proxy = reqwest::Proxy::all(proxy)?;
-        Self::build(reach, 0, |builder| builder.proxy(proxy))
+        Self::build(reach, Follow::Any(0), |builder| builder.proxy(proxy))
     }
 
     fn build(
         reach: Reach,
-        redirects: usize,
+        follow: Follow,
         extra: impl FnOnce(ClientBuilder) -> ClientBuilder,
     ) -> anyhow::Result<Self> {
         if reach == Reach::Public {
@@ -295,7 +326,7 @@ impl Client {
             // is up. A fresh connection also times what a new visitor sees.
             .pool_max_idle_per_host(0);
         // After `extra`, so a caller cannot undo what keeps the reach.
-        let mut builder = extra(builder).redirect(policy(reach, redirects));
+        let mut builder = extra(builder).redirect(policy(reach, follow));
         if reach == Reach::Public {
             // A proxy would resolve the name itself, past the check.
             builder = builder.dns_resolver(PublicOnly).no_proxy();
@@ -316,18 +347,31 @@ impl Client {
     }
 }
 
-/// Follows up to `redirects` redirects to addresses `reach` allows. With 0,
-/// a redirect is the answer.
-fn policy(reach: Reach, redirects: usize) -> Policy {
+/// Follows redirects as `follow` says, each to an address `reach` allows.
+/// The reach holds on every hop, also within the origin.
+fn policy(reach: Reach, follow: Follow) -> Policy {
+    let (redirects, origin_only) = match follow {
+        Follow::Any(n) => (n, false),
+        Follow::Origin(n) => (n, true),
+    };
     if redirects == 0 {
         return Policy::none();
     }
     let limited = Policy::limited(redirects);
     Policy::custom(move |attempt| {
-        if reach.allows_url(attempt.url()) {
-            limited.redirect(attempt)
-        } else {
+        // The first of `previous` is the URL of the first request.
+        let elsewhere = || {
+            attempt
+                .previous()
+                .first()
+                .is_none_or(|first| first.origin() != attempt.url().origin())
+        };
+        if !reach.allows_url(attempt.url()) {
             attempt.error(NotPublic)
+        } else if origin_only && elsewhere() {
+            attempt.error(OtherOrigin)
+        } else {
+            limited.redirect(attempt)
         }
     })
 }
@@ -343,6 +387,13 @@ fn causes(e: &reqwest::Error) -> impl Iterator<Item = &(dyn std::error::Error + 
 #[must_use]
 pub fn not_public(e: &reqwest::Error) -> bool {
     causes(e).any(<dyn std::error::Error>::is::<NotPublic>)
+}
+
+/// True when a client built `within_origin` refused a redirect to another
+/// origin.
+#[must_use]
+pub fn other_origin(e: &reqwest::Error) -> bool {
+    causes(e).any(<dyn std::error::Error>::is::<OtherOrigin>)
 }
 
 /// Why a request failed, with its causes, cut to 200 characters. It never

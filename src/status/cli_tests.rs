@@ -32,11 +32,11 @@ fn fixture(name: &str) -> PathBuf {
     )
     .unwrap();
     crate::store::create_project(&c, "shop").unwrap();
-    let target = Target::Http {
-        url: CheckUrl::parse("https://shop.example/health").unwrap(),
-        expect: Expect::Status,
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(crate::monitor::http::HttpTarget::get(
+        CheckUrl::parse("https://shop.example/health").unwrap(),
+        Expect::Status,
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new("shop health", target, Some(Duration::from_mins(1))).unwrap();
     assert_eq!(monitors::add(&c, 1, &m, NOW - 3_600_000).unwrap().id, 1);
     let ok = |args: &[&str]| davy(&data, args, None).0.unwrap();

@@ -5,6 +5,8 @@ use crate::{
         CheckUrl, Expect, HeartbeatToken, NewMonitor, State, Target,
         checkin::MonitorSlug,
         checkin_store_tests::{memory, send},
+        http::HttpTarget,
+        http_store,
         store::{self, Added},
     },
 };
@@ -23,11 +25,11 @@ fn heartbeat(c: &Connection, project: i64, name: &str, slug: Option<&str>) -> Ad
 }
 
 fn site(c: &Connection) -> Added {
-    let target = Target::Http {
-        url: CheckUrl::parse("https://shop.example/health").unwrap(),
-        expect: Expect::Keyword("ok".into()),
-        timeout: Duration::from_secs(10),
-    };
+    let target = Target::Http(HttpTarget::get(
+        CheckUrl::parse("https://shop.example/health").unwrap(),
+        Expect::Keyword("ok".into()),
+        Duration::from_secs(10),
+    ));
     let m = NewMonitor::new("API", target, Some(Duration::from_mins(1))).unwrap();
     store::add(c, 1, &m, 0).unwrap()
 }
@@ -138,14 +140,13 @@ fn an_http_check_takes_its_new_url_expectation_and_timeout() {
     };
     let edited = edit(&c, id, &change, 0).unwrap();
     assert_eq!(edited.target, "https://shop.example/ready");
-    let due = store::due(&c, 0).unwrap();
     assert_eq!(
-        (due[0].url.as_str(), &due[0].expect, due[0].timeout),
-        (
-            "https://shop.example/ready",
-            &Expect::Status,
+        http_store::read(&c, id).unwrap(),
+        Some(HttpTarget::get(
+            CheckUrl::parse("https://shop.example/ready").unwrap(),
+            Expect::Status,
             Duration::from_secs(20)
-        )
+        ))
     );
 }
 
