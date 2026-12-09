@@ -12,7 +12,7 @@ use crate::{
     query,
     status::{
         Change as Edit, Effect, Impact, Kind, MAX_BODY, MAX_TITLE, NoticeState, Page, Slug, Text,
-        job::{Change, Job as StatusJob},
+        job::{Applied, Change, Job as StatusJob},
         json as public, report,
         store::{self, NewNotice, NewUpdate, Preview},
         view,
@@ -38,6 +38,27 @@ pub(super) const NOTE: &str = "A draft is never public. Published text reaches r
 
 /// A draft or a publish the writer applied left no preview: a bug.
 const NO_PREVIEW: &str = "the writer left no preview";
+
+/// A write without its ledger row: a bug, as every tool that writes needs
+/// a level above read, and the call hands those their row.
+const NO_ROW: &str = "no ledger row for this call";
+
+/// Why a write did not land: the change was refused, or the writer could
+/// not apply it (busy, stopped, or a database that failed), so the same
+/// call may pass later.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    Refused(String),
+    Error(String),
+}
+
+impl From<Failure> for String {
+    fn from(f: Failure) -> Self {
+        match f {
+            Failure::Refused(why) | Failure::Error(why) => why,
+        }
+    }
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -144,7 +165,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Publish a status draft: its text reaches the page, its feed and every cache in front, and cannot be taken back. Needs a token of level full that a person unlocked for publishing. Give the digest of the preview that was read: a draft that changed since is refused with its new preview, and a draft older than an update published since is refused with that update, so read them and draft again. Refused for a maintenance window that starts before the publish and when the page holds 1,000 notices. Returns the notice as status_pages shows it."
+        description = "Publish a status draft: its text reaches the page, its feed and every cache in front, and cannot be taken back. Needs a token of level full that a person unlocked for publishing. A person's draft is refused: a person publishes it with davy status publish. Give the digest of the preview that was read: a draft that changed since is refused with its new preview, and a draft older than an update published since is refused with that update, so read them and draft again. Refused for a maintenance window that starts before the publish and when the page holds 1,000 notices. Returns the notice as status_pages shows it."
     )]
     async fn status_publish(
         &self,
@@ -159,18 +180,30 @@ impl Tools {
         };
         let p = match self.write(&ctx, change, time::now_ms()).await {
             Ok(p) => p.ok_or(NO_PREVIEW)?,
-            Err(why) => return Err(self.refusal(why, req.draft, req.digest).await),
+            Err(Failure::Refused(why)) => {
+                return Err(self.refusal(why, req.draft, req.digest).await);
+            }
+            Err(Failure::Error(e)) => return Err(e),
         };
+        let (draft, id) = (p.draft, p.notice);
         let public_url = self.public_url.clone();
-        self.blocking(move |data| {
-            let c = query::open(data)?;
-            let page = page(&c, &p.page)?;
-            let base = base(&page, &public_url)?;
-            let notice = view::notice(&c, page.id, p.notice, time::now_ms())?
-                .with_context(|| format!("notice {} is gone", p.notice))?;
-            json(&json!({"notice": public::notice(&notice, &base)?, "note": NOTE}))
+        let read = self
+            .blocking(move |data| {
+                let c = query::open(data)?;
+                let page = page(&c, &p.page)?;
+                let base = base(&page, &public_url)?;
+                let notice = view::notice(&c, page.id, p.notice, time::now_ms())?
+                    .with_context(|| format!("notice {} is gone", p.notice))?;
+                json(&json!({"notice": public::notice(&notice, &base)?, "note": NOTE}))
+            })
+            .await;
+        // The text is public and its row written: an error now would have
+        // the agent publish it again.
+        read.or_else(|e| {
+            let read = format!("published, but the notice could not be read again: {e}");
+            json(&json!({"published": true, "draft": draft, "notice": id, "read": read, "note": NOTE}))
+                .map_err(|e| format!("{e:#}"))
         })
-        .await
     }
 
     #[tool(
@@ -189,18 +222,22 @@ impl Tools {
 
 impl Tools {
     /// Hands `change` by the caller to the writer with the call's ledger
-    /// row, then refreshes the page cache. Returns the preview a draft or
-    /// a publish left; a discard leaves none.
+    /// row, then refreshes the page cache when it landed. Returns the
+    /// preview a draft or a publish left; a discard leaves none. A call
+    /// without its row is refused, so nothing lands without one.
     async fn write(
         &self,
         ctx: &RequestContext<RoleServer>,
         change: Change,
         at: i64,
-    ) -> Result<Option<Preview>, String> {
+    ) -> Result<Option<Preview>, Failure> {
         let who = match super::access::caller(ctx).map(|c| c.actor) {
             Some(Actor::Token { name, .. }) => Who::Token(name),
             Some(Actor::Admin) => Who::Admin,
-            None => return Err("no caller on this request".to_owned()),
+            None => return Err(Failure::Error("no caller on this request".to_owned())),
+        };
+        let Some(recorder) = ctx.extensions.get::<Recorder>() else {
+            return Err(Failure::Error(NO_ROW.to_owned()));
         };
         let reply = Arc::new(OnceLock::new());
         let job = Job::Status(StatusJob {
@@ -209,13 +246,11 @@ impl Tools {
             change,
             reply: Arc::clone(&reply),
         });
-        let done = match ctx.extensions.get::<Recorder>() {
-            Some(recorder) => recorder.submit(&self.writes, job).await,
-            None => writer::submit(&self.writes, job).await,
-        };
-        self.refresh().await;
-        done.map_err(|e| e.to_string())?;
-        Ok(reply.get().cloned())
+        let done = recorder.submit(&self.writes, job).await;
+        if done.is_ok() {
+            self.refresh().await;
+        }
+        written(done, reply.get())
     }
 
     /// Rebuilds the pages a write changed, so readers see a publish at
@@ -269,6 +304,22 @@ impl Tools {
             Ok(Err(e)) => format!("{e:#}"),
             Err(e) => e,
         }
+    }
+}
+
+/// What a write ended as, from the writer's outcome and what the change
+/// gave. Only the change's own refusal is a refusal: the writer fails a
+/// change that was done, or refused, when its transaction rolls back, and
+/// then names that failure instead.
+fn written(
+    done: Result<(), writer::Refused>,
+    gave: Option<&Applied>,
+) -> Result<Option<Preview>, Failure> {
+    match (done, gave) {
+        (Ok(()), Some(Ok(p))) => Ok(p.clone()),
+        (Err(writer::Refused::Failed(e)), Some(Err(why))) if e == *why => Err(Failure::Refused(e)),
+        (Ok(()), _) => Err(Failure::Error(NO_PREVIEW.to_owned())),
+        (Err(e), _) => Err(Failure::Error(e.to_string())),
     }
 }
 

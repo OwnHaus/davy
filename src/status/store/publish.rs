@@ -18,7 +18,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// Publishes draft `draft` by `who` at `now`, when `digest` is the digest
 /// of its preview, and returns that preview. `force` publishes a stale
 /// draft, and only the CLI has it. The access layer decides which tokens
-/// may publish; the admin token never may.
+/// may publish; the admin token never may, and a token never publishes a
+/// person's draft, as it may not discard one either.
 pub fn publish(
     c: &Connection,
     who: &Who,
@@ -38,6 +39,12 @@ pub fn publish(
         let Some(p) = preview(c, draft)? else {
             return Ok(Err(format!("no draft {draft}")));
         };
+        if !author.is_person() && p.author.is_person() {
+            return Ok(Err(format!(
+                "draft {draft} is a person's, and a token publishes only drafts by tokens; \
+                 a person publishes it with davy status publish"
+            )));
+        }
         if p.digest != digest {
             return Ok(Err("the draft changed, read it again".to_owned()));
         }

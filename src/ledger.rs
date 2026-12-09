@@ -327,21 +327,28 @@ const REFUSED_ROWS: (&str, i64) = (
     KEEP_REFUSED,
 );
 
+/// The action of a publish on a status page, which [`insert`] keeps out
+/// of every cap.
+const PUBLISH: &str = "status_publish";
+
 /// Inserts the row of `e` and deletes the rows of `actor` in its group
 /// past the group's cap, oldest first. Each group only pushes out rows of
 /// its own, so a loop of refusals never pushes out a change. A change that
 /// deleted data is in no group: nothing but age deletes it, so a token
 /// cannot erase the record of its own destructive changes, and the writer
 /// refuses more than [`crate::tokens::MAX_DESTRUCTIVE`] of them per unlock
-/// instead. A person's rows and the CLI's, made at a person's pace, are in
-/// none either. The row takes the next number of its group, see [`CAPS`],
+/// instead. A publish that landed is in none either, as it cannot be taken
+/// back: the row is the only record of who made the text public, and the
+/// page bounds them (1,000 notices of 50 updates). A refused publish is
+/// capped, as it changed nothing. A person's rows and the CLI's, made at a
+/// person's pace, are in none either. The row takes the next number of its group, see [`CAPS`],
 /// so the rows past the cap are those numbered up to the cap below it:
 /// the newest number and that range each take one search of one index,
 /// whatever the ledger's size.
 fn insert(c: &Connection, actor: &str, e: &Entry, values: &[&dyn ToSql; 11]) -> Result<()> {
     let group = match (&e.who, e.outcome) {
         (Who::Person(_) | Who::Cli, _) => None,
-        (Who::Admin | Who::Token(_), Outcome::Done) if e.destructive => None,
+        (Who::Admin | Who::Token(_), Outcome::Done) if e.destructive || e.action == PUBLISH => None,
         (Who::Admin | Who::Token(_), Outcome::Done) => Some(DONE),
         (Who::Admin | Who::Token(_), Outcome::Error | Outcome::Denied) => Some(REFUSED_ROWS),
     };

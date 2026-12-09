@@ -9,15 +9,21 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::sync::{Arc, OnceLock};
 
-/// One status change by `who` at `at`. The writer leaves the preview a
-/// draft or a publish gave in `reply`, as a job returns only whether it
-/// was done.
+/// One status change by `who` at `at`. The writer leaves what the change
+/// gave in `reply`, as a job returns only whether it was done.
 pub struct Job {
     pub who: Who,
     pub at: i64,
     pub change: Change,
-    pub reply: Arc<OnceLock<Preview>>,
+    pub reply: Arc<OnceLock<Applied>>,
 }
+
+/// What a change gave: the preview a draft or a publish left, none for a
+/// discard, or the refusal. A refusal here tells the caller the change
+/// was refused, where the writer's own error may also be a database that
+/// failed: the transaction can still roll back after a change was done,
+/// and then `reply` holds what the change gave and the writer the error.
+pub type Applied = std::result::Result<Option<Preview>, String>;
 
 pub enum Change {
     Notice(NewNotice),
@@ -43,22 +49,22 @@ pub const NO_PROOF: &str = "only a token a person unlocked for publishing publis
 /// Applies `job` in the writer's transaction. The inner error is a
 /// refusal, and the store took back what the change wrote.
 pub fn apply(c: &Connection, job: &Job) -> Result<Result<(), String>> {
-    let result = match &job.change {
-        Change::Notice(n) => store::draft_notice(c, &job.who, job.at, n)?,
-        Change::Update(u) => store::draft_update(c, &job.who, job.at, u)?,
+    let result: Applied = match &job.change {
+        Change::Notice(n) => store::draft_notice(c, &job.who, job.at, n)?.map(Some),
+        Change::Update(u) => store::draft_update(c, &job.who, job.at, u)?.map(Some),
         Change::Publish {
             draft,
             digest,
             proof,
-        } => {
-            if let Some(why) = publish_refusal(c, &job.who, *proof)? {
-                return Ok(Err(why));
-            }
-            store::publish(c, &job.who, job.at, *draft, digest, false)?
-        }
-        Change::Discard { draft } => return store::discard(c, &job.who, *draft),
+        } => match publish_refusal(c, &job.who, *proof)? {
+            Some(why) => Err(why),
+            None => store::publish(c, &job.who, job.at, *draft, digest, false)?.map(Some),
+        },
+        Change::Discard { draft } => store::discard(c, &job.who, *draft)?.map(|()| None),
     };
-    Ok(result.map(|p| drop(job.reply.set(p))))
+    let done = result.as_ref().map(drop).map_err(Clone::clone);
+    drop(job.reply.set(result));
+    Ok(done)
 }
 
 /// Why a publish by `who` is refused before the store reads the draft: a

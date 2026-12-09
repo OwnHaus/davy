@@ -540,7 +540,7 @@ fn apply(
         store::write_batch(c, &[store::Write { job, done }]),
         [Ok(())]
     );
-    reply.get().cloned()
+    reply.get().cloned()?.ok().flatten()
 }
 
 #[test]
@@ -621,3 +621,6 @@ fn two_thousand_publishes_leave_the_destructive_budget_whole() {
     );
     assert_eq!(tokens::refusal(&c, unlocked).unwrap(), None);
 }
+
+#[path = "mcp_status_rows_tests.rs"]
+mod rows;
