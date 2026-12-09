@@ -4,7 +4,13 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Fixed
+
+- The build takes serde 1.0.230. The 0.7.0 binaries were built with serde 1.0.229, which was yanked from crates.io just before the release, so `scripts/verify-release` refused them and 0.7.0 was never published. This release holds everything listed under 0.7.0.
+
 ## 0.7.0 (2026-12-09)
+
+Not published: see 0.7.1.
 
 ### Added
 
