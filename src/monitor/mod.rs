@@ -11,7 +11,19 @@ mod checkin_store_tests;
 #[cfg(test)]
 mod checkin_tests;
 pub mod cli;
+pub mod dns;
+#[cfg(test)]
+mod dns_tests;
 pub mod edit;
+pub mod expiry;
+#[cfg(test)]
+mod expiry_tests;
+pub mod http;
+#[cfg(test)]
+mod http_tests;
+pub mod name;
+#[cfg(test)]
+mod name_tests;
 pub(crate) mod retention;
 #[cfg(test)]
 mod retention_tests;

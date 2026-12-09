@@ -29,7 +29,7 @@
       "id": "uptime-breadth",
       "title": "More kinds of uptime checks",
       "what": "HTTP methods, headers, auth and status codes, warnings before a certificate or domain expires, TCP and DNS checks, and maintenance windows that hold alerts.",
-      "status": "next"
+      "status": "in progress"
     },
     {
       "id": "status-page",
