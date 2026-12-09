@@ -204,3 +204,39 @@ fn uptime_counts_only_the_part_of_each_incident_inside_the_window() {
     assert_eq!(uptime(&[(100, Some(200)), (900, None)], 0, 1000), Some(0.8));
     assert_eq!(uptime(&[], 1000, 1000), None);
 }
+
+/// The marker test of "HTTP requests" in `docs/design.md` for `/ui/api`:
+/// a header value, a bearer token and a body hold markers, which no route
+/// shows.
+#[tokio::test]
+async fn no_route_shows_a_header_value_a_token_or_a_body() {
+    let now = time::now_ms();
+    let (s, cookie) = monitored(now);
+    s.db.execute_batch(
+        r#"UPDATE monitors SET method='POST', body=CAST('MARK-body-3' AS BLOB),
+           headers='[["X-Api-Key","MARK-header-1"],["Authorization","Bearer MARK-bearer-2"],["Content-Type","text/plain"]]'
+           WHERE id=1"#,
+    )
+    .unwrap();
+    check(&s, now, false, None);
+    incident(&s, now - HOUR, None);
+    let routes = [
+        "/ui/api/monitors",
+        "/ui/api/monitors/1",
+        "/ui/api/monitors/2",
+        "/ui/api/status",
+        "/ui/api/projects",
+        "/ui/api/notifications",
+        "/ui/api/me",
+    ];
+    let mut seen = String::new();
+    for route in routes {
+        let r = s.get(route, &[("cookie", &cookie)]).await;
+        assert_eq!(r.status, 200, "{route}");
+        seen += &r.body.to_string();
+    }
+    assert!(seen.contains("checkout"), "{seen}");
+    for marker in ["MARK-header-1", "MARK-bearer-2", "MARK-body-3"] {
+        assert!(!seen.contains(marker), "{marker} is in {seen}");
+    }
+}

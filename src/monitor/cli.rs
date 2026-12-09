@@ -2,15 +2,31 @@
 //! Writes from its own process, like the other commands that change the
 //! database.
 
-use super::{CheckUrl, Expect, NewMonitor, Target, checkin::MonitorSlug, edit::Edit, store};
+use super::{
+    CheckUrl, Expect, NewMonitor, Target,
+    checkin::MonitorSlug,
+    cli_request::{self, RequestFlags},
+    edit::Edit,
+    http::{HttpTarget, Method},
+    store::{self, Listed, Request},
+};
 use crate::{text, time};
 use clap::{ArgGroup, Args, Subcommand};
 use std::{
     borrow::Cow,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
+
+#[derive(Args)]
+pub struct MonitorArgs {
+    /// Turns on the parts of uptime checks that are not finished.
+    #[arg(long, global = true, hide = true)]
+    pub unstable_uptime: bool,
+    #[command(subcommand)]
+    pub command: Monitor,
+}
 
 #[derive(Subcommand)]
 pub enum Monitor {
@@ -39,6 +55,9 @@ pub enum Monitor {
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("target").required(true).args(["url", "heartbeat"])))]
+#[command(group(ArgGroup::new("request").multiple(true).conflicts_with("heartbeat").args([
+    "method", "header", "basic_auth", "bearer", "body", "expect_status", "no_redirects",
+])))]
 pub struct Add {
     /// The project slug whose channels get the alerts.
     project: String,
@@ -49,6 +68,8 @@ pub struct Add {
     /// The URL to GET. A status of 400 or more is down.
     #[arg(long)]
     url: Option<String>,
+    #[command(flatten)]
+    request: RequestFlags,
     /// Up only when the first 1 MiB of the body contains this text.
     #[arg(long, conflicts_with_all = ["no_keyword", "heartbeat"])]
     keyword: Option<String>,
@@ -77,9 +98,21 @@ pub struct Add {
 #[derive(Args)]
 #[command(group(ArgGroup::new("change").required(true).multiple(true).args([
     "project", "name", "every", "url", "keyword", "no_keyword", "status_only", "timeout", "grace",
-    "slug", "no_slug",
+    "slug", "no_slug", "method", "header", "basic_auth", "bearer", "no_headers", "body", "no_body",
+    "expect_status", "no_expect_status", "no_redirects", "redirects",
 ])))]
-#[command(group(ArgGroup::new("body").args(["keyword", "no_keyword", "status_only"])))]
+#[command(group(ArgGroup::new("search").args(["keyword", "no_keyword", "status_only"])))]
+// clap lists every member of a required group in the usage line, hidden
+// ones too, so this names the flags --help shows until step 17 unhides the rest.
+#[command(
+    override_usage = "davy monitor edit [OPTIONS] --data <DATA> <--project <PROJECT>|\
+--name <NAME>|--every <EVERY>|--url <URL>|--keyword <KEYWORD>|--no-keyword <NO_KEYWORD>|\
+--status-only|--timeout <TIMEOUT>|--grace <GRACE>|--slug <SLUG>|--no-slug> <ID>"
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a flag of davy monitor edit that clap fills"
+)]
 pub struct EditArgs {
     /// The ID that `davy monitor list` prints.
     id: i64,
@@ -97,6 +130,20 @@ pub struct EditArgs {
     /// The URL an HTTP check GETs.
     #[arg(long)]
     url: Option<String>,
+    #[command(flatten)]
+    request: RequestFlags,
+    /// Send no header.
+    #[arg(long, hide = true, conflicts_with_all = ["header", "basic_auth", "bearer"])]
+    no_headers: bool,
+    /// Send no body.
+    #[arg(long, hide = true, conflicts_with = "body")]
+    no_body: bool,
+    /// Up on every status below 400 again.
+    #[arg(long, hide = true, conflicts_with = "expect_status")]
+    no_expect_status: bool,
+    /// Follow redirects again, for a GET, HEAD or OPTIONS check.
+    #[arg(long, hide = true, conflicts_with = "no_redirects")]
+    redirects: bool,
     /// Up only when the first 1 MiB of the body contains this text.
     #[arg(long)]
     keyword: Option<String>,
@@ -132,14 +179,49 @@ fn safe(s: &str) -> Cow<'_, str> {
     text::printable(s, char::REPLACEMENT_CHARACTER)
 }
 
-pub fn run(out: &mut impl Write, command: Monitor) -> anyhow::Result<()> {
-    match command {
-        Monitor::Add(args) => add(out, args)?,
-        Monitor::List { data, json } => list(out, &data, json)?,
-        Monitor::Edit(args) => edit(out, args)?,
+/// Runs `args` with the process's standard error and input.
+pub fn main(out: &mut impl Write, args: MonitorArgs) -> anyhow::Result<()> {
+    run(
+        out,
+        &mut std::io::stderr(),
+        &mut std::io::stdin().lock(),
+        args,
+    )
+}
+
+/// Runs `args`. Notes go to `err`, so `out` holds only what scripts read,
+/// and `@-` reads `stdin`.
+pub fn run(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    stdin: &mut dyn Read,
+    args: MonitorArgs,
+) -> anyhow::Result<()> {
+    let unstable = args.unstable_uptime;
+    match args.command {
+        Monitor::Add(args) => {
+            gate(unstable, args.request.given())?;
+            add(out, err, stdin, &args)?;
+        }
+        Monitor::List { data, json } => list(out, &data, json, unstable)?,
+        Monitor::Edit(args) => {
+            gate(unstable, args.unstable_flag())?;
+            edit(out, err, stdin, args, unstable)?;
+        }
         Monitor::Remove { id, data } => remove(out, &data, id, time::now_ms())?,
     }
     Ok(())
+}
+
+/// Refuses a flag of the unfinished uptime checks without
+/// `--unstable-uptime`.
+fn gate(unstable: bool, flag: Option<&str>) -> anyhow::Result<()> {
+    match flag {
+        Some(flag) if !unstable => {
+            anyhow::bail!("{flag} is not finished, so it is off in this release")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Removes a monitor and names each status page that loses its component,
@@ -162,36 +244,130 @@ fn remove(out: &mut impl Write, data: &Path, id: i64, now: i64) -> anyhow::Resul
 /// Adds a monitor, with the check that its project is live in the same
 /// transaction, so a removal that commits in between cannot leave a
 /// monitor the removal sweep has to find.
-fn add(out: &mut impl Write, args: Add) -> anyhow::Result<()> {
-    let mut c = crate::store::open(&args.data)?;
-    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let project = crate::store::live_project(&tx, &args.project)?.map_err(anyhow::Error::msg)?;
-    let target = match args.url {
-        Some(url) => Target::Http(super::http::HttpTarget::get(
-            CheckUrl::parse(&url).map_err(anyhow::Error::msg)?,
-            match (args.keyword, args.no_keyword) {
-                (Some(k), _) => Expect::Keyword(k),
-                (None, Some(k)) => Expect::NoKeyword(k),
-                (None, None) => Expect::Status,
-            },
-            args.timeout.unwrap_or(super::DEFAULT_TIMEOUT),
-        )),
+fn add(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    stdin: &mut dyn Read,
+    args: &Add,
+) -> anyhow::Result<()> {
+    let target = match &args.url {
+        Some(url) => Target::Http(http(url, args, stdin)?),
         None => Target::Heartbeat {
             grace: args.grace.unwrap_or(super::DEFAULT_GRACE),
             slug: args.slug.as_deref().map(slug).transpose()?,
         },
     };
     let m = NewMonitor::new(&args.name, target, args.every).map_err(anyhow::Error::msg)?;
+    let mut c = crate::store::open(&args.data)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let project = crate::store::live_project(&tx, &args.project)?.map_err(anyhow::Error::msg)?;
     let added = store::add(&tx, project, &m, time::now_ms())?;
     tx.commit()?;
     writeln!(out, "{}\t{}", added.id, added.target)?;
+    if let Some(note) = args.request.method.and_then(cli_request::note) {
+        writeln!(err, "{note}")?;
+    }
     Ok(())
 }
 
-fn edit(out: &mut impl Write, args: EditArgs) -> anyhow::Result<()> {
+/// The HTTP check that `add` gives for `url`.
+fn http(url: &str, args: &Add, stdin: &mut dyn Read) -> anyhow::Result<HttpTarget> {
+    let r = &args.request;
+    r.stdin_once()?;
+    let expect = match (&args.keyword, &args.no_keyword) {
+        (Some(k), _) => Expect::Keyword(k.clone()),
+        (None, Some(k)) => Expect::NoKeyword(k.clone()),
+        (None, None) => Expect::Status,
+    };
+    HttpTarget::new(
+        CheckUrl::parse(url).map_err(anyhow::Error::msg)?,
+        r.method.unwrap_or(Method::Get),
+        r.headers(stdin, false)?.unwrap_or_default(),
+        r.body(stdin)?,
+        expect,
+        r.expect_status.clone(),
+        !r.no_redirects,
+        args.timeout.unwrap_or(super::DEFAULT_TIMEOUT),
+    )
+    .map_err(anyhow::Error::msg)
+}
+
+impl EditArgs {
+    /// The first flag given that `--unstable-uptime` turns on.
+    fn unstable_flag(&self) -> Option<&'static str> {
+        self.request.given().or_else(|| {
+            [
+                (self.no_headers, "--no-headers"),
+                (self.no_body, "--no-body"),
+                (self.no_expect_status, "--no-expect-status"),
+                (self.redirects, "--redirects"),
+            ]
+            .into_iter()
+            .find_map(|(given, flag)| given.then_some(flag))
+        })
+    }
+
+    /// The change these flags make, without the project, which needs the
+    /// store.
+    fn change(&self, stdin: &mut dyn Read) -> anyhow::Result<Edit> {
+        let r = &self.request;
+        r.stdin_once()?;
+        let expect = match (&self.keyword, &self.no_keyword, self.status_only) {
+            (Some(k), _, _) => Some(Expect::Keyword(k.clone())),
+            (None, Some(k), _) => Some(Expect::NoKeyword(k.clone())),
+            (None, None, true) => Some(Expect::Status),
+            (None, None, false) => None,
+        };
+        let slug = match (&self.slug, self.no_slug) {
+            (Some(s), _) => Some(Some(slug(s)?)),
+            (None, true) => Some(None),
+            (None, false) => None,
+        };
+        let headers = if self.no_headers {
+            Some(super::http::Headers::default())
+        } else {
+            r.headers(stdin, true)?
+        };
+        let body = if self.no_body {
+            Some(None)
+        } else {
+            r.body(stdin)?.map(Some)
+        };
+        let statuses = if self.no_expect_status {
+            Some(None)
+        } else {
+            r.expect_status.clone().map(Some)
+        };
+        let url = self.url.as_deref().map(CheckUrl::parse).transpose();
+        Ok(Edit {
+            project: None,
+            name: self.name.clone(),
+            every: self.every,
+            url: url.map_err(anyhow::Error::msg)?,
+            expect,
+            timeout: self.timeout,
+            method: r.method,
+            headers,
+            body,
+            statuses,
+            redirects: (self.redirects || r.no_redirects).then_some(self.redirects),
+            grace: self.grace,
+            slug,
+        })
+    }
+}
+
+fn edit(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    stdin: &mut dyn Read,
+    args: EditArgs,
+    unstable: bool,
+) -> anyhow::Result<()> {
+    let mut change = args.change(stdin)?;
     let mut c = crate::store::open(&args.data)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let project = args
+    change.project = args
         .project
         .map(|slug| crate::store::live_project(&tx, &slug)?.map_err(anyhow::Error::msg))
         .transpose()?;
@@ -205,30 +381,6 @@ fn edit(out: &mut impl Write, args: EditArgs) -> anyhow::Result<()> {
     if removing {
         anyhow::bail!("monitor {} belongs to a project being removed", args.id);
     }
-    let expect = match (args.keyword, args.no_keyword, args.status_only) {
-        (Some(k), _, _) => Some(Expect::Keyword(k)),
-        (None, Some(k), _) => Some(Expect::NoKeyword(k)),
-        (None, None, true) => Some(Expect::Status),
-        (None, None, false) => None,
-    };
-    let slug = match (args.slug, args.no_slug) {
-        (Some(s), _) => Some(Some(slug(&s)?)),
-        (None, true) => Some(None),
-        (None, false) => None,
-    };
-    let change = Edit {
-        project,
-        name: args.name,
-        every: args.every,
-        url: args
-            .url
-            .map(|u| CheckUrl::parse(&u).map_err(anyhow::Error::msg))
-            .transpose()?,
-        expect,
-        timeout: args.timeout,
-        grace: args.grace,
-        slug,
-    };
     let edited = super::edit::edit(&tx, args.id, &change, time::now_ms())?;
     let row = args
         .json
@@ -237,8 +389,20 @@ fn edit(out: &mut impl Write, args: EditArgs) -> anyhow::Result<()> {
         .flatten();
     tx.commit()?;
     match row {
-        Some(row) => writeln!(out, "{}", serde_json::to_string(&row)?)?,
-        None => writeln!(out, "{}\t{}", edited.id, edited.target)?,
+        Some(row) => writeln!(out, "{}", serde_json::to_string(&shown(row, unstable))?)?,
+        None => writeln!(out, "{}\t{}", edited.monitor.id, edited.monitor.target)?,
+    }
+    match edited.dropped.as_slice() {
+        [] => {}
+        [one] => writeln!(err, "note: this edit dropped the header {}", safe(one))?,
+        many => writeln!(
+            err,
+            "note: this edit dropped the headers {}",
+            safe(&many.join(", "))
+        )?,
+    }
+    if let Some(note) = change.method.and_then(cli_request::note) {
+        writeln!(err, "{note}")?;
     }
     Ok(())
 }
@@ -248,15 +412,26 @@ fn slug(s: &str) -> anyhow::Result<MonitorSlug> {
         .ok_or_else(|| anyhow::anyhow!("a slug is 1 to 50 characters of A-Z a-z 0-9 _ -"))
 }
 
-fn list(out: &mut impl Write, data: &Path, json: bool) -> anyhow::Result<()> {
-    let monitors = store::list(&crate::store::open(data)?)?;
+/// `m` without what `--unstable-uptime` turns on, unless it is given.
+fn shown(mut m: Listed, unstable: bool) -> Listed {
+    if !unstable {
+        m.request = None;
+    }
+    m
+}
+
+fn list(out: &mut impl Write, data: &Path, json: bool, unstable: bool) -> anyhow::Result<()> {
+    let monitors: Vec<Listed> = store::list(&crate::store::open(data)?)?
+        .into_iter()
+        .map(|m| shown(m, unstable))
+        .collect();
     if json {
         writeln!(out, "{}", serde_json::to_string(&monitors)?)?;
         return Ok(());
     }
     let at = |ms: Option<i64>| ms.map_or_else(|| "-".to_owned(), time::rfc3339_ms);
     for m in monitors {
-        writeln!(
+        write!(
             out,
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
             m.id,
@@ -267,6 +442,42 @@ fn list(out: &mut impl Write, data: &Path, json: bool) -> anyhow::Result<()> {
             at(m.last_check_at),
             at(m.open_since)
         )?;
+        if unstable {
+            write!(
+                out,
+                "\t{}",
+                m.request.as_ref().map_or_else(|| "-".into(), sends)
+            )?;
+        }
+        writeln!(out)?;
     }
     Ok(())
+}
+
+/// What an HTTP check sends, in one column: its method, header names, the
+/// size of its body, its expected statuses and which redirects it follows.
+fn sends(r: &Request) -> String {
+    match r {
+        Request::Sends {
+            method,
+            headers,
+            body_bytes,
+            statuses,
+            redirects,
+        } => {
+            let mut s = vec![(*method).to_owned()];
+            if !headers.is_empty() {
+                s.push(format!("headers {}", safe(&headers.join(","))));
+            }
+            if let Some(n) = body_bytes {
+                s.push(format!("body {n} bytes"));
+            }
+            if let Some(statuses) = statuses {
+                s.push(format!("expect {statuses}"));
+            }
+            s.push(format!("redirects {}", redirects.as_str()));
+            s.join(" ")
+        }
+        Request::Unreadable { unreadable } => format!("unreadable: {}", safe(unreadable)),
+    }
 }

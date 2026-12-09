@@ -127,7 +127,7 @@ fn a_row_that_no_longer_parses_names_the_monitor_and_header_but_no_value() {
     );
     assert_eq!(
         read(&b"sk_live_51secret".to_vec()),
-        "HTTP monitor 1: Invalid column type Blob at index: 2, name: headers"
+        "HTTP monitor 1: the column headers holds a value of the wrong type"
     );
 }
 

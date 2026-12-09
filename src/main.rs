@@ -60,10 +60,7 @@ enum Command {
         command: Project,
     },
     /// Uptime checks of a URL and heartbeats from cron jobs.
-    Monitor {
-        #[command(subcommand)]
-        command: monitor::cli::Monitor,
-    },
+    Monitor(monitor::cli::MonitorArgs),
     /// Where alerts about issues and monitors go.
     Channel {
         #[command(subcommand)]
@@ -336,7 +333,7 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::Version(args) => install::version::run(&mut out.lock(), &args)?,
         Command::McpConfig(args) => install::client::run(&mut out.lock(), &args)?,
         Command::Feedback(args) => feedback::run(&mut out.lock(), &args)?,
-        Command::Monitor { command } => monitor::cli::run(&mut out.lock(), command)?,
+        Command::Monitor(args) => monitor::cli::main(&mut out.lock(), args)?,
         Command::Channel { command } => alert::cli::run(&mut out.lock(), command)?,
         Command::User { command } => davy::accounts::cli::run(&mut out.lock(), command)?,
         Command::Oidc { command } => davy::oidc::cli::run(&mut out.lock(), command)?,

@@ -139,7 +139,14 @@ pub(super) fn stored_expect(
         (Some("status"), _) => Expect::Status,
         (Some("keyword"), Some(k)) => Expect::Keyword(k),
         (Some("no_keyword"), Some(k)) => Expect::NoKeyword(k),
-        (expect, _) => anyhow::bail!("HTTP monitor {id} has unknown expect {expect:?}"),
+        (Some(e @ ("keyword" | "no_keyword")), None) => {
+            anyhow::bail!("HTTP monitor {id} has expect {e} without a keyword")
+        }
+        (Some(e), _) => anyhow::bail!(
+            "HTTP monitor {id} has unknown expect {}",
+            crate::text::printable(e, char::REPLACEMENT_CHARACTER)
+        ),
+        (None, _) => anyhow::bail!("HTTP monitor {id} has no expect"),
     })
 }
 
@@ -387,6 +394,47 @@ pub struct Listed {
     pub last_check_at: Option<Timestamp>,
     /// When the open incident started.
     pub open_since: Option<Timestamp>,
+    /// What an HTTP monitor sends. None for every other kind.
+    #[serde(flatten)]
+    pub request: Option<Request>,
+}
+
+/// What an HTTP monitor sends, as a listing shows it: the header names and
+/// the size of the body, never a value.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Request {
+    Sends {
+        method: &'static str,
+        headers: Vec<String>,
+        body_bytes: Option<usize>,
+        /// The expected statuses, such as `200-299,301`. None counts every
+        /// status below 400 as up.
+        statuses: Option<String>,
+        /// Which redirects the check follows, as the checker picks its
+        /// client: `all`, `same_origin` or `none`.
+        redirects: super::http::Redirects,
+    },
+    /// The row holds what Davy cannot read as a request, with the error
+    /// of the read, which names a header by name and never holds a value.
+    Unreadable { unreadable: String },
+}
+
+impl Request {
+    fn of(id: i64, raw: &super::http_store::Raw) -> Self {
+        match raw.target(id) {
+            Ok(t) => Self::Sends {
+                method: t.method().as_str(),
+                headers: t.headers().names().map(str::to_owned).collect(),
+                body_bytes: t.body().map(super::http::Body::size),
+                statuses: t.statuses().map(ToString::to_string),
+                redirects: t.follows(),
+            },
+            Err(e) => Self::Unreadable {
+                unreadable: format!("{e:#}"),
+            },
+        }
+    }
 }
 
 /// Every monitor, oldest first.
@@ -403,16 +451,19 @@ fn listed(c: &Connection, id: Option<i64>) -> Result<Vec<Listed>> {
     let mut q = c.prepare(
         "SELECT m.id,p.slug,m.name,coalesce(m.url,'/api/heartbeat/'||m.heartbeat_token,'check-in '||m.slug),m.state,m.last_check_at,
          (SELECT started_at FROM incidents i WHERE i.monitor_id=m.id AND i.resolved_at IS NULL),
-         m.slug,m.source,m.kind,m.every_s,m.months,m.cron,m.zone,m.config_changes
+         m.slug,m.source,m.kind,m.every_s,m.months,m.cron,m.zone,m.config_changes,
+         m.url,m.method,m.headers,m.body,m.expect,m.keyword,m.statuses,m.redirects,m.timeout_s
          FROM monitors m JOIN projects p ON p.id=m.project_id WHERE ?1 IS NULL OR m.id=?1 ORDER BY m.id",
     )?;
     let rows = q.query_map([id], |r| {
-        let schedule = (r.get::<_, String>(9)? == "heartbeat").then(|| {
+        let (id, kind) = (r.get(0)?, r.get::<_, String>(9)?);
+        let request = (kind == "http").then(|| Request::of(id, &super::http_store::Raw::at(r, 15)));
+        let schedule = (kind == "heartbeat").then(|| {
             super::checkin_store::schedule_at(r, 10)
                 .map_or_else(|_| "invalid stored schedule".to_owned(), |s| s.to_string())
         });
         Ok(Listed {
-            id: r.get(0)?,
+            id,
             project: r.get(1)?,
             name: r.get(2)?,
             target: r.get(3)?,
@@ -423,6 +474,7 @@ fn listed(c: &Connection, id: Option<i64>) -> Result<Vec<Listed>> {
             state: r.get(4)?,
             last_check_at: r.get(5)?,
             open_since: r.get(6)?,
+            request,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

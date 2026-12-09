@@ -271,8 +271,13 @@ impl Headers {
     /// none is a credential and a redirect may take them to another origin.
     #[must_use]
     pub fn only_safe(&self) -> bool {
+        self.credentials().next().is_none()
+    }
+
+    /// The names off the safe list, each of which may carry a credential.
+    pub fn credentials(&self) -> impl Iterator<Item = &str> {
         self.names()
-            .all(|name| SAFE.contains(&folded(name).as_str()))
+            .filter(|name| !SAFE.contains(&folded(name).as_str()))
     }
 
     /// Each name with its value. Only the checker and the store read them.
@@ -391,6 +396,29 @@ impl fmt::Display for Statuses {
     }
 }
 
+/// Which redirects a check follows, as [`HttpTarget::follows`] decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Redirects {
+    /// Up to 5, to any origin.
+    All,
+    /// Up to 5, within the origin of the URL.
+    SameOrigin,
+    /// None, so the first answer is judged.
+    None,
+}
+
+impl Redirects {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::SameOrigin => "same_origin",
+            Self::None => "none",
+        }
+    }
+}
+
 /// What an HTTP monitor sends and how it judges the answer. Only
 /// [`HttpTarget::new`] and [`HttpTarget::get`] build one, so the rules
 /// between the fields hold.
@@ -493,6 +521,20 @@ impl HttpTarget {
 
     pub fn redirects(&self) -> bool {
         self.redirects
+    }
+
+    /// Which redirects the check follows. A method with effects and
+    /// `--no-redirects` follow none. A header off the safe list keeps the
+    /// check within its origin, and any other check follows as one without
+    /// headers does. The checker picks its client by this.
+    pub fn follows(&self) -> Redirects {
+        if !self.redirects || !self.method.follows_redirects() {
+            Redirects::None
+        } else if self.headers.only_safe() {
+            Redirects::All
+        } else {
+            Redirects::SameOrigin
+        }
     }
 
     pub fn timeout(&self) -> Duration {

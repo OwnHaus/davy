@@ -76,7 +76,7 @@ fn an_edit_keeps_the_id_token_checks_and_incidents() {
         every: Some(2 * HOUR),
         ..Edit::default()
     };
-    assert_eq!(edit(&c, added.id, &change, 3_000).unwrap(), added);
+    assert_eq!(edit(&c, added.id, &change, 3_000).unwrap().monitor, added);
     assert_eq!(store::by_token(&c, &token(&added)).unwrap(), Some(added.id));
     assert_eq!(
         count(&c, "SELECT count(*) FROM checks WHERE monitor_id=1"),
@@ -138,7 +138,7 @@ fn an_http_check_takes_its_new_url_expectation_and_timeout() {
         timeout: Some(Duration::from_secs(20)),
         ..Edit::default()
     };
-    let edited = edit(&c, id, &change, 0).unwrap();
+    let edited = edit(&c, id, &change, 0).unwrap().monitor;
     assert_eq!(edited.target, "https://shop.example/ready");
     assert_eq!(
         http_store::read(&c, id).unwrap(),
@@ -229,7 +229,7 @@ fn a_monitor_keeps_its_kind() {
     for change in to_http {
         assert_eq!(
             refused(&c, beat, &change),
-            "monitor 2 is a heartbeat, so it has no URL, keyword or timeout. \
+            "monitor 2 is a heartbeat, so it has no URL, request, keyword or timeout. \
              A monitor keeps its kind: add an HTTP check and remove this one"
         );
     }
@@ -278,7 +278,7 @@ fn a_monitor_made_by_check_ins_only_takes_a_new_name() {
         name: Some("Billing sync".into()),
         ..Edit::default()
     };
-    let edited = edit(&c, id, &rename, 0).unwrap();
+    let edited = edit(&c, id, &rename, 0).unwrap().monitor;
     assert_eq!(edited.target, "check-in sync");
     assert_eq!(
         row(&c, id),
@@ -317,7 +317,7 @@ fn a_moved_monitor_brings_its_open_incident_to_the_new_project() {
         project: Some(2),
         ..Edit::default()
     };
-    assert_eq!(edit(&c, added.id, &change, 2_000).unwrap(), added);
+    assert_eq!(edit(&c, added.id, &change, 2_000).unwrap().monitor, added);
     let carried: String = c
         .query_row(
             "SELECT payload FROM notifications WHERE channel_id=2",

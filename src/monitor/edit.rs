@@ -4,7 +4,7 @@
 use super::{
     CheckUrl, Expect, NewMonitor, Target,
     checkin::MonitorSlug,
-    http::HttpTarget,
+    http::{Body, Headers, HttpTarget, Method, Statuses},
     http_store,
     store::{self, Added},
 };
@@ -26,6 +26,15 @@ pub struct Edit {
     pub url: Option<CheckUrl>,
     pub expect: Option<Expect>,
     pub timeout: Option<Duration>,
+    pub method: Option<Method>,
+    /// Replaces the whole list, as a merge with values nobody can read
+    /// would leave unclear which ones are sent. Empty clears it.
+    pub headers: Option<Headers>,
+    /// `Some(None)` removes the body.
+    pub body: Option<Option<Body>>,
+    /// `Some(None)` counts every status below 400 as up again.
+    pub statuses: Option<Option<Statuses>>,
+    pub redirects: Option<bool>,
     pub grace: Option<Duration>,
     /// `Some(None)` removes the slug.
     pub slug: Option<Option<MonitorSlug>>,
@@ -33,7 +42,14 @@ pub struct Edit {
 
 impl Edit {
     fn changes_http(&self) -> bool {
-        self.url.is_some() || self.expect.is_some() || self.timeout.is_some()
+        self.url.is_some()
+            || self.expect.is_some()
+            || self.timeout.is_some()
+            || self.method.is_some()
+            || self.headers.is_some()
+            || self.body.is_some()
+            || self.statuses.is_some()
+            || self.redirects.is_some()
     }
 
     fn changes_heartbeat(&self) -> bool {
@@ -48,29 +64,53 @@ struct Stored {
     sdk: bool,
     name: String,
     every: Duration,
-    target: Target,
+    kind: Kind,
     token: Option<String>,
+}
+
+/// The kind of a stored monitor. An HTTP check's columns stay as stored,
+/// so an edit parses only those it keeps.
+enum Kind {
+    Http(http_store::Raw),
+    Heartbeat {
+        grace: Duration,
+        slug: Option<MonitorSlug>,
+    },
 }
 
 impl Stored {
     fn slug(&self) -> Option<&MonitorSlug> {
-        match &self.target {
-            Target::Heartbeat { slug, .. } => slug.as_ref(),
-            Target::Http(_) => None,
+        match &self.kind {
+            Kind::Heartbeat { slug, .. } => slug.as_ref(),
+            Kind::Http(_) => None,
         }
     }
 }
 
-/// Applies `e` to monitor `id` in place and returns what [`store::add`]
-/// returns for it. Call it in a transaction: a move can queue a notice.
-pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Added> {
+/// What [`edit`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Edited {
+    /// What [`store::add`] returns for the monitor.
+    pub monitor: Added,
+    /// The names of the stored headers that a replacing list left out, so
+    /// the edit can say they are no longer sent.
+    pub dropped: Vec<String>,
+}
+
+/// Applies `e` to monitor `id` in place. Call it in a transaction: a move
+/// can queue a notice.
+pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Edited> {
     let Some(old) = read(c, id)? else {
         bail!("no monitor {id}");
     };
     if old.sdk {
-        return rename(c, id, &old, e);
+        let monitor = rename(c, id, &old, e)?;
+        return Ok(Edited {
+            monitor,
+            dropped: Vec::new(),
+        });
     }
-    let m = merged(id, &old, e)?;
+    let (m, dropped) = merged(id, &old, e)?;
     if let Some(Some(_)) = &e.slug {
         let pages = crate::status::store::pages_of_monitor(c, id)?;
         if !pages.is_empty() {
@@ -110,40 +150,32 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Added> 
             format!("/api/heartbeat/{token}")
         }
     };
-    Ok(Added { id, target })
+    Ok(Edited {
+        monitor: Added { id, target },
+        dropped,
+    })
 }
 
-/// The stored monitor with `e` applied, held to the limits of `add`.
-fn merged(id: i64, old: &Stored, e: &Edit) -> Result<NewMonitor> {
-    let target = match &old.target {
-        Target::Http(http) => {
+/// The stored monitor with `e` applied, held to the limits of `add`, and
+/// the names of the stored headers a replacing list leaves out.
+fn merged(id: i64, old: &Stored, e: &Edit) -> Result<(NewMonitor, Vec<String>)> {
+    let mut dropped = Vec::new();
+    let target = match &old.kind {
+        Kind::Http(raw) => {
             if e.changes_heartbeat() {
                 bail!(
                     "monitor {id} is an HTTP check, so it has no grace period or slug. \
                      A monitor keeps its kind: add a heartbeat and remove this one"
                 );
             }
-            // What the edit does not name stays as stored, and the rules
-            // between the fields hold for the result, so a keyword is
-            // refused on a HEAD check.
-            Target::Http(
-                HttpTarget::new(
-                    e.url.clone().unwrap_or_else(|| http.url().clone()),
-                    http.method(),
-                    http.headers().clone(),
-                    http.body().cloned(),
-                    e.expect.clone().unwrap_or_else(|| http.expect().clone()),
-                    http.statuses().cloned(),
-                    http.redirects(),
-                    e.timeout.unwrap_or(http.timeout()),
-                )
-                .map_err(anyhow::Error::msg)?,
-            )
+            let (target, names) = merged_http(id, raw, e)?;
+            dropped = names;
+            Target::Http(target)
         }
-        Target::Heartbeat { grace, slug } => {
+        Kind::Heartbeat { grace, slug } => {
             if e.changes_http() {
                 bail!(
-                    "monitor {id} is a heartbeat, so it has no URL, keyword or timeout. \
+                    "monitor {id} is a heartbeat, so it has no URL, request, keyword or timeout. \
                      A monitor keeps its kind: add an HTTP check and remove this one"
                 );
             }
@@ -154,7 +186,165 @@ fn merged(id: i64, old: &Stored, e: &Edit) -> Result<NewMonitor> {
         }
     };
     let name = e.name.as_deref().unwrap_or(&old.name);
-    NewMonitor::new(name, target, Some(e.every.unwrap_or(old.every))).map_err(anyhow::Error::msg)
+    let m = NewMonitor::new(name, target, Some(e.every.unwrap_or(old.every)))
+        .map_err(anyhow::Error::msg)?;
+    Ok((m, dropped))
+}
+
+/// The stored HTTP check with `e` applied, and the names of the stored
+/// headers a replacing list leaves out. What the edit does not name stays
+/// as stored, and the rules between the fields hold for the result, so a
+/// keyword is refused on a HEAD check. Only the columns the edit keeps are
+/// parsed, so one that no longer parses is replaced rather than read.
+fn merged_http(id: i64, raw: &http_store::Raw, e: &Edit) -> Result<(HttpTarget, Vec<String>)> {
+    let url = e
+        .url
+        .clone()
+        .map_or_else(|| kept(raw.url(id), "--url"), Ok)?;
+    let headers = e
+        .headers
+        .clone()
+        .map_or_else(|| kept(raw.headers(id), "--header or --no-headers"), Ok)?;
+    let body = e
+        .body
+        .clone()
+        .map_or_else(|| kept(raw.body(id), "--body or --no-body"), Ok)?;
+    if e.url.is_some() {
+        stays_on_origin(id, raw, e, &url, &headers, body.as_ref())?;
+    }
+    let method = e
+        .method
+        .map_or_else(|| kept(raw.method(id), "--method"), Ok)?;
+    if e.redirects == Some(true) && !method.follows_redirects() {
+        bail!(
+            "a {} check never follows a redirect, so --redirects has nothing to turn on. Give \
+             --method GET, HEAD or OPTIONS with it",
+            method.as_str()
+        );
+    }
+    if let (Some(new), None, Some(b)) = (&e.headers, &e.body, &body)
+        && !headers.has("content-type")
+    {
+        let (how, fix) = if new.is_empty() {
+            ("clears", "Give --no-body as well")
+        } else {
+            (
+                "replaces",
+                "Give --header with a Content-Type as well, or --no-body",
+            )
+        };
+        bail!(
+            "monitor {id} keeps its body of {}, and the edit {how} every stored header, the \
+             Content-Type the body needs among them. {fix}",
+            bytes(b.size())
+        );
+    }
+    let expect = match &e.expect {
+        Some(expect) => expect.clone(),
+        None => kept(raw.expect(id), "--keyword, --no-keyword or --status-only")?,
+    };
+    let redirects = e.redirects.map_or_else(
+        || kept(raw.redirects(id), "--redirects or --no-redirects"),
+        Ok,
+    )?;
+    let dropped = dropped(id, raw, e);
+    let target = HttpTarget::new(
+        url,
+        method,
+        headers,
+        body,
+        expect,
+        e.statuses.clone().map_or_else(
+            || kept(raw.statuses(id), "--expect-status or --no-expect-status"),
+            Ok,
+        )?,
+        redirects,
+        e.timeout
+            .map_or_else(|| kept(raw.timeout(id), "--timeout"), Ok)?,
+    )
+    .map_err(anyhow::Error::msg)?;
+    Ok((target, dropped))
+}
+
+/// Refuses an edit that moves the URL to another origin while it keeps a
+/// header off the safe list or a body, as the new origin would get them.
+/// A stored URL that no longer parses has no origin to stay within.
+fn stays_on_origin(
+    id: i64,
+    raw: &http_store::Raw,
+    e: &Edit,
+    url: &CheckUrl,
+    headers: &Headers,
+    body: Option<&Body>,
+) -> Result<()> {
+    if raw.url(id).is_ok_and(|old| old.same_origin(url)) {
+        return Ok(());
+    }
+    let names: Vec<&str> = match e.headers {
+        Some(_) => Vec::new(),
+        None => headers.credentials().collect(),
+    };
+    let body = body.filter(|_| e.body.is_none());
+    let (mut sent, mut fixes) = (Vec::new(), Vec::new());
+    match names.as_slice() {
+        [] => {}
+        [one] => sent.push(format!("the header {one}")),
+        many => sent.push(format!("the headers {}", many.join(", "))),
+    }
+    if !names.is_empty() {
+        fixes
+            .push("Give --header, --bearer or --basic-auth again for the new URL, or --no-headers");
+    }
+    if let Some(b) = body {
+        sent.push(format!("a body of {}", bytes(b.size())));
+        fixes.push("Give --body again for the new URL, or --no-body");
+    }
+    if sent.is_empty() {
+        return Ok(());
+    }
+    let them = if names.len() + usize::from(body.is_some()) == 1 {
+        "it"
+    } else {
+        "them"
+    };
+    bail!(
+        "monitor {id} sends {}, and --url moves {them} to another origin, which would get {them} \
+         too. {}",
+        sent.join(" and "),
+        fixes.join(". ")
+    )
+}
+
+fn bytes(n: usize) -> String {
+    if n == 1 {
+        "1 byte".to_owned()
+    } else {
+        format!("{n} bytes")
+    }
+}
+
+/// The names of the stored headers that a replacing list leaves out, for
+/// the note of the edit. None when the edit keeps or clears the list.
+fn dropped(id: i64, raw: &http_store::Raw, e: &Edit) -> Vec<String> {
+    let Some(new) = e.headers.as_ref().filter(|h| !h.is_empty()) else {
+        return Vec::new();
+    };
+    match raw.headers(id) {
+        Ok(old) => old
+            .names()
+            .filter(|name| !new.has(name))
+            .map(str::to_owned)
+            .collect(),
+        // A stored list that does not parse is the one the edit repairs,
+        // and its names are part of what does not parse.
+        Err(_repaired) => Vec::new(),
+    }
+}
+
+/// A stored column the edit keeps, or the error of its read with the flag
+/// that replaces it.
+fn kept<T>(read: Result<T>, flag: &str) -> Result<T> {
+    read.map_err(|e| anyhow::anyhow!("{e:#}. Give {flag} to replace it"))
 }
 
 /// A monitor made by check-ins gets its schedule from them and is found by
@@ -194,26 +384,20 @@ fn read(c: &Connection, id: i64) -> Result<Option<Stored>> {
                     name: r.get(2)?,
                     every: secs(r.get(3)?),
                     token: r.get(4)?,
-                    target: Target::Heartbeat {
-                        grace: secs(r.get(5)?),
-                        slug: slug.as_deref().and_then(MonitorSlug::parse),
+                    kind: if r.get::<_, bool>(7)? {
+                        Kind::Http(http_store::Raw::at(r, 8))
+                    } else {
+                        Kind::Heartbeat {
+                            grace: secs(r.get(5)?),
+                            slug: slug.as_deref().and_then(MonitorSlug::parse),
+                        }
                     },
                 };
-                let http = r
-                    .get::<_, bool>(7)?
-                    .then(|| http_store::Raw::at(r, 8))
-                    .transpose()?;
-                Ok((stored, http))
+                Ok(stored)
             },
         )
         .optional()?;
-    let Some((mut stored, http)) = row else {
-        return Ok(None);
-    };
-    if let Some(raw) = http {
-        stored.target = Target::Http(raw.target(id)?);
-    }
-    Ok(Some(stored))
+    Ok(row)
 }
 
 fn secs(s: Option<i64>) -> Duration {

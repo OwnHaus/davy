@@ -5,13 +5,13 @@
 //! starts. See "Shared rules for the new kinds" in `docs/design.md`.
 
 use super::{
-    CheckUrl,
+    CheckUrl, Expect,
     http::{Body, Headers, HttpTarget, Method, Statuses},
     store,
 };
 use crate::event::Timestamp;
 use anyhow::{Context as _, Result};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, types::FromSql};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -32,77 +32,126 @@ ALTER TABLE monitors ADD COLUMN redirects INTEGER;";
 /// Undoes [`MIGRATION`], for tests that run the migrations again.
 pub const UNDO: &str = "ALTER TABLE monitors DROP COLUMN redirects; ALTER TABLE monitors DROP COLUMN statuses; ALTER TABLE monitors DROP COLUMN body; ALTER TABLE monitors DROP COLUMN headers; ALTER TABLE monitors DROP COLUMN method;";
 
-/// The columns of an HTTP target as stored. It has no `Debug`, as it holds
-/// the headers and the body.
+/// One column as stored, or the name of the column when its value is
+/// not of the column's type.
+type Column<T> = Result<Option<T>, &'static str>;
+
+/// The columns of an HTTP target as stored, each read on its own, so a
+/// value of the wrong type in one column leaves the others readable. It
+/// has no `Debug`, as it holds the headers and the body.
 pub(super) struct Raw {
-    url: Option<String>,
-    method: Option<String>,
-    headers: Option<String>,
-    body: Option<Vec<u8>>,
-    expect: Option<String>,
-    keyword: Option<String>,
-    statuses: Option<String>,
-    redirects: Option<bool>,
-    timeout: Option<i64>,
+    url: Column<String>,
+    method: Column<String>,
+    headers: Column<String>,
+    body: Column<Vec<u8>>,
+    expect: Column<String>,
+    keyword: Column<String>,
+    statuses: Column<String>,
+    redirects: Column<bool>,
+    timeout: Column<i64>,
 }
 
 impl Raw {
     /// The columns `url`, `method`, `headers`, `body`, `expect`,
     /// `keyword`, `statuses`, `redirects` and `timeout_s` of `r`, in this
     /// order from index `first`.
-    pub(super) fn at(r: &Row<'_>, first: usize) -> rusqlite::Result<Self> {
-        Ok(Self {
-            url: r.get(first)?,
-            method: r.get(first + 1)?,
-            headers: r.get(first + 2)?,
-            body: r.get(first + 3)?,
-            expect: r.get(first + 4)?,
-            keyword: r.get(first + 5)?,
-            statuses: r.get(first + 6)?,
-            redirects: r.get(first + 7)?,
-            timeout: r.get(first + 8)?,
-        })
+    pub(super) fn at(r: &Row<'_>, first: usize) -> Self {
+        fn column<T: FromSql>(r: &Row<'_>, i: usize, name: &'static str) -> Column<T> {
+            r.get(i).map_err(|_names_the_type| name)
+        }
+        Self {
+            url: column(r, first, "url"),
+            method: column(r, first + 1, "method"),
+            headers: column(r, first + 2, "headers"),
+            body: column(r, first + 3, "body"),
+            expect: column(r, first + 4, "expect"),
+            keyword: column(r, first + 5, "keyword"),
+            statuses: column(r, first + 6, "statuses"),
+            redirects: column(r, first + 7, "redirects"),
+            timeout: column(r, first + 8, "timeout_s"),
+        }
     }
 
     /// The target of monitor `id`. An error names the monitor and a header
     /// by name, never a header value or the body.
-    pub(super) fn target(self, id: i64) -> Result<HttpTarget> {
-        let fail = |e: String| anyhow::anyhow!("HTTP monitor {id}: {e}");
-        let url = CheckUrl::parse(self.url.as_deref().unwrap_or_default()).map_err(fail)?;
-        let method = self
-            .method
-            .as_deref()
-            .map_or(Ok(Method::Get), Method::parse)
-            .map_err(fail)?;
-        let headers = self
-            .headers
-            .as_deref()
-            .map_or_else(|| Ok(Headers::default()), decode)
-            .map_err(fail)?;
-        let body = self.body.map(Body::parse).transpose().map_err(fail)?;
-        let expect = store::stored_expect(id, self.expect.as_deref(), self.keyword)?;
-        let statuses = self
-            .statuses
-            .as_deref()
-            .map(Statuses::parse)
-            .transpose()
-            .map_err(fail)?;
-        let timeout = self
-            .timeout
-            .and_then(|s| u64::try_from(s).ok())
-            .with_context(|| format!("HTTP monitor {id} has no timeout"))?;
+    pub(super) fn target(&self, id: i64) -> Result<HttpTarget> {
         HttpTarget::new(
-            url,
-            method,
-            headers,
-            body,
-            expect,
-            statuses,
-            self.redirects != Some(false),
-            Duration::from_secs(timeout),
+            self.url(id)?,
+            self.method(id)?,
+            self.headers(id)?,
+            self.body(id)?,
+            self.expect(id)?,
+            self.statuses(id)?,
+            self.redirects(id)?,
+            self.timeout(id)?,
         )
-        .map_err(fail)
+        .map_err(|e| fail(id, &e))
     }
+
+    // Each column on its own, so an edit reads only the columns it keeps
+    // and can replace one that no longer parses.
+
+    pub(super) fn url(&self, id: i64) -> Result<CheckUrl> {
+        CheckUrl::parse(typed(id, &self.url)?.map_or("", String::as_str)).map_err(|e| fail(id, &e))
+    }
+
+    pub(super) fn method(&self, id: i64) -> Result<Method> {
+        typed(id, &self.method)?
+            .map_or(Ok(Method::Get), |m| Method::parse(m))
+            .map_err(|e| fail(id, &e))
+    }
+
+    pub(super) fn headers(&self, id: i64) -> Result<Headers> {
+        typed(id, &self.headers)?
+            .map_or_else(|| Ok(Headers::default()), |h| decode(h))
+            .map_err(|e| fail(id, &e))
+    }
+
+    pub(super) fn body(&self, id: i64) -> Result<Option<Body>> {
+        typed(id, &self.body)?
+            .map(|b| Body::parse(b.clone()))
+            .transpose()
+            .map_err(|e| fail(id, &e))
+    }
+
+    pub(super) fn expect(&self, id: i64) -> Result<Expect> {
+        let expect = typed(id, &self.expect)?.map(String::as_str);
+        store::stored_expect(id, expect, typed(id, &self.keyword)?.cloned())
+    }
+
+    pub(super) fn statuses(&self, id: i64) -> Result<Option<Statuses>> {
+        typed(id, &self.statuses)?
+            .map(|s| Statuses::parse(s))
+            .transpose()
+            .map_err(|e| fail(id, &e))
+    }
+
+    /// `NULL` follows as the method allows.
+    pub(super) fn redirects(&self, id: i64) -> Result<bool> {
+        Ok(typed(id, &self.redirects)? != Some(&false))
+    }
+
+    pub(super) fn timeout(&self, id: i64) -> Result<Duration> {
+        let secs = typed(id, &self.timeout)?
+            .and_then(|s| u64::try_from(*s).ok())
+            .with_context(|| format!("HTTP monitor {id} has no timeout"))?;
+        Ok(Duration::from_secs(secs))
+    }
+}
+
+/// The value of `column`, or an error that names the column of monitor
+/// `id` whose value is of the wrong type.
+fn typed<T>(id: i64, column: &Column<T>) -> Result<Option<&T>> {
+    column.as_ref().map(Option::as_ref).map_err(|name| {
+        fail(
+            id,
+            &format!("the column {name} holds a value of the wrong type"),
+        )
+    })
+}
+
+fn fail(id: i64, e: &str) -> anyhow::Error {
+    anyhow::anyhow!("HTTP monitor {id}: {e}")
 }
 
 /// Headers stored as a JSON list of `[name, value]` pairs. The error holds
@@ -140,8 +189,8 @@ impl std::error::Error for ReadError {}
 /// gone, is not an HTTP check or belongs to a project being removed.
 pub fn read(c: &Connection, id: i64) -> Result<Option<HttpTarget>, ReadError> {
     let database = |e: rusqlite::Error| ReadError::Database(e.into());
-    // The row converts inside the query, so a failure to convert a value
-    // stays apart from a failure of SQLite.
+    // Each value converts on its own inside the query, so a value of the
+    // wrong type stays apart from a failure of SQLite.
     let raw = c
         .prepare_cached(
             "SELECT url,method,headers,body,expect,keyword,statuses,redirects,timeout_s FROM monitors
@@ -154,10 +203,7 @@ pub fn read(c: &Connection, id: i64) -> Result<Option<HttpTarget>, ReadError> {
     let Some(raw) = raw else {
         return Ok(None);
     };
-    raw.map_err(|e| anyhow::anyhow!("HTTP monitor {id}: {e}"))
-        .and_then(|raw| raw.target(id))
-        .map(Some)
-        .map_err(ReadError::Unreadable)
+    raw.target(id).map(Some).map_err(ReadError::Unreadable)
 }
 
 /// Stores what `target` sends in monitor `id`'s row, or clears it for a

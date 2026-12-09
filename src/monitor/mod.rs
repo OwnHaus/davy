@@ -11,6 +11,9 @@ mod checkin_store_tests;
 #[cfg(test)]
 mod checkin_tests;
 pub mod cli;
+mod cli_request;
+#[cfg(test)]
+mod cli_tests;
 pub mod dns;
 #[cfg(test)]
 mod dns_tests;
@@ -75,6 +78,13 @@ impl CheckUrl {
     #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+
+    /// True when both have the same scheme, host and port, the origin a
+    /// header off the safe list is kept to.
+    #[must_use]
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.0.origin() == other.0.origin()
     }
 }
 

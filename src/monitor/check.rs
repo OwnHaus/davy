@@ -3,7 +3,7 @@
 
 use super::{
     Expect, Outcome, Reason, RedirectFailure,
-    http::{HttpTarget, Method},
+    http::{HttpTarget, Method, Redirects},
     http_store::{ReadError, Readers},
     store,
 };
@@ -78,17 +78,12 @@ impl Clients {
         })
     }
 
-    /// No redirect is followed with `--no-redirects` or by a method with
-    /// effects. A monitor that sends a header outside the safe list follows
-    /// only within its origin, and any other follows as one without
-    /// headers does.
+    /// The client of the redirects `t` follows.
     fn of(&self, t: &HttpTarget) -> &net::Client {
-        if !t.redirects() || !t.method().follows_redirects() {
-            &self.none
-        } else if t.headers().only_safe() {
-            &self.follow
-        } else {
-            &self.origin
+        match t.follows() {
+            Redirects::All => &self.follow,
+            Redirects::SameOrigin => &self.origin,
+            Redirects::None => &self.none,
         }
     }
 }

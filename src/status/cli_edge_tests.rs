@@ -3,7 +3,7 @@
 //! page whose host became the public host.
 
 use super::*;
-use crate::monitor::cli::Monitor;
+use crate::monitor::cli::{Monitor, MonitorArgs};
 use std::io::{BufReader, Read};
 
 /// A terminal on which `meanwhile` runs, as if in another shell, before
@@ -228,11 +228,15 @@ fn removing_a_monitor_names_the_pages_that_lose_its_component() {
     ok(&["component", "add", "beta", "1", "--name", "Shop"]);
     let remove = || {
         let mut out = Vec::new();
-        let command = Monitor::Remove {
-            id: 1,
-            data: data.clone(),
+        let args = MonitorArgs {
+            unstable_uptime: false,
+            command: Monitor::Remove {
+                id: 1,
+                data: data.clone(),
+            },
         };
-        let r = crate::monitor::cli::run(&mut out, command).map_err(|e| e.to_string());
+        let r = crate::monitor::cli::run(&mut out, &mut Vec::new(), &mut std::io::empty(), args)
+            .map_err(|e| e.to_string());
         (r, String::from_utf8(out).unwrap())
     };
     let (r, out) = remove();
