@@ -2,7 +2,8 @@ use super::*;
 use crate::status::DAY_MS;
 use crate::{
     monitor::{
-        CheckUrl, Expect, NewMonitor, Outcome, Target, check::Checked, retention, store as monitors,
+        CheckUrl, Expect, NewMonitor, Outcome, Target, cert::Certificate, check::Checked,
+        retention, store as monitors,
     },
     status::{
         Slug, Text,
@@ -93,6 +94,7 @@ fn up(c: &Connection, monitor: i64, at: i64) {
         outcome: Outcome::Up,
         status: Some(200),
         ms: 20,
+        certificate: Certificate::None,
     };
     assert!(monitors::checked(c, monitor, at, &ok).unwrap());
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Fills fuzz/corpus/<target>/ with the requests in e2e/fixtures, so each
-fuzzer starts from what real clients send."""
+"""Fills fuzz/corpus/<target>/ with the requests and certificates in
+e2e/fixtures, so each fuzzer starts from what real clients and servers
+send."""
 
 import gzip
 import io
@@ -59,6 +60,8 @@ for p in sorted(fixtures.glob("otlp-traces-*/*.body")):
     put("otlp_spans", f"{p.parent.name}-{p.stem}", p.read_bytes())
 for p in sorted(fixtures.glob("logtail-pino/*.body")):
     put("logtail_msgpack", p.stem, gzip.decompress(p.read_bytes()))
+for p in sorted(fixtures.glob("tls/*.der")):
+    put("cert_validity", p.stem, p.read_bytes())
 for i, spec in enumerate(["0 3 * * 1-5", "*/15 9-17 1,15 JAN-JUN MON", "30 2 * 3 SUN", "@monthly", "0 0 29 2 *"]):
     put("check_in", f"crontab-{i}", spec.encode())
 put("logtail_json", "object", b'{"dt":"2026-11-20T10:00:00Z","level":"error","message":"boom"}')

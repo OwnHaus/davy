@@ -405,7 +405,9 @@ fn secs(s: Option<i64>) -> Duration {
 }
 
 /// Stores `m` for `project`. A heartbeat that expects a ping expects it
-/// `every` plus `grace` after its last one, as [`store::ping`] sets it.
+/// `every` plus `grace` after its last one, as [`store::ping`] sets it. A
+/// new URL clears the certificate the old one served, as it says nothing
+/// of the new one.
 fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
     let secs = |d: Duration| d.as_secs().cast_signed();
     let (url, expect, keyword, timeout, grace, slug) = match &m.target {
@@ -428,7 +430,9 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
     };
     c.execute(
         "UPDATE monitors SET project_id=?2,name=?3,url=?4,expect=?5,keyword=?6,timeout_s=?7,every_s=?8,grace_s=?9,slug=?10,
-         due_at=iif(due_at IS NULL,NULL,last_ping_at+(?8+coalesce(?9,0))*1000) WHERE id=?1",
+         due_at=iif(due_at IS NULL,NULL,last_ping_at+(?8+coalesce(?9,0))*1000),
+         tls_host=iif(url IS ?4,tls_host,NULL),tls_valid_from=iif(url IS ?4,tls_valid_from,NULL),
+         tls_not_after=iif(url IS ?4,tls_not_after,NULL) WHERE id=?1",
         params![
             id,
             project,

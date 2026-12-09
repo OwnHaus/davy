@@ -2,7 +2,8 @@
 //! through the writer.
 
 use super::{
-    Expect, Outcome, Reason, RedirectFailure,
+    Expect, Outcome, Reason, RedirectFailure, TlsFailure,
+    cert::{self, Certificate},
     http::{HttpTarget, Method, Redirects},
     http_store::{ReadError, Readers},
     store,
@@ -34,12 +35,14 @@ pub struct Due {
 }
 
 /// The result of one check. `ms` is the time until the response headers
-/// arrived, or until the check failed.
+/// arrived, or until the check failed. `certificate` is what the answer
+/// says of the certificate it came over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub outcome: Outcome,
     pub status: Option<u16>,
     pub ms: i64,
+    pub certificate: Certificate,
 }
 
 /// The clients of checks, one per redirect policy, as a client fixes its
@@ -78,6 +81,26 @@ impl Clients {
         })
     }
 
+    /// Like `resolving`, with each of `names` on loopback, and `verifier`
+    /// and `time` in the TLS setup, so a test can trust its own root at a
+    /// time it sets.
+    #[cfg(test)]
+    pub(crate) fn with_tls(
+        names: &[&str],
+        verifier: &Arc<dyn rustls::client::danger::ServerCertVerifier>,
+        time: &Arc<dyn rustls::time_provider::TimeProvider>,
+    ) -> anyhow::Result<Self> {
+        use net::{Follow, Reach};
+        let client = |follow| {
+            net::Client::with_tls(Reach::Any, follow, names, verifier.clone(), time.clone())
+        };
+        Ok(Self {
+            follow: client(Follow::Any(MAX_REDIRECTS))?,
+            origin: client(Follow::Origin(MAX_REDIRECTS))?,
+            none: client(Follow::Any(0))?,
+        })
+    }
+
     /// The client of the redirects `t` follows.
     fn of(&self, t: &HttpTarget) -> &net::Client {
         match t.follows() {
@@ -98,11 +121,13 @@ pub fn readers(data: &Path) -> anyhow::Result<Readers> {
 pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
     let start = Instant::now();
     let elapsed = || i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
-    let failed = |e: reqwest::Error, status| Checked {
+    let failed = |e: reqwest::Error, status, certificate| Checked {
         outcome: Outcome::Down(if net::not_public(&e) {
             Reason::NotPublic
         } else if net::other_origin(&e) {
             Reason::Redirect(RedirectFailure::OtherOrigin)
+        } else if let Some(tls) = net::tls_error(&e) {
+            Reason::Tls(TlsFailure::of(tls))
         } else if e.is_timeout() {
             Reason::Timeout
         } else {
@@ -110,6 +135,7 @@ pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
         }),
         status,
         ms: elapsed(),
+        certificate,
     };
     let request = match request(clients.of(t), t) {
         Ok(request) => request,
@@ -118,19 +144,22 @@ pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
                 outcome: Outcome::Down(reason),
                 status: None,
                 ms: elapsed(),
+                certificate: Certificate::None,
             };
         }
     };
     let mut response = match request.send().await {
         Ok(response) => response,
-        Err(e) => return failed(e, None),
+        Err(e) => return failed(e, None, Certificate::None),
     };
     let ms = elapsed();
     let status = response.status().as_u16();
+    let certificate = cert::served(&response);
     let judged = |outcome| Checked {
         outcome,
         status: Some(status),
         ms,
+        certificate: certificate.clone(),
     };
     if let Some(reason) = status_failure(t, status) {
         return judged(Outcome::Down(reason));
@@ -145,7 +174,7 @@ pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
         match response.chunk().await {
             Ok(Some(chunk)) => body.extend_from_slice(&chunk),
             Ok(None) => break,
-            Err(e) => return failed(e, Some(status)),
+            Err(e) => return failed(e, Some(status), certificate),
         }
     }
     body.truncate(MAX_BODY);
@@ -257,6 +286,7 @@ pub(super) async fn check_and_store(
             outcome: Outcome::Down(Reason::Unreadable),
             status: None,
             ms: 0,
+            certificate: Certificate::None,
         },
         Err(e @ ReadError::Database(_)) => {
             crate::self_report::error("checker", format_args!("{e}"));

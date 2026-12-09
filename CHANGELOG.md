@@ -4,6 +4,14 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Changed
+
+- An HTTP check whose TLS handshake fails gives the reason in Davy's words, such as `TLS failed: certificate expired`, `TLS failed: certificate not yet valid`, `TLS failed: certificate for another name`, `TLS failed: certificate from an unknown issuer` or `TLS failed: handshake failed`, in place of the connection error. On macOS an expired and a not yet valid certificate both read `TLS failed: certificate expired or not yet valid`, as the system's verifier gives both one code, and a refusal Davy has no words for reads as the system's code, such as `TLS failed: certificate refused by the system, code -67603`. No text from the verifier or the certificate reaches the reason.
+
+### Fixed
+
+- Every HTTP check verifies the server's certificate again. Davy no longer resumes a TLS session, which skipped the verifier, so a certificate that expired or was replaced since an earlier check is seen at the next one. Alert deliveries and sign-in requests make a full handshake too.
+
 ## 0.7.1 (2026-12-09)
 
 ### Fixed

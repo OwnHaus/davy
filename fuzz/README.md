@@ -18,8 +18,9 @@ One `cargo fuzz` target per parser that reads untrusted bytes, as `SECURITY.md` 
 | `cold_file` | a cold log file ("Cold tier" in `docs/design.md`): footer, blocks and a query over them |
 | `cold_stub` | the stub of a cold file in the object store ("Object storage" in `docs/design.md`), checksummed or not, and the footer it holds |
 | `span_cold` | a cold span file ("Traces" in `docs/design.md`): footer and blooms, each block's columns alone and whole, and a trace looked up through the blooms |
+| `cert_validity` | the DER of a server's certificate, for the dates an HTTP check stores ("TLS certificate expiry" in `docs/design.md`) |
 
-`fuzz/seed` fills `fuzz/corpus/` from the requests in `e2e/fixtures`, and for the span targets adds inputs built up to 1 MiB: Collector batches of hundreds of Kubernetes resources, spans of long arrays, and a transaction and a container past the room they are charged, so the checks on the span budget see input larger than its fixed MiB.
+`fuzz/seed` fills `fuzz/corpus/` from the requests and certificates in `e2e/fixtures`, and for the span targets adds inputs built up to 1 MiB: Collector batches of hundreds of Kubernetes resources, spans of long arrays, and a transaction and a container past the room they are charged, so the checks on the span budget see input larger than its fixed MiB.
 
 ## Running
 

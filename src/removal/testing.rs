@@ -130,7 +130,7 @@ pub fn seed(c: &Connection, id: i64) {
     for o in &OWNED {
         if !matches!(
             o.table,
-            "drop_rules" | "log_days" | "trace_days" | "notifications"
+            "drop_rules" | "log_days" | "trace_days" | "notifications" | "expiry_warnings"
         ) {
             seed_row(c, o.table, id);
         }
@@ -145,6 +145,8 @@ pub fn seed(c: &Connection, id: i64) {
          UPDATE issues SET discarded_at=1 WHERE id=(SELECT max(id) FROM issues WHERE project_id={id});
          INSERT INTO latest_payloads(issue_id, event, payload)
            VALUES ((SELECT max(id) FROM issues WHERE project_id={id}), 0, x'00');
+         INSERT INTO expiry_warnings(project_id, what, subject, stage, not_after)
+           VALUES ({id}, 'certificate', 'api.example.com:443', 1, 1);
          INSERT INTO monitors(project_id, name, kind, every_s, state, created_at)
            VALUES ({id}, 'cron', 'heartbeat', 60, 'pending', 1);
          INSERT INTO checks(monitor_id, at, ok) VALUES (last_insert_rowid(), 1, 1);

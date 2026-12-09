@@ -27,7 +27,7 @@ fn removing_a_project_deletes_its_data_in_every_store_and_leaves_the_others() {
         "{summary}"
     );
     assert!(
-        summary.contains("\n  events: 2\n  issue_caps: 1\n  issues: 2\n"),
+        summary.contains("\n  events: 2\n  expiry_warnings: 1\n  issue_caps: 1\n  issues: 2\n"),
         "{summary}"
     );
     assert!(

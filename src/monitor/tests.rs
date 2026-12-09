@@ -1,3 +1,4 @@
+use super::cert::Certificate;
 use super::*;
 use std::time::Duration;
 
@@ -481,6 +482,7 @@ fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
         outcome: Outcome::Up,
         status: Some(200),
         ms: 12,
+        certificate: Certificate::None,
     };
     assert!(store::checked(&c, id, 1000, &up).unwrap());
     assert_eq!(due(60_999), [] as [i64; 0]);
@@ -489,6 +491,7 @@ fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
         outcome: Outcome::Down(Reason::Status(503)),
         status: Some(503),
         ms: 40,
+        certificate: Certificate::None,
     };
     assert!(store::checked(&c, id, 61_000, &down).unwrap());
     assert_eq!(status(&c, id).0, State::Failing);

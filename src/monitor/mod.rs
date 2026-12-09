@@ -1,6 +1,10 @@
 //! Uptime monitors: what a monitor watches, the state it is in and how a
 //! check result moves it.
 
+pub mod cert;
+pub mod cert_store;
+#[cfg(test)]
+mod cert_tests;
 pub mod check;
 #[cfg(test)]
 mod check_tests;
@@ -41,8 +45,14 @@ mod schedule_tests;
 pub mod store;
 #[cfg(test)]
 mod tests;
+mod tls;
+#[cfg(test)]
+mod tls_testing;
+#[cfg(test)]
+mod tls_tests;
 
 use std::time::Duration;
+pub use tls::TlsFailure;
 use url::Url;
 
 const MAX_URL: usize = 2048;
@@ -197,6 +207,9 @@ pub enum Reason {
     KeywordMissing,
     KeywordFound,
     NotPublic,
+    /// The TLS handshake of an HTTP check failed, such as on a certificate
+    /// the verifier refused.
+    Tls(TlsFailure),
     /// A heartbeat got no ping within its period and grace.
     Late,
     /// A heartbeat got a ping to `/fail`.
@@ -232,6 +245,7 @@ impl std::fmt::Display for Reason {
             Self::KeywordMissing => f.write_str("keyword missing"),
             Self::KeywordFound => f.write_str("keyword found"),
             Self::NotPublic => f.write_str("address is not public"),
+            Self::Tls(failure) => write!(f, "TLS failed: {failure}"),
             Self::Late => f.write_str("no ping in time"),
             Self::Failed => f.write_str("failure ping"),
             Self::Missed => f.write_str("missed check-in"),

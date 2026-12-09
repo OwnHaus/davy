@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    monitor::{Outcome, check::Checked, retention},
+    monitor::{Outcome, cert::Certificate, check::Checked, retention},
     status::store::{PageEdit, edit_page, remove_component},
 };
 
@@ -31,6 +31,7 @@ fn up() -> Checked {
         outcome: Outcome::Up,
         status: Some(200),
         ms: 20,
+        certificate: Certificate::None,
     }
 }
 

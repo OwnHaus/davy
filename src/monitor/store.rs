@@ -110,6 +110,10 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
     let id = c.last_insert_rowid();
     if let Target::Http(http) = &m.target {
         super::http_store::write(c, id, Some(http))?;
+        c.execute(
+            "UPDATE monitors SET tls_expiry_s=?2 WHERE id=?1",
+            params![id, super::cert_store::DEFAULT_EXPIRY_S],
+        )?;
     }
     // The interval in force from now, which the status rollup judges each
     // gap between checks by.
@@ -256,17 +260,23 @@ pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Stores the result of an HTTP check that started at `at`. False when the
-/// monitor is gone.
+/// Stores the result of an HTTP check that started at `at`, and the
+/// certificate of its answer. False when the monitor is gone.
 pub fn checked(c: &Connection, monitor: i64, at: Timestamp, checked: &Checked) -> Result<bool> {
-    record(
+    let kept = record(
         c,
         monitor,
         at,
         checked.outcome.clone(),
         checked.status,
         Some(checked.ms),
-    )
+    )?;
+    // A check without an answer says nothing of the certificate, so the
+    // one stored stays.
+    if kept && checked.status.is_some() {
+        super::cert_store::write(c, monitor, &checked.certificate)?;
+    }
+    Ok(kept)
 }
 
 /// Stores one check row, moves the monitor to its next state and opens or

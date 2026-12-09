@@ -27,7 +27,7 @@ mod server;
 
 use anyhow::{Context, Result, bail};
 use davy::{
-    monitor::{Outcome, Reason, check::Checked},
+    monitor::{Outcome, Reason, cert::Certificate, check::Checked},
     store::{self, Job},
 };
 use server::Server;
@@ -213,6 +213,7 @@ async fn flip(server: &Server, site: &seed::Served, down: bool) -> Result<Durati
                 outcome,
                 status: Some(if down { 500 } else { 200 }),
                 ms: 40,
+                certificate: Certificate::None,
             },
         };
         store::submit(&server.writer.sender, job)

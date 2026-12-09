@@ -8,7 +8,14 @@ use reqwest::{
     dns::{Addrs, Name, Resolve, Resolving},
     redirect::Policy,
 };
+use rustls::{
+    ClientConfig,
+    client::{Resumption, danger::ServerCertVerifier},
+    crypto::CryptoProvider,
+    time_provider::{DefaultTimeProvider, TimeProvider},
+};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use url::Host;
 
 /// Sent with every check and delivery.
@@ -300,6 +307,27 @@ impl Client {
         Self::build(reach, follow, |builder| builder.resolve(name, addr))
     }
 
+    /// Like `resolving`, with each of `names` resolving to loopback at the
+    /// port of its URL, and the TLS setup of [`tls`] with `verifier` and
+    /// `time` in place of the platform's, so a test can trust its own root
+    /// at a time it sets.
+    #[cfg(test)]
+    pub(crate) fn with_tls(
+        reach: Reach,
+        follow: Follow,
+        names: &[&str],
+        verifier: Arc<dyn ServerCertVerifier>,
+        time: Arc<dyn TimeProvider>,
+    ) -> anyhow::Result<Self> {
+        let tls = tls(verifier, time)?;
+        Self::build(reach, follow, |mut builder| {
+            for name in names {
+                builder = builder.resolve(name, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+            }
+            builder.use_preconfigured_tls(tls)
+        })
+    }
+
     /// Like `new`, through the proxy at `proxy` as a caller's own setting,
     /// so a test can show that it does not undo the reach.
     #[cfg(test)]
@@ -317,6 +345,7 @@ impl Client {
             host_addrs().context("--reach public needs the addresses of this host")?;
         }
         let builder = reqwest::Client::builder()
+            .use_preconfigured_tls(tls(platform_verifier()?, Arc::new(DefaultTimeProvider))?)
             .user_agent(USER_AGENT)
             // A redirect target must not learn the URL it came from, which
             // can hold a token.
@@ -324,7 +353,9 @@ impl Client {
             // A pooled connection can be closed by the server just as a
             // request goes out on it, which fails a check of a service that
             // is up. A fresh connection also times what a new visitor sees.
-            .pool_max_idle_per_host(0);
+            .pool_max_idle_per_host(0)
+            // A check reads the certificate its answer came over.
+            .tls_info(true);
         // After `extra`, so a caller cannot undo what keeps the reach.
         let mut builder = extra(builder).redirect(policy(reach, follow));
         if reach == Reach::Public {
@@ -345,6 +376,42 @@ impl Client {
             _ => Ok(self.http.request(method, url)),
         }
     }
+}
+
+/// The crypto of every client: the process default when one is installed,
+/// and aws-lc-rs otherwise, as reqwest picks it.
+fn crypto() -> Arc<CryptoProvider> {
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
+/// The platform's verifier with the platform's roots, as reqwest builds it.
+fn platform_verifier() -> anyhow::Result<Arc<dyn ServerCertVerifier>> {
+    let verifier = rustls_platform_verifier::Verifier::new(crypto())
+        .map_err(|e| anyhow::anyhow!("the platform's TLS verifier: {e}"))?;
+    Ok(Arc::new(verifier))
+}
+
+/// The TLS setup of every client, as reqwest builds its own: TLS 1.2 and
+/// 1.3, `verifier`, no client certificate, SNI and ALPN `http/1.1`. Unlike
+/// reqwest's it never resumes a session, as a resumed handshake verifies
+/// nothing and carries the certificate of the first one, so a check would
+/// keep reading the dates of a certificate the server has replaced and
+/// pass on one that has expired since.
+fn tls(
+    verifier: Arc<dyn ServerCertVerifier>,
+    time: Arc<dyn TimeProvider>,
+) -> anyhow::Result<ClientConfig> {
+    let mut config = ClientConfig::builder_with_details(crypto(), time)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .map_err(|e| anyhow::anyhow!("TLS versions: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.resumption = Resumption::disabled();
+    Ok(config)
 }
 
 /// Follows redirects as `follow` says, each to an address `reach` allows.
@@ -376,10 +443,27 @@ fn policy(reach: Reach, follow: Follow) -> Policy {
     })
 }
 
+/// `e` and its sources. An `io::Error` hides the error it wraps from
+/// `source()`, so the walk takes the innermost wrapped error in its place,
+/// whose text is the same, as TLS errors come wrapped twice.
 fn causes(e: &reqwest::Error) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
     std::iter::successors(Some(e as &(dyn std::error::Error + 'static)), |e| {
-        e.source()
+        let mut source = e.source()?;
+        while let Some(wrapped) = source
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            source = wrapped;
+        }
+        Some(source)
     })
+}
+
+/// The TLS error that failed the request, such as a certificate the
+/// verifier refused.
+#[must_use]
+pub fn tls_error(e: &reqwest::Error) -> Option<&rustls::Error> {
+    causes(e).find_map(<dyn std::error::Error>::downcast_ref::<rustls::Error>)
 }
 
 /// True when the reach refused an address on the way, in DNS or on a

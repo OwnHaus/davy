@@ -3,6 +3,8 @@ use crate::{
     alert::{self, Destination},
     monitor::{
         CheckUrl, Expect, HeartbeatToken, NewMonitor, State, Target,
+        cert::{Certificate, Served, Validity},
+        cert_store,
         checkin::MonitorSlug,
         checkin_store_tests::{memory, send},
         http::HttpTarget,
@@ -409,4 +411,43 @@ fn a_slug_stays_unique_in_the_project_it_moves_to() {
             None
         )
     );
+}
+
+fn certificate(c: &Connection, id: i64) -> (Option<String>, Option<i64>, Option<i64>) {
+    c.query_row(
+        "SELECT tls_host,tls_valid_from,tls_not_after FROM monitors WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+/// The certificate stored for the old URL says nothing of the new one, so
+/// a new URL clears it and any other edit keeps it.
+#[test]
+fn a_new_url_clears_the_stored_certificate() {
+    let c = memory();
+    let added = site(&c);
+    let served = Served {
+        host: "shop.example:443".into(),
+        validity: Validity {
+            not_before: 1_000,
+            not_after: 2_000,
+        },
+    };
+    cert_store::write(&c, added.id, &Certificate::Read(served)).unwrap();
+    let kept = (Some("shop.example:443".into()), Some(1_000), Some(2_000));
+    let rename = Edit {
+        name: Some("Shop".into()),
+        url: Some(CheckUrl::parse("https://shop.example/health").unwrap()),
+        ..Edit::default()
+    };
+    edit(&c, added.id, &rename, 0).unwrap();
+    assert_eq!(certificate(&c, added.id), kept);
+    let moved = Edit {
+        url: Some(CheckUrl::parse("https://www.shop.example/health").unwrap()),
+        ..Edit::default()
+    };
+    edit(&c, added.id, &moved, 0).unwrap();
+    assert_eq!(certificate(&c, added.id), (None, None, None));
 }
