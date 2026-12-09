@@ -82,7 +82,8 @@ fn a_new_token_is_found_by_its_secret_and_only_its_hash_is_kept() {
         found.grant,
         Grant {
             level: Level::Triage,
-            destructive: false
+            destructive: false,
+            publish: false,
         }
     );
     assert!(found.stale);

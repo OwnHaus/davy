@@ -127,6 +127,8 @@ fn token_name(change: &Change) -> &str {
         Change::Level { name, .. }
         | Change::Unlock { name, .. }
         | Change::Lock { name }
+        | Change::UnlockPublish { name, .. }
+        | Change::LockPublish { name }
         | Change::Revoke { name, .. } => name,
         Change::Used { .. } => "",
     }

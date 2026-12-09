@@ -211,6 +211,8 @@ pub fn token(change: &tokens::Change) -> What {
         tokens::Change::Level { name, level } => (name, format!("set level {}", level.as_str())),
         tokens::Change::Unlock { name, .. } => (name, "unlocked destructive changes".to_owned()),
         tokens::Change::Lock { name } => (name, "locked destructive changes".to_owned()),
+        tokens::Change::UnlockPublish { name, .. } => (name, "unlocked publishing".to_owned()),
+        tokens::Change::LockPublish { name } => (name, "locked publishing".to_owned()),
         tokens::Change::Revoke { name, .. } => (name, "revoked".to_owned()),
     };
     named(name, summary)
@@ -234,8 +236,8 @@ pub fn token_action(change: &tokens::Change) -> &'static str {
     match change {
         tokens::Change::Used { .. } => "token_used",
         tokens::Change::Level { .. } => "token_level",
-        tokens::Change::Unlock { .. } => "token_unlock",
-        tokens::Change::Lock { .. } => "token_lock",
+        tokens::Change::Unlock { .. } | tokens::Change::UnlockPublish { .. } => "token_unlock",
+        tokens::Change::Lock { .. } | tokens::Change::LockPublish { .. } => "token_lock",
         tokens::Change::Revoke { .. } => "token_revoke",
     }
 }

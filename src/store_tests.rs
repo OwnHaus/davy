@@ -220,7 +220,8 @@ fn at_traces(root: &Path) -> Connection {
          INSERT INTO monitors(id, project_id, name, kind, every_s, state, created_at, source, slug)
            VALUES (4, 2, 'nightly', 'heartbeat', 3600, 'pending', 0, 'sdk', 'nightly');
          INSERT INTO checks(monitor_id, at, ok) VALUES (1, 10, 1), (1, 20, 1), (3, 10, 1);
-         INSERT INTO agent_tokens(name, hash, level, created_at) VALUES ('bot', x'01', 'full', 0);",
+         INSERT INTO agent_tokens(name, hash, level, created_at, unlocked_at, unlocked_by)
+           VALUES ('bot', x'01', 'full', 0, 1, 'cli');",
     )
     .unwrap();
     c
@@ -260,6 +261,10 @@ fn the_upgrade_to_status_pages_keeps_each_interval_and_unlocks_no_token() {
     );
     let unlocked = "SELECT count(*) FROM agent_tokens WHERE publish_unlocked_at IS NOT NULL OR publish_unlocked_by IS NOT NULL";
     assert_eq!(count(&c, unlocked), 0);
+    // A token unlocked for destructive changes keeps that unlock and gains
+    // no publish.
+    let bot = crate::tokens::one(&c, "bot").unwrap().unwrap();
+    assert_eq!((bot.destructive, bot.publish), (true, false));
     // Only a full token takes the publish unlock.
     c.execute_batch("UPDATE agent_tokens SET publish_unlocked_at=5, publish_unlocked_by='cli'")
         .unwrap();

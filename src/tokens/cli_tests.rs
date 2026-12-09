@@ -44,6 +44,7 @@ fn add_prints_the_secret_once_and_list_never_does() {
     out(level).unwrap();
     let unlock = Token::Unlock {
         name: "ci".into(),
+        publish: false,
         data: data.clone(),
     };
     let unlocked: Value = serde_json::from_str(&out(unlock).unwrap()).unwrap();
@@ -103,6 +104,7 @@ fn a_change_names_what_is_wrong() {
     out(add("ci", "read")).unwrap();
     let unlock = Token::Unlock {
         name: "ci".into(),
+        publish: false,
         data: data.clone(),
     };
     assert_eq!(
@@ -116,5 +118,82 @@ fn a_change_names_what_is_wrong() {
     assert_eq!(
         out(revoke).unwrap_err().to_string(),
         "no token named \"bot\", or it was revoked"
+    );
+}
+
+#[test]
+fn the_publish_unlock_is_set_and_cleared_apart_from_the_destructive_one() {
+    let data = crate::test_support::scratch("token-cli-publish");
+    let add = |name: &str, level: &str| Token::Add {
+        name: name.into(),
+        level: level.into(),
+        data: data.clone(),
+    };
+    out(add("ops", "full")).unwrap();
+    out(add("ci", "triage")).unwrap();
+    let unlock = |name: &str, publish| Token::Unlock {
+        name: name.into(),
+        publish,
+        data: data.clone(),
+    };
+    let lock = |publish| Token::Lock {
+        name: "ops".into(),
+        publish,
+        data: data.clone(),
+    };
+    let list = || Token::List {
+        data: data.clone(),
+        json: false,
+    };
+    assert_eq!(
+        out(unlock("ci", true)).unwrap_err().to_string(),
+        "token \"ci\" has level triage: only a token of level full can be unlocked for publishing"
+    );
+    let unlocked: Value = serde_json::from_str(&out(unlock("ops", true)).unwrap()).unwrap();
+    assert_eq!(
+        (
+            &unlocked["token"]["publish"],
+            &unlocked["token"]["publish_unlocked_by"],
+            &unlocked["token"]["destructive"],
+            &unlocked["note"]
+        ),
+        (
+            &json!(true),
+            &json!("davy CLI"),
+            &json!(false),
+            &json!(
+                "the token may now draft and publish its own text to status pages in one session, with no person reading it first. davy token lock NAME --publish takes it back"
+            )
+        )
+    );
+    // ci was added last, so it lists first.
+    let listed = |unlocks: &str| format!("ci\ttriage\t-\tnever\nops\tfull\t{unlocks}\tnever\n");
+    assert_eq!(out(list()).unwrap(), listed("publish"));
+    out(unlock("ops", false)).unwrap();
+    assert_eq!(out(list()).unwrap(), listed("destructive,publish"));
+    out(lock(true)).unwrap();
+    assert_eq!(out(list()).unwrap(), listed("destructive"));
+    out(unlock("ops", true)).unwrap();
+    out(lock(false)).unwrap();
+    assert_eq!(out(list()).unwrap(), listed("-"));
+    let c = crate::query::open(&data).unwrap();
+    let rows: Vec<(String, String)> = crate::ledger::list(&c, None, None, 50)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .skip(3)
+        .map(|r| (r.action, r.summary))
+        .collect();
+    // The two adds and the refused unlock of ci come first.
+    let row = |action: &str, summary: &str| (action.to_owned(), summary.to_owned());
+    assert_eq!(
+        rows,
+        [
+            row("token_unlock", "unlocked publishing"),
+            row("token_unlock", "unlocked destructive changes"),
+            row("token_lock", "locked publishing"),
+            row("token_unlock", "unlocked publishing"),
+            row("token_lock", "locked destructive changes"),
+        ]
     );
 }

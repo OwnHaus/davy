@@ -520,6 +520,7 @@ async fn a_destructive_job_the_queue_refused_leaves_the_row_to_the_call() {
         grant: Grant {
             level: Level::Full,
             destructive: true,
+            publish: false,
         },
     };
     let recorded = Arc::new(AtomicBool::new(false));

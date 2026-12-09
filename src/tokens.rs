@@ -1,11 +1,13 @@
 //! Agent tokens: named bearer tokens for `/mcp`, each with a level (see
 //! src/access.rs), kept only as their hash. `davy token add` makes one and
 //! prints its secret once; a person changes its level, unlocks destructive
-//! changes for it or revokes it in the web UI or with `davy token`. See
-//! "Agent tokens" in docs/design.md.
+//! changes for it or revokes it in the web UI or with `davy token`. The
+//! publish unlock of status pages is a second one, apart, set with
+//! `davy token unlock --publish`. See "Agent tokens" and "Status pages" in
+//! docs/design.md.
 
 use crate::{
-    access::{Grant, Level, Unlocked},
+    access::{Grant, Level, Publisher, Unlocked},
     accounts::Secret,
     time,
 };
@@ -70,6 +72,10 @@ pub struct Listed {
     /// Who unlocked them: a person's e-mail, or `davy CLI`.
     pub unlocked_by: Option<String>,
     pub unlocked_at: Option<String>,
+    /// Whether a person unlocked publishing to status pages for it.
+    pub publish: bool,
+    pub publish_unlocked_by: Option<String>,
+    pub publish_unlocked_at: Option<String>,
     pub created_at: String,
     /// The last call, to the minute, or null before the first.
     pub used_at: Option<String>,
@@ -91,11 +97,36 @@ pub struct Found {
 /// e-mail, or `davy CLI`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    Used { id: i64, at: i64 },
-    Level { name: String, level: Level },
-    Unlock { name: String, by: String, at: i64 },
-    Lock { name: String },
-    Revoke { name: String, at: i64 },
+    Used {
+        id: i64,
+        at: i64,
+    },
+    Level {
+        name: String,
+        level: Level,
+    },
+    Unlock {
+        name: String,
+        by: String,
+        at: i64,
+    },
+    /// Clears both unlocks.
+    Lock {
+        name: String,
+    },
+    UnlockPublish {
+        name: String,
+        by: String,
+        at: i64,
+    },
+    /// Clears the publish unlock alone.
+    LockPublish {
+        name: String,
+    },
+    Revoke {
+        name: String,
+        at: i64,
+    },
 }
 
 /// The hash a secret is found by, as the admin token is compared.
@@ -145,8 +176,8 @@ pub fn create(
 pub fn find(c: &Connection, hash: &[u8; 32], now: i64) -> Result<Option<Found>> {
     let row = c
         .query_row(
-            "SELECT id, name, level, unlocked_at IS NOT NULL, used_at FROM agent_tokens
-             WHERE hash=?1 AND revoked_at IS NULL",
+            "SELECT id, name, level, unlocked_at IS NOT NULL, used_at, publish_unlocked_at IS NOT NULL
+             FROM agent_tokens WHERE hash=?1 AND revoked_at IS NULL",
             [hash],
             |r| {
                 Ok((
@@ -155,18 +186,23 @@ pub fn find(c: &Connection, hash: &[u8; 32], now: i64) -> Result<Option<Found>> 
                     r.get::<_, String>(2)?,
                     r.get::<_, bool>(3)?,
                     r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, name, level, destructive, used_at)) = row else {
+    let Some((id, name, level, destructive, used_at, publish)) = row else {
         return Ok(None);
     };
     let level = Level::parse(&level).map_err(anyhow::Error::msg)?;
     Ok(Some(Found {
         id,
         name,
-        grant: Grant { level, destructive },
+        grant: Grant {
+            level,
+            destructive,
+            publish,
+        },
         stale: used_at.is_none_or(|at| now - at >= TOUCH_MS),
     }))
 }
@@ -209,14 +245,32 @@ pub const NO_LONGER_UNLOCKED: &str = "the token was locked or revoked while the 
 /// unlock.
 pub const TOO_MANY: &str = "the token made 2000 changes that delete data since a person unlocked it, so the change was not made: a person reads them with the ledger tool or on the Ledger page of the web UI, then locks the token and unlocks it again on the Tokens page or with davy token lock and davy token unlock";
 
-const COLUMNS: &str =
-    "name, level, unlocked_at, unlocked_by, created_at, used_at, revoked_at FROM agent_tokens";
+/// Why the writer refuses a publish the token `proof` names asked for, if
+/// it does: the token is no longer live and unlocked for publishing. The
+/// writer asks it in the transaction that publishes, so a lock while the
+/// call waits refuses the publish. Publishes do not count toward
+/// [`MAX_DESTRUCTIVE`].
+pub fn publish_refusal(c: &Connection, proof: Publisher) -> Result<Option<String>> {
+    let live: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_tokens WHERE id=?1 AND revoked_at IS NULL AND publish_unlocked_at IS NOT NULL)",
+        [proof.token()],
+        |r| r.get(0),
+    )?;
+    Ok((!live).then(|| NO_LONGER_PUBLISHING.to_owned()))
+}
+
+/// The refusal of a publish whose token was locked or revoked after the
+/// call was admitted.
+pub const NO_LONGER_PUBLISHING: &str = "the token was locked or revoked while the call waited for the writer, so nothing was published: a person unlocks publishing again with davy token unlock --publish";
+
+const COLUMNS: &str = "name, level, unlocked_at, unlocked_by, created_at, used_at, revoked_at, publish_unlocked_at, publish_unlocked_by FROM agent_tokens";
 
 fn listed(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Listed, String)> {
     let at = |i: usize| -> rusqlite::Result<Option<String>> {
         Ok(r.get::<_, Option<i64>>(i)?.map(time::rfc3339_ms))
     };
     let unlocked_at = at(2)?;
+    let publish_unlocked_at = at(7)?;
     Ok((
         Listed {
             name: r.get(0)?,
@@ -224,6 +278,9 @@ fn listed(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Listed, String)> {
             destructive: unlocked_at.is_some(),
             unlocked_by: r.get(3)?,
             unlocked_at,
+            publish: publish_unlocked_at.is_some(),
+            publish_unlocked_by: r.get(8)?,
+            publish_unlocked_at,
             created_at: time::rfc3339_ms(r.get(4)?),
             used_at: at(5)?,
             revoked_at: at(6)?,
@@ -269,13 +326,15 @@ pub fn apply(c: &Connection, change: &Change) -> Result<Result<(), String>> {
         Change::Level { name, level } => (
             "UPDATE agent_tokens SET level=?2,
              unlocked_at=CASE WHEN ?2='full' THEN unlocked_at END,
-             unlocked_by=CASE WHEN ?2='full' THEN unlocked_by END
+             unlocked_by=CASE WHEN ?2='full' THEN unlocked_by END,
+             publish_unlocked_at=CASE WHEN ?2='full' THEN publish_unlocked_at END,
+             publish_unlocked_by=CASE WHEN ?2='full' THEN publish_unlocked_by END
              WHERE name=?1 AND revoked_at IS NULL",
             name,
             vec![level.as_str().to_owned().into()],
         ),
         Change::Unlock { name, by, at } => {
-            if let Some(refused) = not_full(c, name)? {
+            if let Some(refused) = not_full(c, name, "destructive changes")? {
                 return Ok(Err(refused));
             }
             (
@@ -286,12 +345,29 @@ pub fn apply(c: &Connection, change: &Change) -> Result<Result<(), String>> {
             )
         }
         Change::Lock { name } => (
-            "UPDATE agent_tokens SET unlocked_at=NULL, unlocked_by=NULL WHERE name=?1 AND revoked_at IS NULL",
+            "UPDATE agent_tokens SET unlocked_at=NULL, unlocked_by=NULL, publish_unlocked_at=NULL, publish_unlocked_by=NULL
+             WHERE name=?1 AND revoked_at IS NULL",
+            name,
+            vec![],
+        ),
+        Change::UnlockPublish { name, by, at } => {
+            if let Some(refused) = not_full(c, name, "publishing")? {
+                return Ok(Err(refused));
+            }
+            (
+                "UPDATE agent_tokens SET publish_unlocked_at=coalesce(publish_unlocked_at, ?3), publish_unlocked_by=coalesce(publish_unlocked_by, ?2)
+                 WHERE name=?1 AND revoked_at IS NULL",
+                name,
+                vec![by.clone().into(), (*at).into()],
+            )
+        }
+        Change::LockPublish { name } => (
+            "UPDATE agent_tokens SET publish_unlocked_at=NULL, publish_unlocked_by=NULL WHERE name=?1 AND revoked_at IS NULL",
             name,
             vec![],
         ),
         Change::Revoke { name, at } => (
-            "UPDATE agent_tokens SET revoked_at=?2, unlocked_at=NULL, unlocked_by=NULL
+            "UPDATE agent_tokens SET revoked_at=?2, unlocked_at=NULL, unlocked_by=NULL, publish_unlocked_at=NULL, publish_unlocked_by=NULL
              WHERE name=?1 AND revoked_at IS NULL",
             name,
             vec![(*at).into()],
@@ -307,11 +383,11 @@ pub fn apply(c: &Connection, change: &Change) -> Result<Result<(), String>> {
     })
 }
 
-/// Why `name` cannot be unlocked, when it cannot.
-fn not_full(c: &Connection, name: &str) -> Result<Option<String>> {
+/// Why `name` cannot be unlocked for `what`, when it cannot.
+fn not_full(c: &Connection, name: &str, what: &str) -> Result<Option<String>> {
     Ok(match one(c, name)? {
         Some(t) if t.revoked_at.is_none() && t.level != Level::Full => Some(format!(
-            "token {name:?} has level {}: only a token of level full can be unlocked for destructive changes",
+            "token {name:?} has level {}: only a token of level full can be unlocked for {what}",
             t.level.as_str()
         )),
         _ => None,
@@ -339,3 +415,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tokens/unlock_tests.rs"]
 mod unlock_tests;
+
+#[cfg(test)]
+#[path = "tokens/publish_tests.rs"]
+mod publish_tests;

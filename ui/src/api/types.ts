@@ -528,7 +528,11 @@ destructive: boolean,
 /**
  * Who unlocked them: a person's e-mail, or `davy CLI`.
  */
-unlocked_by: string | null, unlocked_at: string | null, created_at: string, 
+unlocked_by: string | null, unlocked_at: string | null, 
+/**
+ * Whether a person unlocked publishing to status pages for it.
+ */
+publish: boolean, publish_unlocked_by: string | null, publish_unlocked_at: string | null, created_at: string, 
 /**
  * The last call, to the minute, or null before the first.
  */

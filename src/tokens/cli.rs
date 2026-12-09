@@ -59,6 +59,9 @@ pub enum Token {
     Unlock {
         /// The token to unlock, of level full.
         name: String,
+        /// Unlocks publishing to status pages instead, a separate unlock.
+        #[arg(long, hide = true)]
+        publish: bool,
         #[arg(long)]
         data: PathBuf,
     },
@@ -66,6 +69,9 @@ pub enum Token {
     Lock {
         /// The token to lock.
         name: String,
+        /// Locks publishing to status pages alone. Without it both go.
+        #[arg(long, hide = true)]
+        publish: bool,
         #[arg(long)]
         data: PathBuf,
     },
@@ -92,11 +98,33 @@ pub fn run(out: &mut impl Write, command: Token) -> anyhow::Result<()> {
             let level = Level::parse(&level).map_err(anyhow::Error::msg)?;
             (data, name.clone(), Change::Level { name, level })
         }
-        Token::Unlock { name, data } => {
-            let by = BY.to_owned();
-            (data, name.clone(), Change::Unlock { name, by, at: now })
+        Token::Unlock {
+            name,
+            publish,
+            data,
+        } => {
+            let (by, at) = (BY.to_owned(), now);
+            let change = if publish {
+                Change::UnlockPublish {
+                    name: name.clone(),
+                    by,
+                    at,
+                }
+            } else {
+                Change::Unlock {
+                    name: name.clone(),
+                    by,
+                    at,
+                }
+            };
+            (data, name, change)
         }
-        Token::Lock { name, data } => (data, name.clone(), Change::Lock { name }),
+        Token::Lock {
+            name,
+            publish: true,
+            data,
+        } => (data, name.clone(), Change::LockPublish { name }),
+        Token::Lock { name, data, .. } => (data, name.clone(), Change::Lock { name }),
     };
     let c = crate::store::open_current(&data)?;
     let entry = Entry::of(
@@ -106,19 +134,33 @@ pub fn run(out: &mut impl Write, command: Token) -> anyhow::Result<()> {
     );
     ledger::recorded(&c, entry, |c| apply(c, &change))?.map_err(anyhow::Error::msg)?;
     let token = one(&c, &name)?.context("token vanished")?;
-    writeln!(out, "{}", serde_json::json!({ "token": token }))?;
+    let v = if matches!(change, Change::UnlockPublish { .. }) {
+        serde_json::json!({ "token": token, "note": PUBLISH_NOTE })
+    } else {
+        serde_json::json!({ "token": token })
+    };
+    writeln!(out, "{v}")?;
     Ok(())
 }
 
-/// One token a line: name, level, `destructive` or `-`, last use or
-/// `never`, and `revoked` for a revoked one.
+/// What `davy token unlock --publish` says beside the token.
+pub const PUBLISH_NOTE: &str = "the token may now draft and publish its own text to status pages in one session, with no person reading it first. davy token lock NAME --publish takes it back";
+
+/// One token a line: name, level, its unlocks (`destructive`, `publish`,
+/// both with a comma, or `-`), last use or `never`, and `revoked` for a
+/// revoked one.
 fn print(out: &mut impl Write, tokens: &[Listed], json: bool) -> anyhow::Result<()> {
     if json {
         writeln!(out, "{}", serde_json::to_string(tokens)?)?;
         return Ok(());
     }
     for t in tokens {
-        let unlocked = if t.destructive { "destructive" } else { "-" };
+        let unlocked = match (t.destructive, t.publish) {
+            (true, true) => "destructive,publish",
+            (true, false) => "destructive",
+            (false, true) => "publish",
+            (false, false) => "-",
+        };
         let used = t.used_at.as_deref().unwrap_or("never");
         let revoked = if t.revoked_at.is_some() {
             "\trevoked"

@@ -41,11 +41,13 @@ impl Level {
 }
 
 /// What one call needs: a level, and for a change that deletes data or
-/// stops keeping it, the destructive unlock on top.
+/// stops keeping it, the destructive unlock on top. Publishing to a status
+/// page needs the publish unlock instead, a separate one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Need {
     pub level: Level,
     pub destructive: bool,
+    pub publish: bool,
 }
 
 impl Need {
@@ -53,16 +55,19 @@ impl Need {
         Self {
             level,
             destructive: false,
+            publish: false,
         }
     }
 
-    /// Words for a refusal: `triage`, or `full with destructive changes
-    /// unlocked`.
+    /// Words for a refusal: `triage`, `full with destructive changes
+    /// unlocked`, `full with publishing unlocked`, or both unlocks.
     pub fn words(self) -> String {
-        if self.destructive {
-            format!("{} with destructive changes unlocked", self.level.as_str())
-        } else {
-            self.level.as_str().to_owned()
+        let level = self.level.as_str();
+        match (self.destructive, self.publish) {
+            (false, false) => level.to_owned(),
+            (true, false) => format!("{level} with destructive changes unlocked"),
+            (false, true) => format!("{level} with publishing unlocked"),
+            (true, true) => format!("{level} with destructive changes and publishing unlocked"),
         }
     }
 }
@@ -72,6 +77,16 @@ impl Need {
 pub const DESTRUCTIVE: Need = Need {
     level: Level::Full,
     destructive: true,
+    publish: false,
+};
+
+/// Publishing to a status page needs a full token that a person unlocked
+/// for publishing, apart from the destructive unlock: published text
+/// reaches feeds and caches and cannot be taken back.
+pub const PUBLISH: Need = Need {
+    level: Level::Full,
+    destructive: false,
+    publish: true,
 };
 
 /// The need of every MCP tool, the classification table of docs/design.md.
@@ -82,12 +97,14 @@ pub fn need(tool: &str) -> Option<Need> {
     Some(match tool {
         "schema" | "sql" | "search_logs" | "count_logs" | "log_patterns" | "connect_project"
         | "project_status" | "usage" | "drop_rules" | "release_health" | "issue_context"
-        | "ledger" | "get_trace" | "search_spans" | "span_stats" => Need::at(Level::Read),
-        "mark_fixed" | "submit_feedback" | "drop_rule_shadow" | "drop_rule_remove" => {
-            Need::at(Level::Triage)
+        | "ledger" | "get_trace" | "search_spans" | "span_stats" | "status_pages" => {
+            Need::at(Level::Read)
         }
+        "mark_fixed" | "submit_feedback" | "drop_rule_shadow" | "drop_rule_remove"
+        | "status_draft" | "status_discard" => Need::at(Level::Triage),
         "set_retention" => Need::at(Level::Full),
         "drop_rule_live" => DESTRUCTIVE,
+        "status_publish" => PUBLISH,
         _ => return None,
     })
 }
@@ -98,19 +115,25 @@ pub struct Grant {
     pub level: Level,
     /// A person unlocked destructive changes for this token.
     pub destructive: bool,
+    /// A person unlocked publishing to status pages for this token.
+    pub publish: bool,
 }
 
 impl Grant {
     /// The admin token reaches every level and, as before agent tokens,
-    /// no destructive change: it sits in every agent config made before
-    /// them, and an agent's prompt can carry text someone else wrote.
+    /// no destructive change and no publish: it sits in every agent config
+    /// made before them, and an agent's prompt can carry text someone else
+    /// wrote.
     pub const ADMIN: Self = Self {
         level: Level::Full,
         destructive: false,
+        publish: false,
     };
 
     pub fn admits(self, need: Need) -> bool {
-        self.level >= need.level && (self.destructive || !need.destructive)
+        self.level >= need.level
+            && (self.destructive || !need.destructive)
+            && (self.publish || !need.publish)
     }
 }
 
@@ -125,6 +148,22 @@ pub struct Unlocked {
 }
 
 impl Unlocked {
+    /// The row of the token in `agent_tokens`.
+    pub fn token(self) -> i64 {
+        self.token
+    }
+}
+
+/// Proof that an agent token a person unlocked for publishing asked to
+/// publish a status draft. Only [`Caller::publisher`] makes one, and it
+/// names the token, as [`Unlocked`] does: the writer reads the unlock
+/// again in the transaction that publishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Publisher {
+    token: i64,
+}
+
+impl Publisher {
     /// The row of the token in `agent_tokens`.
     pub fn token(self) -> i64 {
         self.token
@@ -177,12 +216,22 @@ impl Caller {
         }
     }
 
+    /// The proof a publish job carries, when the caller is an agent token
+    /// a person unlocked for publishing. The admin token never does.
+    pub fn publisher(&self) -> Option<Publisher> {
+        match self.actor {
+            Actor::Token { id, .. } if self.grant.admits(PUBLISH) => Some(Publisher { token: id }),
+            _ => None,
+        }
+    }
+
     /// Words for what the caller holds: `read`, or `full with destructive
     /// changes unlocked`.
     pub fn held(&self) -> String {
         Need {
             level: self.grant.level,
             destructive: self.grant.destructive,
+            publish: self.grant.publish,
         }
         .words()
     }
@@ -191,12 +240,18 @@ impl Caller {
     /// the call needs and the one the caller holds, and who can raise it.
     pub fn refusal(&self, tool: &str, need: Need) -> String {
         let held = self.held();
-        let who = match self.actor {
-            Actor::Admin => {
-                "The admin token never makes a destructive change: a person makes it with the CLI or the web UI, or unlocks it for an agent token of level full".to_owned()
+        let who = match (&self.actor, need.publish) {
+            (Actor::Admin, false) => {
+                "The admin token never makes a destructive change: a person makes it with the CLI or the web UI, or unlocks it for an agent token of level full"
             }
-            Actor::Token { .. } => {
-                "A person changes a token's level, and unlocks destructive changes, on the Tokens page of the web UI or with davy token".to_owned()
+            (Actor::Admin, true) => {
+                "The admin token never publishes: a person publishes with the CLI or the web UI, or unlocks publishing for an agent token of level full"
+            }
+            (Actor::Token { .. }, false) => {
+                "A person changes a token's level, and unlocks destructive changes, on the Tokens page of the web UI or with davy token"
+            }
+            (Actor::Token { .. }, true) => {
+                "A person changes a token's level, and unlocks publishing, with davy token unlock --publish"
             }
         };
         format!(
