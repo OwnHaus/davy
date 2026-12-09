@@ -3684,3 +3684,408 @@ No test sleeps or waits on wall time. The clock is a parameter of the store, the
 - Pages belong to the server, not to a project, so one page can show an app's API and its worker from two projects.
 - Days are UTC, as every count in Davy is. A page's own time zone waits for someone who needs it.
 - Gzip only, with the crate Davy has.
+
+## More kinds of uptime checks
+
+Milestone 6 left out TCP, DNS and TLS expiry checks, custom request headers and bodies, and maintenance windows. This section plans them. Every check still runs from the one machine Davy runs on, so nothing here needs probes in more places.
+
+### What an operator gets
+
+- An HTTP monitor sends any of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`, with headers, a body, basic or bearer auth, and a list of expected status codes and ranges such as `200-299,301`. `--no-redirects` judges the first answer. Keyword checks stay as they are.
+- Every HTTP monitor whose check ends on `https` warns before the certificate expires, 14 days ahead by default, from the certificate the check already received. A monitor can also name its domain, and Davy warns 30 days before the registration expires, from the registry's RDAP service.
+- `davy monitor add shop db --tcp db.example.com:5432` checks that a port accepts a connection, and `--tls` that it completes a verified TLS handshake.
+- `davy monitor add shop mx --dns example.com --type MX --expect "10 mx.example.com"` checks that a name resolves, and to what.
+- `davy maintenance add --project shop --for 30m` holds the down alerts of the project's monitors for half an hour. Checks keep running and incidents keep their times, so the history and the status pages stay true. An incident that is still open when the window ends is sent then. `--cron "0 3 * * SUN" --zone Europe/Prague --for 1h` holds them every Sunday night.
+- An agent reads all of it over MCP with one new read tool, `monitors`. No token at any level adds or edits a monitor or a window, or starts or ends one.
+
+Better Stack's uptime product is again the reference, from its docs pages Monitor types and Create a new monitor and the monitor fields of its Uptime API. There an HTTP monitor takes a method, a body, request headers, basic auth, expected status codes and whether to follow redirects. SSL and domain expiration are settings of each monitor that alert 1 to 60 days ahead, not monitor types. TCP, UDP, DNS, ping and the mail protocols are monitor types. Its maintenance window picks weekdays and a time zone (`maintenance_days`, `maintenance_timezone`), and the monitor is not checked during it. Davy takes the HTTP settings, the expiry settings and the TCP and DNS types, and differs on maintenance on purpose (see "Maintenance windows").
+
+### Data shapes
+
+```rust
+// src/monitor/mod.rs
+pub enum Target {
+    Http(HttpTarget),
+    Heartbeat { grace: Duration, slug: Option<MonitorSlug> },
+    Tcp { host: Host, port: u16, tls: bool, timeout: Duration },
+    Dns { name: DnsName, record: RecordType, expect: Vec<DnsValue>, resolver: Option<SocketAddr>, timeout: Duration },
+}
+pub struct HttpTarget {
+    url: CheckUrl, method: Method, headers: Headers, body: Option<Body>,
+    expect: Expect, statuses: Option<Statuses>, redirects: bool, timeout: Duration,
+}
+pub enum Method { Get, Head, Post, Put, Patch, Delete, Options }
+pub struct Headers(Vec<(HeaderName, Hidden<HeaderValue>)>);   // `Hidden` prints `***` in Debug
+pub struct Body(Hidden<Vec<u8>>);
+pub struct Statuses(Vec<RangeInclusive<u16>>);                // 1 to 10, each within 100..=599
+pub enum RecordType { A, Aaaa, Cname, Mx, Ns, Txt }
+pub enum DnsValue { Ip(IpAddr), Name(DnsName), Mx { preference: u16, exchange: DnsName }, Txt(Printable) }
+pub struct Printable(String);                                 // printable ASCII, every other byte as \DDD
+pub struct Expiry { tls: Option<Duration>, domain: Option<(DomainName, Duration)> }
+
+pub enum Reason {
+    Timeout, Connect(String), Status(u16), KeywordMissing, KeywordFound, NotPublic,
+    Late, Failed, Missed, TimedOut(u64),
+    Tls(TlsFailure),       // "TLS failed: certificate expired"
+    Redirect(RedirectFailure),
+    Dns(DnsFailure),
+}
+pub enum TlsFailure { Expired, NotYetValid, OtherName, UnknownIssuer, Revoked, Other(String) }
+pub enum RedirectFailure { OtherOrigin, Method(Method) }   // "redirect to another origin, not followed with credentials"
+pub enum DnsFailure { Rcode(u8), NoRecord(RecordType), Missing { want: Printable, got: Printable } }
+
+// src/monitor/expiry.rs
+pub enum Stage { Fine, Near, Last }                 // 1 and 2 in `expiry_warnings`
+pub fn warns_at(valid: (Timestamp, Timestamp), threshold: Duration) -> Timestamp;
+pub fn stage(valid: (Timestamp, Timestamp), threshold: Duration, now: Timestamp) -> Stage;
+pub enum Registration { Pending, Expires(Timestamp), NoData, Failed(Failure) }
+
+// src/monitor/maintenance.rs
+pub struct Window { id: i64, scope: Scope, when: When, note: Option<Text<200>>, notice: Option<i64> }
+pub enum Scope { Monitors(Vec<i64>), Project(i64) }
+pub enum When {
+    Once { from: Timestamp, until: Timestamp },
+    Every { cron: Crontab, zone: Zone, length: Duration, cut_at: Option<Timestamp> },
+}
+impl Window {
+    pub fn run_at(&self, at: Timestamp) -> Option<(Timestamp, Timestamp)>;   // the run active at `at` that ends last
+    pub fn next(&self, now: Timestamp) -> Option<(Timestamp, Timestamp)>;
+}
+pub fn fits(cron: &Crontab, zone: &Zone, length: Duration, now: Timestamp) -> Result<(), Overlap>;
+pub struct Hold { by: i64, until: Timestamp }
+
+// src/alert/notice.rs
+enum Notice { /* as before */ MonitorExpiring(Expiring) }
+struct Expiring { monitor: i64, name: String, what: What, subject: String, expires_at: Timestamp }
+enum What { Certificate, Domain }
+```
+
+- The parsers are pure and live beside their types, each refusal with a test. `Text<N>` is the type of "A public status page".
+- `DnsName` is 1 to 253 characters, lowercased, in labels of 1 to 63. An ASCII label holds letters, digits, `-` and `_` and never goes through IDNA, as strict IDNA refuses `_`, so `_dmarc.example.com` and `_acme-challenge.example.com` pass. A label with other characters goes through IDNA into its ASCII form. `Host` is a `DnsName` or an IP literal. `DomainName` is a `DnsName` of letters, digits and `-` only, as no registered domain holds `_`.
+- `Hidden<T>` wraps every credential. Its `Debug` and `Display` print `***`, it has no `Serialize`, and only the checker and the store read the value inside, so a log line, an error or a JSON answer cannot carry one by accident.
+- `Printable` is how every value from a DNS reply is kept, compared and shown (see "DNS checks").
+- A monitor keeps its kind, as before. `kind` in the store is `http`, `heartbeat`, `tcp` or `dns`.
+
+### HTTP requests
+
+- **Method.** `--method` takes `GET`, the default, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`. Methods outside the list are refused, as a check has no use for `CONNECT`, `TRACE` or a made-up one. `HEAD` refuses a keyword, as it has no body to search. A check repeats its request every interval, so a `POST` or a `DELETE` repeats its effect every interval too, and `davy monitor add` prints that once for every method other than `GET`, `HEAD` and `OPTIONS`.
+- **Body.** `--body TEXT`, or `--body @FILE` for the bytes of a file and `--body @-` for standard input, up to 16 KiB. Only `POST`, `PUT`, `PATCH` and `DELETE` take a body. `GET` and `HEAD` give one no meaning, and an `OPTIONS` check has no use for one. A body needs a `Content-Type` header, so a check never sends bytes the server has to guess at.
+- **Headers.** `--header 'Name: value'`, repeated, or `--header @FILE` with one header per line, as curl takes them. At most 20 headers, a name of 1 to 64 bytes of the token characters of RFC 9110, a value of at most 4 KiB of visible ASCII, spaces and tabs, and 8 KiB in all. A name given twice is refused.
+  - `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Expect` and every `Proxy-` name are refused. reqwest sets them from the URL and the body, and a second one would make a request that two servers read differently.
+  - `Accept-Encoding` is refused. The client is built without decompression (`Cargo.toml` takes reqwest with the `rustls` feature only), so a compressed answer would reach a keyword check as compressed bytes.
+  - `Forwarded`, `Via`, every `X-Forwarded-` name, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `X-Original-URL`, `X-Original-Host` and `X-Rewrite-URL` are refused. Proxies read them as where a request came from and what it asked for, and a check has no reason to claim either. The list cannot be complete, as an app may trust a header of its own name, so it keeps honest checks from posing as forwarded requests and nothing more. What a check may reach is decided by `--reach` (see "Reaching targets").
+  - `User-Agent` may be set, and is `Davy/<version>` otherwise.
+- **Auth.** `--basic-auth USER:PASSWORD` and `--bearer TOKEN`, each also as `@FILE` or `@-`, are a short way to give an `Authorization` header and are stored as one. A second `Authorization` is refused. `@FILE` exists because arguments show up in `ps` and in shell history, as for `DAVY_TOKEN`.
+- **Expected status.** `--expect-status 200-299,301` takes 1 to 10 codes or ranges within 100 to 599, and the check is up when the final status is in one of them. Without it the check is up below 400, as today. `--no-expect-status` on an edit goes back to that.
+- **How reqwest redirects.** reqwest 0.13.5 follows redirects through tower-http 0.6.11 (`follow_redirect/mod.rs`). On a `301` or `302` it turns only `POST` into a `GET` without the body. `PUT`, `PATCH` and `DELETE` go to the new URL with their method and body. On a `303` every method but `HEAD` becomes a `GET` without the body, and `HEAD` stays `HEAD`. On a `307` or `308` method and body stay. So a `DELETE` check that is redirected deletes twice, once at each URL.
+- **Which methods follow.** `GET`, `HEAD` and `OPTIONS` follow up to 5 redirects, as today. `POST`, `PUT`, `PATCH` and `DELETE` never follow one, as each would repeat or change its effect at a URL the operator did not name. For them a redirect is the first answer, down with the reason `Redirect`, such as `redirect not followed for POST`, unless `--expect-status` names its code. `davy monitor add` says so for those methods. `--no-redirects` judges the first answer for any method, so `--no-redirects --expect-status 301` checks that a redirect is in place, and `--redirects` turns following back on for the methods that may follow.
+- **Credentials and redirects.** On a change of host, port or scheme reqwest drops `Authorization`, `Cookie`, `Cookie2`, `Proxy-Authorization` and `WWW-Authenticate` (`src/redirect.rs`), and keeps `X-Api-Key` and every other header. A body never follows a redirect, as only methods without one follow. A monitor that sends `Authorization` or any header outside a short safe list, `Accept`, `Accept-Language`, `Cache-Control`, `Pragma` and `User-Agent`, follows a redirect only within its origin, the same scheme, host and port. A redirect elsewhere is down with the reason `Redirect`, `redirect to another origin, not followed with credentials`, and the fix is the URL the redirect ends at. A monitor with only safe headers follows as one without headers does, so an `Accept` header does not take a site down on its redirect from the apex to `www`.
+- **Three clients.** `net::Client` fixes its redirect policy when it is built. The checker holds three, one that follows up to 5 redirects, one that follows within the origin, and one that follows none.
+- **Never shown back.** Header values and the body are credentials, as channel URLs are. `davy monitor list`, its `--json`, the web UI, the `monitors` tool, doctor and every error text show the header names and the size of the body, never a value. The `sql` tool reads `monitors.headers` and `monitors.body` as `NULL` from the commit that adds the columns. On an edit `--header` replaces the whole list, as a merge with values nobody can read would leave unclear which ones are sent, `--no-headers` clears it, and `--no-body` clears the body.
+- **The marker test.** A test puts marker strings in a header value, a bearer token and a body, and greps for them the output of every CLI command, the routes of `/ui/api` and doctor. The web UI and the `monitors` tool also get a heartbeat token and a URL query string with markers, which they never show either. Each later step that adds a field, a route or a tool adds it to the grep.
+
+### TLS certificate expiry
+
+- **A property, not a kind.** The check has the certificate already. reqwest's `tls_info(true)` puts the leaf certificate of the connection that gave the final answer into the response, so expiry costs no extra connection and is checked as often as the monitor is. A separate expiry monitor would open a second connection to the same place and could disagree with it. TCP monitors with `--tls` read it from their own handshake.
+- **Which certificate.** The leaf of the final connection, after redirects, and the host and port that served it, such as `api.example.com:443`, which the notice names. A certificate is read only from a handshake that verified, so a parse never sees a certificate rustls refused. An `http` URL that redirects to `https` gets the certificate of the `https` hop, and one that stays on `http` gets none and warns about nothing.
+- **The parser.** `src/monitor/cert.rs` reads `notBefore` and `notAfter` from the DER of the certificate, UTCTime and GeneralizedTime, and nothing else. It is a pure function of at most 64 KiB, about 80 lines, fuzzed by a new target `cert_validity`, and tested on leaf certificates captured from real servers into `e2e/fixtures/tls/`. A crate for X.509 would bring a parser for every extension to read two dates.
+- **When it warns.** `--tls-expiry 14d` by default, 1 to 90 days, or `off`. The warning point is the threshold or a quarter of the certificate's lifetime before `notAfter`, whichever leaves less time. Certbot renews a certificate when less than a third of its lifetime is left (its docs, "Automated Renewals"), so a renewal that runs on time always comes before the warning. A certificate valid for 6 days warns 36 hours ahead, after its renewal at 2 days left. One valid for 90 days warns 14 days ahead, long after its renewal at 30 days left. A notice goes when a certificate passes its warning point, and one more when less than a day is left.
+- **Once per certificate.** The table `expiry_warnings` keeps, per project, subject and stage, the `notAfter` last warned about. The subject of a certificate is its host and port. A check sends `monitor.expiring` only when its certificate's `notAfter` is later than the one stored for its stage, and stores it in the same transaction. So ten monitors behind one certificate send one notice. Two nodes behind one name that serve certificates with different dates send one notice per certificate and stage, not one at every flip between them. A renewal brings a later date, which warns again only when it too reaches its warning point. A row goes 30 days after its `notAfter`.
+- **On by default.** A certificate that expires takes a site down, and a warning costs nothing when it is renewed in time. Every HTTP monitor gets `--tls-expiry 14d`, also on an `http` URL, as only a check that ends on `https` reads a certificate. The migration turns it on for every existing HTTP monitor, and the changelog says so with `--tls-expiry off`. A certificate already past its warning point at the upgrade sends one notice per project and host, and then no more.
+- **Expired is an incident.** An expired, not yet valid or otherwise refused certificate fails verification, so the check fails as before, now with the reason `Tls`. `net::causes` walks the error's sources, and an `io::Error` hides the error it wraps from `source()`, so the walk also steps into `io::Error::get_ref()` to reach the `rustls::Error`. Its `CertificateError` gives Davy's own text, such as `TLS failed: certificate expired`, as each platform's verifier words its errors differently. Other errors keep rustls's text. The test of an expired certificate runs on every platform the release builds for, Linux in CI and macOS in the pre-commit gate. There is no option to skip verification. A check that accepts any certificate says nothing about the site a visitor reaches.
+- **A notice, not an incident.** A certificate that expires in 13 days is not an outage. An incident would turn a status page component red and page whoever is on call, so expiry is its own notice type, `monitor.expiring`, and never changes the monitor's state.
+
+### Domain expiry
+
+- **Naming the domain.** `--domain example.com` on an HTTP, TCP or DNS monitor, with `--domain-expiry 30d` by default, 1 to 90 days, or `off`. The name must be the monitor's host or a parent of it on a label boundary, with at least two labels, and a monitor whose host is an IP address takes none. It is given rather than guessed, as finding the registered part of `api.shop.example.co.uk` needs the Public Suffix List, a large list that changes every week. `--no-domain` removes it. When the host has exactly two labels and no `--domain` is given, `davy monitor add` prints the `--domain` flag that would watch it.
+- **Where the date comes from.** RDAP (RFC 9083), the JSON successor of whois that every gTLD registry runs. Davy fetches the IANA bootstrap file, `https://data.iana.org/rdap/dns.json` (RFC 9224), picks the service of the longest matching suffix, and asks `GET <service>domain/<name>` with `Accept: application/rdap+json`. A service URL without a trailing `/` gets one before the path is joined. The date is the `eventDate` of the event whose `eventAction` is `expiration`. Only `https` services are used.
+- **How often.** The bootstrap is stored in the database and fetched again after 7 days, and only while some monitor names a domain, so a server without one sends no RDAP request at all. Each domain is looked up once a day, shared by every monitor that names it, which is often enough for a count of days. A failure retries after 1, 2, 4, 8 and 16 hours, then daily. A `429` waits as `Retry-After` says, at most a day.
+- **One task.** A new task in `davy serve` makes one RDAP request at a time, at least 2 s apart, with 10 s each, a body of at most 256 KiB for a domain and 1 MiB for the bootstrap, and at most 2 redirects. 1,000 domains, the most 1,000 monitors can name, take about half an hour a day. It uses a `net::Client` of its own with `Reach::Public` whatever the server's reach (see "Reaching targets"), and stores its results through the writer.
+- **No data.** Many ccTLDs run no RDAP service, and a registry may answer `404` or leave out the expiration event. The domain then reads "no data from the registry" in the CLI, the web UI, the `monitors` tool and doctor, sends no notice, and is asked again after 7 days. whois is out of scope (see "Out of scope").
+- **Errors are Davy's words.** `rdap_domains.error` holds only text Davy writes, such as `registry answered 503`, `no expiration event` or `answer over 256 KiB`, with the error text of `net` for a failed connection, which never holds the URL. A registry's own text never reaches the database, the CLI, a notice or an agent.
+- **The notice.** `monitor.expiring` with `what` `domain`, at the threshold and again with less than a day left, once per project, domain and stage through `expiry_warnings`, as for certificates. Many registries renew a domain on auto-renew on the day it expires, so a warning once a year for such a domain is expected, and the notice says to check the registrar's auto-renew.
+- **The parser.** `src/monitor/rdap.rs` parses the bootstrap and a domain answer with `serde_json` into structs that hold only the fields it reads, from fixtures captured from real registries into `e2e/fixtures/rdap/`, among them a thin registry, a ccTLD, a `404` and an answer without expiration. A fuzz target `rdap_domain` feeds it bytes.
+
+### TCP checks
+
+- `--tcp HOST:PORT`, a port from 1 to 65535, an IPv6 literal in brackets. Up when the connection is made within the timeout, and with `--tls` when a TLS handshake verifies against the platform's roots too. The check then closes the connection. It sends no byte of its own beyond the TLS handshake, so it reaches nothing an HTTP check to the same port does not reach, and learns less.
+- **The name in the handshake.** A host name goes into SNI and is the name the certificate must hold. For an IP literal rustls sends no SNI, as RFC 6066 allows only names there, and the certificate must hold the address as an IP address in its subject alternative names.
+- `ms` is the time to connect, and with `--tls` to the end of the handshake. `status` stays empty. The reasons are `Timeout`, `Connect` with the error text, `Tls` and `NotPublic`.
+- `net::connect(reach, host, port, timeout)` resolves the name with the filter of the `PublicOnly` resolver, refuses an IP literal or `localhost` the reach refuses before any packet, and tries the allowed addresses in order within the timeout. A name with no allowed address fails as one that does not resolve, with the same text, as for HTTP.
+- `tokio-rustls`, `rustls`, `rustls-pki-types` and `rustls-platform-verifier` become direct dependencies. `rustls` gives the error type that the reason is read from and `rustls-pki-types` the server name of the handshake. All four are in the tree already under reqwest, at the versions in `Cargo.lock`, so the build gains no crate, and the commit says so with their licenses in `deny.toml`.
+- UDP and ICMP ping are left out. A UDP port says nothing unless the check speaks the service's protocol, and ICMP needs a raw socket or a ping group that the systemd unit does not have. A TCP check of the port the service listens on answers the question ping is used for.
+
+### DNS checks
+
+- `--dns NAME --type A|AAAA|CNAME|MX|NS|TXT [--expect VALUE]... [--resolver IP[:PORT]]`, type `A` by default. Up when the resolver answers `NOERROR` with at least one record of the type for the name, following CNAMEs within the answer for at most 8 steps, and every `--expect` value is among the records. Expected values are a subset, not the whole set, as resolvers rotate and trim answers, and the question is nearly always whether an address is among them.
+- **Values.** 1 to 10, normalized before they are compared. A name lowercased without its trailing dot, an address parsed, so `2001:db8::1` and `2001:0db8:0:0:0:0:0:1` are the same, an MX as `10 mx.example.com`, and a TXT record as its strings joined. Each at most 255 bytes.
+- **Untrusted bytes.** A name and a TXT string in a reply are bytes anyone who runs a zone chose. `dns.rs` turns each into `Printable` before anything else sees it. Printable ASCII stays, a backslash becomes `\\`, and every other byte becomes `\DDD`, as in a zone file. So no control byte, line break or byte outside ASCII from a reply reaches `checks.reason`, an incident's reason, a notice, the CLI or the `monitors` tool. An `--expect` value is written in the same form and compared after the same step. A test answers with a TXT record holding a line break, an escape byte, a NUL and `<!channel>`, and a name label holding a NUL, and asserts the escaped text in the check row, the Slack line, the e-mail and the webhook body.
+- **Reasons.** `Dns` with the response code (`DNS NXDOMAIN`, `DNS SERVFAIL`), with no record of the type, or with the missing value and the records that came, such as `no 192.0.2.10 among 198.51.100.7, 198.51.100.8`, cut to 200 characters after escaping.
+- **Which resolver.** `--resolver` takes an IP literal and a port, 53 by default. A name would need another resolver to find it. Without it the check asks the first `nameserver` of `/etc/resolv.conf`, read at each check. The name is asked as given, without the search domains of `resolv.conf` and without `/etc/hosts`, so the check can differ from what a program on the host gets for a short name or a name listed there.
+- **The client.** One query over UDP with the RD bit, EDNS0 with a 1,232 byte payload, a random ID from the operating system's generator and a random source port. A reply counts only from the resolver's address and port, with the same ID and the same question. Any other datagram is dropped and the wait goes on within the timeout. A reply with the TC bit is asked again over TCP within the same timeout, up to 65,535 bytes. No DNSSEC validation, as a resolver that validates says `SERVFAIL` already.
+- **The parser.** `src/monitor/dns.rs` writes the query and reads the reply, a pure function of bytes, about 400 lines with the six record types. It is written by hand, with a fuzz target `dns_message` and fixtures captured from a real resolver into `e2e/fixtures/dns/`. `hickory-proto` would bring its dependency tree for one query and six record types (see "Settled questions"). It refuses a compression pointer that does not point backwards and a name longer than 255 bytes or with more than 64 jumps. A record of any other type, such as `OPT`, `RRSIG` or `DNAME`, is skipped by its length. A resolver that answers through a `DNAME` puts the CNAME it made in the answer too, so the chain still holds. The parser reads the first 100 records and stops. The check then judges on the records it read, and a missing value reads `among the first 100 records`.
+
+### Shared rules for the new kinds
+
+- TCP and DNS monitors share the scheduler, its 16 checks at a time, the confirmation rule, the 1,000 monitor limit, the intervals from 30 s to 24 h and the timeouts from 1 to 60 s. `store::due` reads `kind IN ('http','tcp','dns')`.
+- **Credentials stay out of the due list.** `store::due` returns, for every due monitor, its id, kind and target without headers or body, so 1,000 due monitors at the bounds never put 24 MB in memory. The checker holds a pool of 16 read-only connections, one per check in flight, and a check reads its own `headers` and `body` by id through one when it starts, one primary key lookup. A monitor edited between `due` and that read is checked as its row is then, and one removed in between is skipped. A test asserts the type `due` returns has no credential field, a check sends the 24 KiB of headers and body its row holds, and a monitor removed between the two is skipped.
+- They can be components of a status page, as Davy checks them itself and nobody outside can drive them. `status::rollup` counts the gaps of TCP and DNS monitors as it counts those of HTTP monitors. The step that adds each kind changes `http: kind == "http"` in `src/status/rollup.rs` to include it, so no monitor exists that a status page does not count.
+- Monitors made by check-ins stay heartbeats and take none of these settings.
+- `davy monitor edit` keeps the kind, as before. An HTTP flag on a TCP monitor is refused, and so on for each kind. `--tls-expiry` is refused on a TCP monitor without `--tls`. An edit that leaves `--domain` not a parent of the new host is refused and names `--no-domain`.
+
+### Reaching targets
+
+Every new connection obeys a reach, through `src/net.rs`, as checks and channels do:
+
+- **HTTP** goes through `net::Client` as today, with all three redirect policies. A header cannot name the host, so a check cannot reach a virtual host on a shared address that its URL does not name. The forwarding headers are refused, so a check does not pose as a forwarded request, though an app may trust another header (see "HTTP requests"). `--reach` is what keeps a check from inside.
+- **TCP** goes through `net::connect` (see "TCP checks").
+- **DNS** sends its query only to the resolver. With `--reach public` the resolver, given or read from `/etc/resolv.conf`, must be an address `Reach::allows` passes, with port 53, or the check is `NotPublic`. The system resolver of most hosts, `127.0.0.53` under systemd-resolved, is then refused. It also answers names of the internal network, and a DNS check shows its answers in its reasons, so whoever adds checks could read internal zones through it. The check under `public` takes a public resolver with `--resolver`, and port 53 keeps it from sending datagrams to other services. The names in the answer are never connected to, so a DNS check cannot be turned into a connection to an internal address.
+- **A warning at add.** `davy monitor add --dns` without `--resolver` reads this host's `/etc/resolv.conf`. When the first nameserver is not a public address it prints that a server run with `--reach public` will fail the check as `NotPublic`, with the `--resolver 9.9.9.9` that fixes it. The CLI cannot read the running server's flags, so it warns whatever the reach.
+- **RDAP** always uses `Reach::Public`, also under `--reach any`. Registries are public services, so the stricter reach costs nothing, and a registry that redirects cannot send the task to an address inside the network. The reach holds on every hop.
+- **What stays true.** A name that does not resolve and a name with only private addresses fail alike for every kind. A TCP check under `public` tells open from closed on a public address, which an HTTP check tells already from its connect error.
+- `davy doctor`'s check `reach` gains, under `public`, the TCP monitors whose host is a literal address the server refuses or `localhost`, the DNS monitors whose resolver is not public or not on port 53, and the DNS monitors without `--resolver` when the first nameserver of this host's `/etc/resolv.conf` is not public. It names them by id with the fix, `davy monitor edit ID --resolver 9.9.9.9` for the last.
+- `e2e/reach.mjs` adds a TCP monitor to its local receiver as `localhost`, and a DNS monitor whose resolver is `127.0.0.1`. Both must store `address is not public` under `public`, and both must pass under `any`.
+
+### Maintenance windows
+
+Two things with one word in them, kept apart on purpose:
+
+- A **maintenance window** holds alerts. It is made only at the CLI, with `davy maintenance`, and changes who is paged, never what the public reads.
+- A **status maintenance notice** tells readers, as "A public status page" has it. It changes what the public reads, never who is paged.
+
+A window never publishes and a notice never holds alerts, as a full token unlocked for publishing may publish a notice, and no agent may silence an alert. A person who wants both plans them in one command with `--announce` (below).
+
+- **What a window does.** Checks keep running, and incidents open and close at the times they happen, so the history, the uptime and the status pages show what happened. When an incident opens inside a window that covers its monitor, its `monitor.down` is held until the end of the window's run, and the incident says by which window. If it closes before that end, neither `monitor.down` nor `monitor.up` goes out. If it is still open at that end, the sweep sends `monitor.down` then, with the time the incident started and the window's id. So a window hides a planned restart and never an outage that outlasts the plan.
+- **What it does not do.** An incident that opened before the window still gets its `monitor.up`, as the team was told it was down. `monitor.expiring` is not held, as maintenance does not make a certificate expire. Issue alerts are not held, as a deploy that brings new errors is what they are for. A window does not take its time out of the uptime. Only a published status maintenance does that, as the public was told.
+- **Better Stack differs.** There a maintenance window skips the checks. Davy keeps them, so the record says when a service was down, and alerts after the window name what the window held.
+- **Scope.** `--monitor ID`, repeated, 1 to 100 monitors, or `--project SLUG`, every monitor of the project, those added later included. Davy has no monitor groups, and the project is the group that channels already follow. When the last monitor of a window of listed monitors is removed, the monitor sweep deletes the window.
+- **One-off.** `--from TIME --until TIME` in RFC 3339, as `davy status maintenance` takes, or `--for 30m` from now, or `--from TIME --for 2h`. The end must be in the future and at most 7 days after the start.
+- **Recurring.** `--cron EXPR [--zone NAME] --for D`, the crontab and zone of check-ins (`src/monitor/schedule.rs`), UTC by default, a length from 1 minute to 24 hours. A run starts at each minute the crontab matches and lasts the length. A time a DST change skips or doubles follows the rules of `next`. `davy maintenance add` and `edit` refuse a length that is not shorter than the gap between two runs, read from the runs of the next 400 days, at most 10,000 of them. So `--cron "0 * * * *" --for 1h` is refused, as it would always be active and hold every alert. A DST change can still bring two runs closer than the length, and then they overlap for that night only.
+- **The hold.** Whether an alert is held, and until when, is decided once, in the transaction that opens the incident, so a window added late holds nothing that opened before it. The writer reads the windows that cover the monitor and asks each for its run active at that time. With none, nothing is held. Otherwise the incident stores `held_until`, the end of the run that ends last, and `held_by`, the id of its window, the lowest id on a tie. Two runs of one window that overlap count as one run to the later end. Two different windows that overlap are the same case, and the later end wins. A one-off window holds for at most its 7 days, a recurring one for at most 24 hours. A window that starts while an incident is open changes nothing for it.
+- **Releasing.** Release goes by time and never reads the window again. The monitor sweep, every 10 s, reads the incidents whose `held_until` has passed, sends `monitor.down` for each and clears `held_until`, through an index that holds only incidents still held. A sweep that runs late, or a recurring window whose next run has begun, releases the same alerts. An incident that closes while held clears `held_until` and sends nothing. One that closes after `held_until` passed but before a sweep sent it sends the held `monitor.down` and then its `monitor.up`. `held_by` stays on the incident after the window is gone, so its history says why its alert came late.
+- **Changing one.** `davy maintenance edit ID --until TIME` or `--for D` moves the end of a one-off window, within its 7 days, and sets `held_until` of the incidents it holds to the new end. `davy maintenance end ID` ends a one-off window now, or the current run of a recurring one by setting `cut_at`, so no run active before `cut_at` counts. `davy maintenance remove ID` deletes it. Ending or removing a window sets `held_until` to now on the incidents it holds, in the same transaction, so their `monitor.down` goes out at the next sweep and none is lost. That holds even when another window covers the monitor too, as the window that held them is the one that ended.
+- **Announcing.** `davy maintenance add ... --announce PAGE --title T --message M`, for a one-off window, drafts a status maintenance notice on that page for the same span, naming the page's components whose monitors the window covers, and refuses when it covers none. It then asks `[y/N]` with the preview before it publishes, with the `--yes` rule of `davy status maintenance`. The window keeps the notice's id. `davy maintenance end` and `edit` on an announced window ask to publish the matching update, `completed` or a new span, so the two stay in step through `davy maintenance`. A change made only through `davy status` moves only the notice, and `davy maintenance list` and doctor show the two spans when they differ. Recurring windows cannot announce, as a status maintenance notice is one span.
+- **Limits.** At most 100 windows per data directory, counted in the transaction that adds one. A window of listed monitors with none left does not count. The monitor sweep deletes such a window, and a one-off window 30 days after it ends. A note is at most 200 characters.
+- **The ledger.** Every add, edit, end and remove leaves a row, actor `davy CLI`, with the actions `maintenance_add`, `maintenance_edit`, `maintenance_end` and `maintenance_remove`, the project, the target `window 3` and a summary such as `every Sunday 03:00 Europe/Prague for 1h, project shop`. An agent reading the ledger then knows why an alert came late.
+
+### Alerts
+
+- One new type, `monitor.expiring`, in the operator's lane of the outbox with the other monitor notices. It does not wait for a digest. A webhook gets:
+
+```json
+{"id": 31, "type": "monitor.expiring", "project": "shop", "at": "2026-12-09T09:00:00Z",
+ "monitor": {"id": 4, "name": "API"},
+ "expiring": {"what": "certificate", "name": "api.example.com:443", "expires_at": "2026-12-22T23:59:59Z", "days_left": 13}}
+```
+
+- Slack and e-mail get `[shop] API: certificate for api.example.com expires in 13 days (2026-12-22)`, the port shown only when it is not 443, or `domain example.com expires in 29 days (2027-01-07)`, or `expired 2 days ago` for a domain past its date, with the details as `name: value` lines in the e-mail.
+- A `monitor.down` released after a window carries `"held_by": 3` and `"started_at"` in its `incident` object, and its Slack line ends with `(since 02:14 UTC, held by maintenance 3)`. Other payloads do not change.
+- The `type` list of "Alerts" in milestone 6 gains `monitor.expiring`.
+
+### Bounds
+
+| What | Bound |
+|---|---|
+| Headers per monitor | 20, a name of 64 bytes, a value of 4 KiB, 8 KiB in all |
+| Body | 16 KiB |
+| Expected statuses | 10 codes or ranges |
+| DNS expected values | 10 of 255 bytes |
+| DNS reply | 1,232 bytes over UDP, 65,535 over TCP, 100 records, 64 jumps per name |
+| Certificate parsed | 64 KiB |
+| RDAP | one request at a time, 2 s apart, 10 s each, 256 KiB a domain, 1 MiB the bootstrap, 2 redirects |
+| RDAP cadence | a domain daily, no data weekly, the bootstrap every 7 days |
+| Maintenance windows | 100, 100 monitors each, 7 days one-off, 1 minute to 24 hours recurring and shorter than the gap between runs |
+
+- **Memory.** The scheduler's list of due monitors carries no credential. A check reads its own headers and body, at most 24 KiB, and 16 checks run at a time, so under 400 KiB in flight. The windows, at most 100, are read by the writer when an incident opens, and the sweep reads only incidents still held, a few KiB.
+- **Disk.** The new columns of `monitors` hold at most about 25 KB a row, 25 MB at 1,000 monitors at the bounds, and usually a few hundred bytes. The RDAP tables hold one row per domain and one bootstrap of about 100 KB. `expiry_warnings` holds at most two rows per project and subject. The windows are a few KiB. Check rows grow by nothing.
+- **Work.** A TCP check is one connection. A DNS check is one datagram, two with a TCP retry. RDAP adds at most 1,000 requests a day. The expiry stage is a comparison and one row read in the transaction that stores a check. Refusing a recurring length walks at most 10,000 runs of the crontab once, at `add` and `edit`.
+
+### Security
+
+- **Credentials** in headers and bodies are kept as channel URLs are. In plain text in the database and so in backups, never printed, never in the ledger, never in an error text, `NULL` through `sql`. Encrypting them at rest is out of scope, as the database already holds channel secrets and webhook URLs in the same way, and a key on the same disk would protect nothing.
+- **Redirects** keep credentials on their origin, and methods with effects never follow one (see "HTTP requests").
+- **Untrusted bytes.** A certificate, a DNS reply and an RDAP answer come from servers anyone may run. Each has a pure parser with a size cap, a fuzz target and fixtures captured from real servers, as every parser in Davy has. Notices cut a text to 200 characters and Slack escapes `&`, `<` and `>` (`src/alert/notice.rs`), which does not remove a control byte or a line break, so nothing from these servers reaches a notice as it came. A certificate gives two dates. A DNS reply gives values as `Printable`, escaped in `dns.rs`. A registry gives a date, and its errors are Davy's own text. The host in a notice is the one the operator typed.
+- **Who changes what.** Monitors and windows are added and changed at the CLI only, as before. A window delays alerts, so an agent that could add one could hide an outage it caused, and a prompt carries text that others wrote. No agent starts or ends a window. Held incidents stay visible everywhere, so a window hides an alert, never an incident.
+- **Trust boundaries.** `docs/architecture.md` gains the RDAP task in the list of outbound connections, always under `Reach::Public`, and the module list gains the new files. No new caller.
+
+### MCP tools
+
+One new tool, which takes the server from 25 tools to 26.
+
+| Tool | Level | Input | Output |
+|---|---|---|---|
+| `monitors` | `read` | `project?` (slug), `monitor?` (id), `checks?` (0 to 100, with `monitor` only, default 20) | Each monitor with its id, project, name, kind, state and target. For HTTP the method, the URL as the web UI shows it without query and user info, the header names, the body's size, the expected statuses and whether it follows redirects. For a heartbeat its schedule, never its token. For TCP the host, port and `tls`. For DNS the name, type, expected values and resolver. Then its interval and timeout, its last check, its open incident with `held_by` and `held_until`, its certificate (`host`, `expires_at`, `days_left`, `warns_at`) and domain (`name`, `state`, `expires_at`, `days_left`, `warns_at`), the windows that cover it with `active` and the next span, and with `monitor` its newest checks. Then every window. Never a header value, a body, a heartbeat token or a query string. |
+
+| Level | What it reaches of monitors and windows |
+|---|---|
+| `read` | `monitors`, and `sql` with the credential columns read as `NULL` |
+| `triage` | the same |
+| `full`, unlocked or not | the same |
+
+- No level adds, edits or removes a monitor or a window, starts or ends a window or turns an expiry warning off. An agent with a shell on the host runs the CLI as the person who gave it the shell.
+- `monitors` gets its rows in `access::need` and in the tools and classification tables of "Agent tokens", and its call in `e2e/mcp.mjs`. A read leaves no ledger row, as for every read tool.
+- `schema` gains the new columns and tables, and `sql` reads them, `monitors.headers` and `monitors.body` as `NULL`.
+
+### CLI
+
+- `davy monitor add PROJECT NAME --url URL [--method M] [--header H]... [--basic-auth U:P | --bearer T] [--body B] [--expect-status S] [--no-redirects] [--keyword K | --no-keyword K] [--tls-expiry 14d|off] [--domain D [--domain-expiry 30d|off]]`.
+- `davy monitor add PROJECT NAME --tcp HOST:PORT [--tls [--tls-expiry 14d|off]] [--domain D ...]`.
+- `davy monitor add PROJECT NAME --dns NAME [--type T] [--expect V]... [--resolver IP[:PORT]] [--domain D ...]`.
+- `davy monitor add` prints a note for a method with effects, the `--domain` hint for a host of two labels, and the resolver warning of "Reaching targets".
+- `davy monitor edit ID` takes the same flags for its kind, with `--no-headers`, `--no-body`, `--no-expect-status`, `--redirects`, `--no-tls`, `--no-expect`, `--no-resolver` and `--no-domain`.
+- `davy monitor list` keeps its target as today, the full URL of an HTTP monitor and the ping path of a heartbeat, as operators copy them from there and the CLI runs as the person who owns the data directory. A TCP monitor's target is `host:port`, a DNS monitor's `name type`. It adds the header names, the body's size, the expected statuses, the days left of the certificate and the domain, and a held incident. Its `--json` keeps every field it has and gains these new fields, built by the same function as the `monitors` tool's. The tool and the web UI keep their own target without query, user info or token.
+- `davy maintenance add (--monitor ID... | --project SLUG) (--from T --until T | --from T --for D | --for D | --cron EXPR [--zone Z] --for D) [--note N] [--announce PAGE --title T --message M [--yes]]` prints the window's id and its next span. A recurring length not shorter than the gap between runs is refused with the two runs that are too close.
+- `davy maintenance list [--json]` shows each window with its scope, its span or schedule, whether it is active, its next span, the incidents it holds and its notice. `davy maintenance edit ID (--until T | --for D)`, `end ID`, `remove ID`.
+- All of them write the database beside a running server, as `davy monitor add` does, and the server sees the change within a second.
+
+### Web UI
+
+- The Uptime page shows the new kinds with their targets as the `monitors` tool shows them, the header names, the expected statuses, the days left of the certificate and the domain, with a mark at or under the warning point, and an incident held by a window as "held by maintenance 3". A Maintenance list under the monitors shows the windows, the active ones first.
+- `GET /ui/api/monitors` and `/ui/api/monitors/{id}` gain the fields of the `monitors` tool, built by the same function, and `GET /ui/api/maintenance` lists the windows.
+- No form. Monitors and windows are made at the CLI, and the empty Maintenance list shows the command. The first visit grows by under 1 KB with Brotli, measured with `scripts/ui <dir>`.
+
+### Doctor
+
+- `reach` gains the TCP and DNS cases of "Reaching targets".
+- A new check `expiry`. It warns for each monitor whose certificate or domain is at or past its warning point, with the days left, for each domain with no data from its registry, for each domain whose lookups have failed for more than 3 days with the last error, and when the bootstrap is older than 14 days while a monitor names a domain. It names, as a note in its detail, each monitor on an `http` URL whose last check ended on `https`, as the first hop goes in the clear and the `https` URL checks the same site without it. Ok otherwise, with the nearest date.
+- A new check `maintenance`. It warns while a window is active, naming it and the incidents it holds, and for an announced window whose notice shows another span. Ok otherwise, with the number of windows and the next span.
+
+### Migrations 35 to 40
+
+Each step that changes the schema brings its own migration (see "Implementation plan").
+
+```sql
+-- 35, HTTP requests
+ALTER TABLE monitors ADD COLUMN method TEXT;              -- NULL is GET
+ALTER TABLE monitors ADD COLUMN headers TEXT;             -- JSON [[name, value], ...], a credential
+ALTER TABLE monitors ADD COLUMN body BLOB;                -- a credential
+ALTER TABLE monitors ADD COLUMN statuses TEXT;            -- "200-299,301", NULL is below 400
+ALTER TABLE monitors ADD COLUMN redirects INTEGER;        -- NULL follows as the method allows, 0 judges the first answer
+
+-- 36, certificates
+ALTER TABLE monitors ADD COLUMN tls_expiry_s INTEGER;     -- NULL is off
+ALTER TABLE monitors ADD COLUMN tls_host TEXT;            -- "host:port" that served the last certificate
+ALTER TABLE monitors ADD COLUMN tls_valid_from INTEGER;
+ALTER TABLE monitors ADD COLUMN tls_not_after INTEGER;
+UPDATE monitors SET tls_expiry_s = 1209600 WHERE kind = 'http';
+CREATE TABLE expiry_warnings(project_id INTEGER NOT NULL REFERENCES projects(id),
+  what TEXT NOT NULL CHECK(what IN ('certificate','domain')), subject TEXT NOT NULL,
+  stage INTEGER NOT NULL CHECK(stage IN (1,2)), not_after INTEGER NOT NULL,
+  PRIMARY KEY(project_id, what, subject, stage));
+CREATE INDEX expiry_warnings_after ON expiry_warnings(not_after);
+
+-- 37, TCP
+ALTER TABLE monitors ADD COLUMN host TEXT;                -- tcp, and the name of dns from 38
+ALTER TABLE monitors ADD COLUMN port INTEGER;
+ALTER TABLE monitors ADD COLUMN tls INTEGER;              -- 1 makes a handshake
+
+-- 38, DNS
+ALTER TABLE monitors ADD COLUMN dns_type TEXT;
+ALTER TABLE monitors ADD COLUMN dns_expect TEXT;          -- JSON array of normalized, escaped values
+ALTER TABLE monitors ADD COLUMN resolver TEXT;            -- "ip:port", NULL is the first nameserver
+
+-- 39, domains
+ALTER TABLE monitors ADD COLUMN domain TEXT;
+ALTER TABLE monitors ADD COLUMN domain_expiry_s INTEGER;
+CREATE INDEX monitors_domain ON monitors(domain) WHERE domain IS NOT NULL;
+CREATE TABLE rdap_bootstrap(id INTEGER PRIMARY KEY CHECK(id = 1), body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+CREATE TABLE rdap_domains(name TEXT PRIMARY KEY,
+  state TEXT NOT NULL CHECK(state IN ('pending','ok','no_data','failed')),
+  expires_at INTEGER, checked_at INTEGER, next_at INTEGER NOT NULL,
+  failures INTEGER NOT NULL DEFAULT 0, error TEXT);        -- error is Davy's own text
+CREATE INDEX rdap_domains_next ON rdap_domains(next_at);
+
+-- 40, maintenance windows
+CREATE TABLE maintenance(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope TEXT NOT NULL CHECK(scope IN ('project','monitors')),
+  project_id INTEGER REFERENCES projects(id),
+  starts_at INTEGER, ends_at INTEGER, cron TEXT, zone TEXT, length_s INTEGER, cut_at INTEGER,
+  note TEXT, notice_id INTEGER REFERENCES status_notices(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  CHECK((scope = 'project') = (project_id IS NOT NULL)),
+  CHECK((starts_at IS NOT NULL AND ends_at IS NOT NULL AND ends_at > starts_at
+         AND cron IS NULL AND zone IS NULL AND length_s IS NULL AND cut_at IS NULL)
+     OR (starts_at IS NULL AND ends_at IS NULL AND notice_id IS NULL
+         AND cron IS NOT NULL AND zone IS NOT NULL AND length_s IS NOT NULL AND length_s BETWEEN 60 AND 86400)));
+CREATE INDEX maintenance_project ON maintenance(project_id);
+CREATE INDEX maintenance_notice ON maintenance(notice_id);
+CREATE TABLE maintenance_monitors(
+  maintenance_id INTEGER NOT NULL REFERENCES maintenance(id) ON DELETE CASCADE,
+  monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+  PRIMARY KEY(maintenance_id, monitor_id));
+CREATE INDEX maintenance_monitors_monitor ON maintenance_monitors(monitor_id);
+ALTER TABLE incidents ADD COLUMN held_by INTEGER;         -- the window that held it, kept after the window goes
+ALTER TABLE incidents ADD COLUMN held_until INTEGER;      -- NULL when not held or already sent
+CREATE INDEX incidents_held ON incidents(held_until) WHERE held_until IS NOT NULL;
+```
+
+- No table is rebuilt. `kind` has no `CHECK`, so `tcp` and `dns` need no change of it, and the store refuses any other value.
+- 36 turns TLS expiry on for every HTTP monitor, `http` URLs included, as a check reads a certificate only when it ends on `https`. A filter on `url LIKE 'https:%'` would leave out the `http` URLs that redirect to `https`.
+- `expiry_warnings` and `maintenance` have `project_id`, so each takes its place in `OWNED` in `src/removal/sweep.rs`, as the test there requires, with `Lead::Project`. The primary key of `expiry_warnings` and `maintenance_project` let each batch find its rows through an index, as `every_statement_of_the_sweep_finds_its_rows_through_an_index` checks. `maintenance.project_id` has no `ON DELETE CASCADE`, as on `monitors`, because the sweep empties the table before the project's row goes, and a cascade would suggest the row goes another way.
+- A window of listed monitors has no project. `monitor remove` and the removal sweep delete its rows of `maintenance_monitors` through the cascade on `monitor_id`, and the monitor sweep deletes each window of scope `monitors` with no row left, reading at most 100 windows. The `CHECK` ties the scope to `project_id`, and a window of scope `monitors` without monitors is the state the sweep clears and the limit does not count.
+- `incidents.held_by` has no foreign key. It records which window held an alert, also after the window is removed, and a delete of a window therefore reads no index of `incidents`. Ending or removing a window finds the incidents it holds through `incidents_held`, which holds only incidents still held. `maintenance_notice` serves the foreign key of `notice_id` when a status notice is deleted.
+- `rdap_domains` has no project. A domain no monitor names is deleted by the sweep, through `monitors_domain`, and a removed project's monitors take their names with them.
+- `sql` reads `monitors.headers` and `monitors.body` as `NULL`, added to the list in `src/query.rs` with a test in the commit of migration 35.
+- Each migration has a test from the schema before it. 36 starts with an `https`, an `http` and a heartbeat monitor and asserts that both HTTP monitors get `tls_expiry_s` and the heartbeat does not. 40 asserts the `CHECK` refuses a window without a time or with a project of scope `monitors`, and a project removal that deletes its windows and warnings.
+
+### Out of scope
+
+- Probes in several places, and anything that needs them to agree.
+- UDP checks, ICMP ping, SMTP, POP3 and IMAP checks.
+- DNSSEC validation and checks of a zone's own name servers one by one.
+- whois. Port 43, free text in a format per registry, and rate limits nobody publishes.
+- The Public Suffix List and guessing the registered domain.
+- Client certificates, skipping TLS verification, and checks of a certificate chain beyond what verification does.
+- Alerts on slow answers, JSON assertions on bodies, checks of several steps and checks in a browser.
+- Following a redirect with `POST`, `PUT`, `PATCH` or `DELETE`.
+- Credentials encrypted at rest.
+- Agents adding monitors or windows, starting or ending windows, and forms for either in the web UI.
+- Editing one run of a recurring window, and holding issue alerts.
+
+### Implementation plan
+
+Each step is one commit and ends in a check that passes. The hidden flag `--unstable-uptime`, on `davy serve`, `davy monitor` and `davy maintenance`, gates every part until step 17 removes it. Without it the new flags and `davy maintenance` refuse, the server checks no TCP or DNS monitor, sends no RDAP request and no `monitor.expiring`, holds no alert and lists no `monitors` tool. Only tests, `examples/` and `e2e/` set it.
+
+Each step that changes the schema brings its own migration, 35 to 40, and no step changes a table an earlier step made. `main` is always releasable, and a patch release, such as a security fix, can be cut from any commit between the steps. A migration that shipped in a release never changes, so one migration for all the steps, landed first and shaped later, would freeze in whatever form it had at that release. A release between the steps then holds columns the server does not use yet, and nothing a later step has to undo. The TLS expiry that migration 36 turns on for existing monitors waits for the flag too.
+
+No test sleeps or waits on wall time. The clock is a parameter of the store, the expiry stages, the windows and the RDAP task, timeouts are parameters that tests set to milliseconds, and local servers stand for sites, ports, resolvers and registries. The code goes in `src/monitor/{http,tcp,dns,cert,rdap,expiry,maintenance}.rs` and `src/mcp_monitors.rs`, each with its own test file, and `src/net.rs` gains `connect`, the same-origin policy and the walk into `io::Error::get_ref`. `src/monitor/check.rs` dispatches on the kind and stays under 300 lines.
+
+1. **Model.** The types and parsers of "Data shapes", the limits as constants and `Hidden`. No migration. Ends in parser tests with literal values for every refusal. They cover each refused header name, `Accept-Encoding`, a value with a line break, 21 headers, a status of 600, a range turned around, a body with `GET` or `OPTIONS`, a keyword with `HEAD`, a domain that is not a parent or holds `_`, and `_dmarc.example.com` and `_acme-challenge.example.com` accepted as `DnsName`.
+2. **HTTP requests in the checker.** Migration 35, the store's reads and writes of its columns, `due` without credentials and the pool of read-only connections, the method, headers and body on the wire, expected statuses, which methods follow redirects, the three clients, the same-origin rule and `Redirect`, and `sql` reading `headers` and `body` as `NULL`. Ends in tests against local servers for each method, the headers and body that arrive, each method on a `301`, `302`, `303`, `307` and `308` (a `HEAD` that stays `HEAD` on a `303`, a `DELETE` whose second server gets nothing), a bearer token and an `X-Api-Key` kept from another origin, an `Accept` header that follows, each expected status case, the due type without credentials and a check that reads 24 KiB from its row, `sql` reading `NULL`, and the migration test.
+3. **HTTP flags at the CLI.** `--method`, `--header`, `--basic-auth`, `--bearer`, `--body` with `@FILE` and `@-`, `--expect-status`, `--no-redirects` and their `--no-` forms on add and edit, the note for methods with effects, and the new fields of `davy monitor list` and its `--json` with the target as today. Ends in CLI tests on a fixture data directory of each flag and refusal, the old `--json` fields unchanged, and the marker test over every CLI command, `/ui/api` as it is and doctor.
+4. **Certificates in checks.** `cert.rs` with its fuzz target and fixtures, `tls_info` on the checker, migration 36 with `expiry_warnings` in `OWNED`, the certificate's host, port and dates stored with each check, and `Reason::Tls` read through `get_ref`. Ends in tests with a local TLS server and a test root of the stored dates, an `http` URL that redirects to `https` storing the `https` host, an expired and a not yet valid certificate failing with Davy's text on Linux and macOS, and the migration test.
+5. **Certificate warnings.** The stages and `warns_at` with a quarter of the lifetime, `monitor.expiring` for certificates in the webhook, Slack and e-mail bodies, the dedupe through `expiry_warnings` and the sweep's delete of its old rows, `--tls-expiry` on add and edit, the default for new HTTP monitors, and doctor's `expiry` for certificates. Ends in tests of each stage, a 6 day certificate warning 36 hours ahead, a renewal that warns no more, two monitors behind one certificate sending one notice, two certificates that alternate sending one notice each, a certificate already past its point at the upgrade sending one, a fixed webhook body, and doctor's warning and its note for an `http` URL.
+6. **TCP checks.** `net::connect`, `tcp.rs`, migration 37, `--tcp` and `--tls`, the direct dependencies, the rollup and status components counting TCP monitors, doctor's `reach` for TCP, and the TCP part of `e2e/reach.mjs`. Ends in tests of a local listener, a closed port, a handshake that never answers within a short timeout, a certificate for another name, an IP literal verified against its IP address, `NotPublic` for a literal and for `localhost` under `public`, a status component over a TCP monitor, doctor naming the monitor by id, and `e2e/reach.mjs` passing.
+7. **The DNS message.** `dns.rs` writing the query and reading the reply, `Printable`, the fuzz target `dns_message` and the fixtures. No migration and no network. Ends in tests of each record type from the fixtures, a compression loop and a forward pointer refused, `OPT`, `RRSIG` and `DNAME` records skipped, a reply of 150 records read to 100, and the control bytes escaped.
+8. **DNS checks.** The UDP and TCP client, the resolver rules, migration 38, `--dns`, the warning of `add` about the first nameserver, the rollup and status components counting DNS monitors, doctor's `reach` for DNS, and the DNS part of `e2e/reach.mjs`. Ends in tests against a local responder of a CNAME chain, `NXDOMAIN`, a missing value, a reply with a wrong ID or from another port dropped, a truncated reply asked again over TCP, the control bytes escaped in the check row and every notice body, the system resolver refused under `public`, the warning of `add`, a status component over a DNS monitor, and `e2e/reach.mjs` passing.
+9. **Domains in the store.** `rdap.rs` with its fuzz target `rdap_domain` and fixtures, migration 39, `--domain`, `--domain-expiry` and `--no-domain`, the hint of `add` for a host of two labels, and the state `pending` in `davy monitor list`. No request yet. Ends in parser tests of each fixture, CLI tests of each refusal and of the hint, and the migration test.
+10. **The RDAP task.** The eighth task of `davy serve` with `Reach::Public`, the bootstrap and its URLs with and without a trailing `/`, the cadence and backoff, the errors in Davy's words, the domain notices through `expiry_warnings`, and doctor's `expiry` for domains. Ends in tests against a local RDAP server whose bootstrap URL the task takes as a parameter, of an expiry, no data, a `404`, a `429` with `Retry-After`, a body over 256 KiB, the backoff, one request for two monitors naming one domain, no request when no monitor names one, a redirect to a private address refused under `--reach any`, a registry error text kept out of the database, and each doctor warning.
+11. **Windows in the store.** `maintenance.rs` with `run_at`, `next` and `fits`, migration 40, adding, editing, ending and removing a window in the store with their ledger rows, the 100 limit, the deletes of the sweep, and `maintenance` in `OWNED`. Ends in tests with literal times of a one-off window, a recurring window across a DST change in `Europe/Prague`, `--cron "0 * * * *" --for 1h` refused with its two runs, `end` on a recurring run, two connections at the limit, a window whose last monitor is removed deleted and not counted, a project removal, and the migration test.
+12. **Holding and releasing alerts.** The hold when an incident opens, `held_until` and `held_by`, the release by time in the sweep, the close while held and the close after `held_until`, the effect of `edit`, `end` and `remove` on held incidents, and `held_by` and `started_at` in the released `monitor.down`. Ends in tests of an incident held and closed quietly, one held and sent at the end, one opened before the window that still gets its `monitor.up`, a sweep that runs after the next run began still releasing, two windows that overlap holding to the later end, a recurring run that overlaps its next run on a DST night, a removal that releases what it holds, and the fixed webhook and Slack bodies.
+13. **`davy maintenance` and doctor.** `add`, `list`, `edit`, `end` and `remove` behind the flag, their output and `--json`, and doctor's `maintenance`. Ends in CLI tests on a fixture data directory of each command and refusal and of doctor while a window is active.
+14. **Announcing.** `--announce` on `add`, the publish questions of `end` and `edit` on an announced window, the two spans in `list`, and doctor's warning when they differ. Ends in tests of a window that publishes its notice after the question, a refusal without a terminal and without `--yes`, a refusal for a window that covers no component of the page, and doctor naming a window whose notice was moved through `davy status`.
+15. **MCP.** `monitors` in `src/mcp_monitors.rs`, its `access::need` row, its rows in "Agent tokens", `schema`, and its call in `e2e/mcp.mjs`. Ends in a test per field, the marker test extended to its answer with the heartbeat token and the query string, and access tests that a `read` token reads it and that no tool of any level changes, starts or ends a monitor or a window.
+16. **Web UI.** The Uptime page and its API fields, the Maintenance list and its route. Ends in UI tests of a monitor of each kind, a held incident and a window, the marker test extended to the new routes and fields, and the bundle size printed by `scripts/ui`.
+17. **Open it, end to end and docs.** The flag goes. `e2e/uptime.mjs` in `e2e/run.sh` starts `davy serve` with a local site, TLS server, TCP listener, DNS responder and webhook receiver. It adds a `POST` monitor with a bearer token and checks the receiver saw it, then a TCP and a DNS monitor, takes each down and back, and asserts the notices. It opens a window, takes the site down and up inside it and asserts nothing was sent, then takes it down across the window's end and asserts one `monitor.down` with `held_by`. `docs/install.md` gains the resolver advice for `--reach public`. README, CHANGELOG with the upgrade line on TLS expiry, and the roadmap. Ends in `e2e/run.sh` passing.
+
+### Settled questions
+
+- Expiry is a property of a monitor, not a kind. The certificate comes with the check, and a domain belongs to the host a monitor already names.
+- Certificate expiry is a notice, not an incident. An incident means down, and a certificate that expires in two weeks is not.
+- TLS expiry is on by default for HTTP monitors, existing ones included, at 14 days or a quarter of the lifetime. The changelog says so, a certificate already past its point at the upgrade sends one notice per project and host, and off is one flag.
+- A warning goes once per project, subject, stage and `notAfter`, so certificates that alternate behind one name do not repeat it.
+- Domain expiry is opt-in with an explicit name, as there is no Public Suffix List in the binary. `add` hints at `--domain` for a host of two labels.
+- RDAP only, the bootstrap cached for 7 days, a domain daily, always under `Reach::Public`. No data is a state, shown and not alerted.
+- Header values and bodies are credentials, kept as channel URLs are. Edits replace the list. The due list carries none.
+- `POST`, `PUT`, `PATCH` and `DELETE` never follow a redirect. A monitor with `Authorization` or headers beyond the safe list follows redirects only within its origin.
+- `Host`, `Accept-Encoding` and the forwarding headers are refused, so a header cannot pick a target the URL does not, and `--reach` stays the guard.
+- `davy monitor list` keeps its full target. The tool and the web UI never show a query, a login or a token.
+- A TCP check sends nothing but a TLS handshake. No UDP and no ICMP.
+- A DNS check uses its own small parser, written by hand with a fuzz target, not `hickory-proto`. One query, six record types, and a fuzz target cost less than a dependency tree. Every value from a reply is escaped to printable ASCII.
+- The DNS resolver is an IP literal. Under `public` it must be public and on port 53, so the system resolver of most hosts is refused, and `add` warns about it.
+- Expected DNS values are a subset of the answer.
+- A maintenance window holds alerts and keeps checks, history and status pages as measured. A status maintenance notice tells readers. A window can announce a notice, and a notice never holds alerts.
+- A held alert carries its own end, set when the incident opens, and is released by time. A recurring window must be shorter than the gap between its runs.
+- Windows cover listed monitors or a project. There are no monitor groups.
+- Agents read monitors and windows at `read` and change neither at any level. No agent starts or ends a window.
+- Each step that changes the schema brings its own migration, as `main` is always releasable.

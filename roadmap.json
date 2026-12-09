@@ -28,8 +28,8 @@
     {
       "id": "uptime-breadth",
       "title": "More kinds of uptime checks",
-      "what": "TLS and domain expiry, HTTP methods, headers and auth, TCP and DNS checks, and maintenance windows.",
-      "status": "later"
+      "what": "HTTP methods, headers, auth and status codes, warnings before a certificate or domain expires, TCP and DNS checks, and maintenance windows that hold alerts.",
+      "status": "next"
     },
     {
       "id": "status-page",
