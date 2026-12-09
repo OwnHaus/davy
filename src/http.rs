@@ -45,7 +45,7 @@ mod traces;
 mod vercel;
 use crate::scrub::{Item, Policy};
 use heartbeat::{fail, ping};
-pub use host::{public_host, request_host};
+pub use host::{mcp_hosts, public_host, public_origin, request_host};
 use logs::{ingest_logs, logtail_ingest, otlp_ingest};
 use sdk::{check_in, scrubbed, scrubbed_records, sdk_item};
 pub use serve::{Listen, Options, Secrets, serve};

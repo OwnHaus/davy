@@ -33,6 +33,11 @@ fn server() -> Server {
 
 /// [`server`] whose `usage` tool shares `usage` with others.
 fn server_with(usage: usage::Shared) -> Server {
+    server_at("https://davy.example/", usage)
+}
+
+/// [`server_with`] on the public URL `public`.
+fn server_at(public: &str, usage: usage::Shared) -> Server {
     let data = crate::test_support::scratch("mcp");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -43,7 +48,7 @@ fn server_with(usage: usage::Shared) -> Server {
             data,
             tx.clone(),
             Some(Token::new(SECRET)),
-            &url::Url::parse("https://davy.example/").unwrap(),
+            &url::Url::parse(public).unwrap(),
             Defaults::default(),
             usage,
             None,
@@ -192,7 +197,6 @@ async fn mcp_answers_only_for_loopback_and_the_public_host() {
 #[tokio::test]
 async fn mcp_refuses_pages_from_other_origins_and_an_empty_host() {
     let s = server();
-    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
     for (host, origin, expected) in [
         ("davy.example", None, 200),
         ("davy.example", Some("https://davy.example"), 200),
@@ -202,17 +206,76 @@ async fn mcp_refuses_pages_from_other_origins_and_an_empty_host() {
         ("davy.example", Some("null"), 403),
         ("", None, 400),
     ] {
-        let mut req = axum::http::Request::post("/mcp")
-            .header(header::HOST, host)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::AUTHORIZATION, format!("Bearer {SECRET}"));
-        if let Some(origin) = origin {
-            req = req.header(header::ORIGIN, origin);
+        let status = listed(&s.app, host, origin).await;
+        assert_eq!(status, expected, "{host} {origin:?}");
+    }
+}
+
+/// The status of the admin's `tools/list`, sent to `host` from `origin`.
+async fn listed(app: &Router, host: &str, origin: Option<&str>) -> u16 {
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let mut req = axum::http::Request::post("/mcp")
+        .header(header::HOST, host)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::AUTHORIZATION, format!("Bearer {SECRET}"));
+    if let Some(origin) = origin {
+        req = req.header(header::ORIGIN, origin);
+    }
+    let req = req.body(Body::from(list.to_string())).unwrap();
+    app.clone().oneshot(req).await.unwrap().status().as_u16()
+}
+
+/// `/mcp` takes the hosts the web UI takes, with one trailing dot or
+/// without, whichever way the public URL writes its host.
+#[tokio::test]
+async fn mcp_takes_a_host_with_or_without_its_trailing_dot() {
+    for public in ["https://davy.example/", "https://davy.example./"] {
+        let s = server_at(public, usage::Shared::default());
+        for (host, expected) in [
+            ("davy.example", 200),
+            ("davy.example.", 200),
+            ("DAVY.example.:443", 200),
+            ("localhost.:8080", 200),
+            ("davy.example..", 403),
+            ("evil.example", 403),
+            ("evil.example.", 403),
+        ] {
+            let status = listed(&s.app, host, None).await;
+            assert_eq!(status, expected, "{public} {host}");
         }
-        let req = req.body(Body::from(list.to_string())).unwrap();
-        let status = s.app.clone().oneshot(req).await.unwrap().status();
-        assert_eq!(status.as_u16(), expected, "{host} {origin:?}");
+    }
+}
+
+/// A browser on the public URL sends its own origin, an IPv6 literal in
+/// brackets, and only that origin passes.
+#[tokio::test]
+async fn mcp_takes_the_public_urls_own_origin_and_no_other() {
+    for (public, host, own, foreign) in [
+        (
+            "http://[2001:db8::1]:8000/",
+            "[2001:db8::1]:8000",
+            "http://[2001:db8::1]:8000",
+            "http://[2001:db8::2]:8000",
+        ),
+        (
+            "http://192.0.2.1:8000/",
+            "192.0.2.1:8000",
+            "http://192.0.2.1:8000",
+            "http://evil.example:8000",
+        ),
+    ] {
+        let s = server_at(public, usage::Shared::default());
+        let cases = [
+            (None, 200),
+            (Some(own), 200),
+            (Some(foreign), 403),
+            (Some("http://[::1]:8000"), 200),
+        ];
+        for (origin, expected) in cases {
+            let status = listed(&s.app, host, origin).await;
+            assert_eq!(status, expected, "{public} {origin:?}");
+        }
     }
 }
 

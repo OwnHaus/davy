@@ -372,7 +372,7 @@ A coding agent should get from "there is an error" to a fix without a human copy
 - MCP over Streamable HTTP at `/mcp` inside `davy serve`, stateless, JSON responses (rmcp `legacy_session_mode = false`, `json_response = true`). In-process, so `mark_fixed` goes through the writer thread and log search never races segment cleanup. One port for ingest and agents. No stdio server: an agent on the same machine connects to `127.0.0.1`.
 - `DAVY_TOKEN=<secret> davy serve`, at least 32 characters. There is no command line flag, because arguments show up in `ps` and shell history. `/mcp` takes `Authorization: Bearer <secret>`, the admin token or an agent token of its own, whose level decides which tools it reaches (see [Agent tokens](#agent-tokens)). Without a configured admin token `/mcp` takes agent tokens alone, and answers `401` to anything else. A project's ingest key is never accepted on `/mcp`, because it ships inside browser bundles.
 - The token is compared as a blake3 hash, so the comparison takes the same time for every wrong token.
-- Allowed `Host` values are loopback and the host of `--public-url`, against DNS rebinding. A request with an `Origin` must come from loopback or the public URL, so another site's page gets `403` even before the token is checked.
+- Allowed `Host` values are loopback and the host of `--public-url`, against DNS rebinding, each name also with one trailing dot, as the web UI takes it. A request with an `Origin` must come from loopback or the public URL's own origin, an IPv6 address in brackets, so another site's page gets `403` even before the token is checked.
 
 ### Tools
 

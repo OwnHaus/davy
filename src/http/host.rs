@@ -33,6 +33,36 @@ pub fn public_host(url: &Url) -> Option<String> {
     bare(url.host_str()?)
 }
 
+/// The hosts `/mcp` answers for: loopback and the host of the public
+/// URL, a name also with one trailing dot. Its transport compares the
+/// `Host` without stripping the dot, so both spellings are listed, and
+/// `/mcp` takes the hosts the web UI guard takes.
+pub fn mcp_hosts(public_url: &Url) -> Vec<String> {
+    let public = public_host(public_url).unwrap_or_else(|| "localhost".to_owned());
+    ["localhost", "127.0.0.1", "::1"]
+        .map(str::to_owned)
+        .into_iter()
+        .chain([public])
+        .flat_map(|h| {
+            let dotted = (!h.contains(':')).then(|| format!("{h}."));
+            [Some(h), dotted]
+        })
+        .flatten()
+        .collect()
+}
+
+/// The origin of the public URL with its port, as `/mcp` allows it: the
+/// host as the URL writes it, so an IPv6 literal keeps its brackets and
+/// the browser's `Origin` matches, as the web UI guard compares it.
+pub fn public_origin(url: &Url) -> String {
+    format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str().unwrap_or("localhost"),
+        url.port_or_known_default().unwrap_or(443)
+    )
+}
+
 /// `host` lowercased, without the brackets of an IPv6 literal or one
 /// trailing dot, `None` when nothing is left.
 fn bare(host: &str) -> Option<String> {

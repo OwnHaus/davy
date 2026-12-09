@@ -93,13 +93,7 @@ pub fn router(
     usage: usage::Shared,
     status: Option<Arc<StatusCache>>,
 ) -> anyhow::Result<Router> {
-    let public_host =
-        crate::http::public_host(public_url).unwrap_or_else(|| "localhost".to_owned());
-    let public_origin = format!(
-        "{}://{public_host}:{}",
-        public_url.scheme(),
-        public_url.port_or_known_default().unwrap_or(443)
-    );
+    let public_origin = crate::http::public_origin(public_url);
     let gate = Arc::new(access::Gate {
         admin: token,
         db: Mutex::new(store::open(&data)?),
@@ -117,7 +111,7 @@ pub fn router(
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_allowed_hosts(["localhost", "127.0.0.1", "::1", public_host.as_str()])
+        .with_allowed_hosts(crate::http::mcp_hosts(public_url))
         .with_allowed_origins([
             public_origin.as_str(),
             "http://localhost:*",
