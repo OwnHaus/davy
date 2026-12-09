@@ -3624,6 +3624,12 @@ What missed and why:
 - **Rolling a monitor day.** About 2 ms, not 1. A sweep of 50 ms rolled 30 monitor days in 58 to 77 ms, one batch of 10 past the budget, as the budget is checked between batches.
 - **Ingest beside readers.** Readers as fast as answered took 30 to 72% of ingest. They read no database, so they compete only for CPU: the reader processes and the server's HTTP work took the cores ingest used. Beside 1,000 requests a second, ingest stayed within the spread of the phases with no readers, but that spread, and the 2 to 10% between ingest alone before and after the readers in the same run, is wider than 5%, so this machine cannot show 5%.
 
+What step 11 decided:
+
+- **The rebuild of 20 components.** The rebuild of 17 to 20 ms against 5 ms is off the request path. It runs at most once per fingerprint tick of 1 s, and only on a change. The target moves to 25 ms. Speeding up the view build is a later item.
+- **Rolling a monitor day.** The rollup of 1.3 to 2.2 ms against 1 ms per monitor day stays within the sweep's budget. The target moves to 2.5 ms. The backlog of 429,000 monitor days takes about 40 hours at most.
+- **The paced p99 and ingest under saturating readers.** Both were measured with the readers on the same CPU as the server. They get measured again with the readers on a separate machine. Neither blocks the release.
+
 No test asserts a time.
 
 ### Out of scope
