@@ -3,8 +3,8 @@
 //! prints its secret once; a person changes its level, unlocks destructive
 //! changes for it or revokes it in the web UI or with `davy token`. The
 //! publish unlock of status pages is a second one, apart, set with
-//! `davy token unlock --publish`. See "Agent tokens" and "Status pages" in
-//! docs/design.md.
+//! `davy token unlock --publish`. See "Agent tokens" and "A public status
+//! page" in docs/design.md.
 
 use crate::{
     access::{Grant, Level, Publisher, Unlocked},

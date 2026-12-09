@@ -1,6 +1,7 @@
 //! The Status page: each status page as its readers see it, and the
 //! drafts a person publishes or discards. Each write goes to the writer
-//! with its ledger row, and the page cache is refreshed after it. See "Status pages" in docs/design.md.
+//! with its ledger row, and the page cache is refreshed after it. See "A
+//! public status page" in docs/design.md.
 
 use super::{Refusal, issues::Reads, json};
 use crate::{

@@ -3,7 +3,8 @@
 //! drafts. A token a person unlocked for publishing publishes them;
 //! otherwise the answer names the `davy status publish` command a person
 //! runs. Each write goes to the writer with its ledger row, and the page
-//! cache is refreshed after it. See "Status pages" in docs/design.md.
+//! cache is refreshed after it. See "A public status page" in
+//! docs/design.md.
 
 use super::{Reply, Tools, access::Recorder, json};
 use crate::{
