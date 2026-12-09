@@ -323,6 +323,8 @@ pub enum Job {
     /// Deletes the row of a removed project that holds nothing, in a
     /// transaction of its own, see [`crate::removal::forget`].
     Forget { at: Timestamp },
+    /// A status page change an agent asked for over MCP.
+    Status(crate::status::job::Job),
     /// New retention settings for one project, asked by a person or an
     /// agent.
     SetRetention(crate::retention::Change, crate::retention::By),
@@ -561,6 +563,7 @@ fn run<'a>(
         }
         Job::Account(change) => crate::accounts::store::apply(c, change),
         Job::Token(change) => crate::tokens::apply(c, change),
+        Job::Status(job) => crate::status::job::apply(c, job),
         Job::Ledger(entry) => Ok(Ok(crate::ledger::add(c, entry)?)),
         Job::Recorded { job, entry } => {
             let deletes = entry.destructive && deletes(c, job)?;

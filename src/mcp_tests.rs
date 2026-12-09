@@ -46,6 +46,7 @@ fn server_with(usage: usage::Shared) -> Server {
             &url::Url::parse("https://davy.example/").unwrap(),
             Defaults::default(),
             usage,
+            None,
         )
         .unwrap(),
         writes,

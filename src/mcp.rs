@@ -20,6 +20,7 @@ use crate::{
     },
     query,
     retention::{self, By, Change, Defaults},
+    status::cache::StatusCache,
     store::{self, IssueStatus, Job},
     time,
     token::Token,
@@ -80,7 +81,9 @@ log_patterns lists the shapes of the lines with the most bytes; pass a row's id 
 /// must come from loopback or `public_url`, which stops DNS rebinding.
 /// Projects without a retention of their own keep what `retention` says,
 /// and `usage` holds the last disk walk and the places for usage reads,
-/// shared with the web UI.
+/// shared with the web UI. The status page tools are there only with
+/// `status`, the cache of `--unstable-status`, which they refresh after
+/// each write.
 pub fn router(
     data: PathBuf,
     writes: store::Sender,
@@ -88,8 +91,10 @@ pub fn router(
     public_url: &url::Url,
     retention: Defaults,
     usage: usage::Shared,
+    status: Option<Arc<StatusCache>>,
 ) -> anyhow::Result<Router> {
-    let public_host = public_url.host_str().unwrap_or("localhost");
+    let public_host =
+        crate::http::public_host(public_url).unwrap_or_else(|| "localhost".to_owned());
     let public_origin = format!(
         "{}://{public_host}:{}",
         public_url.scheme(),
@@ -106,12 +111,13 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: tool_router(),
+        tool_router: tool_router(status.is_some()),
+        status,
     };
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_allowed_hosts(["localhost", "127.0.0.1", "::1", public_host])
+        .with_allowed_hosts(["localhost", "127.0.0.1", "::1", public_host.as_str()])
         .with_allowed_origins([
             public_origin.as_str(),
             "http://localhost:*",
@@ -130,9 +136,17 @@ pub fn router(
         .layer(middleware::from_fn_with_state(gate, access::require)))
 }
 
-/// Every tool of the server.
-fn tool_router() -> ToolRouter<Tools> {
-    Tools::tool_router() + Tools::drop_router() + Tools::ledger_router() + Tools::trace_router()
+/// Every tool of the server, the status page tools only with `status`.
+fn tool_router(status: bool) -> ToolRouter<Tools> {
+    let all = Tools::tool_router()
+        + Tools::drop_router()
+        + Tools::ledger_router()
+        + Tools::trace_router();
+    if status {
+        all + Tools::status_router()
+    } else {
+        all
+    }
 }
 
 /// Whether this server has recorded an agent on `/mcp` yet, for the setup
@@ -166,6 +180,8 @@ struct Tools {
     /// by every session and the web UI.
     usage: usage::Shared,
     tool_router: ToolRouter<Self>,
+    /// The status pages' cache, with `--unstable-status` only.
+    status: Option<Arc<StatusCache>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -665,6 +681,9 @@ mod drop_tools;
 
 #[path = "mcp_ledger.rs"]
 mod ledger_rows;
+
+#[path = "mcp_status.rs"]
+mod status_tools;
 
 #[path = "mcp_traces.rs"]
 mod trace_tools;

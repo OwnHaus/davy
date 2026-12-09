@@ -55,9 +55,44 @@ pub fn tool(tool: &str, args: &Map<String, Value>) -> What {
         "drop_rule_live" => rule.map_or_else(|| said("made a rule live"), rule_live),
         "set_retention" => serde_json::from_value(Value::Object(args.clone()))
             .map_or_else(|_| said("changed retention"), |c| retention(&c)),
+        "status_draft" => status_draft(args, &text),
+        "status_publish" | "status_discard" => {
+            let draft = args.get("draft").and_then(Value::as_i64);
+            let done = if tool == "status_publish" {
+                "published"
+            } else {
+                "discarded"
+            };
+            What {
+                target: draft.map(|id| format!("draft {id}")),
+                summary: done.to_owned(),
+                ..What::default()
+            }
+        }
         _ => said(&format!("called {tool}")),
     };
     What { project, ..what }
+}
+
+/// A draft of a status notice, in the words of `davy status`: an update
+/// of a notice, or a new incident or maintenance with its title.
+fn status_draft(args: &Map<String, Value>, text: &dyn Fn(&str) -> Option<String>) -> What {
+    if let Some(notice) = args.get("notice").and_then(Value::as_i64) {
+        return crate::status::store::about("notice", notice, "drafted an update");
+    }
+    let kind = match text("kind").as_deref() {
+        Some("maintenance") => "maintenance",
+        _ => "incident",
+    };
+    let title = text("title").unwrap_or_default();
+    What {
+        target: text("page").map(|page| format!("status page {}", cut(&page, MAX_WORD))),
+        summary: format!(
+            "drafted the {kind} {}",
+            crate::status::store::quoted(&title)
+        ),
+        ..What::default()
+    }
 }
 
 fn said(summary: &str) -> What {

@@ -49,6 +49,7 @@ fn server(name: &str) -> Server {
         &url::Url::parse("https://davy.example/").unwrap(),
         defaults,
         usage::Shared::default(),
+        None,
     )
     .unwrap();
     Server {

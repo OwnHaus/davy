@@ -113,7 +113,7 @@ impl Gate {
 }
 
 /// The caller [`require`] put in the request, or `None` outside one.
-fn caller(context: &RequestContext<RoleServer>) -> Option<Caller> {
+pub(super) fn caller(context: &RequestContext<RoleServer>) -> Option<Caller> {
     let parts = context.extensions.get::<axum::http::request::Parts>()?;
     parts.extensions.get::<Caller>().cloned()
 }
@@ -142,19 +142,18 @@ fn outcome(result: &Result<CallToolResponse, ErrorData>) -> (Outcome, Option<Str
     (Outcome::Error, Some(note))
 }
 
-/// What a destructive call hands its tool: the proof, and the call's
-/// ledger row, which the writer stores in the transaction that makes the
-/// change, after it read the token's unlock again. So a change never
-/// lands without its row, and a crash loses both or neither.
+/// What a call that changes something hands its tool: its ledger row,
+/// which the writer stores in the transaction that makes the change. So a
+/// change never lands without its row, and a crash loses both or neither.
+/// A status page write takes it, as a publish cannot be taken back.
 #[derive(Clone)]
-pub(super) struct Destructive {
-    pub(super) unlocked: access::Unlocked,
+pub(super) struct Recorder {
     entry: ledger::Entry,
     /// The writer took the row with the change, so the call adds none.
     recorded: Arc<AtomicBool>,
 }
 
-impl Destructive {
+impl Recorder {
     /// Queues `job` with the row and waits until the writer applied it.
     /// A job the queue refused never reached the writer, so the call
     /// records its refused row as any other call does; once queued, the
@@ -172,6 +171,26 @@ impl Destructive {
         let queued = store::queue(writes, job)?;
         self.recorded.store(true, Ordering::Relaxed);
         queued.applied().await
+    }
+}
+
+/// What a destructive call hands its tool: the proof, and the call's row
+/// marked destructive, which the writer stores after it read the token's
+/// unlock again.
+#[derive(Clone)]
+pub(super) struct Destructive {
+    pub(super) unlocked: access::Unlocked,
+    recorder: Recorder,
+}
+
+impl Destructive {
+    /// [`Recorder::submit`] with the destructive row.
+    pub(super) async fn submit(
+        &self,
+        writes: &store::Sender,
+        job: Job,
+    ) -> Result<(), store::Refused> {
+        self.recorder.submit(writes, job).await
     }
 }
 
@@ -261,10 +280,12 @@ impl ServerHandler for Tools {
         self.tool_router.get(name).cloned()
     }
 
-    /// Runs the call when the caller's grant reaches its need, and hands a
-    /// destructive one, and no other, the proof and its row in
-    /// [`Destructive`]. A tool the table does not name is not found,
-    /// whether the router has it or not.
+    /// Runs the call when the caller's grant reaches its need. A call that
+    /// changes something gets its row in [`Recorder`];
+    /// a destructive one, and no other, the proof in [`Destructive`]; a
+    /// publish by a token unlocked for it the [`access::Publisher`]. A
+    /// tool the table does not name is not found, whether the router has
+    /// it or not.
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -292,28 +313,33 @@ impl ServerHandler for Tools {
         }
         // Only changes leave a row: a read tool needs no more than read.
         let client = (need.level > Level::Read).then(|| client_name(&context));
-        let recorded = Arc::new(AtomicBool::new(false));
-        if need.destructive
-            && let Some(unlocked) = caller.unlocked()
-        {
-            let entry = ledger_rows::entry(
-                &caller,
-                client.clone().flatten(),
-                &name,
-                &args,
-                Outcome::Done,
-                None,
-            );
-            context.extensions.insert(Destructive {
-                unlocked,
-                entry: entry.destructive(),
-                recorded: Arc::clone(&recorded),
-            });
+        let written = Arc::new(AtomicBool::new(false));
+        if let Some(client) = &client {
+            let entry =
+                ledger_rows::entry(&caller, client.clone(), &name, &args, Outcome::Done, None);
+            let with_row = |entry| Recorder {
+                entry,
+                recorded: Arc::clone(&written),
+            };
+            if need.destructive
+                && let Some(unlocked) = caller.unlocked()
+            {
+                let recorder = with_row(entry.clone().destructive());
+                context
+                    .extensions
+                    .insert(Destructive { unlocked, recorder });
+            }
+            if need.publish
+                && let Some(publisher) = caller.publisher()
+            {
+                context.extensions.insert(publisher);
+            }
+            context.extensions.insert(with_row(entry));
         }
         let call = ToolCallContext::new(self, request, context);
         let result = self.tool_router.call(call).await;
         if let Some(client) = client
-            && !recorded.load(Ordering::Relaxed)
+            && !written.load(Ordering::Relaxed)
         {
             let (outcome, note) = outcome(&result);
             let entry = ledger_rows::entry(&caller, client, &name, &args, outcome, note.as_deref());
@@ -325,4 +351,4 @@ impl ServerHandler for Tools {
 
 #[cfg(test)]
 #[path = "mcp_access_tests.rs"]
-mod tests;
+pub(super) mod tests;

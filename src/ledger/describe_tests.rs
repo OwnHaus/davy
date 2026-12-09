@@ -214,3 +214,36 @@ fn a_token_change_names_the_token() {
         "added at level full"
     );
 }
+
+#[test]
+fn a_status_call_says_what_davy_status_says() {
+    let long = "t".repeat(50);
+    assert_eq!(
+        summary(
+            "status_draft",
+            json!({"page": "acme", "kind": "maintenance", "title": long, "body": "x"})
+        ),
+        (
+            Some("status page acme".into()),
+            format!("drafted the maintenance \"{}…\"", "t".repeat(39))
+        )
+    );
+    assert_eq!(
+        summary(
+            "status_draft",
+            json!({"page": "acme", "notice": 4, "body": "x"})
+        ),
+        (Some("notice 4".into()), "drafted an update".into())
+    );
+    assert_eq!(
+        summary(
+            "status_publish",
+            json!({"draft": 9, "digest": "0123456789abcdef"})
+        ),
+        (Some("draft 9".into()), "published".into())
+    );
+    assert_eq!(
+        summary("status_discard", json!({"draft": "nine"})),
+        (None, "discarded".into())
+    );
+}

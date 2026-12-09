@@ -31,6 +31,7 @@ async fn server(token: Option<&str>) -> Url {
             &Url::parse("http://127.0.0.1/").unwrap(),
             retention::Defaults::default(),
             usage::Shared::default(),
+            None,
         );
         app = app.merge(mcp.unwrap());
     }

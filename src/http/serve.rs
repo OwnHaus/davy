@@ -65,6 +65,7 @@ fn admin_routes(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
     shared: crate::usage::Shared,
+    status: Option<Arc<StatusCache>>,
 ) -> anyhow::Result<Router> {
     // `/mcp` answers agent tokens without an admin token too; the scrub
     // settings and the upload answer the admin token only.
@@ -75,6 +76,7 @@ fn admin_routes(
         public_url,
         retention,
         shared,
+        status,
     )?;
     let admin = match token {
         Some(token) => mcp
@@ -418,9 +420,17 @@ pub async fn serve(
         shared.clone(),
         oidc,
     )?;
-    let admin = admin_routes(data, &app, token, public_url, retention, shared)?;
-    let health = health(data, &writer, &log_writer, &trace_writer)?;
     let status = super::status::cache(data, public_url, options.unstable_status)?;
+    let admin = admin_routes(
+        data,
+        &app,
+        token,
+        public_url,
+        retention,
+        shared,
+        status.clone(),
+    )?;
+    let health = health(data, &writer, &log_writer, &trace_writer)?;
     let routes = super::status::layer(router(app, admin.merge(ui).merge(health)), status.clone());
     let mailing = alert::confirm_task::Mailing {
         smtp,

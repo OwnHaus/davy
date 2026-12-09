@@ -101,6 +101,35 @@ impl Kind {
     }
 }
 
+impl Impact {
+    /// The effect an incident of this impact gives a component named
+    /// without one: none and minor degraded performance, major a partial
+    /// outage, critical a major outage.
+    #[must_use]
+    pub fn effect(self) -> Effect {
+        match self {
+            Self::None | Self::Minor => Effect::DegradedPerformance,
+            Self::Major => Effect::PartialOutage,
+            Self::Critical => Effect::MajorOutage,
+        }
+    }
+}
+
+impl NoticeState {
+    /// The state a maintenance window starts in: by the clock at `now`,
+    /// as the view reads it.
+    #[must_use]
+    pub fn planned(window: (i64, i64), now: i64) -> Self {
+        if window.0 > now {
+            Self::Scheduled
+        } else if window.1 <= now {
+            Self::Completed
+        } else {
+            Self::InProgress
+        }
+    }
+}
+
 /// Who wrote an update. The name is copied at draft time, as a revoked
 /// token's row goes after 180 days.
 #[derive(Clone, Debug, PartialEq, Eq)]

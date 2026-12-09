@@ -153,6 +153,11 @@ pub fn render(v: &View, base: &Base) -> serde_json::Result<String> {
     })
 }
 
+/// Notice `n` as [`render`] shows it, with its link under `base`.
+pub fn notice(n: &Notice, base: &Base) -> serde_json::Result<serde_json::Value> {
+    serde_json::to_value(item(n, &base.url))
+}
+
 fn component(s: &Shown) -> Component<'_> {
     Component {
         id: s.id,

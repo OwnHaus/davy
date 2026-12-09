@@ -2284,6 +2284,10 @@ The admin token holds `full` and is never unlocked. It sits in every agent confi
 | `drop_rule_remove` | triage | removes the agent's own shadow rule |
 | `set_retention` | full, or full unlocked when it would delete | longer loses nothing; shorter deletes for good |
 | `drop_rule_live` | full unlocked | a live rule drops lines before they are stored |
+| `status_pages` | read | reads the status pages, with the drafts the public never sees |
+| `status_draft` | triage | a draft is never public, and a person discards it in a click |
+| `status_discard` | triage | discards a draft by a token; nothing published is touched |
+| `status_publish` | full unlocked for publishing | published text reaches feeds and caches and cannot be taken back; see [Status pages](#mcp-tools-1) |
 
 `set_retention` needs `full` with destructive changes unlocked when the change would delete data or lose a floor a person set: a setting below the days in effect, or `"default"` where the project keeps its own days. The server asks the stored settings before the call. Arguments the tool would refuse anyway keep the plain need, so the tool says what is wrong with them. The writer checks the same again when it applies the change, so two calls at once cannot slip past, and a cut that does not carry the unlock is refused there too.
 
@@ -2295,6 +2299,7 @@ The admin token holds `full` and is never unlocked. It sits in every agent confi
 - A tool the table has no row for is `tool not found`, whether or not the router has it.
 - A call that the grant reaches and that is destructive gets the proof `access::Unlocked`, which only `Caller::unlocked` makes, for an agent token a person unlocked, and which names that token. `set_retention` passes it to the writer as `By::Unlocked`, and `drop_rule_live` cannot be called without it: its writer job carries it. So no path makes a destructive change without passing the one check.
 - The proof is read at the start of the call, and the writer may run the change later, behind other jobs. So the writer reads the token's unlock again, in the transaction that makes the change, for every call admitted as destructive, whatever the change would do by then, and refuses the change when a person locked or revoked the token meanwhile: `the token was locked or revoked while the call waited for the writer, so the change was not made`, and who unlocks it again. It also refuses a destructive change once the token made 2,000 since its unlock, see [Ledger](#ledger).
+- A call of `status_publish` by a token a person unlocked for publishing gets the proof `access::Publisher`, which only `Caller::publisher` makes, and its writer job carries it. The writer reads the publish unlock again in the transaction that publishes, and refuses the publish when a person locked or revoked the token meanwhile. The admin token never gets the proof, and a token's publish without it is refused. Its refusal names `davy token unlock --publish`.
 - `set_retention` with the proof refuses to shorten the retention of Davy's own project, as `drop_rule_live` refuses a rule on it: `davy doctor` and `project_status` read its warnings and errors. A person still can, with `davy project retention`.
 - `drop_rule_live` takes `project` and `rule_id` and makes a shadow rule of the project live, as `davy drop live --yes` does: the rule becomes a person's and never expires, as the person who unlocked the token answers for it. It refuses a rule on Davy's own project and a level rule at warn or above, as `drop_rule_shadow` does, so an unlocked agent cannot hide Davy's own warnings, and a rule that is live already, unknown or expired.
 
@@ -3427,12 +3432,14 @@ Four tools, which take the server from 21 tools to 25.
 |---|---|---|---|
 | `status_pages` | `read` | `page?` (slug) | Each page with its URL, state, components (`id`, `name`, `group`, `monitor`, `state`, `uptime_90d`), open and scheduled notices with their updates, and its drafts with their ids, authors, previews and digests. `monitor` is the monitor's id, as the caller can read monitors already. The public JSON never has it. |
 | `status_draft` | `triage` | `page`, then either `notice` (an id) with `state`, `body` and optional `impact`, `components` (`[{id, effect}]`) and for maintenance `starts_at` and `ends_at`, an update of that notice, or `kind`, `title`, `impact`, `components`, `state`, `body` and for maintenance `starts_at` and `ends_at` (RFC 3339), a new notice | `{draft, digest, preview, publish}`. The draft's id, the digest of the preview, the text as the page would show it, and the command a person runs, `davy status publish <id> --digest <digest>`. The description tells the agent to show the person the preview. |
-| `status_publish` | `full`, unlocked for publishing | `draft`, `digest` | The published notice as `status_pages` shows it. Refused without the unlock, for a changed digest, for a stale draft, for a start in the past and for a window in the past that the publish sets or changes. |
+| `status_publish` | `full`, unlocked for publishing | `draft`, `digest` | The published notice as `status_pages` shows it. Refused without the unlock, for a changed digest, for a stale draft, for a start in the past, for a window in the past that the publish sets or changes, and when the page holds 1,000 notices. A refusal comes as JSON with the reason, the update published after the draft when there is one, and the draft's new preview when the digest differs. |
 | `status_discard` | `triage` | `draft` | `{discarded}`. A draft by a token. Nothing published is touched. |
 
 - No tool creates pages or components, or removes or edits what is published. A component picks which monitor the public sees, and a page names a host, so both stay with a person at the CLI, as monitors and channels do.
 - `schema` gains the status tables, and `sql` reads them. Nothing in them is a credential.
 - `status_pages`, the CLI and the web UI show each draft's author. The public routes never do.
+- A server without `--unstable-status` neither lists nor runs the four tools, and a call is `tool not found`, until the flag goes in step 11. So an agent never drafts for pages that nothing serves.
+- The writer stores each call's ledger row in the transaction that makes its change, refused or done, as for a destructive change, so a publish never lands without its row. After a write the call rebuilds the page cache before it answers, so the next reader sees the publish.
 
 ### CLI
 

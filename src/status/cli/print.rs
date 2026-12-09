@@ -5,7 +5,7 @@
 use super::public_url;
 use crate::{
     status::{
-        Kind, json,
+        Kind, json, report,
         store::{self, Preview},
         view,
     },
@@ -84,68 +84,6 @@ pub(super) fn newer(w: &mut impl Write, c: &Connection, notice: i64, id: i64) ->
     body(w, u.body.as_str())
 }
 
-#[derive(Serialize)]
-struct DraftJson<'a> {
-    draft: i64,
-    notice: i64,
-    page: &'a str,
-    kind: &'static str,
-    title: &'a str,
-    impact: &'static str,
-    state: &'static str,
-    body: &'a str,
-    components: Vec<ComponentJson<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    starts: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ends: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    started: Option<String>,
-    author_kind: &'static str,
-    author: &'a str,
-    created: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    newer: Option<i64>,
-    digest: &'a str,
-}
-
-#[derive(Serialize)]
-struct ComponentJson<'a> {
-    id: i64,
-    name: &'a str,
-    effect: &'static str,
-}
-
-fn draft_json(p: &Preview) -> DraftJson<'_> {
-    DraftJson {
-        draft: p.draft,
-        notice: p.notice,
-        page: &p.page,
-        kind: p.kind.as_str(),
-        title: &p.title,
-        impact: p.impact.as_str(),
-        state: p.state.as_str(),
-        body: &p.body,
-        components: p
-            .components
-            .iter()
-            .map(|(id, name, effect)| ComponentJson {
-                id: *id,
-                name,
-                effect: effect.as_str(),
-            })
-            .collect(),
-        starts: p.window.map(|(from, _)| rfc3339_ms(from)),
-        ends: p.window.map(|(_, until)| rfc3339_ms(until)),
-        started: p.started.map(rfc3339_ms),
-        author_kind: p.author.kind(),
-        author: p.author.name(),
-        created: rfc3339_ms(p.created_at),
-        newer: p.newer,
-        digest: &p.digest,
-    }
-}
-
 /// The drafts of page `page`, or of every page, by id.
 pub(super) fn drafts(
     out: &mut impl Write,
@@ -159,7 +97,7 @@ pub(super) fn drafts(
     };
     let drafts = store::drafts(c, id)?;
     if json {
-        let all: Vec<_> = drafts.iter().map(draft_json).collect();
+        let all: Vec<_> = drafts.iter().map(report::draft).collect();
         writeln!(out, "{}", crate::text::json(&all, false)?)?;
         return Ok(());
     }

@@ -10,8 +10,10 @@ pub mod cli;
 #[cfg(test)]
 mod fixture;
 pub mod html;
+pub mod job;
 pub mod json;
 mod model;
+pub mod report;
 pub mod rollup;
 pub mod store;
 pub mod view;

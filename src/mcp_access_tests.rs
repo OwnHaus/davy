@@ -1,6 +1,7 @@
 //! The levels of agent tokens on `/mcp`, against a real store writer.
 
 use super::super::{Tools, router};
+use crate::status::cache::StatusCache;
 use crate::{
     access::{Level, need},
     drops::{self, By, Spec},
@@ -16,12 +17,12 @@ use axum::{
     http::header,
 };
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tower::ServiceExt;
 
-const ADMIN: &str = "a-test-token-that-is-long-enough!";
+pub(in crate::mcp) const ADMIN: &str = "a-test-token-that-is-long-enough!";
 
-const READ_TOOLS: [&str; 15] = [
+pub(in crate::mcp) const READ_TOOLS: [&str; 15] = [
     "connect_project",
     "count_logs",
     "drop_rules",
@@ -38,43 +39,70 @@ const READ_TOOLS: [&str; 15] = [
     "sql",
     "usage",
 ];
-const TRIAGE_TOOLS: [&str; 4] = [
+pub(in crate::mcp) const TRIAGE_TOOLS: [&str; 4] = [
     "drop_rule_remove",
     "drop_rule_shadow",
     "mark_fixed",
     "submit_feedback",
 ];
 
-struct Server {
+/// The status page tools, which only `--unstable-status` adds.
+pub(in crate::mcp) const STATUS_TOOLS: [&str; 4] = [
+    "status_discard",
+    "status_draft",
+    "status_pages",
+    "status_publish",
+];
+
+pub(in crate::mcp) struct Server {
     app: Router,
-    data: PathBuf,
+    pub(in crate::mcp) data: PathBuf,
     /// Applies the jobs, as in `davy serve`.
-    writer: store::Writer,
+    pub(in crate::mcp) writer: store::Writer,
+    /// The page cache, with `--unstable-status`.
+    pub(in crate::mcp) status: Option<Arc<StatusCache>>,
 }
 
 /// A store with project `api` and a writer, `/mcp` with the admin token
 /// `admin`.
 fn server(admin: Option<&str>) -> Server {
+    server_with(admin, false)
+}
+
+/// [`server`] with the status page cache of `--unstable-status`, or
+/// without it as `davy serve` runs by default.
+pub(in crate::mcp) fn server_with(admin: Option<&str>, status: bool) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
     let writer = store::Writer::start(store::open(&data).unwrap(), 64);
+    let public = url::Url::parse("https://davy.example/").unwrap();
+    let status = status.then(|| {
+        let (db, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());
+        StatusCache::new(db, notices, public.clone(), Box::new(time::now_ms))
+    });
     let app = router(
         data.clone(),
         writer.sender.clone(),
         admin.map(Token::new),
-        &url::Url::parse("https://davy.example/").unwrap(),
+        &public,
         Defaults::default(),
         usage::Shared::default(),
+        status.clone(),
     )
     .unwrap();
-    Server { app, data, writer }
+    Server {
+        app,
+        data,
+        writer,
+        status,
+    }
 }
 
 impl Server {
     /// Adds token `name` at `level`, unlocked for destructive changes
     /// with `unlocked`, and returns its secret.
-    fn token(&self, name: &str, level: Level, unlocked: bool) -> String {
+    pub(in crate::mcp) fn token(&self, name: &str, level: Level, unlocked: bool) -> String {
         let c = store::open(&self.data).unwrap();
         let name = Name::parse(name).unwrap();
         let (_, secret) = tokens::create(&c, &name, level, time::now_ms())
@@ -91,7 +119,7 @@ impl Server {
         secret
     }
 
-    async fn post(&self, token: Option<&str>, body: Value) -> (u16, Value) {
+    pub(in crate::mcp) async fn post(&self, token: Option<&str>, body: Value) -> (u16, Value) {
         let mut req = axum::http::Request::post("/mcp")
             .header(header::HOST, "localhost")
             .header(header::CONTENT_TYPE, "application/json")
@@ -111,7 +139,7 @@ impl Server {
         (status, body)
     }
 
-    async fn tools(&self, token: &str) -> Vec<String> {
+    pub(in crate::mcp) async fn tools(&self, token: &str) -> Vec<String> {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let (status, body) = self.post(Some(token), list).await;
         assert_eq!(status, 200, "{body}");
@@ -123,7 +151,12 @@ impl Server {
     }
 
     /// The text and `isError` flag of a tool result.
-    async fn call(&self, token: &str, tool: &str, arguments: Value) -> (String, bool) {
+    pub(in crate::mcp) async fn call(
+        &self,
+        token: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> (String, bool) {
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                           "params": {"name": tool, "arguments": arguments}});
         let (status, body) = self.post(Some(token), call).await;
@@ -142,7 +175,7 @@ impl Server {
     }
 }
 
-fn sorted(names: &[&[&str]]) -> Vec<String> {
+pub(in crate::mcp) fn sorted(names: &[&[&str]]) -> Vec<String> {
     let mut all: Vec<String> = names
         .iter()
         .flat_map(|n| n.iter())
@@ -157,7 +190,8 @@ fn the_table_classifies_every_tool_and_no_other_name() {
     let mut names: Vec<String> = (Tools::tool_router()
         + Tools::drop_router()
         + Tools::ledger_router()
-        + Tools::trace_router())
+        + Tools::trace_router()
+        + Tools::status_router())
     .list_all()
     .into_iter()
     .map(|t| t.name.to_string())
@@ -167,6 +201,7 @@ fn the_table_classifies_every_tool_and_no_other_name() {
         &READ_TOOLS,
         &TRIAGE_TOOLS,
         &["set_retention", "drop_rule_live"],
+        &STATUS_TOOLS,
     ]);
     assert_eq!(names, all);
     for name in &names {
@@ -502,7 +537,7 @@ fn brief(page: &Value) -> Vec<Value> {
 /// its refused row; a queued one hands the row to the writer.
 #[tokio::test]
 async fn a_destructive_job_the_queue_refused_leaves_the_row_to_the_call() {
-    use super::Destructive;
+    use super::{Destructive, Recorder};
     use crate::{
         access::{Actor, Caller, Grant},
         ledger::{Entry, What, Who},
@@ -526,8 +561,11 @@ async fn a_destructive_job_the_queue_refused_leaves_the_row_to_the_call() {
     let recorded = Arc::new(AtomicBool::new(false));
     let d = Destructive {
         unlocked: caller.unlocked().unwrap(),
-        entry: Entry::of(Who::Token("ci".into()), "set_retention", What::default()).destructive(),
-        recorded: Arc::clone(&recorded),
+        recorder: Recorder {
+            entry: Entry::of(Who::Token("ci".into()), "set_retention", What::default())
+                .destructive(),
+            recorded: Arc::clone(&recorded),
+        },
     };
     let cut = || {
         let change = retention::Change {

@@ -128,15 +128,6 @@ fn impact(s: &str) -> Result<Impact> {
     Impact::parse(s).ok_or_else(|| anyhow!("--impact is none, minor, major or critical, not {s:?}"))
 }
 
-/// The effect an incident's impact gives a component named without one.
-fn effect_of(impact: Impact) -> Effect {
-    match impact {
-        Impact::None | Impact::Minor => Effect::DegradedPerformance,
-        Impact::Major => Effect::PartialOutage,
-        Impact::Critical => Effect::MajorOutage,
-    }
-}
-
 /// `ID` or `ID=effect`, with `default` when the effect is left out.
 fn component(s: &str, default: Effect) -> Result<(i64, Effect)> {
     let (id, effect) = s.split_once('=').map_or((s, None), |(id, e)| (id, Some(e)));
@@ -170,18 +161,6 @@ fn time_at(flag: &str, s: &str) -> Result<i64> {
         .ok_or_else(|| {
             anyhow!("--{flag} is an RFC 3339 time such as 2026-12-08T10:00:00Z, not {s:?}")
         })
-}
-
-/// The state a maintenance window starts in: by the clock, as the view
-/// reads it.
-fn planned(window: (i64, i64), now: i64) -> NoticeState {
-    if window.0 > now {
-        NoticeState::Scheduled
-    } else if window.1 <= now {
-        NoticeState::Completed
-    } else {
-        NoticeState::InProgress
-    }
 }
 
 /// Refuses before anything is written when the command would ask and
@@ -225,7 +204,7 @@ pub fn incident(
         components: a
             .components
             .iter()
-            .map(|s| component(s, effect_of(impact)))
+            .map(|s| component(s, impact.effect()))
             .collect::<Result<_>>()?,
         state: NoticeState::Investigating,
         body: text::<MAX_BODY>("message", &a.message)?,
@@ -260,7 +239,7 @@ pub fn maintenance(
             .iter()
             .map(|id| (*id, Effect::UnderMaintenance))
             .collect(),
-        state: planned(window, now),
+        state: NoticeState::planned(window, now),
         body: text::<MAX_BODY>("message", &a.message)?,
         window: Some(window),
         started: None,
@@ -296,7 +275,7 @@ pub fn update(
     };
     let default = match notice.kind {
         Kind::Maintenance => Effect::UnderMaintenance,
-        Kind::Incident => effect_of(new_impact.unwrap_or(notice.impact)),
+        Kind::Incident => new_impact.unwrap_or(notice.impact).effect(),
     };
     let components: Vec<(i64, Effect)> = a
         .components
