@@ -2,6 +2,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# Cargo builds into CARGO_TARGET_DIR when it is set, so the binaries are
+# looked for there.
+TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 # DAVY_BIN runs the suite against another binary, such as a release download
 # or e2e/davy-image, instead of building one.
 if [ -n "${DAVY_BIN:-}" ]; then
@@ -13,7 +16,7 @@ else
   # With the fake store in one build, so the library builds once; the
   # feature only adds a module the server never calls.
   cargo build --release -j 4 --features fake-store --bin davy --example fake_s3
-  BIN="$ROOT/target/release/davy"
+  BIN="$TARGET/release/davy"
 fi
 SCRATCH="$ROOT/.scratch/e2e-$$"
 mkdir -p "$SCRATCH"
@@ -756,7 +759,7 @@ kill "$PID"; wait "$PID" || true; PID=''
 # uploader its object.
 cargo build --release -j 4 --features fake-store --example fake_s3
 FPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-"$ROOT/target/release/examples/fake_s3" "$FPORT" >"$SCRATCH/objects.log" 2>&1 &
+"$TARGET/release/examples/fake_s3" "$FPORT" >"$SCRATCH/objects.log" 2>&1 &
 FAKE=$!
 for i in {1..100}; do
   if grep -q '^ready ' "$SCRATCH/objects.log"; then break; fi

@@ -7,7 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-bin=$root/target/release/davy
+# Cargo builds into CARGO_TARGET_DIR when it is set.
+bin=${CARGO_TARGET_DIR:-$root/target}/release/davy
 port=${DAVY_SCREENSHOT_PORT:-8123}
 url=http://127.0.0.1:$port
 scratch=$(mktemp -d)
