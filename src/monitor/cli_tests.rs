@@ -444,5 +444,7 @@ mod edit;
 mod flag;
 #[path = "cli_marker_tests.rs"]
 mod marker;
+#[path = "cli_tcp_tests.rs"]
+mod tcp;
 #[path = "cli_tls_tests.rs"]
 mod tls;

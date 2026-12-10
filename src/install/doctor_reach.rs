@@ -2,12 +2,14 @@
 //! to, as the `--reach` doctor was given sets them. Doctor cannot read the
 //! running server's flags, so the detail says which reach it judged with.
 //! With `public` it names each HTTP monitor and webhook or Slack channel
-//! whose URL the server refuses without asking DNS, this host's own
-//! addresses included, as it fails at every run. It names them by id only,
-//! because a channel URL is a credential.
+//! whose URL the server refuses without asking DNS, and each TCP monitor
+//! whose host it refuses so, this host's own addresses included, as it
+//! fails at every run. It names them by id only, because a channel URL is
+//! a credential.
 
 use super::{Check, Status, not_ok, ok};
-use crate::net::Reach;
+use crate::{monitor::tcp_store::stored_host, net::Reach};
+
 use rusqlite::hooks::{AuthContext, Authorization};
 use std::net::IpAddr;
 use std::path::Path;
@@ -37,18 +39,19 @@ pub(super) fn reach(data: &Path, reach: Reach, d: &str) -> Check {
         }
     };
     if !data.join(crate::store::DB_FILE).exists() {
-        return check(&[], &[], d);
+        return check(&Refused::default(), d);
     }
     match crate::query::open(data).and_then(|mut c| {
         // The reader hides URLs from agent SQL. Doctor runs for the
         // operator and prints no URL, only the ids it refuses.
         c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
-        Ok((
-            refused(&c, "SELECT id,url FROM monitors WHERE kind='http'", &host)?,
-            refused(&c, "SELECT id,url FROM channels WHERE kind<>'email'", &host)?,
-        ))
+        Ok(Refused {
+            http: refused(&c, "SELECT id,url FROM monitors WHERE kind='http'", &host)?,
+            tcp: refused_tcp(&c, &host)?,
+            channels: refused(&c, "SELECT id,url FROM channels WHERE kind<>'email'", &host)?,
+        })
     }) {
-        Ok((monitors, channels)) => check(&monitors, &channels, d),
+        Ok(refused) => check(&refused, d),
         Err(e) => not_ok(
             NAME,
             Status::Warn,
@@ -73,8 +76,40 @@ fn refused(c: &rusqlite::Connection, sql: &str, host: &[IpAddr]) -> rusqlite::Re
     Ok(ids)
 }
 
-/// A warning naming the refused `monitors` and `channels`, else ok.
-fn check(monitors: &[i64], channels: &[i64], d: &str) -> Check {
+/// The ids of the TCP monitors whose host `Reach::Public` refuses on a
+/// host with the addresses `host`. A host that does not parse, or is not
+/// in the form Davy stores, is not refused here, as its check is down as
+/// unreadable.
+fn refused_tcp(c: &rusqlite::Connection, host: &[IpAddr]) -> rusqlite::Result<Vec<i64>> {
+    let mut q = c.prepare("SELECT id,host FROM monitors WHERE kind='tcp'")?;
+    let rows = q.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    let mut ids = vec![];
+    for row in rows {
+        let (id, target) = row?;
+        let target = target.as_deref().and_then(stored_host);
+        if target.is_some_and(|t| Reach::Public.refuses_host(&t, host)) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// The ids of the HTTP and TCP monitors and of the channels that
+/// `Reach::Public` refuses.
+#[derive(Debug, Default)]
+struct Refused {
+    http: Vec<i64>,
+    tcp: Vec<i64>,
+    channels: Vec<i64>,
+}
+
+/// A warning naming the refused monitors and channels, else ok.
+fn check(refused: &Refused, d: &str) -> Check {
+    let mut monitors = [refused.http.as_slice(), refused.tcp.as_slice()].concat();
+    monitors.sort_unstable();
+    let channels = refused.channels.as_slice();
     if monitors.is_empty() && channels.is_empty() {
         return ok(NAME, PUBLIC);
     }
@@ -84,7 +119,7 @@ fn check(monitors: &[i64], channels: &[i64], d: &str) -> Check {
             format!("{what} {}", ids.join(", "))
         })
     };
-    let named: Vec<String> = [ids("monitors", monitors), ids("channels", channels)]
+    let named: Vec<String> = [ids("monitors", &monitors), ids("channels", channels)]
         .into_iter()
         .flatten()
         .collect();
@@ -95,11 +130,32 @@ fn check(monitors: &[i64], channels: &[i64], d: &str) -> Check {
             "{PUBLIC}, so these fail with \"address is not public\" at every run: {}",
             named.join("; ")
         ),
-        format!(
-            "give each monitor a public URL with davy monitor edit ID --url URL --data {d}, \
-             and replace each channel: davy channel remove ID --data {d}, then add it with a public URL"
-        ),
+        fix(refused, d),
     )
+}
+
+/// How to fix what `refused` names. The fix for a TCP monitor names a
+/// flag that only `--unstable-uptime` turns on, so only a refused TCP
+/// monitor changes the fix of a release without it.
+fn fix(refused: &Refused, d: &str) -> String {
+    let url = format!("a public URL with davy monitor edit ID --url URL --data {d}");
+    let channel = format!(
+        "replace each channel: davy channel remove ID --data {d}, then add it with a public URL"
+    );
+    if refused.tcp.is_empty() {
+        return format!("give each monitor {url}, and {channel}");
+    }
+    let mut fixes = Vec::new();
+    if !refused.http.is_empty() {
+        fixes.push(format!("give each HTTP monitor {url}"));
+    }
+    fixes.push(format!(
+        "give each TCP monitor a public host with davy monitor edit ID --tcp HOST:PORT --data {d}"
+    ));
+    if !refused.channels.is_empty() {
+        fixes.push(channel);
+    }
+    fixes.join("; ")
 }
 
 #[cfg(test)]

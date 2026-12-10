@@ -8,6 +8,7 @@ use super::{
     cli_request::{self, RequestFlags},
     edit::Edit,
     http::{HttpTarget, Method},
+    name::Host,
     store::{self, Listed, Request},
 };
 use crate::{text, time};
@@ -54,8 +55,8 @@ pub enum Monitor {
 }
 
 #[derive(Args)]
-#[command(group(ArgGroup::new("target").required(true).args(["url", "heartbeat"])))]
-#[command(group(ArgGroup::new("request").multiple(true).conflicts_with("heartbeat").args([
+#[command(group(ArgGroup::new("target").required(true).args(["url", "heartbeat", "tcp"])))]
+#[command(group(ArgGroup::new("request").multiple(true).conflicts_with_all(["heartbeat", "tcp"]).args([
     "method", "header", "basic_auth", "bearer", "body", "expect_status", "no_redirects",
 ])))]
 pub struct Add {
@@ -71,14 +72,23 @@ pub struct Add {
     #[command(flatten)]
     request: RequestFlags,
     /// Up only when the first 1 MiB of the body contains this text.
-    #[arg(long, conflicts_with_all = ["no_keyword", "heartbeat"])]
+    #[arg(long, conflicts_with_all = ["no_keyword", "heartbeat", "tcp"])]
     keyword: Option<String>,
     /// Up only when the first 1 MiB of the body does not contain this text.
-    #[arg(long, conflicts_with = "heartbeat")]
+    #[arg(long, conflicts_with_all = ["heartbeat", "tcp"])]
     no_keyword: Option<String>,
     /// Expect a ping to /api/heartbeat/<token> every --every.
     #[arg(long)]
     heartbeat: bool,
+    /// Connect to HOST:PORT, an IPv6 address in brackets. Up when the
+    /// connection is made within the timeout.
+    #[arg(long, hide = true, value_parser = Host::parse_with_port)]
+    tcp: Option<(Host, u16)>,
+    /// With --tcp, up only when a TLS handshake verifies the certificate
+    /// for the host too. The target group takes one target, so refusing
+    /// the other two leaves only --tcp.
+    #[arg(long, hide = true, conflicts_with_all = ["url", "heartbeat"])]
+    tls: bool,
     /// Default 60s for --url, 1h for --heartbeat.
     #[arg(long, value_parser = duration)]
     every: Option<Duration>,
@@ -86,12 +96,12 @@ pub struct Add {
     #[arg(long, value_parser = duration, conflicts_with = "heartbeat")]
     timeout: Option<Duration>,
     /// How late a ping may be before the monitor is down. Default 5m.
-    #[arg(long, value_parser = duration, conflicts_with = "url")]
+    #[arg(long, value_parser = duration, conflicts_with_all = ["url", "tcp"])]
     grace: Option<Duration>,
     /// Also take Sentry SDK check-ins for this monitor slug. They ping the
     /// monitor but never change its --every or --grace. Anyone with the
     /// public project DSN can ping a guessable slug; keep it unset for token-only access.
-    #[arg(long, conflicts_with = "url")]
+    #[arg(long, conflicts_with_all = ["url", "tcp"])]
     slug: Option<String>,
     /// Warn this long before the certificate expires, 1d to 90d, or `off`.
     /// Default 14d, or a quarter of the certificate's lifetime when that
@@ -104,7 +114,8 @@ pub struct Add {
 #[command(group(ArgGroup::new("change").required(true).multiple(true).args([
     "project", "name", "every", "url", "keyword", "no_keyword", "status_only", "timeout", "grace",
     "slug", "no_slug", "method", "header", "basic_auth", "bearer", "no_headers", "body", "no_body",
-    "expect_status", "no_expect_status", "no_redirects", "redirects", "tls_expiry",
+    "expect_status", "no_expect_status", "no_redirects", "redirects", "tls_expiry", "tcp", "tls",
+    "no_tls",
 ])))]
 #[command(group(ArgGroup::new("search").args(["keyword", "no_keyword", "status_only"])))]
 // clap lists every member of a required group in the usage line, hidden
@@ -173,6 +184,15 @@ pub struct EditArgs {
     /// Warn this long before the certificate expires, as add --tls-expiry.
     #[arg(long, hide = true, value_parser = tls_expiry)]
     tls_expiry: Option<Threshold>,
+    /// The HOST:PORT a TCP check connects to.
+    #[arg(long, hide = true, value_parser = Host::parse_with_port)]
+    tcp: Option<(Host, u16)>,
+    /// Make a TCP check verify a TLS handshake too.
+    #[arg(long, hide = true, conflicts_with = "no_tls")]
+    tls: bool,
+    /// Make a TCP check stop at the connection, without TLS.
+    #[arg(long, hide = true)]
+    no_tls: bool,
     #[arg(long)]
     json: bool,
 }
@@ -220,8 +240,9 @@ pub fn run(
     let unstable = args.unstable_uptime;
     match args.command {
         Monitor::Add(args) => {
+            let tcp = args.tcp.as_ref().map(|_| "--tcp");
             let tls = args.tls_expiry.map(|_| "--tls-expiry");
-            gate(unstable, args.request.given().or(tls))?;
+            gate(unstable, args.request.given().or(tcp).or(tls))?;
             add(out, err, stdin, &args)?;
         }
         Monitor::List { data, json } => list(out, &data, json, unstable)?,
@@ -271,9 +292,15 @@ fn add(
     stdin: &mut dyn Read,
     args: &Add,
 ) -> anyhow::Result<()> {
-    let target = match &args.url {
-        Some(url) => Target::Http(http(url, args, stdin)?),
-        None => Target::Heartbeat {
+    let target = match (&args.url, &args.tcp) {
+        (Some(url), _) => Target::Http(http(url, args, stdin)?),
+        (None, Some((host, port))) => Target::Tcp {
+            host: host.clone(),
+            port: *port,
+            tls: args.tls,
+            timeout: args.timeout.unwrap_or(super::DEFAULT_TIMEOUT),
+        },
+        (None, None) => Target::Heartbeat {
             grace: args.grace.unwrap_or(super::DEFAULT_GRACE),
             slug: args.slug.as_deref().map(slug).transpose()?,
         },
@@ -326,6 +353,9 @@ impl EditArgs {
                 (self.no_expect_status, "--no-expect-status"),
                 (self.redirects, "--redirects"),
                 (self.tls_expiry.is_some(), "--tls-expiry"),
+                (self.tcp.is_some(), "--tcp"),
+                (self.tls, "--tls"),
+                (self.no_tls, "--no-tls"),
             ]
             .into_iter()
             .find_map(|(given, flag)| given.then_some(flag))
@@ -379,6 +409,8 @@ impl EditArgs {
             tls_expiry: self.tls_expiry.map(|Threshold(tls)| tls),
             grace: self.grace,
             slug,
+            tcp: self.tcp.clone(),
+            tls: (self.tls || self.no_tls).then_some(self.tls),
         })
     }
 }

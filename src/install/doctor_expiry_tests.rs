@@ -1,5 +1,5 @@
 use super::*;
-use crate::monitor::{CheckUrl, Expect, NewMonitor, Target, http::HttpTarget};
+use crate::monitor::{CheckUrl, Expect, NewMonitor, Target, http::HttpTarget, name::Host};
 
 const DAY: Duration = Duration::from_hours(24);
 
@@ -11,7 +11,8 @@ fn held(id: i64, name: &str, url: &str, warn: Option<Duration>, to: &str) -> Hel
     Held {
         id,
         name: name.into(),
-        url: url.into(),
+        url: Some(url.into()),
+        tcp: None,
         warn,
         valid: (ms("2026-10-01T00:00:00Z"), ms(to)),
     }
@@ -99,17 +100,11 @@ fn ok_names_the_nearest_certificate_it_warns_about_and_the_note() {
     );
     assert_eq!(
         check(&[off()], now()),
-        ok(
-            "expiry",
-            "no HTTP monitor holds a certificate it warns about"
-        )
+        ok("expiry", "no monitor holds a certificate it warns about")
     );
     assert_eq!(
         check(&[], now()),
-        ok(
-            "expiry",
-            "no HTTP monitor holds a certificate it warns about"
-        )
+        ok("expiry", "no monitor holds a certificate it warns about")
     );
 }
 
@@ -147,11 +142,58 @@ fn doctor_reads_the_certificates_of_live_projects_from_the_data_directory() {
     std::fs::remove_dir_all(&data).unwrap();
     assert_eq!(
         expiry(&data, "DATA", now()),
-        ok(
-            "expiry",
-            "no HTTP monitor holds a certificate it warns about"
-        )
+        ok("expiry", "no monitor holds a certificate it warns about")
     );
+}
+
+/// A TCP monitor with TLS warns under its target, as its notice does, and
+/// one whose host is an IPv6 address names it in brackets.
+#[test]
+fn doctor_reads_the_certificate_of_a_tcp_monitor_under_its_target() {
+    let data = crate::test_support::scratch("doctor-expiry-tcp");
+    let c = crate::store::open(&data).unwrap();
+    crate::store::create_project(&c, "shop").unwrap();
+    for (name, host, port) in [
+        ("DB", "db.example.com", 5432),
+        ("Cache", "2001:db8::1", 6379),
+    ] {
+        let target = Target::Tcp {
+            host: Host::parse(host).unwrap(),
+            port,
+            tls: true,
+            timeout: Duration::from_secs(10),
+        };
+        let m = NewMonitor::new(name, target, None).unwrap();
+        crate::monitor::store::add(&c, 1, &m, 0).unwrap();
+    }
+    c.execute(
+        "UPDATE monitors SET tls_valid_from=?1,tls_not_after=?2 WHERE name='DB'",
+        [ms("2026-10-01T00:00:00Z"), ms("2026-12-22T00:00:00Z")],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE monitors SET tls_valid_from=?1,tls_not_after=?2 WHERE name='Cache'",
+        [ms("2026-10-01T00:00:00Z"), ms("2027-03-01T00:00:00Z")],
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        expiry(&data, "DATA", now()).detail,
+        "monitor 1 (DB): certificate for db.example.com:5432 expires in 2 days (2026-12-22)"
+    );
+    let c = crate::store::open(&data).unwrap();
+    c.execute(
+        "UPDATE monitors SET tls_valid_from=NULL WHERE name='DB'",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        expiry(&data, "DATA", now()).detail,
+        "every certificate is before its warning point; the nearest is monitor 2 (Cache): \
+         certificate for [2001:db8::1]:6379 expires in 71 days (2027-03-01)"
+    );
+    std::fs::remove_dir_all(&data).unwrap();
 }
 
 /// Monitor 5, whose certificate never expires.
@@ -159,7 +201,8 @@ fn root() -> Held {
     Held {
         id: 5,
         name: "Root".into(),
-        url: "https://root.example/".into(),
+        url: Some("https://root.example/".into()),
+        tcp: None,
         warn: Some(14 * DAY),
         valid: (ms("2026-01-01T00:00:00Z"), cert::NO_EXPIRY),
     }

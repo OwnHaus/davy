@@ -369,7 +369,10 @@ async fn a_row_davy_cannot_read_is_down_without_a_request_and_the_others_are_sti
     assert_eq!(store::list(&k.c).unwrap()[0].state, State::Failing);
     // It waits for its next check as any failing monitor does, so it no
     // longer comes first.
-    assert_eq!(due(&k.c, &k.readers, 0).unwrap(), [Due { id: healthy }]);
+    assert_eq!(
+        due(&k.c, &k.readers, 0, false).unwrap(),
+        [Due { id: healthy }]
+    );
     k.check(healthy).await;
     assert_eq!(k.checks(healthy), [(true, Some(200), None)]);
     k.stop().await;
@@ -387,12 +390,18 @@ async fn a_row_sqlite_fails_to_read_stores_nothing_and_waits_a_minute() {
     assert_eq!(k.checks(failed), []);
     // It waits a minute from the start of the check, so the other monitors
     // take the checks in flight meanwhile.
-    assert_eq!(due(&k.c, &k.readers, 0).unwrap(), [Due { id: other }]);
+    assert_eq!(
+        due(&k.c, &k.readers, 0, false).unwrap(),
+        [Due { id: other }]
+    );
     let both = [Due { id: failed }, Due { id: other }];
-    assert_eq!(due(&k.c, &k.readers, i64::MAX).unwrap(), both);
+    assert_eq!(due(&k.c, &k.readers, i64::MAX, false).unwrap(), both);
     let read = k.readers.read(failed, 7).await;
     assert!(matches!(read, Err(ReadError::Database(_))), "{read:?}");
-    assert_eq!(due(&k.c, &k.readers, 6).unwrap(), [Due { id: other }]);
-    assert_eq!(due(&k.c, &k.readers, 7).unwrap(), both);
+    assert_eq!(
+        due(&k.c, &k.readers, 6, false).unwrap(),
+        [Due { id: other }]
+    );
+    assert_eq!(due(&k.c, &k.readers, 7, false).unwrap(), both);
     k.stop().await;
 }

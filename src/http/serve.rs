@@ -385,8 +385,8 @@ pub struct Options {
     /// The proxies whose X-Forwarded-For names the client, see
     /// src/http/client.rs.
     pub trusted_proxies: super::client::TrustedProxies,
-    /// The addresses HTTP checks and webhook and Slack deliveries may
-    /// connect to, see src/net.rs.
+    /// The addresses HTTP and TCP checks and webhook and Slack deliveries
+    /// may connect to, see src/net.rs and src/net/connect.rs.
     pub reach: net::Reach,
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.

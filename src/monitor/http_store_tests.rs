@@ -75,7 +75,7 @@ fn a_monitor_reads_back_what_it_sends_and_the_due_list_holds_only_its_id() {
         )
     );
     assert_eq!(http_store::read(&c, id).unwrap(), Some(post()));
-    assert_eq!(store::due(&c, 0).unwrap(), [Due { id }]);
+    assert_eq!(store::due(&c, 0, false).unwrap(), [Due { id }]);
 }
 
 #[test]
@@ -150,7 +150,10 @@ async fn the_readers_read_a_row_through_a_store_a_server_opened() {
     crate::store::create_project(&c, "shop").unwrap();
     let id = add(&c, post());
     let readers = Arc::new(Readers::open(&data, 2).unwrap());
-    assert_eq!(readers.read(id, 0).await.unwrap(), Some(post()));
+    assert_eq!(
+        readers.read(id, 0).await.unwrap(),
+        Some(Target::Http(post()))
+    );
     assert_eq!(readers.read(id + 1, 0).await.unwrap(), None);
     drop((c, readers));
     std::fs::remove_dir_all(data).unwrap();
@@ -167,7 +170,10 @@ async fn the_readers_read_the_committed_row_while_a_writer_holds_a_write_transac
         "BEGIN IMMEDIATE; UPDATE monitors SET method=NULL,headers=NULL,body=NULL,statuses=NULL,redirects=NULL;",
     )
     .unwrap();
-    assert_eq!(readers.read(id, 0).await.unwrap(), Some(post()));
+    assert_eq!(
+        readers.read(id, 0).await.unwrap(),
+        Some(Target::Http(post()))
+    );
     c.execute_batch("COMMIT").unwrap();
     let plain = HttpTarget::new(
         CheckUrl::parse("https://api.example/ping").unwrap(),
@@ -180,7 +186,10 @@ async fn the_readers_read_the_committed_row_while_a_writer_holds_a_write_transac
         Duration::from_secs(10),
     )
     .unwrap();
-    assert_eq!(readers.read(id, 0).await.unwrap(), Some(plain));
+    assert_eq!(
+        readers.read(id, 0).await.unwrap(),
+        Some(Target::Http(plain))
+    );
     drop((c, readers));
     std::fs::remove_dir_all(data).unwrap();
 }

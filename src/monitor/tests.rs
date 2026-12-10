@@ -476,8 +476,14 @@ fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
     let m = NewMonitor::new("API", http("http://a.test/", Expect::Status), None).unwrap();
     let id = store::add(&c, 1, &m, 0).unwrap().id;
     backup(&c);
-    let due = |now| -> Vec<i64> { store::due(&c, now).unwrap().iter().map(|h| h.id).collect() };
-    assert_eq!(store::due(&c, 0).unwrap(), [Due { id }]);
+    let due = |now| -> Vec<i64> {
+        store::due(&c, now, false)
+            .unwrap()
+            .iter()
+            .map(|h| h.id)
+            .collect()
+    };
+    assert_eq!(store::due(&c, 0, false).unwrap(), [Due { id }]);
     let up = Checked {
         outcome: Outcome::Up,
         status: Some(200),

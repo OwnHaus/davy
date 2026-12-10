@@ -20,6 +20,7 @@ pub mod cli;
 mod cli_request;
 #[cfg(test)]
 mod cli_tests;
+pub mod clients;
 pub mod dns;
 #[cfg(test)]
 mod dns_tests;
@@ -45,6 +46,14 @@ pub mod schedule;
 #[cfg(test)]
 mod schedule_tests;
 pub mod store;
+pub mod tcp;
+pub mod tcp_store;
+#[cfg(test)]
+mod tcp_store_tests;
+#[cfg(test)]
+mod tcp_tests;
+#[cfg(test)]
+mod tcp_tls_tests;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -129,13 +138,21 @@ pub enum Expect {
 }
 
 /// What a monitor watches. A heartbeat's token is made when it is stored.
-/// A heartbeat with a slug also takes the SDK check-ins for that slug.
+/// A heartbeat with a slug also takes the SDK check-ins for that slug. A
+/// TCP check connects to `host` at `port`, with a verified TLS handshake
+/// when `tls`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Http(http::HttpTarget),
     Heartbeat {
         grace: Duration,
         slug: Option<checkin::MonitorSlug>,
+    },
+    Tcp {
+        host: name::Host,
+        port: u16,
+        tls: bool,
+        timeout: Duration,
     },
 }
 
@@ -154,29 +171,33 @@ pub struct NewMonitor {
     pub name: String,
     pub target: Target,
     pub every: Duration,
-    /// The warnings of an HTTP monitor, `None` for a heartbeat.
+    /// The warnings of an HTTP monitor or a TCP monitor with TLS, `None`
+    /// for a monitor that reads no certificate.
     pub expiry: Option<expiry::Expiry>,
 }
 
 impl NewMonitor {
-    /// Checks the limits in `docs/design.md`. Without `every`, an HTTP check
-    /// runs every minute and a heartbeat expects a ping every hour.
+    /// Checks the limits in `docs/design.md`. Without `every`, an HTTP or
+    /// TCP check runs every minute and a heartbeat expects a ping every
+    /// hour.
     pub fn new(name: &str, target: Target, every: Option<Duration>) -> Result<Self, String> {
         let name = monitor_name(name)?;
         let within = |d: Duration, (low, high): (Duration, Duration)| (low..=high).contains(&d);
+        let timed = |kind: &str, timeout: Duration| -> Result<Duration, String> {
+            let every = every.unwrap_or(Duration::from_mins(1));
+            if !within(every, HTTP_EVERY) {
+                return Err(format!("{kind} check runs every 30s to 24h"));
+            }
+            if timeout < Duration::from_secs(1) || timeout > MAX_TIMEOUT || timeout >= every {
+                return Err("the timeout must be 1s to 60s and shorter than the interval".into());
+            }
+            Ok(every)
+        };
         let every = match &target {
+            Target::Tcp { timeout, .. } => timed("a TCP", *timeout)?,
             Target::Http(http) => {
-                let (expect, timeout) = (http.expect(), http.timeout());
-                let every = every.unwrap_or(Duration::from_mins(1));
-                if !within(every, HTTP_EVERY) {
-                    return Err("an HTTP check runs every 30s to 24h".into());
-                }
-                if timeout < Duration::from_secs(1) || timeout > MAX_TIMEOUT || timeout >= every {
-                    return Err(
-                        "the timeout must be 1s to 60s and shorter than the interval".into(),
-                    );
-                }
-                if let Expect::Keyword(k) | Expect::NoKeyword(k) = expect
+                let every = timed("an HTTP", http.timeout())?;
+                if let Expect::Keyword(k) | Expect::NoKeyword(k) = http.expect()
                     && (k.is_empty() || k.len() > MAX_KEYWORD)
                 {
                     return Err(format!("the keyword must be 1 to {MAX_KEYWORD} bytes"));
@@ -194,7 +215,8 @@ impl NewMonitor {
                 every
             }
         };
-        let expiry = matches!(target, Target::Http(_)).then(expiry::Expiry::default);
+        let expiry = matches!(target, Target::Http(_) | Target::Tcp { tls: true, .. })
+            .then(expiry::Expiry::default);
         Ok(Self {
             name,
             target,
@@ -205,8 +227,14 @@ impl NewMonitor {
 
     /// The monitor with a certificate warning `tls` ahead of `notAfter`,
     /// or none, in place of the 14 days it starts with. Only an HTTP
-    /// monitor reads a certificate.
+    /// monitor and a TCP monitor with TLS read a certificate.
     pub fn with_tls_expiry(mut self, tls: Option<Duration>) -> Result<Self, String> {
+        if let Target::Tcp { tls: false, .. } = self.target {
+            return Err(
+                "a TCP check without --tls reads no certificate, so it takes no --tls-expiry"
+                    .into(),
+            );
+        }
         if self.expiry.is_none() {
             return Err("a heartbeat reads no certificate, so it takes no --tls-expiry".into());
         }
@@ -224,8 +252,8 @@ pub enum Reason {
     KeywordMissing,
     KeywordFound,
     NotPublic,
-    /// The TLS handshake of an HTTP check failed, such as on a certificate
-    /// the verifier refused.
+    /// The TLS handshake of an HTTP or TCP check failed, such as on a
+    /// certificate the verifier refused.
     Tls(TlsFailure),
     /// A heartbeat got no ping within its period and grace.
     Late,

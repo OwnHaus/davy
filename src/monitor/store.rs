@@ -23,8 +23,8 @@ const CONFIRM_AFTER_MS: Timestamp = 10_000;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Added {
     pub id: i64,
-    /// The URL of an HTTP monitor, or the ping path of a heartbeat,
-    /// `/api/heartbeat/<token>`.
+    /// The URL of an HTTP monitor, the ping path of a heartbeat,
+    /// `/api/heartbeat/<token>`, or `host:port` of a TCP monitor.
     pub target: String,
 }
 
@@ -39,6 +39,26 @@ pub(super) fn slug_free(c: &Connection, project: i64, slug: &str) -> Result<()> 
         !in_use,
         "the project already has a monitor with slug {slug}"
     );
+    Ok(())
+}
+
+/// Stores the columns of `m`'s kind in monitor `id`'s new row: what an
+/// HTTP check sends, the host and port of a TCP check, and how far ahead
+/// the certificate warns. An HTTP monitor and a TCP monitor with TLS warn
+/// 14 days ahead unless told otherwise. Every other monitor has no expiry
+/// and stays `NULL`.
+fn write_kind(c: &Connection, id: i64, m: &NewMonitor) -> Result<()> {
+    match &m.target {
+        Target::Http(http) => super::http_store::write(c, id, Some(http))?,
+        Target::Tcp { .. } => super::tcp_store::write(c, id, &m.target)?,
+        Target::Heartbeat { .. } => {}
+    }
+    if let Some(expiry) = &m.expiry {
+        c.execute(
+            "UPDATE monitors SET tls_expiry_s=?2 WHERE id=?1",
+            params![id, expiry.tls().map(|d| d.as_secs().cast_signed())],
+        )?;
+    }
     Ok(())
 }
 
@@ -78,6 +98,16 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
                 slug.as_ref().map(MonitorSlug::as_str),
             )
         }
+        Target::Tcp {
+            host,
+            port,
+            timeout,
+            ..
+        } => {
+            let target = super::tcp_store::written(host, *port);
+            let timeout = Some(secs(*timeout));
+            ("tcp", None, None, None, None, timeout, None, target, None)
+        }
     };
     if let Some(slug) = slug {
         slug_free(c, project, slug)?;
@@ -108,14 +138,7 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
         "a data directory holds at most {MAX_MONITORS} monitors"
     );
     let id = c.last_insert_rowid();
-    if let Target::Http(http) = &m.target {
-        super::http_store::write(c, id, Some(http))?;
-        let tls = m.expiry.as_ref().and_then(super::expiry::Expiry::tls);
-        c.execute(
-            "UPDATE monitors SET tls_expiry_s=?2 WHERE id=?1",
-            params![id, tls.map(secs)],
-        )?;
-    }
+    write_kind(c, id, m)?;
     // The interval in force from now, which the status rollup judges each
     // gap between checks by.
     c.execute(
@@ -246,24 +269,25 @@ fn roll(c: &Connection, at: Timestamp) -> Result<i64> {
     }
 }
 
-/// The HTTP monitors due for a check at `now`, the longest waiting first. A
-/// monitor is due `every` after its last check, or 10 s after it while it is
-/// `Failing`, and at once when it was never checked. Each is its id only,
-/// as a check reads its row when it starts.
-pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
+/// The HTTP monitors due for a check at `now`, and the TCP monitors with
+/// `tcp`, the longest waiting first. A monitor is due `every` after its
+/// last check, or 10 s after it while it is `Failing`, and at once when it
+/// was never checked. Each is its id only, as a check reads its row when it
+/// starts.
+pub fn due(c: &Connection, now: Timestamp, tcp: bool) -> Result<Vec<Due>> {
     let mut q = c.prepare_cached(
-        "SELECT id FROM monitors WHERE kind='http' AND (last_check_at IS NULL
+        "SELECT id FROM monitors WHERE (kind='http' OR (?3 AND kind='tcp')) AND (last_check_at IS NULL
          OR last_check_at+CASE state WHEN 'failing' THEN ?2 ELSE every_s*1000 END<=?1)
         AND project_id NOT IN (SELECT id FROM removed_projects)
          ORDER BY coalesce(last_check_at,0),id",
     )?;
-    let rows = q.query_map(params![now, CONFIRM_AFTER_MS], |r| {
+    let rows = q.query_map(params![now, CONFIRM_AFTER_MS, tcp], |r| {
         Ok(Due { id: r.get(0)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Stores the result of an HTTP check that started at `at`, and the
+/// Stores the result of an HTTP or TCP check that started at `at`, and the
 /// certificate of its answer, which `warns` judges for `monitor.expiring`.
 /// False when the monitor is gone.
 pub fn checked(
@@ -282,9 +306,11 @@ pub fn checked(
         Some(checked.ms),
     )?;
     // A check without an answer says nothing of the certificate, so the
-    // one stored stays.
+    // one stored stays. An HTTP check has an answer with its status, a TCP
+    // check when its connection, and its handshake with TLS, was made.
+    let answered = checked.status.is_some() || checked.outcome == Outcome::Up;
     if kept
-        && checked.status.is_some()
+        && answered
         && let Some(url) = &checked.url
         && super::cert_store::write(c, monitor, url, &checked.certificate)?
         && warns
@@ -404,8 +430,9 @@ pub struct Listed {
     pub id: i64,
     pub project: String,
     pub name: String,
-    /// The URL of an HTTP monitor, the ping path of a heartbeat, or
-    /// `check-in <slug>` for a monitor made by check-ins.
+    /// The URL of an HTTP monitor, the ping path of a heartbeat,
+    /// `host:port` of a TCP monitor, or `check-in <slug>` for a monitor
+    /// made by check-ins.
     pub target: String,
     /// The slug that check-ins for this monitor carry.
     pub slug: Option<String>,
@@ -473,13 +500,14 @@ pub fn one(c: &Connection, id: i64) -> Result<Option<Listed>> {
 }
 
 fn listed(c: &Connection, id: Option<i64>) -> Result<Vec<Listed>> {
-    let mut q = c.prepare(
-        "SELECT m.id,p.slug,m.name,coalesce(m.url,'/api/heartbeat/'||m.heartbeat_token,'check-in '||m.slug),m.state,m.last_check_at,
+    let mut q = c.prepare(&format!(
+        "SELECT m.id,p.slug,m.name,coalesce(m.url,'/api/heartbeat/'||m.heartbeat_token,{tcp},'check-in '||m.slug),m.state,m.last_check_at,
          (SELECT started_at FROM incidents i WHERE i.monitor_id=m.id AND i.resolved_at IS NULL),
          m.slug,m.source,m.kind,m.every_s,m.months,m.cron,m.zone,m.config_changes,
          m.url,m.method,m.headers,m.body,m.expect,m.keyword,m.statuses,m.redirects,m.timeout_s
          FROM monitors m JOIN projects p ON p.id=m.project_id WHERE ?1 IS NULL OR m.id=?1 ORDER BY m.id",
-    )?;
+        tcp = super::tcp_store::TARGET_SQL,
+    ))?;
     let rows = q.query_map([id], |r| {
         let (id, kind) = (r.get(0)?, r.get::<_, String>(9)?);
         let request = (kind == "http").then(|| Request::of(id, &super::http_store::Raw::at(r, 15)));

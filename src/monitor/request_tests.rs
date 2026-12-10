@@ -532,7 +532,7 @@ async fn the_checker_sends_what_the_row_holds_when_the_check_starts() {
     .unwrap();
     let m = NewMonitor::new("API", Target::Http(t), None).unwrap();
     let id = store::add(&c, 1, &m, 0).unwrap().id;
-    assert_eq!(store::due(&c, 0).unwrap(), [Due { id }]);
+    assert_eq!(store::due(&c, 0, false).unwrap(), [Due { id }]);
     // Edited after it was due, it is checked as it is now.
     let moved = Edit {
         url: Some(CheckUrl::parse(&format!("{}/status/503", s.base)).unwrap()),

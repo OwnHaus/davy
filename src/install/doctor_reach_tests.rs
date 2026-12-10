@@ -21,7 +21,7 @@ fn public_reach_without_refused_urls_is_ok() {
         "with --reach public, as given to doctor: checks and channels connect only to public \
          addresses that are not this host's own",
     );
-    assert_eq!(check(&[], &[], D), expected);
+    assert_eq!(check(&Refused::default(), D), expected);
     assert_eq!(reach(Path::new("/nowhere"), Reach::Public, D), expected);
 }
 
@@ -61,10 +61,69 @@ fn public_reach_names_the_monitors_and_channels_it_refuses_by_id() {
              and replace each channel: davy channel remove ID --data /var/lib/davy, then add it with a public URL",
         )
     );
+    let channels = Refused {
+        channels: vec![2, 11],
+        ..Refused::default()
+    };
     assert_eq!(
-        check(&[], &[2, 11], D).detail,
+        check(&channels, D).detail,
         "with --reach public, as given to doctor: checks and channels connect only to public \
          addresses that are not this host's own, so these fail with \"address is not public\" at \
          every run: channels 2, 11"
+    );
+}
+
+#[test]
+fn public_reach_names_the_tcp_monitors_it_refuses_by_id_with_their_fix() {
+    let data = crate::test_support::scratch("doctor-reach-tcp");
+    std::fs::create_dir_all(&data).unwrap();
+    let c = crate::store::open(&data).unwrap();
+    c.execute_batch(
+        "INSERT INTO projects(id,slug,public_key,created_at) VALUES (100,'web','k',0);
+         INSERT INTO monitors(id,project_id,name,kind,host,port,tls,timeout_s,every_s,state,created_at) VALUES
+           (3,100,'db','tcp','db.example.com',5432,0,10,60,'pending',0),
+           (4,100,'loop','tcp','127.0.0.1',5432,0,10,60,'pending',0),
+           (5,100,'name','tcp','localhost',6379,1,10,60,'pending',0),
+           (6,100,'six','tcp','::1',22,0,10,60,'pending',0),
+           (7,100,'self','tcp','203.0.114.7',22,0,10,60,'pending',0),
+           (8,100,'broken','tcp','not a host',22,0,10,60,'pending',0),
+           (9,100,'public','tcp','203.0.114.8',22,0,10,60,'pending',0);",
+    )
+    .unwrap();
+    let host = ["203.0.114.7".parse().unwrap()];
+    assert_eq!(refused_tcp(&c, &host).unwrap(), [4, 5, 6, 7]);
+    drop(c);
+    let tcp_fix = "give each TCP monitor a public host with davy monitor edit ID --tcp HOST:PORT \
+                   --data /var/lib/davy";
+    let checked = reach(&data, Reach::Public, D);
+    assert_eq!(checked.status, Status::Warn);
+    assert_eq!(
+        checked.detail,
+        "with --reach public, as given to doctor: checks and channels connect only to public \
+         addresses that are not this host's own, so these fail with \"address is not public\" at \
+         every run: monitors 4, 5, 6"
+    );
+    assert_eq!(checked.fix.as_deref(), Some(tcp_fix));
+    let all = Refused {
+        http: vec![9],
+        tcp: vec![2],
+        channels: vec![11],
+    };
+    let checked = check(&all, D);
+    assert!(
+        checked
+            .detail
+            .ends_with("every run: monitors 2, 9; channels 11"),
+        "{}",
+        checked.detail
+    );
+    assert_eq!(
+        checked.fix.as_deref(),
+        Some(
+            "give each HTTP monitor a public URL with davy monitor edit ID --url URL --data \
+             /var/lib/davy; give each TCP monitor a public host with davy monitor edit ID --tcp \
+             HOST:PORT --data /var/lib/davy; replace each channel: davy channel remove ID --data \
+             /var/lib/davy, then add it with a public URL"
+        )
     );
 }

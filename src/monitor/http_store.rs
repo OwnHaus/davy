@@ -5,7 +5,7 @@
 //! starts. See "Shared rules for the new kinds" in `docs/design.md`.
 
 use super::{
-    CheckUrl, Expect,
+    CheckUrl, Expect, Target,
     http::{Body, Headers, HttpTarget, Method, Statuses},
     store,
 };
@@ -266,7 +266,8 @@ impl Readers {
         })
     }
 
-    /// Monitor `id`'s target, as [`read`] reads it, through a free
+    /// Monitor `id`'s target, an HTTP check as [`read`] reads it or a TCP
+    /// check as [`super::tcp_store::read`] does, through a free
     /// connection on the blocking pool, as a busy store can hold a read for
     /// its busy timeout. A monitor whose read fails in SQLite waits until
     /// `retry_at`, so a row that keeps failing is not read every second.
@@ -274,7 +275,7 @@ impl Readers {
         self: &Arc<Self>,
         id: i64,
         retry_at: Timestamp,
-    ) -> Result<Option<HttpTarget>, ReadError> {
+    ) -> Result<Option<Target>, ReadError> {
         let readers = Arc::clone(self);
         let read = tokio::task::spawn_blocking(move || readers.read_now(id))
             .await
@@ -289,12 +290,15 @@ impl Readers {
         read
     }
 
-    fn read_now(&self, id: i64) -> Result<Option<HttpTarget>, ReadError> {
+    fn read_now(&self, id: i64) -> Result<Option<Target>, ReadError> {
         let free = || self.free.lock().unwrap_or_else(PoisonError::into_inner);
         let c = free().pop().ok_or_else(|| {
             ReadError::Database(anyhow::anyhow!("no free connection to read monitor {id}"))
         })?;
-        let target = read(&c, id);
+        let target = match read(&c, id) {
+            Ok(None) => super::tcp_store::read(&c, id),
+            http => http.map(|t| t.map(Target::Http)),
+        };
         free().push(c);
         target
     }

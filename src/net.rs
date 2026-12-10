@@ -1,6 +1,10 @@
 //! What HTTP checks and alert deliveries share when they reach a URL a
 //! user typed: the client, the addresses it may connect to, the redirects
-//! it follows, and the error text that never holds the URL.
+//! it follows, and the error text that never holds the URL. TCP checks
+//! connect through [`connect`] under the same reach.
+
+mod connect;
+pub(crate) use connect::{ConnectError, Tls, connect};
 
 use anyhow::Context as _;
 use reqwest::{
@@ -88,6 +92,12 @@ impl Reach {
             Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
             Some(Host::Domain(_)) | None => return true,
         };
+        self.allows_now(ip)
+    }
+
+    /// Whether this lets a connection go to `ip` now. With `Public` it
+    /// reads the addresses of this host, and refuses when it cannot.
+    fn allows_now(self, ip: IpAddr) -> bool {
         self == Self::Any || host_now().is_some_and(|host| self.allows(ip, &host))
     }
 
@@ -102,15 +112,31 @@ impl Reach {
             return false;
         };
         match url.host() {
-            Some(Host::Domain(name)) => {
-                let name = name.trim_end_matches('.');
-                self == Self::Public && (name == "localhost" || name.ends_with(".localhost"))
-            }
+            Some(Host::Domain(name)) => self == Self::Public && is_localhost(name),
             Some(Host::Ipv4(ip)) => !self.allows(IpAddr::V4(ip), host),
             Some(Host::Ipv6(ip)) => !self.allows(IpAddr::V6(ip), host),
             None => false,
         }
     }
+
+    /// True when this refuses a TCP check of `target` without asking DNS,
+    /// as [`Self::refuses`] does for a URL.
+    #[must_use]
+    pub fn refuses_host(self, target: &crate::monitor::name::Host, host: &[IpAddr]) -> bool {
+        match target {
+            crate::monitor::name::Host::Name(name) => {
+                self == Self::Public && is_localhost(name.as_str())
+            }
+            crate::monitor::name::Host::Ip(ip) => !self.allows(*ip, host),
+        }
+    }
+}
+
+/// Whether `name` is `localhost` or a name under it, which RFC 6761 keeps
+/// on loopback, with or without a trailing dot.
+fn is_localhost(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+    name == "localhost" || name.ends_with(".localhost")
 }
 
 fn is_public(ip: IpAddr) -> bool {

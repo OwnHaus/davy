@@ -1,12 +1,13 @@
-//! Runs HTTP checks for monitors that are due and stores each result
-//! through the writer.
+//! Runs the HTTP and TCP checks of monitors that are due and stores each
+//! result through the writer.
 
+pub use super::clients::Clients;
 use super::{
-    Expect, Outcome, Reason, RedirectFailure, TlsFailure,
+    Expect, Outcome, Reason, RedirectFailure, Target, TlsFailure,
     cert::{self, Certificate},
-    http::{HttpTarget, Method, Redirects},
+    http::{HttpTarget, Method},
     http_store::{ReadError, Readers},
-    store,
+    store, tcp,
 };
 use crate::{
     event::Timestamp,
@@ -19,7 +20,6 @@ use rusqlite::Connection;
 use std::{path::Path, sync::Arc, time::Duration, time::Instant};
 
 const MAX_CHECKS: usize = 16;
-const MAX_REDIRECTS: usize = 5;
 const MAX_BODY: usize = 1024 * 1024;
 /// How long a monitor whose row SQLite failed to read waits for its next
 /// read, so it neither fills the checks in flight nor stderr.
@@ -27,7 +27,7 @@ const RETRY_AFTER_MS: Timestamp = 60_000;
 /// The statuses reqwest follows as a redirect.
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 
-/// An HTTP monitor that is due for a check. It holds no credential, as a
+/// An HTTP or TCP monitor that is due for a check. It holds no credential, as a
 /// check reads its row when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Due {
@@ -36,10 +36,10 @@ pub struct Due {
 
 /// The result of one check. `ms` is the time until the response headers
 /// arrived, or until the check failed. `certificate` is what the answer
-/// says of the certificate it came over, and `url` the URL the check
-/// asked, `None` for a row Davy could not read. The certificate is stored
-/// only while the monitor still has that URL, as an edit may change it
-/// during the check.
+/// says of the certificate it came over, and `url` what the check asked:
+/// the URL of an HTTP check, `host:port` of a TCP check, `None` for a row
+/// Davy could not read. The certificate is stored only while the monitor
+/// still has that target, as an edit may change it during the check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub outcome: Outcome,
@@ -47,72 +47,6 @@ pub struct Checked {
     pub ms: i64,
     pub certificate: Certificate,
     pub url: Option<String>,
-}
-
-/// The clients of checks, one per redirect policy, as a client fixes its
-/// policy when it is built.
-#[derive(Clone, Debug)]
-pub struct Clients {
-    follow: net::Client,
-    origin: net::Client,
-    none: net::Client,
-}
-
-impl Clients {
-    /// One that follows up to 5 redirects, one that follows up to 5 within
-    /// the origin, and one that follows none, each under `reach`.
-    pub fn new(reach: net::Reach) -> anyhow::Result<Self> {
-        Ok(Self {
-            follow: net::Client::new(reach, MAX_REDIRECTS)?,
-            origin: net::Client::within_origin(reach, MAX_REDIRECTS)?,
-            none: net::Client::new(reach, 0)?,
-        })
-    }
-
-    /// Like `new`, with `name` resolving to `addr` past the reach, so a
-    /// test can stand in a public host for a local server.
-    #[cfg(test)]
-    pub(crate) fn resolving(
-        reach: net::Reach,
-        name: &str,
-        addr: std::net::SocketAddr,
-    ) -> anyhow::Result<Self> {
-        use net::Follow;
-        Ok(Self {
-            follow: net::Client::resolving(reach, Follow::Any(MAX_REDIRECTS), name, addr)?,
-            origin: net::Client::resolving(reach, Follow::Origin(MAX_REDIRECTS), name, addr)?,
-            none: net::Client::resolving(reach, Follow::Any(0), name, addr)?,
-        })
-    }
-
-    /// Like `resolving`, with each of `names` on loopback, and `verifier`
-    /// and `time` in the TLS setup, so a test can trust its own root at a
-    /// time it sets.
-    #[cfg(test)]
-    pub(crate) fn with_tls(
-        names: &[&str],
-        verifier: &Arc<dyn rustls::client::danger::ServerCertVerifier>,
-        time: &Arc<dyn rustls::time_provider::TimeProvider>,
-    ) -> anyhow::Result<Self> {
-        use net::{Follow, Reach};
-        let client = |follow| {
-            net::Client::with_tls(Reach::Any, follow, names, verifier.clone(), time.clone())
-        };
-        Ok(Self {
-            follow: client(Follow::Any(MAX_REDIRECTS))?,
-            origin: client(Follow::Origin(MAX_REDIRECTS))?,
-            none: client(Follow::Any(0))?,
-        })
-    }
-
-    /// The client of the redirects `t` follows.
-    fn of(&self, t: &HttpTarget) -> &net::Client {
-        match t.follows() {
-            Redirects::All => &self.follow,
-            Redirects::SameOrigin => &self.origin,
-            Redirects::None => &self.none,
-        }
-    }
 }
 
 /// The read-only connections a checker reads rows through, one per check
@@ -244,14 +178,15 @@ fn status_failure(t: &HttpTarget, status: u16) -> Option<Reason> {
 }
 
 /// Every `period`, checks the due monitors from `c`, at most 16 at a time,
-/// and stores each result through `writer`, which sends `monitor.expiring`
-/// when `warns`. Each check reads its row through one of `readers` when
-/// it starts. Runs until aborted.
+/// and stores each result through `writer`. `unstable` is what
+/// `--unstable-uptime` turns on: TCP checks, and `monitor.expiring` from
+/// the writer. Each check reads its row through one of `readers` when it
+/// starts. Runs until aborted.
 pub async fn run(
     c: Connection,
     readers: Readers,
     clients: Clients,
-    (writer, warns): (crate::store::Sender, bool),
+    (writer, unstable): (crate::store::Sender, bool),
     period: Duration,
 ) {
     let readers = Arc::new(readers);
@@ -260,20 +195,26 @@ pub async fn run(
         "checker",
         period,
         MAX_CHECKS,
-        move || due(&c, &waiting, time::now_ms()),
+        move || due(&c, &waiting, time::now_ms(), unstable),
         |due| due.id,
         |due| {
-            let writer = (writer.clone(), warns);
+            let writer = (writer.clone(), unstable);
             check_and_store(clients.clone(), Arc::clone(&readers), due, writer)
         },
     )
     .await;
 }
 
-/// The monitors due at `now`, without those that wait after a failed read.
-pub(super) fn due(c: &Connection, readers: &Readers, now: Timestamp) -> anyhow::Result<Vec<Due>> {
+/// The monitors due at `now`, TCP monitors only with `tcp`, without those
+/// that wait after a failed read.
+pub(super) fn due(
+    c: &Connection,
+    readers: &Readers,
+    now: Timestamp,
+    tcp: bool,
+) -> anyhow::Result<Vec<Due>> {
     let waiting = readers.waiting(now);
-    let mut due = store::due(c, now)?;
+    let mut due = store::due(c, now, tcp)?;
     due.retain(|d| !waiting.contains(&d.id));
     Ok(due)
 }
@@ -291,8 +232,14 @@ pub(super) async fn check_and_store(
 ) {
     let at = time::now_ms();
     let checked = match readers.read(due.id, at + RETRY_AFTER_MS).await {
-        Ok(Some(target)) => check(&clients, &target).await,
-        Ok(None) => return,
+        Ok(Some(Target::Http(target))) => check(&clients, &target).await,
+        Ok(Some(Target::Tcp {
+            host,
+            port,
+            tls,
+            timeout,
+        })) => tcp::check(&clients.tcp, &host, port, tls, timeout).await,
+        Ok(Some(Target::Heartbeat { .. }) | None) => return,
         // The reason is Davy's own text, as it reaches every notice of the
         // incident, so nothing from the row goes out with it.
         Err(ReadError::Unreadable(_)) => Checked {

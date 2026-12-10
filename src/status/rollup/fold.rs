@@ -28,8 +28,8 @@ pub struct Input {
     /// today, which counts only the part that has passed.
     pub now: i64,
     pub created_at: i64,
-    /// An HTTP check, whose gaps between checks are unseen; a heartbeat
-    /// is judged by its incidents alone.
+    /// A checked monitor, HTTP or TCP, whose gaps between checks are
+    /// unseen; a heartbeat is judged by its incidents alone.
     pub http: bool,
     pub before: Before,
     /// The times of the checks in the day, in any order.

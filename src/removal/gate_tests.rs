@@ -181,7 +181,7 @@ fn a_removing_projects_monitors_and_channels_stop_at_once() {
     assert_eq!(s.number(waiting), 1);
     assert_eq!(monitor::store::by_token(&s.c, &heartbeat).unwrap(), None);
     assert!(!monitor::store::ping(&s.c, 1, now, false).unwrap());
-    assert_eq!(monitor::store::due(&s.c, now).unwrap().len(), 0);
+    assert_eq!(monitor::store::due(&s.c, now, false).unwrap().len(), 0);
     monitor::store::sweep(&s.c, now).unwrap();
     assert_eq!(s.number("SELECT count(*) FROM checks"), 0);
     alert::store::notify(&s.c, 1, &Notice::Test, now).unwrap();

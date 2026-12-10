@@ -6,7 +6,9 @@ use super::{
     checkin::MonitorSlug,
     http::{Body, Headers, HttpTarget, Method, Statuses},
     http_store,
+    name::Host,
     store::{self, Added},
+    tcp_store,
 };
 use crate::{
     alert::{self, Incident, Notice},
@@ -41,23 +43,35 @@ pub struct Edit {
     pub grace: Option<Duration>,
     /// `Some(None)` removes the slug.
     pub slug: Option<Option<MonitorSlug>>,
+    /// The host and port a TCP check connects to.
+    pub tcp: Option<(Host, u16)>,
+    /// Whether a TCP check makes a TLS handshake.
+    pub tls: Option<bool>,
 }
 
 impl Edit {
-    fn changes_http(&self) -> bool {
+    /// Whether the edit changes what only an HTTP check has: its URL,
+    /// request or keyword.
+    fn changes_request(&self) -> bool {
         self.url.is_some()
             || self.expect.is_some()
-            || self.timeout.is_some()
             || self.method.is_some()
             || self.headers.is_some()
             || self.body.is_some()
             || self.statuses.is_some()
             || self.redirects.is_some()
-            || self.tls_expiry.is_some()
+    }
+
+    fn changes_http(&self) -> bool {
+        self.changes_request() || self.timeout.is_some() || self.tls_expiry.is_some()
     }
 
     fn changes_heartbeat(&self) -> bool {
         self.grace.is_some() || self.slug.is_some()
+    }
+
+    fn changes_tcp(&self) -> bool {
+        self.tcp.is_some() || self.tls.is_some()
     }
 }
 
@@ -76,6 +90,7 @@ struct Stored {
 /// so an edit parses only those it keeps.
 enum Kind {
     Http(http_store::Raw),
+    Tcp(tcp::Raw),
     Heartbeat {
         grace: Duration,
         slug: Option<MonitorSlug>,
@@ -86,7 +101,16 @@ impl Stored {
     fn slug(&self) -> Option<&MonitorSlug> {
         match &self.kind {
             Kind::Heartbeat { slug, .. } => slug.as_ref(),
-            Kind::Http(_) => None,
+            Kind::Http(_) | Kind::Tcp(_) => None,
+        }
+    }
+
+    /// Whether the monitor is a TCP check with TLS, `None` when its tls
+    /// column holds a value of the wrong type.
+    fn tls(&self) -> Option<bool> {
+        match &self.kind {
+            Kind::Tcp(raw) => raw.tls(),
+            Kind::Heartbeat { .. } | Kind::Http(_) => Some(false),
         }
     }
 }
@@ -134,22 +158,16 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Edited>
     {
         store::slug_free(c, project, slug.as_str())?;
     }
-    // The warnings sent for the old URL's certificate say nothing of the
-    // new one, and the new project's channels have not heard them.
-    let url = match &m.target {
-        Target::Http(http) => Some(http.url().as_str()),
-        Target::Heartbeat { .. } => None,
-    };
-    let new_url: bool = c.query_row(
-        "SELECT url IS NOT ?2 FROM monitors WHERE id=?1",
-        params![id, url],
-        |r| r.get(0),
-    )?;
-    if new_url || project != old.project {
+    // The warnings sent for the old certificate say nothing of the new
+    // one, and the new project's channels have not heard them.
+    let fresh = new_certificate(c, id, &m.target)?;
+    if fresh || project != old.project {
         super::cert_store::forget(c, old.project, id)?;
     }
-    write(c, id, project, &m)?;
-    if e.tls_expiry.is_some() {
+    write(c, id, project, &m, fresh)?;
+    // Turning TLS on starts the warning of a new TCP monitor with TLS, and
+    // turning it off clears it.
+    if e.tls_expiry.is_some() || e.tls.is_some_and(|tls| Some(tls) != old.tls()) {
         let tls = m.expiry.as_ref().and_then(super::expiry::Expiry::tls);
         c.execute(
             "UPDATE monitors SET tls_expiry_s=?2 WHERE id=?1",
@@ -166,19 +184,45 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Edited>
     if project != old.project {
         carry_incident(c, id, project, &m.name, now)?;
     }
-    let target = match &m.target {
-        Target::Http(http) => http.url().as_str().to_owned(),
-        Target::Heartbeat { .. } => {
-            let token = old
-                .token
-                .with_context(|| format!("heartbeat {id} has no token"))?;
-            format!("/api/heartbeat/{token}")
-        }
-    };
     Ok(Edited {
-        monitor: Added { id, target },
+        monitor: Added {
+            id,
+            target: listed(id, old.token, &m.target)?,
+        },
         dropped,
     })
+}
+
+/// What `davy monitor list` shows as the target of monitor `id`.
+fn listed(id: i64, token: Option<String>, target: &Target) -> Result<String> {
+    Ok(match target {
+        Target::Http(http) => http.url().as_str().to_owned(),
+        Target::Tcp { host, port, .. } => tcp_store::written(host, *port),
+        Target::Heartbeat { .. } => {
+            let token = token.with_context(|| format!("heartbeat {id} has no token"))?;
+            format!("/api/heartbeat/{token}")
+        }
+    })
+}
+
+/// Whether `target` reads its certificate from another place than monitor
+/// `id`'s row does now: another URL, another host and port, or none.
+fn new_certificate(c: &Connection, id: i64, target: &Target) -> Result<bool> {
+    let now = match target {
+        Target::Http(http) => Some(http.url().as_str().to_owned()),
+        Target::Tcp {
+            host,
+            port,
+            tls: true,
+            ..
+        } => Some(tcp_store::written(host, *port)),
+        Target::Tcp { .. } | Target::Heartbeat { .. } => None,
+    };
+    let sql = format!(
+        "SELECT coalesce(url,iif(tls=1,{},NULL)) IS NOT ?2 FROM monitors WHERE id=?1",
+        tcp_store::TARGET_SQL
+    );
+    Ok(c.query_row(&sql, params![id, now], |r| r.get(0))?)
 }
 
 /// The stored monitor with `e` applied, held to the limits of `add`, and
@@ -193,14 +237,27 @@ fn merged(id: i64, old: &Stored, e: &Edit) -> Result<(NewMonitor, Vec<String>)> 
                      A monitor keeps its kind: add a heartbeat and remove this one"
                 );
             }
+            if e.changes_tcp() {
+                bail!(
+                    "monitor {id} is an HTTP check, so it takes no --tcp or --tls. \
+                     A monitor keeps its kind: add a TCP check and remove this one"
+                );
+            }
             let (target, names) = merged_http(id, raw, e)?;
             dropped = names;
             Target::Http(target)
         }
+        Kind::Tcp(raw) => tcp::merged(id, raw, e)?,
         Kind::Heartbeat { grace, slug } => {
             if e.tls_expiry.is_some() {
                 bail!(
                     "monitor {id} is a heartbeat, which reads no certificate, so it takes no --tls-expiry"
+                );
+            }
+            if e.changes_tcp() {
+                bail!(
+                    "monitor {id} is a heartbeat, so it takes no --tcp or --tls. \
+                     A monitor keeps its kind: add a TCP check and remove this one"
                 );
             }
             if e.changes_http() {
@@ -383,7 +440,12 @@ fn kept<T>(read: Result<T>, flag: &str) -> Result<T> {
 /// A monitor made by check-ins gets its schedule from them and is found by
 /// project and slug, so its name is all an edit may change.
 fn rename(c: &Connection, id: i64, old: &Stored, e: &Edit) -> Result<Added> {
-    if e.project.is_some() || e.every.is_some() || e.changes_http() || e.changes_heartbeat() {
+    if e.project.is_some()
+        || e.every.is_some()
+        || e.changes_http()
+        || e.changes_heartbeat()
+        || e.changes_tcp()
+    {
         bail!(
             "monitor {id} was made by check-ins, which set its schedule and find it by project \
              and slug, so only its name can change"
@@ -405,25 +467,26 @@ fn rename(c: &Connection, id: i64, old: &Stored, e: &Edit) -> Result<Added> {
 fn read(c: &Connection, id: i64) -> Result<Option<Stored>> {
     let row = c
         .query_row(
-            "SELECT project_id,source='sdk',name,every_s,heartbeat_token,grace_s,slug,kind='http',
-             url,method,headers,body,expect,keyword,statuses,redirects,timeout_s
+            "SELECT project_id,source='sdk',name,every_s,heartbeat_token,grace_s,slug,kind,
+             url,method,headers,body,expect,keyword,statuses,redirects,timeout_s,host,port,tls
              FROM monitors WHERE id=?1",
             [id],
             |r| {
                 let slug: Option<String> = r.get(6)?;
+                let kind: String = r.get(7)?;
                 let stored = Stored {
                     project: r.get(0)?,
                     sdk: r.get(1)?,
                     name: r.get(2)?,
                     every: secs(r.get(3)?),
                     token: r.get(4)?,
-                    kind: if r.get::<_, bool>(7)? {
-                        Kind::Http(http_store::Raw::at(r, 8))
-                    } else {
-                        Kind::Heartbeat {
+                    kind: match kind.as_str() {
+                        "http" => Kind::Http(http_store::Raw::at(r, 8)),
+                        "tcp" => Kind::Tcp(tcp::Raw::at(r, 17, 16)),
+                        _ => Kind::Heartbeat {
                             grace: secs(r.get(5)?),
                             slug: slug.as_deref().and_then(MonitorSlug::parse),
-                        }
+                        },
                     },
                 };
                 Ok(stored)
@@ -438,10 +501,10 @@ fn secs(s: Option<i64>) -> Duration {
 }
 
 /// Stores `m` for `project`. A heartbeat that expects a ping expects it
-/// `every` plus `grace` after its last one, as [`store::ping`] sets it. A
-/// new URL clears the certificate the old one served, as it says nothing
-/// of the new one.
-fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
+/// `every` plus `grace` after its last one, as [`store::ping`] sets it.
+/// `fresh`, a certificate read from another place than before, clears the
+/// stored one, as it says nothing of the new one.
+fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor, fresh: bool) -> Result<()> {
     let secs = |d: Duration| d.as_secs().cast_signed();
     let (url, expect, keyword, timeout, grace, slug) = match &m.target {
         Target::Http(http) => {
@@ -456,6 +519,7 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
                 None,
             )
         }
+        Target::Tcp { timeout, .. } => (None, None, None, Some(secs(*timeout)), None, None),
         Target::Heartbeat { grace, slug } => {
             let slug = slug.as_ref().map(MonitorSlug::as_str);
             (None, None, None, None, Some(secs(*grace)), slug)
@@ -464,8 +528,8 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
     c.execute(
         "UPDATE monitors SET project_id=?2,name=?3,url=?4,expect=?5,keyword=?6,timeout_s=?7,every_s=?8,grace_s=?9,slug=?10,
          due_at=iif(due_at IS NULL,NULL,last_ping_at+(?8+coalesce(?9,0))*1000),
-         tls_host=iif(url IS ?4,tls_host,NULL),tls_valid_from=iif(url IS ?4,tls_valid_from,NULL),
-         tls_not_after=iif(url IS ?4,tls_not_after,NULL) WHERE id=?1",
+         tls_host=iif(?11,NULL,tls_host),tls_valid_from=iif(?11,NULL,tls_valid_from),
+         tls_not_after=iif(?11,NULL,tls_not_after) WHERE id=?1",
         params![
             id,
             project,
@@ -476,14 +540,16 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor) -> Result<()> {
             timeout,
             secs(m.every),
             grace,
-            slug
+            slug,
+            fresh
         ],
     )?;
     let http = match &m.target {
         Target::Http(http) => Some(http),
-        Target::Heartbeat { .. } => None,
+        Target::Tcp { .. } | Target::Heartbeat { .. } => None,
     };
-    http_store::write(c, id, http)
+    http_store::write(c, id, http)?;
+    tcp_store::write(c, id, &m.target)
 }
 
 /// Tells the channels of the new project about the incident a moved monitor
@@ -508,6 +574,9 @@ fn carry_incident(c: &Connection, id: i64, project: i64, name: &str, now: Timest
     }
     Ok(())
 }
+
+#[path = "edit_tcp.rs"]
+mod tcp;
 
 #[cfg(test)]
 #[path = "edit_tests.rs"]

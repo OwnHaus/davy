@@ -90,8 +90,8 @@ pub struct Args {
     /// missing.
     #[arg(long = "trusted-proxy", value_name = "CIDR", value_parser = http::client::proxy)]
     pub trusted_proxy: Vec<ipnet::IpNet>,
-    /// The addresses HTTP checks, webhooks and Slack channels may connect
-    /// to. `public` refuses loopback, private, link-local and the other
+    /// The addresses that checks of a URL or a port, webhooks and Slack
+    /// channels may connect to. `public` refuses loopback, private, link-local and the other
     /// addresses that are not public, and every address of this host,
     /// also behind a name or a redirect, for a server where people you
     /// do not fully trust add checks and channels. The SMTP server, the cold store and the OIDC issuer are

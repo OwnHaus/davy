@@ -1,7 +1,8 @@
-//! The columns of the certificate an HTTP check last got and of its
+//! The columns of the certificate an HTTP or TCP check last got and of its
 //! expiry warning, and the table of warnings sent ("TLS certificate
 //! expiry" in `docs/design.md`). Each answer an HTTP check gets writes the
-//! certificate it came over, or none for plain `http`.
+//! certificate it came over, or none for plain `http`, and so does each
+//! connection a TCP check with TLS makes.
 
 use super::{cert::Certificate, expiry::stage};
 use crate::{
@@ -37,12 +38,13 @@ CREATE INDEX expiry_warnings_after ON expiry_warnings(not_after_high);";
 /// Undoes [`MIGRATION`], for tests that run the migrations again.
 pub const UNDO: &str = "DROP TABLE expiry_warnings; ALTER TABLE monitors DROP COLUMN tls_not_after; ALTER TABLE monitors DROP COLUMN tls_valid_from; ALTER TABLE monitors DROP COLUMN tls_host; ALTER TABLE monitors DROP COLUMN tls_expiry_s;";
 
-/// Stores `certificate` as the one monitor `id` last got from `url`, the
-/// URL its check asked. An answer over plain `http` clears it, and an
-/// `https` one whose certificate cannot be read leaves the stored one, as
-/// it says nothing of its dates. False when nothing was written, also when
-/// an edit changed the URL while the check ran, as the old URL's
-/// certificate says nothing of the new one.
+/// Stores `certificate` as the one monitor `id` last got from `url`, what
+/// its check asked: the URL of an HTTP check, or `host:port` of a TCP
+/// check with TLS. An answer over plain `http` clears it, and an `https`
+/// one whose certificate cannot be read leaves the stored one, as it says
+/// nothing of its dates. False when nothing was written, also when an edit
+/// changed the target or turned TLS off while the check ran, as the old
+/// target's certificate says nothing of the new one.
 pub(super) fn write(c: &Connection, id: i64, url: &str, certificate: &Certificate) -> Result<bool> {
     let (host, valid_from, not_after): (Option<&str>, Option<Timestamp>, Option<Timestamp>) =
         match certificate {
@@ -55,7 +57,11 @@ pub(super) fn write(c: &Connection, id: i64, url: &str, certificate: &Certificat
             Certificate::Unreadable => return Ok(false),
         };
     let written = c.execute(
-        "UPDATE monitors SET tls_host=?2,tls_valid_from=?3,tls_not_after=?4 WHERE id=?1 AND url=?5",
+        &format!(
+            "UPDATE monitors SET tls_host=?2,tls_valid_from=?3,tls_not_after=?4
+             WHERE id=?1 AND (url=?5 OR (tls=1 AND {tcp}=?5))",
+            tcp = super::tcp_store::TARGET_SQL
+        ),
         params![id, host, valid_from, not_after, url],
     )?;
     Ok(written == 1)
@@ -72,7 +78,11 @@ pub(super) fn write(c: &Connection, id: i64, url: &str, certificate: &Certificat
 pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
     let row = c
         .query_row(
-            "SELECT project_id,name,url,tls_expiry_s,tls_valid_from,tls_not_after FROM monitors WHERE id=?1",
+            &format!(
+                "SELECT project_id,name,url,tls_expiry_s,tls_valid_from,tls_not_after,{tcp}
+                 FROM monitors WHERE id=?1",
+                tcp = super::tcp_store::TARGET_SQL
+            ),
             [id],
             |r| {
                 Ok((
@@ -82,14 +92,16 @@ pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
                     r.get::<_, Option<i64>>(3)?,
                     r.get::<_, Option<Timestamp>>(4)?,
                     r.get::<_, Option<Timestamp>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((project, name, Some(url), Some(secs), Some(from), Some(to))) = row else {
+    let Some((project, name, url, Some(secs), Some(from), Some(to), tcp)) = row else {
         return Ok(());
     };
-    let (Ok(secs), Some(subject)) = (u64::try_from(secs), subject(&url)) else {
+    let subject = named(url.as_deref(), tcp);
+    let (Ok(secs), Some(subject)) = (u64::try_from(secs), subject) else {
         return Ok(());
     };
     let Some(last) = stage((from, to), Duration::from_secs(secs), at).row() else {
@@ -117,6 +129,14 @@ pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
         expires_at: to,
     });
     crate::alert::store::notify(c, project, &notice, at)
+}
+
+/// What a certificate warning names: for a monitor with `url` its
+/// [`subject`], and for a TCP monitor its target `tcp` as typed,
+/// `host:port`, as [`super::tcp_store::TARGET_SQL`] reads it.
+#[must_use]
+pub fn named(url: Option<&str>, tcp: Option<String>) -> Option<String> {
+    url.and_then(subject).or(tcp)
 }
 
 /// The host the operator typed in `url`, with the port on an `https` URL,

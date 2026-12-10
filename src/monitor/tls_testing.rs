@@ -90,6 +90,35 @@ fn authority(name: &str, signer: Option<&Issued>, (from, until): (&str, &str)) -
 /// A leaf for `host`, a DNS name, valid from `not_before` to
 /// `not_after`, signed by `root`.
 pub(crate) fn leaf(root: &Issued, host: &str, not_before: &str, not_after: &str) -> Issued {
+    let san = tlv(0x82, host.as_bytes());
+    leaf_for(root, host, &san, (not_before, not_after))
+}
+
+/// A leaf for the IP address `ip`, which its subject alternative names
+/// hold as an address, valid from `not_before` to `not_after`, signed by
+/// `root`.
+pub(crate) fn leaf_ip(
+    root: &Issued,
+    ip: std::net::IpAddr,
+    not_before: &str,
+    not_after: &str,
+) -> Issued {
+    let octets = match ip {
+        std::net::IpAddr::V4(ip) => ip.octets().to_vec(),
+        std::net::IpAddr::V6(ip) => ip.octets().to_vec(),
+    };
+    let san = tlv(0x87, &octets);
+    leaf_for(root, &ip.to_string(), &san, (not_before, not_after))
+}
+
+/// A leaf named `host` whose subject alternative name is `san`, one
+/// element.
+fn leaf_for(
+    root: &Issued,
+    host: &str,
+    san: &[u8],
+    (not_before, not_after): (&str, &str),
+) -> Issued {
     let key = key();
     let mut issued = Issued {
         der: Vec::new(),
@@ -101,12 +130,9 @@ pub(crate) fn leaf(root: &Issued, host: &str, not_before: &str, not_after: &str)
         extension(&[0x55, 0x1d, 0x13], true, &tlv(0x30, &[])),
         extension(&[0x55, 0x1d, 0x0f], true, &[0x03, 0x02, 0x07, 0x80]),
         extension(&[0x55, 0x1d, 0x25], false, &tlv(0x30, SERVER_AUTH)),
-        extension(
-            &[0x55, 0x1d, 0x11],
-            false,
-            &tlv(0x30, &tlv(0x82, host.as_bytes())),
-        ),
+        extension(&[0x55, 0x1d, 0x11], false, &tlv(0x30, san)),
     ];
+
     let validity = (utc(not_before), utc(not_after));
     issued.der = certificate(&issued, root, validity, &extensions.concat());
     issued
@@ -305,4 +331,58 @@ async fn answer(stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite 
     if stream.write_all(reply).await.is_ok() {
         stream.shutdown().await.unwrap_or_default();
     }
+}
+
+/// What a test server saw of one TLS client.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// The name the client sent in SNI.
+    pub sni: Option<String>,
+    /// The application protocols the client offered.
+    pub alpn: Option<Vec<Vec<u8>>>,
+    /// Whether the handshake was full, not a resumed session.
+    pub full: bool,
+    /// Whether the client sent `close_notify` before it closed.
+    pub close_notify: bool,
+}
+
+/// Serves `chain`, its leaf first, over TLS on a local port, resuming
+/// sessions as most servers do, and returns the port and what the server
+/// saw of each client, in order, once the client closed.
+pub(crate) async fn serve_seen(
+    chain: &[&Issued],
+) -> (u16, tokio::sync::mpsc::UnboundedReceiver<Seen>) {
+    let config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Presented(Mutex::new(certified(chain)))));
+    let config = Arc::new(config);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let acceptor =
+                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp);
+            let start = acceptor.await.unwrap();
+            let hello = start.client_hello();
+            let sni = hello.server_name().map(str::to_owned);
+            let alpn = hello
+                .alpn()
+                .map(|offered| offered.map(<[u8]>::to_vec).collect());
+            let mut tls = start.into_stream(Arc::clone(&config)).await.unwrap();
+            let full = tls.get_ref().1.handshake_kind() != Some(rustls::HandshakeKind::Resumed);
+            let close_notify = matches!(tls.read(&mut [0u8; 1]).await, Ok(0));
+            let seen = Seen {
+                sni,
+                alpn,
+                full,
+                close_notify,
+            };
+            tx.send(seen).unwrap();
+        }
+    });
+    (port, rx)
 }
