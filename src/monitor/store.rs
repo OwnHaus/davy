@@ -24,7 +24,8 @@ const CONFIRM_AFTER_MS: Timestamp = 10_000;
 pub struct Added {
     pub id: i64,
     /// The URL of an HTTP monitor, the ping path of a heartbeat,
-    /// `/api/heartbeat/<token>`, or `host:port` of a TCP monitor.
+    /// `/api/heartbeat/<token>`, `host:port` of a TCP monitor, or
+    /// `name type` of a DNS monitor.
     pub target: String,
 }
 
@@ -51,6 +52,10 @@ fn write_kind(c: &Connection, id: i64, m: &NewMonitor) -> Result<()> {
     match &m.target {
         Target::Http(http) => super::http_store::write(c, id, Some(http))?,
         Target::Tcp { .. } => super::tcp_store::write(c, id, &m.target)?,
+        Target::Dns { .. } => {
+            super::tcp_store::write(c, id, &m.target)?;
+            super::dns_store::write(c, id, &m.target)?;
+        }
         Target::Heartbeat { .. } => {}
     }
     if let Some(expiry) = &m.expiry {
@@ -60,6 +65,16 @@ fn write_kind(c: &Connection, id: i64, m: &NewMonitor) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// The kind and listed target of a TCP or DNS check, `host:port` or
+/// `name type`.
+fn socket_target(target: &Target) -> (&'static str, String) {
+    match target {
+        Target::Tcp { host, port, .. } => ("tcp", super::tcp_store::written(host, *port)),
+        Target::Dns { name, record, .. } => ("dns", super::dns_store::written(name, *record)),
+        Target::Http(_) | Target::Heartbeat { .. } => ("", String::new()),
+    }
 }
 
 /// Stores `m` for `project` in the `Pending` state.
@@ -98,15 +113,10 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
                 slug.as_ref().map(MonitorSlug::as_str),
             )
         }
-        Target::Tcp {
-            host,
-            port,
-            timeout,
-            ..
-        } => {
-            let target = super::tcp_store::written(host, *port);
+        Target::Tcp { timeout, .. } | Target::Dns { timeout, .. } => {
+            let (kind, target) = socket_target(&m.target);
             let timeout = Some(secs(*timeout));
-            ("tcp", None, None, None, None, timeout, None, target, None)
+            (kind, None, None, None, None, timeout, None, target, None)
         }
     };
     if let Some(slug) = slug {
@@ -269,14 +279,14 @@ fn roll(c: &Connection, at: Timestamp) -> Result<i64> {
     }
 }
 
-/// The HTTP monitors due for a check at `now`, and the TCP monitors with
-/// `tcp`, the longest waiting first. A monitor is due `every` after its
+/// The HTTP monitors due for a check at `now`, and the TCP and DNS
+/// monitors with `tcp`, the longest waiting first. A monitor is due `every` after its
 /// last check, or 10 s after it while it is `Failing`, and at once when it
 /// was never checked. Each is its id only, as a check reads its row when it
 /// starts.
 pub fn due(c: &Connection, now: Timestamp, tcp: bool) -> Result<Vec<Due>> {
     let mut q = c.prepare_cached(
-        "SELECT id FROM monitors WHERE (kind='http' OR (?3 AND kind='tcp')) AND (last_check_at IS NULL
+        "SELECT id FROM monitors WHERE (kind='http' OR (?3 AND kind IN ('tcp','dns'))) AND (last_check_at IS NULL
          OR last_check_at+CASE state WHEN 'failing' THEN ?2 ELSE every_s*1000 END<=?1)
         AND project_id NOT IN (SELECT id FROM removed_projects)
          ORDER BY coalesce(last_check_at,0),id",
@@ -287,7 +297,7 @@ pub fn due(c: &Connection, now: Timestamp, tcp: bool) -> Result<Vec<Due>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Stores the result of an HTTP or TCP check that started at `at`, and the
+/// Stores the result of an HTTP, TCP or DNS check that started at `at`, and the
 /// certificate of its answer, which `warns` judges for `monitor.expiring`.
 /// False when the monitor is gone.
 pub fn checked(
@@ -501,12 +511,13 @@ pub fn one(c: &Connection, id: i64) -> Result<Option<Listed>> {
 
 fn listed(c: &Connection, id: Option<i64>) -> Result<Vec<Listed>> {
     let mut q = c.prepare(&format!(
-        "SELECT m.id,p.slug,m.name,coalesce(m.url,'/api/heartbeat/'||m.heartbeat_token,{tcp},'check-in '||m.slug),m.state,m.last_check_at,
+        "SELECT m.id,p.slug,m.name,coalesce(m.url,'/api/heartbeat/'||m.heartbeat_token,{tcp},{dns},'check-in '||m.slug),m.state,m.last_check_at,
          (SELECT started_at FROM incidents i WHERE i.monitor_id=m.id AND i.resolved_at IS NULL),
          m.slug,m.source,m.kind,m.every_s,m.months,m.cron,m.zone,m.config_changes,
          m.url,m.method,m.headers,m.body,m.expect,m.keyword,m.statuses,m.redirects,m.timeout_s
          FROM monitors m JOIN projects p ON p.id=m.project_id WHERE ?1 IS NULL OR m.id=?1 ORDER BY m.id",
         tcp = super::tcp_store::TARGET_SQL,
+        dns = super::dns_store::TARGET_SQL,
     ))?;
     let rows = q.query_map([id], |r| {
         let (id, kind) = (r.get(0)?, r.get::<_, String>(9)?);

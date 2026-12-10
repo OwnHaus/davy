@@ -298,3 +298,29 @@ async fn a_public_reach_goes_through_no_proxy_a_caller_sets() {
     }
     assert_eq!(got, [Ok(200), Err(true)]);
 }
+
+#[test]
+fn public_reach_asks_a_resolver_only_at_a_public_address_on_port_53() {
+    let at = |text: &str| text.parse::<SocketAddr>().unwrap();
+    let refused = [
+        "127.0.0.53:53",
+        "127.0.0.1:53",
+        "[::ffff:127.0.0.1]:53",
+        "[::1]:53",
+        "10.0.0.1:53",
+        "9.9.9.9:5353",
+        "9.9.9.9:853",
+    ];
+    for resolver in refused.map(at) {
+        assert!(!Reach::Public.allows_resolver(resolver), "{resolver}");
+        assert!(Reach::Public.refuses_resolver(resolver, &[]), "{resolver}");
+        assert!(Reach::Any.allows_resolver(resolver), "{resolver}");
+        assert!(!Reach::Any.refuses_resolver(resolver, &[]), "{resolver}");
+    }
+    for resolver in ["9.9.9.9:53", "[2620:fe::fe]:53"].map(at) {
+        assert!(Reach::Public.allows_resolver(resolver), "{resolver}");
+        assert!(!Reach::Public.refuses_resolver(resolver, &[]), "{resolver}");
+    }
+    let host = ["9.9.9.9".parse().unwrap()];
+    assert!(Reach::Public.refuses_resolver(at("9.9.9.9:53"), &host));
+}

@@ -296,7 +296,10 @@ impl Readers {
             ReadError::Database(anyhow::anyhow!("no free connection to read monitor {id}"))
         })?;
         let target = match read(&c, id) {
-            Ok(None) => super::tcp_store::read(&c, id),
+            Ok(None) => match super::tcp_store::read(&c, id) {
+                Ok(None) => super::dns_store::read(&c, id),
+                tcp => tcp,
+            },
             http => http.map(|t| t.map(Target::Http)),
         };
         free().push(c);

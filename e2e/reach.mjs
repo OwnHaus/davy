@@ -1,12 +1,14 @@
 // davy serve --reach: with `public` HTTP checks to 127.0.0.1, to
 // localhost, to this host's own global IPv6 address and to a name through
-// the proxy HTTP_PROXY names, TCP checks to 127.0.0.1 and localhost, and a
-// webhook and a Slack channel to 127.0.0.1, are refused before a
-// connection opens, and doctor names the literal ones and the TCP ones by
-// id; without the flag the same kinds reach the local receiver, the name
-// through the proxy.
+// the proxy HTTP_PROXY names, TCP checks to 127.0.0.1 and localhost, a DNS
+// check asking a resolver on 127.0.0.1, and a webhook and a Slack channel
+// to 127.0.0.1, are refused before a connection opens or a query is sent,
+// and doctor names the literal ones and the TCP and DNS ones by id;
+// without the flag the same kinds reach the local receiver and resolver,
+// the name through the proxy.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
@@ -49,6 +51,23 @@ if (own) {
 } else {
   console.log('reach: this host has no global IPv6 address, so the check of its own address is skipped')
 }
+
+// A resolver that answers every query with the A record 192.0.2.1, its
+// owner a pointer to the question's name.
+const queries = []
+const resolver = createSocket('udp4')
+resolver.on('message', (query, from) => {
+  queries.push(query)
+  let end = 12
+  while (query[end] !== 0) end += query[end] + 1
+  const question = query.subarray(12, end + 5)
+  const header = Buffer.from([query[0], query[1], 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0])
+  const record = Buffer.from([0xc0, 12, 0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 192, 0, 2, 1])
+  resolver.send(Buffer.concat([header, question, record]), from.port, from.address)
+})
+resolver.bind(0, '127.0.0.1')
+await once(resolver, 'listening')
+const nameserver = `127.0.0.1:${resolver.address().port}`
 
 const probe = createServer()
 const url = `http://127.0.0.1:${await listen(probe)}`
@@ -95,6 +114,7 @@ const outcome = (checks, hooks) => [
 const ran = (checks, hooks) => () => outcome(checks, hooks).every(rows => rows.length > 0)
 const monitor = (name, target) => added('monitor', 'add', 'reach', name, '--url', target, '--every', '1h', '--timeout', '2s')
 const tcp = (name, target) => added('monitor', 'add', 'reach', name, '--tcp', target, '--every', '1h', '--timeout', '2s', '--unstable-uptime')
+const dns = name => added('monitor', 'add', 'reach', name, '--dns', 'example.com', '--expect', '192.0.2.1', '--resolver', nameserver, '--every', '1h', '--timeout', '2s', '--unstable-uptime')
 const channels = phase => [
   added('channel', 'add', 'webhook', `${target}/${phase}-hook`, '--project', 'reach'),
   added('channel', 'add', 'slack', `${target}/${phase}-slack`, '--project', 'reach'),
@@ -108,7 +128,8 @@ const proxied = monitor('proxy', 'http://name.invalid/public-proxy')
 const ownCheck = ownTarget && monitor('own', `${ownTarget}/public-own`)
 const tcpLiteral = tcp('tcp literal', `127.0.0.1:${port}`)
 const tcpNamed = tcp('tcp name', `localhost:${port}`)
-let checks = [literal, named, proxied, ownCheck, tcpLiteral, tcpNamed].filter(Boolean)
+const dnsLocal = dns('dns local')
+let checks = [literal, named, proxied, ownCheck, tcpLiteral, tcpNamed, dnsLocal].filter(Boolean)
 let server = await serve('--reach', 'public', '--unstable-uptime')
 for (const hook of hooks) davy('channel', 'test', String(hook))
 await until(ran(checks, hooks), 'the refused checks and deliveries')
@@ -116,23 +137,25 @@ assert.deepEqual(outcome(checks, hooks), [
   ...checks.map(() => [[0, null, 'address is not public']]),
   ...hooks.map(() => [[0, 'address is not public']]),
 ])
-const refused = [literal, named, ownCheck, tcpLiteral, tcpNamed].filter(Boolean).join(', ')
+const refused = [literal, named, ownCheck, tcpLiteral, tcpNamed, dnsLocal].filter(Boolean).join(', ')
 assert.deepEqual(doctor('--reach', 'public'), {
   name: 'reach',
   status: 'warn',
   detail: `with --reach public, as given to doctor: checks and channels connect only to public addresses that are not this host's own, so these fail with "address is not public" at every run: monitors ${refused}; channels ${hooks.join(', ')}`,
-  fix: `give each HTTP monitor a public URL with davy monitor edit ID --url URL --data ${data}; give each TCP monitor a public host with davy monitor edit ID --tcp HOST:PORT --data ${data}; replace each channel: davy channel remove ID --data ${data}, then add it with a public URL`,
+  fix: `give each HTTP monitor a public URL with davy monitor edit ID --url URL --data ${data}; give each TCP monitor a public host with davy monitor edit ID --tcp HOST:PORT --data ${data}; give each DNS monitor a public resolver on port 53 with davy monitor edit ID --resolver 9.9.9.9 --data ${data}; replace each channel: davy channel remove ID --data ${data}, then add it with a public URL`,
 })
 await stop(server)
 assert.deepEqual(hits, [])
 assert.equal(connections, 0)
+assert.equal(queries.length, 0)
 
 hooks = channels('any')
-checks = [monitor('literal', `${target}/any-check`), monitor('name', `http://localhost:${port}/any-name`), monitor('proxy', 'http://name.invalid/any-proxy'), tcp('tcp name', `localhost:${port}`)]
+checks = [monitor('literal', `${target}/any-check`), monitor('name', `http://localhost:${port}/any-name`), monitor('proxy', 'http://name.invalid/any-proxy'), tcp('tcp name', `localhost:${port}`), dns('dns local')]
 server = await serve('--unstable-uptime')
 for (const hook of hooks) davy('channel', 'test', String(hook))
 await until(ran(checks, hooks), 'the checks and deliveries')
-assert.deepEqual(outcome(checks, hooks), [[[1, 200, null]], [[1, 200, null]], [[1, 200, null]], [[1, null, null]], [[1, null]], [[1, null]]])
+assert.deepEqual(outcome(checks, hooks), [[[1, 200, null]], [[1, 200, null]], [[1, 200, null]], [[1, null, null]], [[1, null, null]], [[1, null]], [[1, null]]])
+assert.equal(queries.length, 1)
 await stop(server)
 // Through the proxy a request names its whole URL.
 const reached = sent => hits.some(hit => hit.endsWith(sent))
@@ -143,7 +166,8 @@ assert.deepEqual(doctor(), {
   status: 'ok',
   detail: "with --reach any, as given to doctor: checks and channels may connect to any address, this host and its network included",
 })
+resolver.close()
 ownReceiver.close()
 receiver.closeAllConnections()
 receiver.close()
-console.log(`reach: with --reach public checks to 127.0.0.1, localhost, ${own ? 'this host\'s own IPv6 address' : 'no own address'} and a name through HTTP_PROXY, TCP checks to 127.0.0.1 and localhost, a webhook and a Slack channel fail with "address is not public", the receiver takes no connection, and doctor names the literal and TCP ones; without it all reach the receiver`)
+console.log(`reach: with --reach public checks to 127.0.0.1, localhost, ${own ? 'this host\'s own IPv6 address' : 'no own address'} and a name through HTTP_PROXY, TCP checks to 127.0.0.1 and localhost, a DNS check asking 127.0.0.1, a webhook and a Slack channel fail with "address is not public", the receiver takes no connection and the resolver no query, and doctor names the literal, TCP and DNS ones; without it all reach the receiver or the resolver`)

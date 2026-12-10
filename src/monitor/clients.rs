@@ -1,8 +1,9 @@
 //! What checks connect with: an HTTP client per redirect policy, as a
-//! client fixes its policy when it is built, and the connector of TCP
-//! checks, all under one reach.
+//! client fixes its policy when it is built, the connector of TCP checks
+//! and the resolver of DNS checks, all under one reach.
 
 use super::{
+    dns_check::Resolver,
     http::{HttpTarget, Redirects},
     tcp::Connector,
 };
@@ -17,18 +18,20 @@ pub struct Clients {
     origin: net::Client,
     none: net::Client,
     pub(super) tcp: Connector,
+    pub(super) dns: Resolver,
 }
 
 impl Clients {
     /// One that follows up to 5 redirects, one that follows up to 5 within
-    /// the origin, one that follows none, and the TCP connector, each
-    /// under `reach`.
+    /// the origin, one that follows none, the TCP connector and the DNS
+    /// resolver, each under `reach`.
     pub fn new(reach: net::Reach) -> anyhow::Result<Self> {
         Ok(Self {
             follow: net::Client::new(reach, MAX_REDIRECTS)?,
             origin: net::Client::within_origin(reach, MAX_REDIRECTS)?,
             none: net::Client::new(reach, 0)?,
             tcp: Connector::new(reach)?,
+            dns: Resolver::new(reach),
         })
     }
 
@@ -46,6 +49,7 @@ impl Clients {
             origin: net::Client::resolving(reach, Follow::Origin(MAX_REDIRECTS), name, addr)?,
             none: net::Client::resolving(reach, Follow::Any(0), name, addr)?,
             tcp: Connector::new(reach)?,
+            dns: Resolver::new(reach),
         })
     }
 
@@ -68,6 +72,7 @@ impl Clients {
             origin: client(Follow::Origin(MAX_REDIRECTS))?,
             none: client(Follow::Any(0))?,
             tcp: Connector::with_tls(Reach::Any, Arc::clone(verifier), Arc::clone(time))?,
+            dns: Resolver::new(Reach::Any),
         })
     }
 

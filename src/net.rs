@@ -119,6 +119,25 @@ impl Reach {
         }
     }
 
+    /// Whether a DNS check may send its query to `resolver` now: any
+    /// resolver with `Any`, and with `Public` an address this allows, on
+    /// port 53 so a query cannot reach another service. With `Public` it
+    /// reads the addresses of this host, and refuses when it cannot.
+    pub(crate) fn allows_resolver(self, resolver: SocketAddr) -> bool {
+        self == Self::Any
+            || (resolver.port() == crate::monitor::dns::DNS_PORT && self.allows_now(resolver.ip()))
+    }
+
+    /// True when this refuses a DNS check that asks `resolver`, with
+    /// `host` the addresses of this host's interfaces, as
+    /// [`Self::allows_resolver`] judges it.
+    #[must_use]
+    pub fn refuses_resolver(self, resolver: SocketAddr, host: &[IpAddr]) -> bool {
+        self == Self::Public
+            && (resolver.port() != crate::monitor::dns::DNS_PORT
+                || !self.allows(resolver.ip(), host))
+    }
+
     /// True when this refuses a TCP check of `target` without asking DNS,
     /// as [`Self::refuses`] does for a URL.
     #[must_use]

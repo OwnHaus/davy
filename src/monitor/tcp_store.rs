@@ -43,13 +43,16 @@ pub fn stored_host(stored: &str) -> Option<Host> {
         .filter(|host| host.to_string() == stored)
 }
 
-/// Stores the columns of a TCP check in monitor `id`'s row, or clears
-/// them for a monitor of another kind.
+/// Stores the columns of a TCP check in monitor `id`'s row, the name of a
+/// DNS check in `host`, or clears them for a monitor of another kind.
 pub(super) fn write(c: &Connection, id: i64, target: &Target) -> Result<()> {
     let (host, port, tls) = match target {
         Target::Tcp {
             host, port, tls, ..
         } => (Some(host.to_string()), Some(*port), Some(*tls)),
+        // A DNS check keeps its name in `host`, as design.md's migration
+        // 38 has it, so one column holds what a check is pointed at.
+        Target::Dns { name, .. } => (Some(name.as_str().to_owned()), None, None),
         Target::Http(_) | Target::Heartbeat { .. } => (None, None, None),
     };
     c.execute(

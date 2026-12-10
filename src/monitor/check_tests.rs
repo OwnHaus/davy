@@ -315,13 +315,20 @@ impl Checker {
     }
 
     fn add(&self, name: &str, url: &str) -> i64 {
-        let target = Target::Http(http(url, Expect::Status));
+        self.add_target(name, Target::Http(http(url, Expect::Status)))
+    }
+
+    fn add_target(&self, name: &str, target: Target) -> i64 {
         let m = NewMonitor::new(name, target, None).unwrap();
         store::add(&self.c, 1, &m, 0).unwrap().id
     }
 
     async fn check(&self, id: i64) {
-        let clients = Clients::new(Reach::Any).unwrap();
+        self.check_with(id, Reach::Any).await;
+    }
+
+    async fn check_with(&self, id: i64, reach: Reach) {
+        let clients = Clients::new(reach).unwrap();
         let sender = (self.writer.sender.clone(), false);
         check_and_store(clients, Arc::clone(&self.readers), Due { id }, sender).await;
     }
@@ -403,5 +410,38 @@ async fn a_row_sqlite_fails_to_read_stores_nothing_and_waits_a_minute() {
         [Due { id: other }]
     );
     assert_eq!(due(&k.c, &k.readers, 7, false).unwrap(), both);
+    k.stop().await;
+}
+
+#[tokio::test]
+async fn the_checker_reads_a_dns_monitor_and_asks_its_resolver_only_as_the_reach_allows() {
+    use super::dns::{DnsValue, RecordType};
+    use super::dns_testing::{ANSWER, Datagram, TYPE_A, answer, never, responder, rr};
+    let r = responder(
+        |q| {
+            let records = [rr("example.com", TYPE_A, &[192, 0, 2, 1])];
+            vec![Datagram::Reply(answer(q, ANSWER, &records))]
+        },
+        never,
+    )
+    .await;
+    let k = Checker::start("check-dns");
+    let id = k.add_target(
+        "Name",
+        Target::Dns {
+            name: super::name::DnsName::parse("example.com").unwrap(),
+            record: RecordType::A,
+            expect: DnsValue::parse_all(RecordType::A, &["192.0.2.1"]).unwrap(),
+            resolver: Some(r.at),
+            timeout: Duration::from_secs(10),
+        },
+    );
+    k.check_with(id, Reach::Public).await;
+    let refused = (false, None, Some("address is not public".to_owned()));
+    assert_eq!(k.checks(id), std::slice::from_ref(&refused));
+    assert_eq!(r.queries(), 0);
+    k.check(id).await;
+    assert_eq!(k.checks(id), [refused, (true, None, None)]);
+    assert_eq!(r.queries(), 1);
     k.stop().await;
 }

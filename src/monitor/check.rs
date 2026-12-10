@@ -1,10 +1,11 @@
-//! Runs the HTTP and TCP checks of monitors that are due and stores each
-//! result through the writer.
+//! Runs the HTTP, TCP and DNS checks of monitors that are due and stores
+//! each result through the writer.
 
 pub use super::clients::Clients;
 use super::{
     Expect, Outcome, Reason, RedirectFailure, Target, TlsFailure,
     cert::{self, Certificate},
+    dns_check,
     http::{HttpTarget, Method},
     http_store::{ReadError, Readers},
     store, tcp,
@@ -27,7 +28,7 @@ const RETRY_AFTER_MS: Timestamp = 60_000;
 /// The statuses reqwest follows as a redirect.
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 
-/// An HTTP or TCP monitor that is due for a check. It holds no credential, as a
+/// An HTTP, TCP or DNS monitor that is due for a check. It holds no credential, as a
 /// check reads its row when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Due {
@@ -37,8 +38,8 @@ pub struct Due {
 /// The result of one check. `ms` is the time until the response headers
 /// arrived, or until the check failed. `certificate` is what the answer
 /// says of the certificate it came over, and `url` what the check asked:
-/// the URL of an HTTP check, `host:port` of a TCP check, `None` for a row
-/// Davy could not read. The certificate is stored only while the monitor
+/// the URL of an HTTP check, `host:port` of a TCP check, `None` for a DNS
+/// check, which has no certificate, and for a row Davy could not read. The certificate is stored only while the monitor
 /// still has that target, as an edit may change it during the check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
@@ -179,7 +180,7 @@ fn status_failure(t: &HttpTarget, status: u16) -> Option<Reason> {
 
 /// Every `period`, checks the due monitors from `c`, at most 16 at a time,
 /// and stores each result through `writer`. `unstable` is what
-/// `--unstable-uptime` turns on: TCP checks, and `monitor.expiring` from
+/// `--unstable-uptime` turns on: TCP and DNS checks, and `monitor.expiring` from
 /// the writer. Each check reads its row through one of `readers` when it
 /// starts. Runs until aborted.
 pub async fn run(
@@ -205,7 +206,7 @@ pub async fn run(
     .await;
 }
 
-/// The monitors due at `now`, TCP monitors only with `tcp`, without those
+/// The monitors due at `now`, TCP and DNS monitors only with `tcp`, without those
 /// that wait after a failed read.
 pub(super) fn due(
     c: &Connection,
@@ -239,6 +240,13 @@ pub(super) async fn check_and_store(
             tls,
             timeout,
         })) => tcp::check(&clients.tcp, &host, port, tls, timeout).await,
+        Ok(Some(Target::Dns {
+            name,
+            record,
+            expect,
+            resolver,
+            timeout,
+        })) => dns_check::check(&clients.dns, &name, record, &expect, resolver, timeout).await,
         Ok(Some(Target::Heartbeat { .. }) | None) => return,
         // The reason is Davy's own text, as it reaches every notice of the
         // incident, so nothing from the row goes out with it.

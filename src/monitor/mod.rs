@@ -17,14 +17,26 @@ mod checkin_store_tests;
 #[cfg(test)]
 mod checkin_tests;
 pub mod cli;
+mod cli_dns;
 mod cli_request;
 #[cfg(test)]
 mod cli_tests;
 pub mod clients;
 pub mod dns;
+pub mod dns_check;
+#[cfg(test)]
+mod dns_check_tests;
+pub mod dns_judge;
+#[cfg(test)]
+mod dns_judge_tests;
 pub mod dns_message;
 #[cfg(test)]
 mod dns_message_tests;
+pub mod dns_store;
+#[cfg(test)]
+mod dns_store_tests;
+#[cfg(test)]
+mod dns_testing;
 #[cfg(test)]
 mod dns_tests;
 pub mod edit;
@@ -65,7 +77,8 @@ mod tls_testing;
 #[cfg(test)]
 mod tls_tests;
 
-use std::time::Duration;
+pub use dns_judge::DnsFailure;
+use std::{net::SocketAddr, time::Duration};
 pub use tls::TlsFailure;
 use url::Url;
 
@@ -143,7 +156,8 @@ pub enum Expect {
 /// What a monitor watches. A heartbeat's token is made when it is stored.
 /// A heartbeat with a slug also takes the SDK check-ins for that slug. A
 /// TCP check connects to `host` at `port`, with a verified TLS handshake
-/// when `tls`.
+/// when `tls`. A DNS check asks `resolver`, or the first nameserver of
+/// `/etc/resolv.conf` without one, for the `record` of `name`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Http(http::HttpTarget),
@@ -155,6 +169,13 @@ pub enum Target {
         host: name::Host,
         port: u16,
         tls: bool,
+        timeout: Duration,
+    },
+    Dns {
+        name: name::DnsName,
+        record: dns::RecordType,
+        expect: Vec<dns::DnsValue>,
+        resolver: Option<SocketAddr>,
         timeout: Duration,
     },
 }
@@ -180,8 +201,8 @@ pub struct NewMonitor {
 }
 
 impl NewMonitor {
-    /// Checks the limits in `docs/design.md`. Without `every`, an HTTP or
-    /// TCP check runs every minute and a heartbeat expects a ping every
+    /// Checks the limits in `docs/design.md`. Without `every`, an HTTP,
+    /// TCP or DNS check runs every minute and a heartbeat expects a ping every
     /// hour.
     pub fn new(name: &str, target: Target, every: Option<Duration>) -> Result<Self, String> {
         let name = monitor_name(name)?;
@@ -198,6 +219,7 @@ impl NewMonitor {
         };
         let every = match &target {
             Target::Tcp { timeout, .. } => timed("a TCP", *timeout)?,
+            Target::Dns { timeout, .. } => timed("a DNS", *timeout)?,
             Target::Http(http) => {
                 let every = timed("an HTTP", http.timeout())?;
                 if let Expect::Keyword(k) | Expect::NoKeyword(k) = http.expect()
@@ -238,6 +260,9 @@ impl NewMonitor {
                     .into(),
             );
         }
+        if let Target::Dns { .. } = self.target {
+            return Err("a DNS check reads no certificate, so it takes no --tls-expiry".into());
+        }
         if self.expiry.is_none() {
             return Err("a heartbeat reads no certificate, so it takes no --tls-expiry".into());
         }
@@ -272,6 +297,8 @@ pub enum Reason {
     /// The row of an HTTP monitor holds a request Davy cannot read, so no
     /// request went out.
     Unreadable,
+    /// A DNS reply answered the query, and its answer is down.
+    Dns(DnsFailure),
 }
 
 /// Why an HTTP check did not follow a redirect.
@@ -305,6 +332,7 @@ impl std::fmt::Display for Reason {
                 write!(f, "redirect not followed for {}", m.as_str())
             }
             Self::Unreadable => f.write_str("stored request cannot be read"),
+            Self::Dns(failure) => failure.fmt(f),
         }
     }
 }

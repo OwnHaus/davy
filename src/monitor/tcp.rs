@@ -117,8 +117,8 @@ pub(super) fn reason(e: ConnectError) -> Reason {
     }
 }
 
-/// Why no address took the connection.
-fn refused(kind: ErrorKind) -> &'static str {
+/// Why no address took the connection, or a DNS query got no reply.
+pub(super) fn refused(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::ConnectionRefused => "connection refused",
         ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => "connection reset",

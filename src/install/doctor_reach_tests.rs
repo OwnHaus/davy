@@ -87,7 +87,9 @@ fn public_reach_names_the_tcp_monitors_it_refuses_by_id_with_their_fix() {
            (6,100,'six','tcp','::1',22,0,10,60,'pending',0),
            (7,100,'self','tcp','203.0.114.7',22,0,10,60,'pending',0),
            (8,100,'broken','tcp','not a host',22,0,10,60,'pending',0),
-           (9,100,'public','tcp','203.0.114.8',22,0,10,60,'pending',0);",
+           (9,100,'public','tcp','203.0.114.8',22,0,10,60,'pending',0),
+           (10,100,'blob','tcp',x'00',22,0,10,60,'pending',0),
+           (11,100,'bytes','tcp',CAST(x'ff' AS TEXT),22,0,10,60,'pending',0);",
     )
     .unwrap();
     let host = ["203.0.114.7".parse().unwrap()];
@@ -108,6 +110,7 @@ fn public_reach_names_the_tcp_monitors_it_refuses_by_id_with_their_fix() {
         http: vec![9],
         tcp: vec![2],
         channels: vec![11],
+        ..Refused::default()
     };
     let checked = check(&all, D);
     assert!(
@@ -124,6 +127,48 @@ fn public_reach_names_the_tcp_monitors_it_refuses_by_id_with_their_fix() {
              /var/lib/davy; give each TCP monitor a public host with davy monitor edit ID --tcp \
              HOST:PORT --data /var/lib/davy; replace each channel: davy channel remove ID --data \
              /var/lib/davy, then add it with a public URL"
+        )
+    );
+}
+
+#[test]
+fn public_reach_names_the_dns_monitors_whose_resolver_it_refuses_with_their_fix() {
+    let data = crate::test_support::scratch("doctor-reach-dns");
+    std::fs::create_dir_all(&data).unwrap();
+    let resolv_conf = data.join("resolv.conf");
+    std::fs::write(&resolv_conf, "nameserver 127.0.0.53\noptions edns0\n").unwrap();
+    let c = crate::store::open(&data).unwrap();
+    c.execute_batch(
+        "INSERT INTO projects(id,slug,public_key,created_at) VALUES (100,'web','k',0);
+         INSERT INTO monitors(id,project_id,name,kind,host,dns_type,resolver,timeout_s,every_s,state,created_at) VALUES
+           (3,100,'quad9','dns','example.com','A','9.9.9.9:53',10,60,'pending',0),
+           (4,100,'system','dns','example.com','A',NULL,10,60,'pending',0),
+           (5,100,'loop','dns','example.com','A','127.0.0.1:53',10,60,'pending',0),
+           (6,100,'port','dns','example.com','A','9.9.9.9:5353',10,60,'pending',0),
+           (7,100,'self','dns','example.com','A','203.0.114.7:53',10,60,'pending',0),
+           (8,100,'broken','dns','example.com','A','nine',10,60,'pending',0),
+           (9,100,'blob','dns','example.com','A',x'00',10,60,'pending',0),
+           (10,100,'bytes','dns','example.com','A',CAST(x'ff' AS TEXT),10,60,'pending',0);",
+    )
+    .unwrap();
+    let host = ["203.0.114.7".parse().unwrap()];
+    assert_eq!(refused_dns(&c, &host, &resolv_conf).unwrap(), [4, 5, 6, 7]);
+    std::fs::write(&resolv_conf, "nameserver 9.9.9.9\n").unwrap();
+    assert_eq!(refused_dns(&c, &host, &resolv_conf).unwrap(), [5, 6, 7]);
+    std::fs::write(&resolv_conf, "nameserver 127.0.0.53\n").unwrap();
+    drop(c);
+    let checked = reading(&data, Reach::Public, D, &resolv_conf);
+    assert_eq!(checked.status, Status::Warn);
+    assert!(
+        checked.detail.ends_with("every run: monitors 4, 5, 6"),
+        "{}",
+        checked.detail
+    );
+    assert_eq!(
+        checked.fix.as_deref(),
+        Some(
+            "give each DNS monitor a public resolver on port 53 with davy monitor edit ID \
+             --resolver 9.9.9.9 --data /var/lib/davy"
         )
     );
 }

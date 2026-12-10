@@ -155,12 +155,37 @@ fn expected_values_refuse_what_their_type_cannot_hold() {
 
 #[test]
 fn a_check_expects_at_most_ten_values() {
-    let ten = ["192.0.2.1"; 10];
+    let ten: Vec<String> = (1..=10).map(|i| format!("192.0.2.{i}")).collect();
+    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
     assert_eq!(DnsValue::parse_all(RecordType::A, &ten).unwrap().len(), 10);
     assert_eq!(DnsValue::parse_all(RecordType::A, &[]), Ok(Vec::new()));
     assert_eq!(
         DnsValue::parse_all(RecordType::A, &["192.0.2.1"; 11]),
         Err("11 expected values, at most 10".into())
+    );
+}
+
+#[test]
+fn a_value_given_twice_and_a_second_cname_are_refused() {
+    assert_eq!(
+        DnsValue::parse_all(RecordType::Aaaa, &["2001:db8::1", "2001:0db8:0:0:0:0:0:1"]),
+        Err("the expected value 2001:db8::1 is given twice".into())
+    );
+    assert_eq!(
+        DnsValue::parse_all(RecordType::Mx, &["10 MX.example.com.", "10 mx.example.com"]),
+        Err("the expected value 10 mx.example.com is given twice".into())
+    );
+    assert_eq!(
+        DnsValue::parse_all(RecordType::Txt, &["v=spf1", "V=SPF1"]).map(|v| v.len()),
+        Ok(2)
+    );
+    assert_eq!(
+        DnsValue::parse_all(RecordType::Cname, &["a.example.net", "b.example.net"]),
+        Err("a name has one CNAME record, so a CNAME check expects one value".into())
+    );
+    assert_eq!(
+        DnsValue::parse_all(RecordType::Cname, &["a.example.net"]).map(|v| v.len()),
+        Ok(1)
     );
 }
 

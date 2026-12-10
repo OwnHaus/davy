@@ -438,6 +438,8 @@ fn the_old_json_fields_are_unchanged() {
     assert!(out.lines().nth(1).unwrap().ends_with("\t-\t-\t-"), "{out}");
 }
 
+#[path = "cli_dns_tests.rs"]
+mod dns;
 #[path = "cli_edit_tests.rs"]
 mod edit;
 #[path = "cli_flag_tests.rs"]

@@ -69,7 +69,7 @@ impl Raw {
 }
 
 /// The stored TCP check `raw` of monitor `id` with `e` applied. What the
-/// edit does not name stays as stored. An HTTP or heartbeat flag is
+/// edit does not name stays as stored. An HTTP, heartbeat or DNS flag is
 /// refused, as a monitor keeps its kind.
 pub(super) fn merged(id: i64, raw: &Raw, e: &Edit) -> Result<Target> {
     if e.changes_request() {
@@ -82,6 +82,12 @@ pub(super) fn merged(id: i64, raw: &Raw, e: &Edit) -> Result<Target> {
         bail!(
             "monitor {id} is a TCP check, so it has no grace period or slug. \
              A monitor keeps its kind: add a heartbeat and remove this one"
+        );
+    }
+    if e.changes_dns() {
+        bail!(
+            "monitor {id} is a TCP check, so it takes no --dns, --type, --expect or --resolver. \
+             A monitor keeps its kind: add a DNS check and remove this one"
         );
     }
     let (host, port) = match &e.tcp {

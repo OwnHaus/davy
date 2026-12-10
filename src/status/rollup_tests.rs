@@ -92,6 +92,20 @@ fn tcp_monitor(c: &Connection, name: &str, every: u64, made: i64) -> i64 {
     monitors::add(c, 1, &m, made).unwrap().id
 }
 
+/// A DNS monitor of project 1 checked each `every` minutes, made at
+/// `made`.
+fn dns_monitor(c: &Connection, name: &str, every: u64, made: i64) -> i64 {
+    let target = Target::Dns {
+        name: crate::monitor::name::DnsName::parse("shop.example").unwrap(),
+        record: crate::monitor::dns::RecordType::A,
+        expect: vec![],
+        resolver: None,
+        timeout: Duration::from_secs(10),
+    };
+    let m = NewMonitor::new(name, target, Some(Duration::from_mins(every))).unwrap();
+    monitors::add(c, 1, &m, made).unwrap().id
+}
+
 /// A heartbeat of project 1 expected each hour, made at `made`.
 fn heartbeat(c: &Connection, name: &str, made: i64) -> i64 {
     let target = Target::Heartbeat {
@@ -632,12 +646,13 @@ fn a_resolved_incident_marks_each_day_it_spans_that_rolled_early() {
 mod live;
 
 #[test]
-fn a_component_over_a_tcp_monitor_counts_its_gaps_as_an_http_one_does() {
+fn a_component_over_a_tcp_or_dns_monitor_counts_its_gaps_as_an_http_one_does() {
     let c = memory();
     page(&c, "status");
     let http = monitor(&c, "api", 10, NOW - 3 * DAY_MS);
     let tcp = tcp_monitor(&c, "db", 10, NOW - 3 * DAY_MS);
-    for m in [http, tcp] {
+    let dns = dns_monitor(&c, "dns", 10, NOW - 3 * DAY_MS);
+    for m in [http, tcp, dns] {
         component(&c, "status", m, NOW - 2 * DAY_MS, false);
         // Checked through yesterday's morning, then nothing until now.
         checks(
@@ -650,6 +665,7 @@ fn a_component_over_a_tcp_monitor_counts_its_gaps_as_an_http_one_does() {
     }
     roll(&c, NOW, AMPLE).unwrap();
     assert_eq!(rows(&c, tcp), rows(&c, http));
+    assert_eq!(rows(&c, dns), rows(&c, http));
     // The 5 minutes before the first check at 00:05 are unseen, and
     // yesterday the time from 06:05, one interval past the last check at
     // 05:55, to the end of the day.

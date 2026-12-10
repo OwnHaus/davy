@@ -110,6 +110,18 @@ impl Printable {
         Ok(Self::escape(&bytes))
     }
 
+    /// Text built from printed values, such as a reason's list, kept as it
+    /// is when it is all printable ASCII and escaped when it is not, so no
+    /// caller can put a control byte in one.
+    #[must_use]
+    pub(super) fn printed(text: String) -> Self {
+        if text.bytes().all(|b| matches!(b, b' '..=b'~')) {
+            Self(text)
+        } else {
+            Self::escape(text.as_bytes())
+        }
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -248,7 +260,9 @@ impl DnsValue {
         })
     }
 
-    /// Up to [`MAX_DNS_VALUES`] values, each of `record`'s type.
+    /// Up to [`MAX_DNS_VALUES`] values, each of `record`'s type, none
+    /// twice after normalizing, and at most one for a CNAME, as a name has
+    /// one CNAME record (RFC 2181 section 10.1), so two could never be up.
     pub fn parse_all(record: RecordType, values: &[&str]) -> Result<Vec<Self>, String> {
         if values.len() > MAX_DNS_VALUES {
             return Err(format!(
@@ -256,7 +270,19 @@ impl DnsValue {
                 values.len()
             ));
         }
-        values.iter().map(|v| Self::parse(record, v)).collect()
+        if record == RecordType::Cname && values.len() > 1 {
+            return Err("a name has one CNAME record, so a CNAME check expects one value".into());
+        }
+        let parsed = values
+            .iter()
+            .map(|v| Self::parse(record, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (i, value) in parsed.iter().enumerate() {
+            if parsed.iter().take(i).any(|earlier| earlier == value) {
+                return Err(format!("the expected value {value} is given twice"));
+            }
+        }
+        Ok(parsed)
     }
 }
 

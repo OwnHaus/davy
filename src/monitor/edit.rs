@@ -4,9 +4,11 @@
 use super::{
     CheckUrl, Expect, NewMonitor, Target,
     checkin::MonitorSlug,
+    dns::RecordType,
+    dns_store,
     http::{Body, Headers, HttpTarget, Method, Statuses},
     http_store,
-    name::Host,
+    name::{DnsName, Host},
     store::{self, Added},
     tcp_store,
 };
@@ -16,7 +18,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 
 /// What `davy monitor edit` changes. `None` keeps what is stored.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,6 +49,15 @@ pub struct Edit {
     pub tcp: Option<(Host, u16)>,
     /// Whether a TCP check makes a TLS handshake.
     pub tls: Option<bool>,
+    /// The name a DNS check asks for.
+    pub dns: Option<DnsName>,
+    /// The record type a DNS check asks for.
+    pub record: Option<RecordType>,
+    /// The expected values of a DNS check as written, read against the
+    /// type the edit leaves. Empty clears them.
+    pub dns_expect: Option<Vec<String>>,
+    /// `Some(None)` asks the first nameserver of `/etc/resolv.conf` again.
+    pub resolver: Option<Option<SocketAddr>>,
 }
 
 impl Edit {
@@ -73,6 +84,13 @@ impl Edit {
     fn changes_tcp(&self) -> bool {
         self.tcp.is_some() || self.tls.is_some()
     }
+
+    fn changes_dns(&self) -> bool {
+        self.dns.is_some()
+            || self.record.is_some()
+            || self.dns_expect.is_some()
+            || self.resolver.is_some()
+    }
 }
 
 /// A monitor as stored before the edit.
@@ -91,6 +109,7 @@ struct Stored {
 enum Kind {
     Http(http_store::Raw),
     Tcp(tcp::Raw),
+    Dns(dns::Raw),
     Heartbeat {
         grace: Duration,
         slug: Option<MonitorSlug>,
@@ -101,7 +120,7 @@ impl Stored {
     fn slug(&self) -> Option<&MonitorSlug> {
         match &self.kind {
             Kind::Heartbeat { slug, .. } => slug.as_ref(),
-            Kind::Http(_) | Kind::Tcp(_) => None,
+            Kind::Http(_) | Kind::Tcp(_) | Kind::Dns(_) => None,
         }
     }
 
@@ -110,7 +129,7 @@ impl Stored {
     fn tls(&self) -> Option<bool> {
         match &self.kind {
             Kind::Tcp(raw) => raw.tls(),
-            Kind::Heartbeat { .. } | Kind::Http(_) => Some(false),
+            Kind::Heartbeat { .. } | Kind::Http(_) | Kind::Dns(_) => Some(false),
         }
     }
 }
@@ -198,6 +217,7 @@ fn listed(id: i64, token: Option<String>, target: &Target) -> Result<String> {
     Ok(match target {
         Target::Http(http) => http.url().as_str().to_owned(),
         Target::Tcp { host, port, .. } => tcp_store::written(host, *port),
+        Target::Dns { name, record, .. } => dns_store::written(name, *record),
         Target::Heartbeat { .. } => {
             let token = token.with_context(|| format!("heartbeat {id} has no token"))?;
             format!("/api/heartbeat/{token}")
@@ -216,7 +236,7 @@ fn new_certificate(c: &Connection, id: i64, target: &Target) -> Result<bool> {
             tls: true,
             ..
         } => Some(tcp_store::written(host, *port)),
-        Target::Tcp { .. } | Target::Heartbeat { .. } => None,
+        Target::Tcp { .. } | Target::Dns { .. } | Target::Heartbeat { .. } => None,
     };
     let sql = format!(
         "SELECT coalesce(url,iif(tls=1,{},NULL)) IS NOT ?2 FROM monitors WHERE id=?1",
@@ -237,29 +257,20 @@ fn merged(id: i64, old: &Stored, e: &Edit) -> Result<(NewMonitor, Vec<String>)> 
                      A monitor keeps its kind: add a heartbeat and remove this one"
                 );
             }
-            if e.changes_tcp() {
-                bail!(
-                    "monitor {id} is an HTTP check, so it takes no --tcp or --tls. \
-                     A monitor keeps its kind: add a TCP check and remove this one"
-                );
-            }
+            refuse_new_kinds(id, "an HTTP check", e)?;
             let (target, names) = merged_http(id, raw, e)?;
             dropped = names;
             Target::Http(target)
         }
         Kind::Tcp(raw) => tcp::merged(id, raw, e)?,
+        Kind::Dns(raw) => dns::merged(id, raw, e)?,
         Kind::Heartbeat { grace, slug } => {
             if e.tls_expiry.is_some() {
                 bail!(
                     "monitor {id} is a heartbeat, which reads no certificate, so it takes no --tls-expiry"
                 );
             }
-            if e.changes_tcp() {
-                bail!(
-                    "monitor {id} is a heartbeat, so it takes no --tcp or --tls. \
-                     A monitor keeps its kind: add a TCP check and remove this one"
-                );
-            }
+            refuse_new_kinds(id, "a heartbeat", e)?;
             if e.changes_http() {
                 bail!(
                     "monitor {id} is a heartbeat, so it has no URL, request, keyword or timeout. \
@@ -279,6 +290,24 @@ fn merged(id: i64, old: &Stored, e: &Edit) -> Result<(NewMonitor, Vec<String>)> 
         m = m.with_tls_expiry(tls).map_err(anyhow::Error::msg)?;
     }
     Ok((m, dropped))
+}
+
+/// Refuses the flags of a TCP or a DNS check on monitor `id`, which is
+/// `a` kind of its own, as a monitor keeps its kind.
+fn refuse_new_kinds(id: i64, a: &str, e: &Edit) -> Result<()> {
+    if e.changes_tcp() {
+        bail!(
+            "monitor {id} is {a}, so it takes no --tcp or --tls. \
+             A monitor keeps its kind: add a TCP check and remove this one"
+        );
+    }
+    if e.changes_dns() {
+        bail!(
+            "monitor {id} is {a}, so it takes no --dns, --type, --expect or --resolver. \
+             A monitor keeps its kind: add a DNS check and remove this one"
+        );
+    }
+    Ok(())
 }
 
 /// The stored HTTP check with `e` applied, and the names of the stored
@@ -445,6 +474,7 @@ fn rename(c: &Connection, id: i64, old: &Stored, e: &Edit) -> Result<Added> {
         || e.changes_http()
         || e.changes_heartbeat()
         || e.changes_tcp()
+        || e.changes_dns()
     {
         bail!(
             "monitor {id} was made by check-ins, which set its schedule and find it by project \
@@ -468,7 +498,8 @@ fn read(c: &Connection, id: i64) -> Result<Option<Stored>> {
     let row = c
         .query_row(
             "SELECT project_id,source='sdk',name,every_s,heartbeat_token,grace_s,slug,kind,
-             url,method,headers,body,expect,keyword,statuses,redirects,timeout_s,host,port,tls
+             url,method,headers,body,expect,keyword,statuses,redirects,timeout_s,host,port,tls,
+             dns_type,dns_expect,resolver
              FROM monitors WHERE id=?1",
             [id],
             |r| {
@@ -483,6 +514,7 @@ fn read(c: &Connection, id: i64) -> Result<Option<Stored>> {
                     kind: match kind.as_str() {
                         "http" => Kind::Http(http_store::Raw::at(r, 8)),
                         "tcp" => Kind::Tcp(tcp::Raw::at(r, 17, 16)),
+                        "dns" => Kind::Dns(dns::Raw::at(r, 17, 20, 16)),
                         _ => Kind::Heartbeat {
                             grace: secs(r.get(5)?),
                             slug: slug.as_deref().and_then(MonitorSlug::parse),
@@ -519,7 +551,9 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor, fresh: bool) -> 
                 None,
             )
         }
-        Target::Tcp { timeout, .. } => (None, None, None, Some(secs(*timeout)), None, None),
+        Target::Tcp { timeout, .. } | Target::Dns { timeout, .. } => {
+            (None, None, None, Some(secs(*timeout)), None, None)
+        }
         Target::Heartbeat { grace, slug } => {
             let slug = slug.as_ref().map(MonitorSlug::as_str);
             (None, None, None, None, Some(secs(*grace)), slug)
@@ -546,10 +580,11 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor, fresh: bool) -> 
     )?;
     let http = match &m.target {
         Target::Http(http) => Some(http),
-        Target::Tcp { .. } | Target::Heartbeat { .. } => None,
+        Target::Tcp { .. } | Target::Dns { .. } | Target::Heartbeat { .. } => None,
     };
     http_store::write(c, id, http)?;
-    tcp_store::write(c, id, &m.target)
+    tcp_store::write(c, id, &m.target)?;
+    dns_store::write(c, id, &m.target)
 }
 
 /// Tells the channels of the new project about the incident a moved monitor
@@ -575,6 +610,8 @@ fn carry_incident(c: &Connection, id: i64, project: i64, name: &str, now: Timest
     Ok(())
 }
 
+#[path = "edit_dns.rs"]
+mod dns;
 #[path = "edit_tcp.rs"]
 mod tcp;
 

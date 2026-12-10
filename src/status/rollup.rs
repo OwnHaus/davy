@@ -247,7 +247,7 @@ fn frame(c: &Connection, monitor: i64, day: Day, now: i64) -> Result<Input> {
         day,
         now,
         created_at,
-        http: matches!(kind.as_str(), "http" | "tcp"),
+        http: matches!(kind.as_str(), "http" | "tcp" | "dns"),
         before,
         checks: Vec::new(),
         next,
