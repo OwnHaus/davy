@@ -106,6 +106,10 @@ pub struct Args {
     /// to 36,500.
     #[arg(long, value_name = "N", default_value_t = retention::DEFAULT_TRACE_DAYS)]
     pub trace_retention_days: u32,
+    /// Runs the parts of uptime monitoring that are not finished, such as
+    /// certificate expiry warnings. Hidden until they are.
+    #[arg(long, hide = true)]
+    pub unstable_uptime: bool,
 }
 
 /// What the server listens on and where it is reached.
@@ -256,6 +260,7 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
         span_quota_default: args
             .span_quota_default
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
+        unstable_uptime: args.unstable_uptime,
     }
 }
 

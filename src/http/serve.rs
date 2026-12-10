@@ -131,10 +131,22 @@ impl Flusher {
 }
 
 /// What the timed tasks send through: the mail of confirmations and
-/// alerts, and the addresses checks and deliveries may connect to.
+/// alerts, the addresses checks and deliveries may connect to, and whether
+/// checks send `monitor.expiring`.
 struct Outbound {
     mailing: alert::confirm_task::Mailing,
     reach: net::Reach,
+    warns: bool,
+}
+
+impl Outbound {
+    fn new(mailing: alert::confirm_task::Mailing, options: &Options) -> Self {
+        Self {
+            mailing,
+            reach: options.reach,
+            warns: options.unstable_uptime,
+        }
+    }
 }
 
 /// Spawns the tasks that queue jobs for the writer on a timer.
@@ -142,7 +154,11 @@ fn tasks(
     data: &std::path::Path,
     sender: &store::Sender,
     retention: crate::retention::Defaults,
-    Outbound { mailing, reach }: Outbound,
+    Outbound {
+        mailing,
+        reach,
+        warns,
+    }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
     (log_writer, traces, status): (&LogWriter, &TraceWriter, Arc<StatusCache>),
@@ -163,7 +179,7 @@ fn tasks(
         store::open(data)?,
         monitor::check::readers(data)?,
         monitor::check::Clients::new(reach)?,
-        sender.clone(),
+        (sender.clone(), warns),
         CHECK_EVERY,
     );
     let notifier = alert::deliver::run(
@@ -375,6 +391,9 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
+    /// Whether checks send `monitor.expiring`, from the hidden
+    /// `--unstable-uptime`.
+    pub unstable_uptime: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -441,10 +460,7 @@ pub async fn serve(
         data,
         &writer.sender,
         retention,
-        Outbound {
-            mailing,
-            reach: options.reach,
-        },
+        Outbound::new(mailing, &options),
         public_url,
         &usage,
         (&log_writer, &trace_writer, status.clone()),

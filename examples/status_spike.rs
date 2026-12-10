@@ -214,7 +214,9 @@ async fn flip(server: &Server, site: &seed::Served, down: bool) -> Result<Durati
                 status: Some(if down { 500 } else { 200 }),
                 ms: 40,
                 certificate: Certificate::None,
+                url: None,
             },
+            warns: false,
         };
         store::submit(&server.writer.sender, job)
             .await

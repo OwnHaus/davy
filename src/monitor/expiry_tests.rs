@@ -92,3 +92,80 @@ fn a_url_host_that_is_not_a_dns_name_takes_a_tls_warning_and_no_domain() {
         Ok(Some(14 * DAY))
     );
 }
+
+use super::checkin_store_tests::ms;
+
+/// A certificate valid from `from` to `to`, in RFC 3339.
+fn valid(from: &str, to: &str) -> (i64, i64) {
+    (ms(from), ms(to))
+}
+
+#[test]
+fn a_90_day_certificate_warns_14_days_ahead_and_once_more_a_day_ahead() {
+    let v = valid("2026-10-01T00:00:00Z", "2026-12-30T00:00:00Z");
+    assert_eq!(warns_at(v, DEFAULT_TLS), ms("2026-12-16T00:00:00Z"));
+    let at = |t| stage(v, DEFAULT_TLS, ms(t));
+    assert_eq!(at("2026-12-15T23:59:59.999Z"), Stage::Fine);
+    assert_eq!(at("2026-12-16T00:00:00Z"), Stage::Near);
+    assert_eq!(at("2026-12-29T00:00:00Z"), Stage::Near);
+    assert_eq!(at("2026-12-29T00:00:00.001Z"), Stage::Last);
+    assert_eq!(at("2026-12-31T00:00:00Z"), Stage::Last);
+    assert_eq!(
+        [Stage::Fine, Stage::Near, Stage::Last].map(Stage::row),
+        [None, Some(1), Some(2)]
+    );
+}
+
+#[test]
+fn a_6_day_certificate_warns_36_hours_ahead() {
+    let v = valid("2026-12-01T00:00:00Z", "2026-12-07T00:00:00Z");
+    assert_eq!(warns_at(v, DEFAULT_TLS), ms("2026-12-05T12:00:00Z"));
+    assert_eq!(
+        stage(v, DEFAULT_TLS, ms("2026-12-05T11:59:59Z")),
+        Stage::Fine
+    );
+    assert_eq!(
+        stage(v, DEFAULT_TLS, ms("2026-12-05T12:00:00Z")),
+        Stage::Near
+    );
+    assert_eq!(
+        stage(v, DEFAULT_TLS, ms("2026-12-06T00:00:01Z")),
+        Stage::Last
+    );
+}
+
+#[test]
+fn a_shorter_threshold_than_a_quarter_wins() {
+    let v = valid("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z");
+    assert_eq!(warns_at(v, 3 * DAY), ms("2026-12-29T00:00:00Z"));
+}
+
+#[test]
+fn a_certificate_valid_under_4_days_warns_once_at_its_point() {
+    let v = valid("2026-12-01T00:00:00Z", "2026-12-01T08:00:00Z");
+    assert_eq!(warns_at(v, DEFAULT_TLS), ms("2026-12-01T06:00:00Z"));
+    assert_eq!(
+        stage(v, DEFAULT_TLS, ms("2026-12-01T05:59:59Z")),
+        Stage::Fine
+    );
+    assert_eq!(
+        stage(v, DEFAULT_TLS, ms("2026-12-01T06:00:00Z")),
+        Stage::Last
+    );
+}
+
+#[test]
+fn a_certificate_that_never_expires_warns_no_sooner_than_9999() {
+    let v = (ms("2026-01-01T00:00:00Z"), super::cert::NO_EXPIRY);
+    assert_eq!(warns_at(v, DEFAULT_TLS), 253_401_091_199_000);
+    assert_eq!(
+        stage(v, DEFAULT_TLS, ms("9999-12-17T23:59:58Z")),
+        Stage::Fine
+    );
+}
+
+#[test]
+fn dates_in_the_wrong_order_warn_at_not_after() {
+    let v = valid("2026-12-10T00:00:00Z", "2026-12-01T00:00:00Z");
+    assert_eq!(warns_at(v, DEFAULT_TLS), ms("2026-12-01T00:00:00Z"));
+}

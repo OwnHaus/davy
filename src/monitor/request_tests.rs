@@ -545,7 +545,7 @@ async fn the_checker_sends_what_the_row_holds_when_the_check_starts() {
         any(),
         Arc::clone(&readers),
         Due { id },
-        writer.sender.clone(),
+        (writer.sender.clone(), false),
     )
     .await;
     let [got] = <[Got; 1]>::try_from(s.take()).unwrap();
@@ -567,7 +567,7 @@ async fn the_checker_sends_what_the_row_holds_when_the_check_starts() {
     assert_eq!(checks(), [(false, Some(503))]);
     // Removed after it was due, it is not checked.
     assert!(store::remove(&c, id).unwrap());
-    check_and_store(any(), readers, Due { id }, writer.sender.clone()).await;
+    check_and_store(any(), readers, Due { id }, (writer.sender.clone(), false)).await;
     assert_eq!(s.lines(), [] as [String; 0]);
     drop(writer.sender);
     drop(writer.ui);

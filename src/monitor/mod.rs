@@ -5,6 +5,8 @@ pub mod cert;
 pub mod cert_store;
 #[cfg(test)]
 mod cert_tests;
+#[cfg(test)]
+mod cert_warn_tests;
 pub mod check;
 #[cfg(test)]
 mod check_tests;
@@ -152,6 +154,8 @@ pub struct NewMonitor {
     pub name: String,
     pub target: Target,
     pub every: Duration,
+    /// The warnings of an HTTP monitor, `None` for a heartbeat.
+    pub expiry: Option<expiry::Expiry>,
 }
 
 impl NewMonitor {
@@ -190,11 +194,24 @@ impl NewMonitor {
                 every
             }
         };
+        let expiry = matches!(target, Target::Http(_)).then(expiry::Expiry::default);
         Ok(Self {
             name,
             target,
             every,
+            expiry,
         })
+    }
+
+    /// The monitor with a certificate warning `tls` ahead of `notAfter`,
+    /// or none, in place of the 14 days it starts with. Only an HTTP
+    /// monitor reads a certificate.
+    pub fn with_tls_expiry(mut self, tls: Option<Duration>) -> Result<Self, String> {
+        if self.expiry.is_none() {
+            return Err("a heartbeat reads no certificate, so it takes no --tls-expiry".into());
+        }
+        self.expiry = Some(expiry::Expiry::new(tls, None, None)?);
+        Ok(self)
     }
 }
 

@@ -9,6 +9,8 @@ mod deliver_tests;
 pub mod digest;
 #[cfg(test)]
 mod digest_tests;
+#[cfg(test)]
+mod expiring_tests;
 pub mod mail;
 #[cfg(test)]
 mod mail_tests;
@@ -19,7 +21,7 @@ pub mod store;
 mod tests;
 
 pub(crate) use notice::slack;
-pub use notice::{Incident, Issue, IssueCap, Mail, Notice, Quota};
+pub use notice::{Expiring, Incident, Issue, IssueCap, Mail, Notice, Quota, What};
 
 use crate::{monitor::CheckUrl, secret, text::hex};
 use anyhow::anyhow;

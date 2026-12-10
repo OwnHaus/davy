@@ -435,7 +435,8 @@ fn a_new_url_clears_the_stored_certificate() {
             not_after: 2_000,
         },
     };
-    cert_store::write(&c, added.id, &Certificate::Read(served)).unwrap();
+    let url = "https://shop.example/health";
+    assert!(cert_store::write(&c, added.id, url, &Certificate::Read(served)).unwrap());
     let kept = (Some("shop.example:443".into()), Some(1_000), Some(2_000));
     let rename = Edit {
         name: Some("Shop".into()),

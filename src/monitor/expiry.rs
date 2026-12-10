@@ -2,6 +2,7 @@
 //! certificate expiry" and "Domain expiry" in `docs/design.md`).
 
 use super::name::{DomainName, Host};
+use crate::event::Timestamp;
 use std::time::Duration;
 
 /// How long before `notAfter` a certificate warns by default.
@@ -12,12 +13,75 @@ pub const DEFAULT_DOMAIN: Duration = Duration::from_hours(30 * 24);
 pub const THRESHOLDS: (Duration, Duration) =
     (Duration::from_hours(24), Duration::from_hours(90 * 24));
 
+/// Less time than this left is the last stage, which warns once more.
+const LAST_MS: Timestamp = 24 * 3600 * 1000;
+
+/// How near a certificate or a domain is to its end. `Near` and `Last`
+/// are the stages 1 and 2 of `expiry_warnings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Fine,
+    /// Past the warning point.
+    Near,
+    /// Past the warning point, with less than a day left.
+    Last,
+}
+
+impl Stage {
+    /// The `stage` column of a warning, `None` for `Fine`.
+    #[must_use]
+    pub fn row(self) -> Option<i64> {
+        match self {
+            Self::Fine => None,
+            Self::Near => Some(1),
+            Self::Last => Some(2),
+        }
+    }
+}
+
+/// The warning point of a certificate valid from `valid.0` to `valid.1`:
+/// `threshold` or a quarter of its lifetime before `valid.1`, whichever
+/// leaves less time. A renewal at a third of the lifetime left comes
+/// before it.
+#[must_use]
+pub fn warns_at(valid: (Timestamp, Timestamp), threshold: Duration) -> Timestamp {
+    let (from, to) = valid;
+    let threshold = Timestamp::try_from(threshold.as_millis()).unwrap_or(Timestamp::MAX);
+    let quarter = to.saturating_sub(from).max(0) / 4;
+    to.saturating_sub(threshold.min(quarter))
+}
+
+/// The stage of a certificate valid from `valid.0` to `valid.1` at `now`.
+/// Less than a day left is `Last` only past the warning point, so a
+/// certificate valid for under 4 days warns once, at its point.
+#[must_use]
+pub fn stage(valid: (Timestamp, Timestamp), threshold: Duration, now: Timestamp) -> Stage {
+    if now < warns_at(valid, threshold) {
+        Stage::Fine
+    } else if valid.1.saturating_sub(now) < LAST_MS {
+        Stage::Last
+    } else {
+        Stage::Near
+    }
+}
+
 /// The thresholds of a monitor's warnings. `None` is off. Only
 /// [`Expiry::new`] builds one, so the domain always covers the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expiry {
     tls: Option<Duration>,
     domain: Option<(DomainName, Duration)>,
+}
+
+impl Default for Expiry {
+    /// What a new HTTP monitor starts with: a certificate warning 14 days
+    /// ahead and no domain.
+    fn default() -> Self {
+        Self {
+            tls: Some(DEFAULT_TLS),
+            domain: None,
+        }
+    }
 }
 
 impl Expiry {

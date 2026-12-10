@@ -113,13 +113,20 @@ fn sql_tool(data: &Path) -> String {
     seen
 }
 
-/// What doctor gives, on a public and on any network.
+/// What `davy doctor --unstable-uptime` gives, on a public and on any
+/// network, with each monitor holding a certificate that expired in 2000,
+/// so `expiry` names every one.
 async fn doctor(data: &Path) -> String {
+    sql(
+        data,
+        "UPDATE monitors SET tls_valid_from=946684800000,tls_not_after=949363200000",
+    );
+    let d = data.to_str().unwrap();
     let mut seen = String::new();
-    for reach in [crate::net::Reach::Public, crate::net::Reach::Any] {
-        let defaults = crate::retention::Defaults::default();
-        let checks = crate::install::doctor::checks(data, defaults, reach).await;
-        seen += &serde_json::to_string(&checks).unwrap();
+    for reach in ["public", "any"] {
+        let line = ["--data", d, "--json", "--reach", reach, "--unstable-uptime"];
+        let (r, out) = crate::test_support::doctor(&line).await;
+        write!(seen, "{}\n{out}", r.err().unwrap_or_default()).unwrap();
     }
     seen
 }
@@ -191,6 +198,7 @@ async fn no_output_shows_a_header_value_a_token_a_login_or_a_body() {
     seen += &shown(on(&data, &["remove", "1"]));
     seen += &shown(on(&data, &["remove", "2"]));
     assert!(seen.contains("hook"), "{seen}");
+    assert!(seen.contains("(hook): certificate for "), "{seen}");
     assert!(
         seen.contains("the column headers holds a value of the wrong type"),
         "{seen}"

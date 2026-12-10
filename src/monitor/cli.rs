@@ -93,13 +93,18 @@ pub struct Add {
     /// public project DSN can ping a guessable slug; keep it unset for token-only access.
     #[arg(long, conflicts_with = "url")]
     slug: Option<String>,
+    /// Warn this long before the certificate expires, 1d to 90d, or `off`.
+    /// Default 14d, or a quarter of the certificate's lifetime when that
+    /// is shorter.
+    #[arg(long, hide = true, value_parser = tls_expiry, conflicts_with = "heartbeat")]
+    tls_expiry: Option<Threshold>,
 }
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("change").required(true).multiple(true).args([
     "project", "name", "every", "url", "keyword", "no_keyword", "status_only", "timeout", "grace",
     "slug", "no_slug", "method", "header", "basic_auth", "bearer", "no_headers", "body", "no_body",
-    "expect_status", "no_expect_status", "no_redirects", "redirects",
+    "expect_status", "no_expect_status", "no_redirects", "redirects", "tls_expiry",
 ])))]
 #[command(group(ArgGroup::new("search").args(["keyword", "no_keyword", "status_only"])))]
 // clap lists every member of a required group in the usage line, hidden
@@ -165,12 +170,27 @@ pub struct EditArgs {
     /// Stop taking check-ins, so only the heartbeat token pings the monitor.
     #[arg(long)]
     no_slug: bool,
+    /// Warn this long before the certificate expires, as add --tls-expiry.
+    #[arg(long, hide = true, value_parser = tls_expiry)]
+    tls_expiry: Option<Threshold>,
     #[arg(long)]
     json: bool,
 }
 
 fn duration(s: &str) -> Result<Duration, String> {
     time::duration(s).ok_or_else(|| format!("expected 30s, 15m, 1h or 2d, got {s:?}"))
+}
+
+/// How long before `notAfter` a certificate warns, `None` for `off`.
+#[derive(Clone, Copy, Debug)]
+struct Threshold(Option<Duration>);
+
+fn tls_expiry(s: &str) -> Result<Threshold, String> {
+    if s == "off" {
+        return Ok(Threshold(None));
+    }
+    let d = time::duration(s).ok_or_else(|| format!("expected 14d or off, got {s:?}"))?;
+    Ok(Threshold(Some(d)))
 }
 
 /// Text from ingest with every control character replaced by U+FFFD, so a
@@ -200,7 +220,8 @@ pub fn run(
     let unstable = args.unstable_uptime;
     match args.command {
         Monitor::Add(args) => {
-            gate(unstable, args.request.given())?;
+            let tls = args.tls_expiry.map(|_| "--tls-expiry");
+            gate(unstable, args.request.given().or(tls))?;
             add(out, err, stdin, &args)?;
         }
         Monitor::List { data, json } => list(out, &data, json, unstable)?,
@@ -257,7 +278,10 @@ fn add(
             slug: args.slug.as_deref().map(slug).transpose()?,
         },
     };
-    let m = NewMonitor::new(&args.name, target, args.every).map_err(anyhow::Error::msg)?;
+    let mut m = NewMonitor::new(&args.name, target, args.every).map_err(anyhow::Error::msg)?;
+    if let Some(Threshold(tls)) = args.tls_expiry {
+        m = m.with_tls_expiry(tls).map_err(anyhow::Error::msg)?;
+    }
     let mut c = crate::store::open(&args.data)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let project = crate::store::live_project(&tx, &args.project)?.map_err(anyhow::Error::msg)?;
@@ -301,6 +325,7 @@ impl EditArgs {
                 (self.no_body, "--no-body"),
                 (self.no_expect_status, "--no-expect-status"),
                 (self.redirects, "--redirects"),
+                (self.tls_expiry.is_some(), "--tls-expiry"),
             ]
             .into_iter()
             .find_map(|(given, flag)| given.then_some(flag))
@@ -351,6 +376,7 @@ impl EditArgs {
             body,
             statuses,
             redirects: (self.redirects || r.no_redirects).then_some(self.redirects),
+            tls_expiry: self.tls_expiry.map(|Threshold(tls)| tls),
             grace: self.grace,
             slug,
         })

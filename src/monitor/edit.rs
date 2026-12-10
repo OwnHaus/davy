@@ -35,6 +35,9 @@ pub struct Edit {
     /// `Some(None)` counts every status below 400 as up again.
     pub statuses: Option<Option<Statuses>>,
     pub redirects: Option<bool>,
+    /// How long before `notAfter` the certificate warns, `Some(None)` for
+    /// off.
+    pub tls_expiry: Option<Option<Duration>>,
     pub grace: Option<Duration>,
     /// `Some(None)` removes the slug.
     pub slug: Option<Option<MonitorSlug>>,
@@ -50,6 +53,7 @@ impl Edit {
             || self.body.is_some()
             || self.statuses.is_some()
             || self.redirects.is_some()
+            || self.tls_expiry.is_some()
     }
 
     fn changes_heartbeat(&self) -> bool {
@@ -130,7 +134,28 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Edited>
     {
         store::slug_free(c, project, slug.as_str())?;
     }
+    // The warnings sent for the old URL's certificate say nothing of the
+    // new one, and the new project's channels have not heard them.
+    let url = match &m.target {
+        Target::Http(http) => Some(http.url().as_str()),
+        Target::Heartbeat { .. } => None,
+    };
+    let new_url: bool = c.query_row(
+        "SELECT url IS NOT ?2 FROM monitors WHERE id=?1",
+        params![id, url],
+        |r| r.get(0),
+    )?;
+    if new_url || project != old.project {
+        super::cert_store::forget(c, old.project, id)?;
+    }
     write(c, id, project, &m)?;
+    if e.tls_expiry.is_some() {
+        let tls = m.expiry.as_ref().and_then(super::expiry::Expiry::tls);
+        c.execute(
+            "UPDATE monitors SET tls_expiry_s=?2 WHERE id=?1",
+            params![id, tls.map(|d| d.as_secs().cast_signed())],
+        )?;
+    }
     if m.every != old.every {
         // The interval in force from now, for the status rollup.
         c.execute(
@@ -173,6 +198,11 @@ fn merged(id: i64, old: &Stored, e: &Edit) -> Result<(NewMonitor, Vec<String>)> 
             Target::Http(target)
         }
         Kind::Heartbeat { grace, slug } => {
+            if e.tls_expiry.is_some() {
+                bail!(
+                    "monitor {id} is a heartbeat, which reads no certificate, so it takes no --tls-expiry"
+                );
+            }
             if e.changes_http() {
                 bail!(
                     "monitor {id} is a heartbeat, so it has no URL, request, keyword or timeout. \
@@ -186,8 +216,11 @@ fn merged(id: i64, old: &Stored, e: &Edit) -> Result<(NewMonitor, Vec<String>)> 
         }
     };
     let name = e.name.as_deref().unwrap_or(&old.name);
-    let m = NewMonitor::new(name, target, Some(e.every.unwrap_or(old.every)))
+    let mut m = NewMonitor::new(name, target, Some(e.every.unwrap_or(old.every)))
         .map_err(anyhow::Error::msg)?;
+    if let Some(tls) = e.tls_expiry {
+        m = m.with_tls_expiry(tls).map_err(anyhow::Error::msg)?;
+    }
     Ok((m, dropped))
 }
 

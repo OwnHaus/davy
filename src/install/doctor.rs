@@ -47,6 +47,9 @@ pub struct Args {
     pub reach: crate::net::Reach,
     #[command(flatten)]
     pub traces: crate::traces::flags::Flags,
+    /// Adds the check `expiry` of the certificates monitors hold.
+    #[arg(long, hide = true)]
+    pub unstable_uptime: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -112,7 +115,11 @@ impl Args {
 }
 
 pub async fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
-    let checks = checks(&args.data, args.defaults()?, args.reach).await;
+    let mut checks = checks(&args.data, args.defaults()?, args.reach).await;
+    if args.unstable_uptime {
+        let d = sh(&args.data.to_string_lossy());
+        checks.push(expiry::expiry(&args.data, &d, crate::time::now_ms()));
+    }
     if args.json {
         #[derive(Serialize)]
         struct Report<'a> {
@@ -655,45 +662,35 @@ fn worse(a: Status, b: Status) -> Status {
 mod backup;
 #[path = "doctor_channels.rs"]
 mod channels;
-
 #[path = "doctor_cold.rs"]
 mod cold;
-
 #[path = "doctor_davy.rs"]
 mod davy;
-
+#[path = "doctor_expiry.rs"]
+mod expiry;
+#[path = "doctor_oidc.rs"]
+mod oidc;
+#[path = "doctor_owner.rs"]
+mod owner;
 #[path = "doctor_status.rs"]
 mod status;
 #[path = "doctor_store.rs"]
 mod store;
-
-#[path = "doctor_oidc.rs"]
-mod oidc;
-
-#[path = "doctor_owner.rs"]
-mod owner;
 use owner::{current_user, open_mode, other_owner};
-
-#[path = "doctor_quota.rs"]
-mod quota;
-
-#[path = "doctor_reach.rs"]
-mod reach;
-
-#[path = "doctor_token.rs"]
-mod token;
-
-#[path = "doctor_traces.rs"]
-mod traces;
-
-#[cfg(test)]
-#[path = "doctor_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "doctor_forecast_tests.rs"]
-mod forecast_tests;
-
 #[cfg(test)]
 #[path = "doctor_disk_tests.rs"]
 mod disk_tests;
+#[cfg(test)]
+#[path = "doctor_forecast_tests.rs"]
+mod forecast_tests;
+#[path = "doctor_quota.rs"]
+mod quota;
+#[path = "doctor_reach.rs"]
+mod reach;
+#[cfg(test)]
+#[path = "doctor_tests.rs"]
+mod tests;
+#[path = "doctor_token.rs"]
+mod token;
+#[path = "doctor_traces.rs"]
+mod traces;

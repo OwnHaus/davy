@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Slack shows a long title in full, so one event cannot fill a channel.
 const MAX_TEXT_CHARS: usize = 200;
+const DAY_MS: Timestamp = 24 * 3600 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -71,6 +72,63 @@ pub struct IssueCap {
     pub resets_at: String,
 }
 
+/// A certificate or a domain a monitor watches nears its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expiring {
+    pub monitor: i64,
+    /// The monitor's name.
+    pub name: String,
+    pub what: What,
+    /// The host the operator typed, with the port for a certificate on an
+    /// `https` URL, or the domain. Never the host that served the
+    /// certificate, which the answering server chooses.
+    pub subject: String,
+    pub expires_at: Timestamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Certificate,
+    Domain,
+}
+
+impl Expiring {
+    /// Whole days from `at` to the end, rounded down, so 0 in its last
+    /// day and -1 in the first day after it.
+    fn days_left(&self, at: Timestamp) -> i64 {
+        (self.expires_at - at).div_euclid(DAY_MS)
+    }
+
+    /// `certificate for api.example.com expires in 13 days (2026-12-22)`,
+    /// without the port 443.
+    #[must_use]
+    pub fn text(&self, at: Timestamp) -> String {
+        let what = match self.what {
+            What::Certificate => {
+                let host = self.subject.strip_suffix(":443").unwrap_or(&self.subject);
+                format!("certificate for {host}")
+            }
+            What::Domain => format!("domain {}", self.subject),
+        };
+        let date = time::rfc3339_ms(self.expires_at);
+        let date = date.get(..10).unwrap_or(&date);
+        let when = if self.expires_at <= at {
+            match (at - self.expires_at) / DAY_MS {
+                0 => "expired less than a day ago".to_owned(),
+                1 => "expired 1 day ago".to_owned(),
+                days => format!("expired {days} days ago"),
+            }
+        } else {
+            match self.days_left(at) {
+                0 => "expires within a day".to_owned(),
+                1 => "expires in 1 day".to_owned(),
+                days => format!("expires in {days} days"),
+            }
+        };
+        format!("{what} {when} ({date})")
+    }
+}
+
 /// A change a team hears about. It holds what the body shows, read in the
 /// same transaction as the change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +137,7 @@ pub enum Notice {
     IssueRegressed(Issue),
     MonitorDown(Incident),
     MonitorUp(Incident),
+    MonitorExpiring(Expiring),
     /// A project's use reached the warn percent of a daily quota.
     QuotaWarn(Quota),
     /// A project's use reached a daily quota, refused until midnight UTC.
@@ -117,6 +176,8 @@ struct Webhook<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     incident: Option<IncidentBody<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    expiring: Option<ExpiringBody<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     feedback: Option<FeedbackBody<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<&'a Quota>,
@@ -138,6 +199,14 @@ struct Monitor<'a> {
 }
 
 #[derive(Serialize)]
+struct ExpiringBody<'a> {
+    what: &'static str,
+    name: &'a str,
+    expires_at: String,
+    days_left: i64,
+}
+
+#[derive(Serialize)]
 struct IncidentBody<'a> {
     id: i64,
     reason: &'a str,
@@ -152,6 +221,7 @@ impl Notice {
             Self::IssueRegressed(_) => "issue.regressed",
             Self::MonitorDown(_) => "monitor.down",
             Self::MonitorUp(_) => "monitor.up",
+            Self::MonitorExpiring(_) => "monitor.expiring",
             Self::QuotaWarn(_) => "quota.warn",
             Self::QuotaReached(_) => "quota.reached",
             Self::IssueCap(_) => "issue.cap",
@@ -172,7 +242,7 @@ impl Notice {
         match kind {
             Kind::Webhook => serde_json::to_string(&self.webhook(id, project, at)),
             Kind::Slack => serde_json::to_string(&serde_json::json!({
-                "text": slack(&self.line(project)),
+                "text": slack(&self.line(project, at)),
                 "unfurl_links": false,
                 "unfurl_media": false,
             })),
@@ -181,7 +251,7 @@ impl Notice {
     }
 
     fn mail(&self, id: i64, project: Option<&str>, at: Timestamp) -> Mail {
-        let line = self.line(project);
+        let line = self.line(project, at);
         let details = self
             .details(at)
             .into_iter()
@@ -214,6 +284,14 @@ impl Notice {
                 ("monitor_id", i.monitor.to_string()),
                 ("incident_id", i.id.to_string()),
                 ("reason", cut(&i.reason)),
+            ],
+            Self::MonitorExpiring(e) => vec![
+                ("monitor", e.name.clone()),
+                ("monitor_id", e.monitor.to_string()),
+                ("what", e.what.as_str().to_owned()),
+                ("name", e.subject.clone()),
+                ("expires_at", time::rfc3339_ms(e.expires_at)),
+                ("days_left", e.days_left(at).to_string()),
             ],
             Self::Feedback { id, feedback } => {
                 let mut lines = vec![
@@ -248,6 +326,7 @@ impl Notice {
             Self::IssueNew(issue) | Self::IssueRegressed(issue) => (Some(issue), None),
             Self::MonitorDown(incident) | Self::MonitorUp(incident) => (None, Some(incident)),
             Self::Feedback { .. }
+            | Self::MonitorExpiring(_)
             | Self::QuotaWarn(_)
             | Self::QuotaReached(_)
             | Self::IssueCap(_)
@@ -261,19 +340,29 @@ impl Notice {
             Self::QuotaWarn(q) | Self::QuotaReached(q) => Some(q),
             _ => None,
         };
+        let expiring = match self {
+            Self::MonitorExpiring(e) => Some(e),
+            _ => None,
+        };
+        let monitor = incident
+            .map(|i| (i.monitor, i.name.as_str()))
+            .or(expiring.map(|e| (e.monitor, e.name.as_str())));
         Webhook {
             id,
             kind: self.kind(),
             project,
             at: time::rfc3339_ms(at),
             issue,
-            monitor: incident.map(|i| Monitor {
-                id: i.monitor,
-                name: &i.name,
-            }),
+            monitor: monitor.map(|(id, name)| Monitor { id, name }),
             incident: incident.map(|i| IncidentBody {
                 id: i.id,
                 reason: &i.reason,
+            }),
+            expiring: expiring.map(|e| ExpiringBody {
+                what: e.what.as_str(),
+                name: &e.subject,
+                expires_at: time::rfc3339_ms(e.expires_at),
+                days_left: e.days_left(at),
             }),
             feedback,
             quota,
@@ -293,13 +382,15 @@ impl Notice {
         }
     }
 
-    /// One line such as `[shop] API is down: HTTP 503`.
-    pub(super) fn line(&self, project: Option<&str>) -> String {
+    /// One line such as `[shop] API is down: HTTP 503`, for a notice made
+    /// at `at`.
+    pub(super) fn line(&self, project: Option<&str>, at: Timestamp) -> String {
         let text = match self {
             Self::IssueNew(issue) => format!("New issue: {}", cut(&issue.title)),
             Self::IssueRegressed(issue) => format!("Issue regressed: {}", cut(&issue.title)),
             Self::MonitorDown(i) => format!("{} is down: {}", i.name, cut(&i.reason)),
             Self::MonitorUp(i) => format!("{} is up again", i.name),
+            Self::MonitorExpiring(e) => format!("{}: {}", e.name, e.text(at)),
             Self::Feedback { feedback, .. } => format!(
                 "Feedback from {}: {}",
                 client(feedback),
@@ -327,6 +418,15 @@ impl Notice {
         match project {
             Some(project) => format!("[{project}] {text}"),
             None => text,
+        }
+    }
+}
+
+impl What {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Certificate => "certificate",
+            Self::Domain => "domain",
         }
     }
 }

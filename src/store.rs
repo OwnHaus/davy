@@ -333,6 +333,9 @@ pub enum Job {
         monitor: i64,
         at: Timestamp,
         checked: crate::monitor::check::Checked,
+        /// Whether the check may send `monitor.expiring`, which only
+        /// `--unstable-uptime` turns on for now.
+        warns: bool,
     },
     /// The result of one attempt to send a notification.
     Delivery {
@@ -550,8 +553,9 @@ fn run<'a>(
             monitor,
             at,
             checked,
+            warns,
         } => {
-            crate::monitor::store::checked(c, *monitor, *at, checked)?;
+            crate::monitor::store::checked(c, *monitor, *at, checked, *warns)?;
             Ok(Ok(()))
         }
         Job::Delivery { ids, at, result } => {

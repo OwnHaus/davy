@@ -185,3 +185,20 @@ fn sweep_removes_old_test_folders_and_nothing_else() {
     assert_eq!(left, ["keep"]);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// What `davy doctor ARGS` prints, and its error, through the path the
+/// binary takes.
+pub async fn doctor(args: &[&str]) -> (Result<(), String>, String) {
+    #[derive(clap::Parser)]
+    struct Doctor {
+        #[command(flatten)]
+        args: crate::install::doctor::Args,
+    }
+    let line =
+        <Doctor as clap::Parser>::try_parse_from(["davy-doctor"].iter().chain(args)).unwrap();
+    let mut out = Vec::new();
+    let result = crate::install::doctor::run(&mut out, &line.args)
+        .await
+        .map_err(|e| format!("{e:#}"));
+    (result, String::from_utf8(out).unwrap())
+}

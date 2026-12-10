@@ -120,7 +120,9 @@ impl Digest {
         let one = self.project().is_some();
         let mut parts = vec![self.line()];
         for entry in self.entries.iter().take(LISTED) {
-            let line = entry.notice().line((!one).then_some(&entry.project));
+            let line = entry
+                .notice()
+                .line((!one).then_some(&entry.project), self.at);
             parts.push(format!("{line}\n{}", entry.link(base)));
         }
         if let Some(more) = self.entries.len().checked_sub(LISTED).filter(|&n| n > 0) {

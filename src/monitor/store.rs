@@ -110,9 +110,10 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
     let id = c.last_insert_rowid();
     if let Target::Http(http) = &m.target {
         super::http_store::write(c, id, Some(http))?;
+        let tls = m.expiry.as_ref().and_then(super::expiry::Expiry::tls);
         c.execute(
             "UPDATE monitors SET tls_expiry_s=?2 WHERE id=?1",
-            params![id, super::cert_store::DEFAULT_EXPIRY_S],
+            params![id, tls.map(secs)],
         )?;
     }
     // The interval in force from now, which the status rollup judges each
@@ -184,8 +185,9 @@ pub fn ping(c: &Connection, monitor: i64, at: Timestamp, failed: bool) -> Result
 }
 
 /// Opens an incident for each heartbeat that is not down and is past its
-/// `due_at` at `at`, rolls the status days due, and deletes expired
-/// history within [`super::retention::BUDGET`].
+/// `due_at` at `at`, rolls the status days due, deletes expired history
+/// within [`super::retention::BUDGET`] and the certificate warnings 30
+/// days past their `notAfter`.
 /// A run that outlived its maximum runtime times out, a monitor with a slug
 /// missed a check-in, and any other heartbeat is late.
 pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
@@ -220,6 +222,7 @@ pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
     )?;
     let held = roll(c, at)?;
     super::retention::prune(c, at, held, super::retention::BUDGET)?;
+    super::cert_store::sweep(c, at)?;
     Ok(())
 }
 
@@ -261,8 +264,15 @@ pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
 }
 
 /// Stores the result of an HTTP check that started at `at`, and the
-/// certificate of its answer. False when the monitor is gone.
-pub fn checked(c: &Connection, monitor: i64, at: Timestamp, checked: &Checked) -> Result<bool> {
+/// certificate of its answer, which `warns` judges for `monitor.expiring`.
+/// False when the monitor is gone.
+pub fn checked(
+    c: &Connection,
+    monitor: i64,
+    at: Timestamp,
+    checked: &Checked,
+    warns: bool,
+) -> Result<bool> {
     let kept = record(
         c,
         monitor,
@@ -273,8 +283,13 @@ pub fn checked(c: &Connection, monitor: i64, at: Timestamp, checked: &Checked) -
     )?;
     // A check without an answer says nothing of the certificate, so the
     // one stored stays.
-    if kept && checked.status.is_some() {
-        super::cert_store::write(c, monitor, &checked.certificate)?;
+    if kept
+        && checked.status.is_some()
+        && let Some(url) = &checked.url
+        && super::cert_store::write(c, monitor, url, &checked.certificate)?
+        && warns
+    {
+        super::cert_store::warn(c, monitor, at)?;
     }
     Ok(kept)
 }
@@ -490,8 +505,18 @@ fn listed(c: &Connection, id: Option<i64>) -> Result<Vec<Listed>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Deletes a monitor with its checks and incidents. False when there is none.
+/// Deletes a monitor with its checks, incidents and certificate warnings.
+/// False when there is none.
 pub fn remove(c: &Connection, id: i64) -> Result<bool> {
+    let project: Option<i64> = c
+        .query_row("SELECT project_id FROM monitors WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(project) = project else {
+        return Ok(false);
+    };
+    super::cert_store::forget(c, project, id)?;
     Ok(c.execute("DELETE FROM monitors WHERE id=?1", [id])? == 1)
 }
 

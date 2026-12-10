@@ -36,13 +36,17 @@ pub struct Due {
 
 /// The result of one check. `ms` is the time until the response headers
 /// arrived, or until the check failed. `certificate` is what the answer
-/// says of the certificate it came over.
+/// says of the certificate it came over, and `url` the URL the check
+/// asked, `None` for a row Davy could not read. The certificate is stored
+/// only while the monitor still has that URL, as an edit may change it
+/// during the check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub outcome: Outcome,
     pub status: Option<u16>,
     pub ms: i64,
     pub certificate: Certificate,
+    pub url: Option<String>,
 }
 
 /// The clients of checks, one per redirect policy, as a client fixes its
@@ -121,6 +125,7 @@ pub fn readers(data: &Path) -> anyhow::Result<Readers> {
 pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
     let start = Instant::now();
     let elapsed = || i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let url = || Some(t.url().as_str().to_owned());
     let failed = |e: reqwest::Error, status, certificate| Checked {
         outcome: Outcome::Down(if net::not_public(&e) {
             Reason::NotPublic
@@ -136,6 +141,7 @@ pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
         status,
         ms: elapsed(),
         certificate,
+        url: url(),
     };
     let request = match request(clients.of(t), t) {
         Ok(request) => request,
@@ -145,6 +151,7 @@ pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
                 status: None,
                 ms: elapsed(),
                 certificate: Certificate::None,
+                url: url(),
             };
         }
     };
@@ -160,6 +167,7 @@ pub async fn check(clients: &Clients, t: &HttpTarget) -> Checked {
         status: Some(status),
         ms,
         certificate: certificate.clone(),
+        url: url(),
     };
     if let Some(reason) = status_failure(t, status) {
         return judged(Outcome::Down(reason));
@@ -236,13 +244,14 @@ fn status_failure(t: &HttpTarget, status: u16) -> Option<Reason> {
 }
 
 /// Every `period`, checks the due monitors from `c`, at most 16 at a time,
-/// and stores each result through `writer`. Each check reads its row
-/// through one of `readers` when it starts. Runs until aborted.
+/// and stores each result through `writer`, which sends `monitor.expiring`
+/// when `warns`. Each check reads its row through one of `readers` when
+/// it starts. Runs until aborted.
 pub async fn run(
     c: Connection,
     readers: Readers,
     clients: Clients,
-    writer: crate::store::Sender,
+    (writer, warns): (crate::store::Sender, bool),
     period: Duration,
 ) {
     let readers = Arc::new(readers);
@@ -253,7 +262,10 @@ pub async fn run(
         MAX_CHECKS,
         move || due(&c, &waiting, time::now_ms()),
         |due| due.id,
-        |due| check_and_store(clients.clone(), Arc::clone(&readers), due, writer.clone()),
+        |due| {
+            let writer = (writer.clone(), warns);
+            check_and_store(clients.clone(), Arc::clone(&readers), due, writer)
+        },
     )
     .await;
 }
@@ -269,12 +281,13 @@ pub(super) fn due(c: &Connection, readers: &Readers, now: Timestamp) -> anyhow::
 /// Reads the row of `due`, checks it and stores the result. A monitor
 /// removed since it was due is skipped, and one edited is checked as its
 /// row is now. A row Davy cannot read is down without a request. One that
-/// SQLite failed to read is reported and waits a minute.
+/// SQLite failed to read is reported and waits a minute. The writer
+/// sends `monitor.expiring` when `warns`.
 pub(super) async fn check_and_store(
     clients: Clients,
     readers: Arc<Readers>,
     due: Due,
-    writer: crate::store::Sender,
+    (writer, warns): (crate::store::Sender, bool),
 ) {
     let at = time::now_ms();
     let checked = match readers.read(due.id, at + RETRY_AFTER_MS).await {
@@ -287,6 +300,7 @@ pub(super) async fn check_and_store(
             status: None,
             ms: 0,
             certificate: Certificate::None,
+            url: None,
         },
         Err(e @ ReadError::Database(_)) => {
             crate::self_report::error("checker", format_args!("{e}"));
@@ -297,6 +311,7 @@ pub(super) async fn check_and_store(
         monitor: due.id,
         at,
         checked,
+        warns,
     };
     queue_and_wait(&writer, job).await;
 }

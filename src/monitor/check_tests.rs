@@ -258,7 +258,7 @@ async fn the_scheduler_checks_a_new_monitor_and_stores_the_result() {
         crate::store::open(&dir).unwrap(),
         readers(&dir).unwrap(),
         Clients::new(Reach::Any).unwrap(),
-        writer.sender.clone(),
+        (writer.sender.clone(), false),
         Duration::from_millis(10),
     ));
     let checks = || -> Vec<(bool, Option<i64>, Option<String>)> {
@@ -322,7 +322,7 @@ impl Checker {
 
     async fn check(&self, id: i64) {
         let clients = Clients::new(Reach::Any).unwrap();
-        let sender = self.writer.sender.clone();
+        let sender = (self.writer.sender.clone(), false);
         check_and_store(clients, Arc::clone(&self.readers), Due { id }, sender).await;
     }
 
