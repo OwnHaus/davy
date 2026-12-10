@@ -1,7 +1,7 @@
 //! What a DNS check asks and expects, as "DNS checks" in `docs/design.md`
 //! has it. The record type, the expected values, the resolver, and
-//! `Printable`, the form every value from a reply is kept, compared and
-//! shown in.
+//! `Printable` and `PrintableName`, the forms every value from a reply is
+//! kept, compared and shown in.
 
 use super::name::DnsName;
 use std::{
@@ -59,7 +59,8 @@ impl RecordType {
 /// Bytes as printable ASCII, as in a zone file. A backslash becomes `\\`
 /// and every byte outside printable ASCII becomes `\DDD`, so no control
 /// byte, line break or byte outside ASCII from a reply reaches a reason, a
-/// notice or an agent.
+/// notice or an agent. The form of a TXT value; a name from a reply is a
+/// [`PrintableName`], which escapes more.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Printable(String);
 
@@ -68,14 +69,7 @@ impl Printable {
     pub fn escape(bytes: &[u8]) -> Self {
         let mut out = String::with_capacity(bytes.len());
         for &b in bytes {
-            match b {
-                b'\\' => out.push_str("\\\\"),
-                b' '..=b'~' => out.push(char::from(b)),
-                _ => {
-                    out.push('\\');
-                    out.extend([b / 100, b / 10 % 10, b % 10].map(|d| char::from(b'0' + d)));
-                }
-            }
+            push_escaped(&mut out, b);
         }
         Self(out)
     }
@@ -120,6 +114,67 @@ impl Printable {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// A name from a reply, in a form of its own so it is never compared with a
+/// [`Printable`] by mistake. Its labels are joined by `.` with ASCII
+/// letters lowercased, and every byte [`Printable`] escapes is escaped
+/// here too, as are `.`, space, `,`, `"`, `;`, `(` and `)`. So the one
+/// label `a.b` never reads as the two labels `a` and `b`, and a name never
+/// reads as two values in a list such as `among a, b`. The root, a name of
+/// no labels, prints as `.`.
+///
+/// A name made only of lowercase letters, digits, `-` and `_` prints as
+/// it is written, so a name compares with an expected one through
+/// [`DnsName::as_str`]; one that needs an escape never equals a
+/// [`DnsName`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintableName(String);
+
+impl PrintableName {
+    #[must_use]
+    pub fn new(labels: &[&[u8]]) -> Self {
+        if labels.is_empty() {
+            return Self(".".into());
+        }
+        let mut out = String::new();
+        for (i, label) in labels.iter().enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
+            for &b in *label {
+                match b.to_ascii_lowercase() {
+                    b @ (b'.' | b' ' | b',' | b'"' | b';' | b'(' | b')') => push_ddd(&mut out, b),
+                    b => push_escaped(&mut out, b),
+                }
+            }
+        }
+        Self(out)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PrintableName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn push_escaped(out: &mut String, b: u8) {
+    match b {
+        b'\\' => out.push_str("\\\\"),
+        b' '..=b'~' => out.push(char::from(b)),
+        _ => push_ddd(out, b),
+    }
+}
+
+fn push_ddd(out: &mut String, b: u8) {
+    out.push('\\');
+    out.extend([b / 100, b / 10 % 10, b % 10].map(|d| char::from(b'0' + d)));
 }
 
 impl fmt::Display for Printable {

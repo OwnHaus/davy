@@ -22,6 +22,9 @@ mod cli_request;
 mod cli_tests;
 pub mod clients;
 pub mod dns;
+pub mod dns_message;
+#[cfg(test)]
+mod dns_message_tests;
 #[cfg(test)]
 mod dns_tests;
 pub mod edit;
