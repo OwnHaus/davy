@@ -1,6 +1,6 @@
 /// Schema changes after the first release, applied in order. `PRAGMA
 /// user_version` counts how many ran.
-pub(super) const MIGRATIONS: [&str; 39] = [
+pub(super) const MIGRATIONS: [&str; 40] = [
     "CREATE TABLE releases(project_id INTEGER NOT NULL REFERENCES projects(id), version TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY(project_id, version));
 INSERT INTO releases SELECT project_id, release, min(received_at) FROM events WHERE release IS NOT NULL GROUP BY project_id, release;",
     "CREATE TABLE monitors(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, expect TEXT, keyword TEXT, heartbeat_token TEXT UNIQUE, every_s INTEGER NOT NULL, timeout_s INTEGER, grace_s INTEGER, state TEXT NOT NULL, last_check_at INTEGER, last_ping_at INTEGER, created_at INTEGER NOT NULL);
@@ -135,4 +135,7 @@ CREATE INDEX session_seen_started ON session_seen(started);",
     // The domain a monitor names and the RDAP tables of what its registry
     // said, see src/monitor/domain_store.rs.
     crate::monitor::domain_store::MIGRATION,
+    // Maintenance windows, the monitors they list and the hold columns of
+    // incidents, see src/monitor/maintenance_store.rs.
+    crate::monitor::maintenance_store::MIGRATION,
 ];

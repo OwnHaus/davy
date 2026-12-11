@@ -160,6 +160,70 @@ fn crontab_in_a_zone_across_dst() {
 }
 
 #[test]
+fn the_next_run_is_the_earliest_instant_and_not_the_earliest_minute() {
+    // A skipped minute runs at the offset before the change, so after a
+    // change minutes past it on the wall clock run before it.
+    let cases = [
+        // Prague skips 02:00 to 03:00 on 2027-03-28: 02:00 is 01:00Z,
+        // 03:00 CEST on the wall clock, and 02:30 is 01:30Z.
+        (
+            "0,30 2 * * *",
+            "Europe/Prague",
+            "2027-03-28T01:00:00Z",
+            "2027-03-28T01:30:00Z",
+        ),
+        // Lord Howe skips 02:00 to 02:30 on 2027-10-03: the real 02:35 is
+        // 15:35Z and the skipped 02:15 is 15:45Z.
+        (
+            "15,35 2 * * *",
+            "Australia/Lord_Howe",
+            "2027-10-02T15:00:00Z",
+            "2027-10-02T15:35:00Z",
+        ),
+        (
+            "15,35 2 * * *",
+            "Australia/Lord_Howe",
+            "2027-10-02T15:35:00Z",
+            "2027-10-02T15:45:00Z",
+        ),
+        // Troll skips 01:00 to 03:00 on 2027-03-28, and 02:10Z reads 04:10.
+        (
+            "30 2 * * *",
+            "Antarctica/Troll",
+            "2027-03-28T02:10:00Z",
+            "2027-03-28T02:30:00Z",
+        ),
+        (
+            "0,30 1,2 * * *",
+            "Antarctica/Troll",
+            "2027-03-28T01:00:00Z",
+            "2027-03-28T01:30:00Z",
+        ),
+    ];
+    for (cron, zone, after, want) in cases {
+        assert_eq!(
+            next(cron, zone, after).as_deref(),
+            Some(want),
+            "{cron} {zone} after {after}"
+        );
+    }
+}
+
+#[test]
+fn a_heartbeat_expects_each_run_of_a_skipped_hour() {
+    let prague = Zone::parse("Europe/Prague").unwrap();
+    let cron = Schedule::Cron {
+        spec: Crontab::parse("0,30 2 * * *").unwrap(),
+        zone: prague,
+    };
+    // The ping of 02:00, which ran at 01:00Z, expects the one of 02:30.
+    assert_eq!(
+        cron.due(ts("2027-03-28T01:00:00Z").as_millisecond(), Duration::ZERO),
+        Some(ts("2027-03-28T01:30:00Z").as_millisecond())
+    );
+}
+
+#[test]
 fn zones_come_from_the_bundled_database() {
     assert_eq!(
         Zone::parse("Europe/Prague").unwrap().name(),

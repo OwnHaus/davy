@@ -49,7 +49,7 @@ const fn owned(table: &'static str, lead: Lead, key: &'static str) -> Owned {
 /// `log_days` goes once retention cut its logs, so it stays while logs
 /// ingest counted for the project are on the disk, and a row of
 /// `trace_days` once retention cut its spans.
-pub(crate) const OWNED: [Owned; 18] = [
+pub(crate) const OWNED: [Owned; 19] = [
     owned("releases", Lead::Project, "rowid"),
     owned(
         "client_reports",
@@ -94,6 +94,7 @@ pub(crate) const OWNED: [Owned; 18] = [
         Lead::Project,
         "project_id, what, subject, stage",
     ),
+    owned("maintenance", Lead::Project, "rowid"),
 ];
 /// The most rows of one table [`sweep`] deletes in one batch.
 pub const BATCH: i64 = 1_000;

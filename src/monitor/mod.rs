@@ -53,6 +53,14 @@ pub mod http_store;
 mod http_store_tests;
 #[cfg(test)]
 mod http_tests;
+pub mod maintenance;
+pub mod maintenance_store;
+#[cfg(test)]
+mod maintenance_store_bounds_tests;
+#[cfg(test)]
+mod maintenance_store_tests;
+#[cfg(test)]
+mod maintenance_tests;
 pub mod name;
 #[cfg(test)]
 mod name_tests;

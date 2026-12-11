@@ -44,7 +44,7 @@ fn migration_39_adds_the_domain_of_a_monitor_and_the_rdap_tables() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 39);
+    assert_eq!(version, 40);
     assert_eq!(
         rows(
             &c,
@@ -100,13 +100,17 @@ fn a_store_of_version_38_takes_migration_39_and_keeps_its_monitors() {
     let id = store::add(&c, 1, &http("https://example.com/", None), 0)
         .unwrap()
         .id;
-    c.execute_batch(&format!("{} PRAGMA user_version=38;", domain_store::UNDO))
-        .unwrap();
+    c.execute_batch(&format!(
+        "{} {} PRAGMA user_version=38;",
+        super::maintenance_store::UNDO,
+        domain_store::UNDO
+    ))
+    .unwrap();
     crate::store::init(&mut c).unwrap();
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 39);
+    assert_eq!(version, 40);
     let m = store::one(&c, id).unwrap().unwrap();
     assert_eq!(
         (m.target.as_str(), m.domain),

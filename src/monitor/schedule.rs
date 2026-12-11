@@ -5,7 +5,7 @@
 //! unit the store keeps.
 
 use jiff::{
-    Span, Timestamp,
+    SignedDuration, Span, Timestamp,
     civil::{Date, DateTime},
     tz::TimeZone,
 };
@@ -18,6 +18,10 @@ const MAX_CRONTAB: usize = 200;
 const SEARCH_YEARS: i16 = 8;
 pub const EVERY: (Duration, Duration) = (Duration::from_mins(1), Duration::from_hours(366 * 24));
 pub const MAX_MONTHS: u32 = 12;
+/// How far before a time [`Crontab::next`] reads the wall clock when the
+/// zone's offset changed in that span. No DST change in the tz database
+/// skips more than 2 hours, as `Antarctica/Troll` does.
+const SLACK: SignedDuration = SignedDuration::from_hours(3);
 
 /// A time zone from the bundled IANA database, so a name means the same rules
 /// on every host, a container without zoneinfo included.
@@ -43,6 +47,19 @@ impl Zone {
     #[must_use]
     pub fn name(&self) -> &str {
         self.0.iana_name().unwrap_or("UTC")
+    }
+
+    /// The wall clock at `at` in this zone.
+    #[must_use]
+    pub fn civil(&self, at: Timestamp) -> DateTime {
+        self.0.to_datetime(at)
+    }
+
+    /// When the wall clock shows `at`, with the rules of [`Crontab::next`]
+    /// for a time a DST change skips or doubles.
+    #[must_use]
+    pub fn instant(&self, at: DateTime) -> Option<Timestamp> {
+        self.0.to_ambiguous_timestamp(at).compatible().ok()
     }
 }
 
@@ -126,21 +143,35 @@ impl Crontab {
         }
     }
 
-    /// The first matching minute after `after`, in `zone`. A time that a DST
-    /// change skips runs at the offset before the change, and a time that
-    /// happens twice runs at the first.
+    /// The first matching minute after `after`, in `zone`: the earliest
+    /// instant, which near a DST change is not always the earliest minute
+    /// on the wall clock. A time that a DST change skips runs at the offset
+    /// before the change, and a time that happens twice runs at the first.
     #[must_use]
     pub fn next(&self, zone: &Zone, after: Timestamp) -> Option<Timestamp> {
-        let start = zone.0.to_datetime(after);
+        // A skipped minute runs after minutes that follow it on the wall
+        // clock, so after a change its run can lie ahead of a time whose
+        // wall clock is already past it.
+        let back = after
+            .checked_sub(SLACK)
+            .ok()
+            .filter(|back| zone.0.to_offset(*back) != zone.0.to_offset(after));
+        let start = zone.civil(back.unwrap_or(after));
         let mut date = start.date();
         let (mut hour, mut minute) = (start.hour(), start.minute() + 1);
         let end = date.year().checked_add(SEARCH_YEARS)?;
+        // The earliest run found and its wall clock. A minute past that wall
+        // clock runs later, so the search stops there.
+        let mut best: Option<(Timestamp, DateTime)> = None;
         while date.year() <= end {
             if minute > 59 {
                 (hour, minute) = (hour + 1, 0);
             }
             if hour > 23 {
                 (date, hour, minute) = (date.tomorrow().ok()?, 0, 0);
+            }
+            if best.is_some_and(|(_, w)| (date, hour, minute) > (w.date(), w.hour(), w.minute())) {
+                break;
             }
             if self.months & 1 << date.month() == 0 {
                 (date, hour, minute) = (date.last_of_month().tomorrow().ok()?, 0, 0);
@@ -152,14 +183,14 @@ impl Crontab {
                 minute += 1;
             } else {
                 let at = DateTime::new(date.year(), date.month(), date.day(), hour, minute, 0, 0);
-                let at = zone.0.to_ambiguous_timestamp(at.ok()?).compatible().ok()?;
-                if at > after {
-                    return Some(at);
+                let at = zone.instant(at.ok()?)?;
+                if at > after && best.is_none_or(|(b, _)| at < b) {
+                    best = Some((at, zone.civil(at)));
                 }
                 minute += 1;
             }
         }
-        None
+        best.map(|(at, _)| at)
     }
 }
 

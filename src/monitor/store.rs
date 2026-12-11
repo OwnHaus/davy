@@ -221,7 +221,8 @@ pub fn ping(c: &Connection, monitor: i64, at: Timestamp, failed: bool) -> Result
 /// Opens an incident for each heartbeat that is not down and is past its
 /// `due_at` at `at`, rolls the status days due, deletes expired history
 /// within [`super::retention::BUDGET`], the expiry warnings 30 days past
-/// their date and the domains no monitor names.
+/// their date, the domains no monitor names, the windows of listed
+/// monitors with none left and the one-off windows 30 days past their end.
 /// A run that outlived its maximum runtime times out, a monitor with a slug
 /// missed a check-in, and any other heartbeat is late.
 pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
@@ -258,6 +259,7 @@ pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
     super::retention::prune(c, at, held, super::retention::BUDGET)?;
     super::cert_store::sweep(c, at)?;
     super::rdap_store::sweep(c)?;
+    super::maintenance_store::sweep(c, at)?;
     Ok(())
 }
 
