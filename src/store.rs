@@ -337,6 +337,9 @@ pub enum Job {
         /// `--unstable-uptime` turns on for now.
         warns: bool,
     },
+    /// A result of the RDAP task: a bootstrap, or what a registry said of
+    /// a domain.
+    Rdap(crate::monitor::rdap_store::Write),
     /// The result of one attempt to send a notification.
     Delivery {
         /// The rows one send covered: one, or every row of a digest.
@@ -558,6 +561,7 @@ fn run<'a>(
             crate::monitor::store::checked(c, *monitor, *at, checked, *warns)?;
             Ok(Ok(()))
         }
+        Job::Rdap(write) => Ok(Ok(crate::monitor::rdap_store::apply(c, write)?)),
         Job::Delivery { ids, at, result } => {
             alert::store::delivered(c, ids, *at, result)?;
             Ok(Ok(()))

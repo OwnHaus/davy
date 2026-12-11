@@ -127,6 +127,16 @@ impl Expiring {
         };
         format!("{what} {when} ({date})")
     }
+
+    /// What a domain's notice says besides its line, in Slack and e-mail:
+    /// a registrar that renews on the day the domain expires warns once a
+    /// year without any fault.
+    #[must_use]
+    pub fn hint(&self) -> Option<&'static str> {
+        (self.what == What::Domain).then_some(
+            "check the registrar's auto-renew, as many renew a domain only on the day it expires",
+        )
+    }
 }
 
 /// A change a team hears about. It holds what the body shows, read in the
@@ -242,11 +252,24 @@ impl Notice {
         match kind {
             Kind::Webhook => serde_json::to_string(&self.webhook(id, project, at)),
             Kind::Slack => serde_json::to_string(&serde_json::json!({
-                "text": slack(&self.line(project, at)),
+                "text": slack(&self.chat(project, at)),
                 "unfurl_links": false,
                 "unfurl_media": false,
             })),
             Kind::Email => serde_json::to_string(&self.mail(id, project, at)),
+        }
+    }
+
+    /// The line of a Slack message, and below it a domain's hint.
+    fn chat(&self, project: Option<&str>, at: Timestamp) -> String {
+        let line = self.line(project, at);
+        let hint = match self {
+            Self::MonitorExpiring(e) => e.hint(),
+            _ => None,
+        };
+        match hint {
+            Some(hint) => format!("{line}\n{hint}"),
+            None => line,
         }
     }
 
@@ -285,14 +308,18 @@ impl Notice {
                 ("incident_id", i.id.to_string()),
                 ("reason", cut(&i.reason)),
             ],
-            Self::MonitorExpiring(e) => vec![
-                ("monitor", e.name.clone()),
-                ("monitor_id", e.monitor.to_string()),
-                ("what", e.what.as_str().to_owned()),
-                ("name", e.subject.clone()),
-                ("expires_at", time::rfc3339_ms(e.expires_at)),
-                ("days_left", e.days_left(at).to_string()),
-            ],
+            Self::MonitorExpiring(e) => {
+                let mut lines = vec![
+                    ("monitor", e.name.clone()),
+                    ("monitor_id", e.monitor.to_string()),
+                    ("what", e.what.as_str().to_owned()),
+                    ("name", e.subject.clone()),
+                    ("expires_at", time::rfc3339_ms(e.expires_at)),
+                    ("days_left", e.days_left(at).to_string()),
+                ];
+                lines.extend(e.hint().map(|h| ("renewal", h.to_owned())));
+                lines
+            }
             Self::Feedback { id, feedback } => {
                 let mut lines = vec![
                     ("feedback_id", id.to_string()),

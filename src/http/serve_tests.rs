@@ -373,3 +373,13 @@ fn a_server_without_spans_forgets_a_removed_project() {
         serde_json::json!({"id": 1, "project": "shop", "state": "removed"})
     );
 }
+
+#[test]
+fn the_rdap_task_runs_only_under_the_flag_and_never_stops_the_server() {
+    let built = || Ok("task");
+    assert_eq!(rdap_task(false, built), None);
+    assert_eq!(rdap_task(true, built), Some("task"));
+    // A task that cannot be built leaves domain expiry off, not the server.
+    let fails = || -> anyhow::Result<&str> { anyhow::bail!("the addresses of this host") };
+    assert_eq!(rdap_task(true, fails), None);
+}

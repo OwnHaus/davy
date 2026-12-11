@@ -199,6 +199,14 @@ fn each_stored_state_reads_as_its_registration() {
         (Some("ok"), Some(7), None, Registration::Expires(7)),
         (Some("no_data"), None, None, Registration::NoData),
         (
+            Some("no_data"),
+            None,
+            Some("the registry does not know a.example.com"),
+            Registration::Unknown(Failure::stored(
+                "the registry does not know a.example.com".to_owned(),
+            )),
+        ),
+        (
             Some("failed"),
             None,
             Some("registry answered 503"),

@@ -18,6 +18,10 @@ pub const MAX_BOOTSTRAP: usize = 1024 * 1024;
 /// Services, entries and URLs of a bootstrap file read at most, each.
 /// IANA's file lists about 600 services and 1,500 entries.
 pub const MAX_BOOTSTRAP_ENTRIES: usize = 10_000;
+/// Bytes of a service URL at most. Each entry stores its service's URL,
+/// so without it a file of one long URL and many entries would store
+/// gigabytes.
+pub const MAX_SERVICE_URL: usize = 2048;
 /// Bytes of a registry's answer for a domain read at most.
 pub const MAX_ANSWER: usize = 256 * 1024;
 /// The expiration dates read, 1985-01-01 up to 2200-01-01 UTC, in
@@ -43,6 +47,21 @@ impl Failure {
     #[must_use]
     pub fn status(code: u16) -> Self {
         Self(format!("registry answered {code}"))
+    }
+
+    /// A `404`, which is no data: the registry knows no domain `name`,
+    /// most often because it is a name below the registered domain.
+    #[must_use]
+    pub fn unknown(name: &DomainName) -> Self {
+        Self(format!("the registry does not know {name}"))
+    }
+
+    /// A request that got no answer to read, in Davy's words: a fixed
+    /// phrase of the RDAP task, or the error text of `net`, which never
+    /// holds the URL.
+    #[must_use]
+    pub fn request(text: String) -> Self {
+        Self(text)
     }
 
     /// Text Davy stored from an earlier failure, read back from
@@ -127,31 +146,57 @@ impl Bootstrap {
         self.entries.len()
     }
 
+    /// Each entry with the URL of its service, the rows of
+    /// `rdap_services`, sorted by entry.
+    #[must_use]
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        let mut pairs: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(entry, at)| {
+                let url = self.services.get(*at)?;
+                Some((entry.clone(), url.as_str().to_owned()))
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    }
+
     /// The URL that asks for `name`: `domain/NAME` below the service of
     /// the longest entry `name` ends in on a label boundary. `None` when no
     /// entry matches, which is no data from the registry.
     #[must_use]
     pub fn url(&self, name: &DomainName) -> Option<Url> {
-        let name = name.as_str();
-        let mut suffix = name;
-        loop {
-            if let Some(service) = self
-                .entries
-                .get(suffix)
-                .and_then(|at| self.services.get(*at))
-            {
-                return service.join(&format!("domain/{name}")).ok();
-            }
-            suffix = suffix.split_once('.')?.1;
-        }
+        suffixes(name).find_map(|suffix| {
+            let service = self.services.get(*self.entries.get(suffix)?)?;
+            service.join(&format!("domain/{name}")).ok()
+        })
     }
 }
 
-/// `url` when it parses with the scheme `https`, no user name or password,
-/// and a host that is a DNS name outside the special-use names, so never an
-/// address, in any of the forms a URL parser reads as one. A port may be
-/// given. The path ends in `/`.
+/// `name` and each name it ends in on a label boundary, longest first:
+/// the entries of the bootstrap that may hold its service.
+pub fn suffixes(name: &DomainName) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(name.as_str()), |s| Some(s.split_once('.')?.1))
+}
+
+/// The URL that asks a service for `name`, from a service URL stored in
+/// `rdap_services`. It passes the rules of the bootstrap again, so a row
+/// written by hand cannot point the task at an address, and is `None`
+/// when it does not.
+#[must_use]
+pub fn domain_url(service: &str, name: &DomainName) -> Option<Url> {
+    https(service)?.join(&format!("domain/{name}")).ok()
+}
+
+/// `url` when it has at most [`MAX_SERVICE_URL`] bytes and parses with the
+/// scheme `https`, no user name or password, and a host that is a DNS name
+/// outside the special-use names, so never an address, in any of the forms
+/// a URL parser reads as one. A port may be given. The path ends in `/`.
 fn https(url: &str) -> Option<Url> {
+    if url.len() > MAX_SERVICE_URL {
+        return None;
+    }
     let mut url = Url::parse(url).ok()?;
     if url.scheme() != "https"
         || url.cannot_be_a_base()
@@ -192,9 +237,10 @@ struct Event {
 }
 
 /// What a registry's answer with `status` and `body` says of `name`: the
-/// date of its `expiration` event, or the earliest of several. `404`, an
-/// answer without the event, an event without a date and a date outside
-/// [`DATES`] are no data. Every other status, a body over [`MAX_ANSWER`]
+/// date of its `expiration` event, or the earliest of several. `404` is
+/// no data worded as a name the registry does not know. An answer without
+/// the event, an event without a date and a date outside [`DATES`] are no
+/// data. Every other status, a body over [`MAX_ANSWER`]
 /// bytes, a body that is not a domain object, one for another name and a
 /// date that does not parse fail. One leading UTF-8 byte order mark is
 /// passed over.
@@ -202,7 +248,7 @@ struct Event {
 pub fn registration(name: &DomainName, status: u16, body: &[u8]) -> Registration {
     match status {
         200 => {}
-        404 => return Registration::NoData,
+        404 => return Registration::Unknown(Failure::unknown(name)),
         _ => return Registration::Failed(Failure::status(status)),
     }
     if body.len() > MAX_ANSWER {

@@ -66,6 +66,22 @@ pub fn stage(valid: (Timestamp, Timestamp), threshold: Duration, now: Timestamp)
     }
 }
 
+/// The stage of a domain whose registration ends at `expires`, at `now`:
+/// past the warning point from `threshold` before it, and `Last` with less
+/// than a day left or after it. A registry gives no start, so the quarter
+/// of a certificate's lifetime has no part here.
+#[must_use]
+pub fn domain_stage(expires: Timestamp, threshold: Duration, now: Timestamp) -> Stage {
+    let threshold = Timestamp::try_from(threshold.as_millis()).unwrap_or(Timestamp::MAX);
+    if now < expires.saturating_sub(threshold) {
+        Stage::Fine
+    } else if expires.saturating_sub(now) < LAST_MS {
+        Stage::Last
+    } else {
+        Stage::Near
+    }
+}
+
 /// The thresholds of a monitor's warnings. `None` is off: a domain whose
 /// threshold is off is still asked for and shown, and warns of nothing.
 /// Only [`Expiry::new`] builds one, so the domain always covers the host.
@@ -140,9 +156,13 @@ pub enum Registration {
     Pending,
     /// The registration ends at this time.
     Expires(Timestamp),
-    /// No RDAP service for the domain, a `404`, or an answer without an
-    /// expiration event. Shown, and never warned of.
+    /// No RDAP service for the domain, or an answer without an expiration
+    /// event. Shown, and never warned of.
     NoData,
+    /// A `404`, no data that reads as `the registry does not know NAME`,
+    /// the text the failure holds. Stored as `no_data` with that text in
+    /// `error`.
+    Unknown(Failure),
     Failed(Failure),
 }
 
@@ -152,6 +172,7 @@ impl fmt::Display for Registration {
             Self::Pending => f.write_str("pending"),
             Self::Expires(at) => write!(f, "expires {}", crate::time::rfc3339_ms(*at)),
             Self::NoData => f.write_str("no data from the registry"),
+            Self::Unknown(why) => write!(f, "{why}"),
             Self::Failed(why) => write!(f, "failed: {why}"),
         }
     }

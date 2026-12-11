@@ -265,6 +265,19 @@ impl std::fmt::Display for OtherOrigin {
 
 impl std::error::Error for OtherOrigin {}
 
+/// The error of a redirect to a URL that is not `https`, from a client
+/// that follows only `https`.
+#[derive(Debug)]
+pub struct NotHttps;
+
+impl std::fmt::Display for NotHttps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("redirected to a URL that is not https")
+    }
+}
+
+impl std::error::Error for NotHttps {}
+
 /// Which redirects a client follows, fixed when it is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Follow {
@@ -273,6 +286,9 @@ pub(crate) enum Follow {
     /// Up to this many, each within the origin of the first request, the
     /// same scheme, host and port.
     Origin(usize),
+    /// Up to this many, each to an `https` URL, so no hop goes out in
+    /// plain text.
+    Https(usize),
 }
 
 /// Resolves a name to the addresses `Reach::Public` allows. The connection
@@ -332,6 +348,12 @@ impl Client {
     /// origin they were set for.
     pub fn within_origin(reach: Reach, redirects: usize) -> anyhow::Result<Self> {
         Self::build(reach, Follow::Origin(redirects), |builder| builder)
+    }
+
+    /// Like `new`, and a redirect to a URL that is not `https` fails with
+    /// [`NotHttps`] before it is followed.
+    pub fn https_only(reach: Reach, redirects: usize) -> anyhow::Result<Self> {
+        Self::build(reach, Follow::Https(redirects), |builder| builder)
     }
 
     /// Like `new`, and never through a proxy the environment names.
@@ -462,9 +484,10 @@ fn tls(
 /// Follows redirects as `follow` says, each to an address `reach` allows.
 /// The reach holds on every hop, also within the origin.
 fn policy(reach: Reach, follow: Follow) -> Policy {
-    let (redirects, origin_only) = match follow {
-        Follow::Any(n) => (n, false),
-        Follow::Origin(n) => (n, true),
+    let (redirects, origin_only, https_only) = match follow {
+        Follow::Any(n) => (n, false, false),
+        Follow::Origin(n) => (n, true, false),
+        Follow::Https(n) => (n, false, true),
     };
     if redirects == 0 {
         return Policy::none();
@@ -482,6 +505,8 @@ fn policy(reach: Reach, follow: Follow) -> Policy {
             attempt.error(NotPublic)
         } else if origin_only && elsewhere() {
             attempt.error(OtherOrigin)
+        } else if https_only && attempt.url().scheme() != "https" {
+            attempt.error(NotHttps)
         } else {
             limited.redirect(attempt)
         }
@@ -523,6 +548,13 @@ pub fn not_public(e: &reqwest::Error) -> bool {
 #[must_use]
 pub fn other_origin(e: &reqwest::Error) -> bool {
     causes(e).any(<dyn std::error::Error>::is::<OtherOrigin>)
+}
+
+/// True when a client built `https_only` refused a redirect to a URL that
+/// is not `https`.
+#[must_use]
+pub fn not_https(e: &reqwest::Error) -> bool {
+    causes(e).any(<dyn std::error::Error>::is::<NotHttps>)
 }
 
 /// Why a request failed, with its causes, cut to 200 characters. It never

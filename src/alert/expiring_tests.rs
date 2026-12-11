@@ -108,3 +108,33 @@ fn the_days_left_count_whole_days_and_say_when_it_is_past() {
         [1, 0, 0, -1, -1, -2].map(|n| serde_json::json!(n))
     );
 }
+
+#[test]
+fn a_domain_notice_adds_the_auto_renew_hint_to_slack_and_e_mail_only() {
+    let notice = Notice::MonitorExpiring(Expiring {
+        monitor: 4,
+        name: "API".into(),
+        what: What::Domain,
+        subject: "example.com".into(),
+        expires_at: NOT_AFTER,
+    });
+    let line = "[shop] API: domain example.com expires in 13 days (2026-12-22)";
+    let hint =
+        "check the registrar's auto-renew, as many renew a domain only on the day it expires";
+    let body: serde_json::Value = serde_json::from_str(&slack(&notice, AT)).unwrap();
+    assert_eq!(body["text"], format!("{line}\n{hint}"));
+    let mail: Mail =
+        serde_json::from_str(&notice.render(Kind::Email, 31, Some("shop"), AT).unwrap()).unwrap();
+    assert_eq!(mail.subject, line);
+    assert!(
+        mail.text
+            .contains(&format!("days_left: 13\nrenewal: {hint}\nat: ")),
+        "{}",
+        mail.text
+    );
+    // The webhook body stays as `docs/design.md` gives it.
+    assert_eq!(
+        notice.render(Kind::Webhook, 31, Some("shop"), AT).unwrap(),
+        r#"{"id":31,"type":"monitor.expiring","project":"shop","at":"2026-12-09T09:00:00Z","monitor":{"id":4,"name":"API"},"expiring":{"what":"domain","name":"example.com","expires_at":"2026-12-22T23:59:59Z","days_left":13}}"#
+    );
+}

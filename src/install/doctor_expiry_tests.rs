@@ -61,7 +61,7 @@ fn off() -> Held {
 #[test]
 fn a_certificate_past_its_point_warns_with_the_days_left_and_the_note() {
     assert_eq!(
-        check(&[api(), blog(), off()], now()),
+        check(&[api(), blog(), off()], &Domains::default(), now()),
         not_ok(
             "expiry",
             Status::Warn,
@@ -80,7 +80,7 @@ fn a_certificate_past_its_point_warns_with_the_days_left_and_the_note() {
         "2026-12-18T12:00:00Z",
     );
     assert_eq!(
-        check(&[api(), late], now()).detail,
+        check(&[api(), late], &Domains::default(), now()).detail,
         "monitor 1 (API): certificate for api.example.com expires in 10 days (2026-12-30); \
          monitor 4 (Shop): certificate for shop.example:8443 expired 1 day ago (2026-12-18)"
     );
@@ -89,7 +89,7 @@ fn a_certificate_past_its_point_warns_with_the_days_left_and_the_note() {
 #[test]
 fn ok_names_the_nearest_certificate_it_warns_about_and_the_note() {
     assert_eq!(
-        check(&[blog(), off()], now()),
+        check(&[blog(), off()], &Domains::default(), now()),
         ok(
             "expiry",
             format!(
@@ -99,11 +99,11 @@ fn ok_names_the_nearest_certificate_it_warns_about_and_the_note() {
         )
     );
     assert_eq!(
-        check(&[off()], now()),
+        check(&[off()], &Domains::default(), now()),
         ok("expiry", "no monitor holds a certificate it warns about")
     );
     assert_eq!(
-        check(&[], now()),
+        check(&[], &Domains::default(), now()),
         ok("expiry", "no monitor holds a certificate it warns about")
     );
 }
@@ -211,12 +211,17 @@ fn root() -> Held {
 #[test]
 fn a_certificate_that_never_expires_is_never_the_nearest() {
     assert_eq!(
-        check(&[root(), api()], ms("2026-12-01T00:00:00Z")).detail,
+        check(
+            &[root(), api()],
+            &Domains::default(),
+            ms("2026-12-01T00:00:00Z")
+        )
+        .detail,
         "every certificate is before its warning point; the nearest is monitor 1 (API): \
          certificate for api.example.com expires in 29 days (2026-12-30)"
     );
     assert_eq!(
-        check(&[root()], now()),
+        check(&[root()], &Domains::default(), now()),
         ok(
             "expiry",
             "no certificate a monitor warns about ever expires"

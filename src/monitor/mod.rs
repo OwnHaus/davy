@@ -57,6 +57,16 @@ pub mod name;
 #[cfg(test)]
 mod name_tests;
 pub mod rdap;
+pub mod rdap_store;
+#[cfg(test)]
+mod rdap_store_tests;
+pub mod rdap_task;
+#[cfg(test)]
+mod rdap_task_limits_tests;
+#[cfg(test)]
+mod rdap_task_tests;
+#[cfg(test)]
+mod rdap_testing;
 #[cfg(test)]
 mod rdap_tests;
 #[cfg(test)]

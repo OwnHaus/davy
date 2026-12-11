@@ -62,15 +62,79 @@ fn each_captured_answer_reads_as_its_registry_gave_it() {
     );
     // A ccTLD registry that leaves the expiration event out.
     assert_eq!(read("sidn.nl", 200, "sidn.nl.json"), Registration::NoData);
-    // A 404 with an empty body, and one with the registry's own JSON.
+    // A 404 with an empty body, and one with the registry's own JSON,
+    // which never reaches the text.
     let gone = "no-such-name-q7x2k9z4";
-    assert_eq!(
-        read(&format!("{gone}.com"), 404, "not-found.com.json"),
-        Registration::NoData
+    for (domain, file) in [
+        (format!("{gone}.com"), "not-found.com.json"),
+        (format!("{gone}.co.uk"), "not-found.co.uk.json"),
+    ] {
+        let got = read(&domain, 404, file);
+        assert_eq!(
+            got,
+            Registration::Unknown(Failure::stored(format!(
+                "the registry does not know {domain}"
+            )))
+        );
+        assert_eq!(
+            got.to_string(),
+            format!("the registry does not know {domain}")
+        );
+    }
+}
+
+#[test]
+fn the_pairs_of_a_bootstrap_are_each_entry_with_its_service() {
+    let b = bootstrap(
+        r#"{"services":[
+            [["com","net"],["https://rdap.example.org/com"]],
+            [["co.uk"],["http://plain.example.org/","https://rdap.example.net:8443/uk/"]],
+            [["xyz"],["https://127.0.0.1/"]]]}"#,
     );
+    let pairs = [
+        ("co.uk", "https://rdap.example.net:8443/uk/"),
+        ("com", "https://rdap.example.org/com/"),
+        ("net", "https://rdap.example.org/com/"),
+    ];
+    let want: Vec<_> = pairs
+        .iter()
+        .map(|(e, u)| ((*e).to_owned(), (*u).to_owned()))
+        .collect();
+    assert_eq!(b.pairs(), want);
+}
+
+#[test]
+fn a_stored_service_url_passes_the_rules_of_the_bootstrap_again() {
+    let ask =
+        |service: &str| super::rdap::domain_url(service, &name("example.com")).map(String::from);
+    let want = Some("https://rdap.example.org/v1/domain/example.com".to_owned());
+    assert_eq!(ask("https://rdap.example.org/v1"), want);
+    assert_eq!(ask("https://rdap.example.org/v1/"), want);
+    for refused in [
+        "http://rdap.example.org/",
+        "https://127.0.0.1/",
+        "https://localhost/",
+        "https://[::1]/",
+        "https://user@rdap.example.org/",
+        "not a url",
+    ] {
+        assert_eq!(ask(refused), None, "{refused}");
+    }
+}
+
+#[test]
+fn the_suffixes_of_a_name_run_longest_first() {
+    let n = name("a.b.example.co.uk");
+    let got: Vec<_> = super::rdap::suffixes(&n).collect();
     assert_eq!(
-        read(&format!("{gone}.co.uk"), 404, "not-found.co.uk.json"),
-        Registration::NoData
+        got,
+        [
+            "a.b.example.co.uk",
+            "b.example.co.uk",
+            "example.co.uk",
+            "co.uk",
+            "uk"
+        ]
     );
 }
 
@@ -508,4 +572,24 @@ fn a_bootstrap_of_more_than_10000_services_entries_or_urls_is_refused() {
             Err("bootstrap holds too many entries".to_owned())
         );
     }
+}
+
+#[test]
+fn a_service_url_over_2048_bytes_is_dropped() {
+    // A URL of `len` bytes: the host and a path of `a`s.
+    let long = |len: usize| {
+        let head = "https://rdap.example.net/";
+        format!("{head}{}/", "a".repeat(len - head.len() - 1))
+    };
+    let at_cap = long(2048);
+    let over = long(2049);
+    let file = |u: &str| format!(r#"{{"services":[[["com"],["{u}"]]]}}"#);
+    let b = Bootstrap::parse(file(&at_cap).as_bytes()).unwrap();
+    assert_eq!(b.pairs(), [("com".to_owned(), at_cap.clone())]);
+    let b = Bootstrap::parse(file(&over).as_bytes()).unwrap();
+    assert_eq!(b.pairs(), []);
+    // A stored row is held to the same cap.
+    let ask = |service: &str| super::rdap::domain_url(service, &name("example.com"));
+    assert!(ask(&at_cap).is_some());
+    assert_eq!(ask(&over), None);
 }

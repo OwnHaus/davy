@@ -163,8 +163,9 @@ pub(super) fn forget(c: &Connection, project: i64, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// How long after its `notAfter` a warning's row stays.
-const KEPT_MS: Timestamp = 30 * 24 * 3600 * 1000;
+/// How long after its `notAfter` a warning's row stays. A domain whose
+/// date is this far past warns of it no more.
+pub(super) const KEPT_MS: Timestamp = 30 * 24 * 3600 * 1000;
 /// The most rows one sweep deletes.
 const SWEEP_ROWS: i64 = 1000;
 

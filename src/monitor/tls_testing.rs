@@ -218,7 +218,7 @@ pub(crate) fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(default_provider())
 }
 
@@ -262,6 +262,11 @@ pub(crate) fn trusting(root: &Issued) -> Arc<dyn ServerCertVerifier> {
 pub(crate) struct Presented(Mutex<Arc<CertifiedKey>>);
 
 impl Presented {
+    /// A server's chain, `chain`, its leaf first.
+    pub(crate) fn new(chain: &[&Issued]) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(certified(chain))))
+    }
+
     /// Presents `chain`, its leaf first, from the next full handshake on.
     pub(crate) fn present(&self, chain: &[&Issued]) {
         *self.0.lock().unwrap() = certified(chain);
@@ -294,7 +299,7 @@ pub(crate) async fn serve(leaf: &Issued, root: &Issued) -> u16 {
 /// Like [`serve`] with `chain`, its leaf first, and the handle that
 /// replaces it. The server resumes sessions, as most servers do.
 pub(crate) async fn serve_chain(chain: &[&Issued]) -> (u16, Arc<Presented>) {
-    let presented = Arc::new(Presented(Mutex::new(certified(chain))));
+    let presented = Presented::new(chain);
     let config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .unwrap()

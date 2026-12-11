@@ -112,7 +112,7 @@ fn health(
     Ok(super::health::routes(health))
 }
 
-type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 7];
+type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 8];
 
 /// The usage flusher, stopped between two sends rather than aborted, so a
 /// job it sent is never left without an answer.
@@ -226,12 +226,48 @@ fn tasks(
             ("drop rules", tokio::spawn(drops)),
             ("quotas", tokio::spawn(quotas)),
             ("status pages", tokio::spawn(super::status::keep(status))),
+            ("rdap", rdap(data, sender, warns)?),
         ],
         Flusher {
             stop,
             task: tokio::spawn(flusher),
         },
     ))
+}
+
+/// The RDAP task, which asks registries when domains expire, under
+/// `--unstable-uptime`, and without it, or without a task to run, a task
+/// that does nothing, so no RDAP request goes out.
+fn rdap(
+    data: &std::path::Path,
+    sender: &store::Sender,
+    unstable: bool,
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    let Some(task) = rdap_task(unstable, monitor::rdap_task::Task::new) else {
+        return Ok(tokio::spawn(std::future::pending()));
+    };
+    Ok(tokio::spawn(monitor::rdap_task::run(
+        store::open(data)?,
+        sender.clone(),
+        task,
+    )))
+}
+
+/// The RDAP task `new` builds, under `--unstable-uptime` only. A task that
+/// cannot be built, as where the addresses of this host cannot be read,
+/// is reported and left out, so the server still starts.
+fn rdap_task<T>(unstable: bool, new: impl FnOnce() -> anyhow::Result<T>) -> Option<T> {
+    if !unstable {
+        return None;
+    }
+    new()
+        .inspect_err(|e| {
+            self_report::warn(
+                "monitor",
+                format!("domain expiry is off, as the RDAP task cannot start: {e:#}"),
+            );
+        })
+        .ok()
 }
 
 /// Stops the tasks. They hold senders, and the writer thread ends only when

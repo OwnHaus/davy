@@ -82,7 +82,9 @@ pub(super) fn stored(c: &Connection, id: i64) -> Result<Option<(String, Option<D
 
 /// The registration of a row of `rdap_domains`, from its `state`,
 /// `expires_at` and `error`. A missing row has not been asked for yet,
-/// like `pending`. A row in no form Davy writes reads as a failure.
+/// like `pending`. `no_data` with an error is a `404`, whose error is
+/// `the registry does not know NAME`. A row in no form Davy writes reads
+/// as a failure.
 #[must_use]
 pub fn registration(
     state: Option<&str>,
@@ -92,7 +94,9 @@ pub fn registration(
     match (state, expires_at) {
         (None | Some("pending"), _) => Registration::Pending,
         (Some("ok"), Some(at)) => Registration::Expires(at),
-        (Some("no_data"), _) => Registration::NoData,
+        (Some("no_data"), _) => error.map_or(Registration::NoData, |text| {
+            Registration::Unknown(Failure::stored(text))
+        }),
         (Some("failed"), _) => Registration::Failed(Failure::stored(
             error.unwrap_or_else(|| "no reason stored".to_owned()),
         )),
@@ -109,7 +113,7 @@ pub struct ListedDomain {
     /// `pending`, `ok`, `no_data` or `failed`.
     pub state: &'static str,
     pub expires_at: Option<Timestamp>,
-    /// Davy's text for a failure.
+    /// Davy's text for a failure, or for a `404` under `no_data`.
     pub error: Option<String>,
     #[serde(skip)]
     pub registration: Registration,
@@ -128,6 +132,7 @@ pub(super) fn listed_at(r: &Row<'_>, at: usize) -> rusqlite::Result<Option<Liste
         Registration::Pending => ("pending", None, None),
         Registration::Expires(at) => ("ok", Some(*at), None),
         Registration::NoData => ("no_data", None, None),
+        Registration::Unknown(why) => ("no_data", None, Some(why.as_str().to_owned())),
         Registration::Failed(why) => ("failed", None, Some(why.as_str().to_owned())),
     };
     Ok(Some(ListedDomain {

@@ -29,16 +29,17 @@ const BOOTSTRAP: [&str; 3] = [
 ];
 
 // Bytes read as a registry's answer for each name and as a bootstrap file:
-// a failure is only ever Davy's own text, a date is in the window, and
-// every URL a bootstrap gives is https, with no user name or password, on
-// a DNS name that is not special-use, and ends in `domain/` and the name
-// asked for.
+// a failure is only ever Davy's own text, a 404 always reads as a name the
+// registry does not know, a date is in the window, and every URL a
+// bootstrap gives is https, with no user name or password, on a DNS name
+// that is not special-use, and ends in `domain/` and the name asked for.
 fuzz_target!(|data: &[u8]| {
     for name in NAMES {
         let name = DomainName::parse(name).expect("a name");
         for status in [200, 404, 503] {
             match registration(&name, status, data) {
                 Registration::Failed(why) => {
+                    assert_ne!(status, 404);
                     let why = why.as_str();
                     assert!(
                         FAILURES.contains(&why) || why == format!("registry answered {status}"),
@@ -49,7 +50,12 @@ fuzz_target!(|data: &[u8]| {
                     assert_eq!(status, 200);
                     assert!(DATES.contains(&at), "{at}");
                 }
-                Registration::NoData => assert_ne!(status, 503),
+                Registration::NoData => assert_eq!(status, 200),
+                Registration::Unknown(why) => {
+                    assert_eq!(status, 404);
+                    let known = format!("the registry does not know {}", name.as_str());
+                    assert_eq!(why.as_str(), known);
+                }
                 Registration::Pending => panic!("an answer is never pending"),
             }
         }
