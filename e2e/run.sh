@@ -493,7 +493,8 @@ print(f'retention command: davy project retention -- -x set logs to {set_["logs_
 PY
 node "$ROOT/e2e/drops.mjs" "$BIN" "$SCRATCH/data" "$URL" "$TOKEN"
 node "$ROOT/e2e/tokens.mjs" "$BIN" "$SCRATCH/data" "$URL"
-"$BIN" feedback --data "$SCRATCH/data" | grep -qx '  tried: e2e tried' || { echo 'davy feedback does not list the MCP report'; exit 1; }
+"$BIN" feedback --data "$SCRATCH/data" >"$SCRATCH/feedback.txt"
+grep -qx '  tried: e2e tried' "$SCRATCH/feedback.txt" || { echo 'davy feedback does not list the MCP report'; exit 1; }
 "$BIN" usage --data "$SCRATCH/data" --project e2e-connect --json > "$SCRATCH/usage.json"
 python3 - "$SCRATCH/usage.json" <<'PY'
 import json,sys
