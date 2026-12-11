@@ -212,10 +212,10 @@ fn the_migration_goes_down_and_up_again() {
     // 28, which go with the ledger, sign-in through a provider, 29, e-mail
     // confirmations, 30, the issue caps, 31, removed projects, 32,
     // traces, 33, status pages, 34, HTTP requests, 35, certificates, 36,
-    // TCP checks, 37, and DNS checks, 38.
-    let before = store::SCHEMA_VERSION - 21;
+    // TCP checks, 37, DNS checks, 38, and domains, 39.
+    let before = store::SCHEMA_VERSION - 22;
     c.execute_batch(&format!(
-        "{dns} {tcp} {cert} {http} {status} {traces} {removal} {cap} {confirm} {} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
+        "{domain} {dns} {tcp} {cert} {http} {status} {traces} {removal} {cap} {confirm} {} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
         crate::accounts::sso::UNDO,
         crate::ledger::UNDO,
         crate::tokens::UNDO,
@@ -227,6 +227,7 @@ fn the_migration_goes_down_and_up_again() {
         crate::vercel::UNDO,
         tcp = crate::monitor::tcp_store::UNDO,
         dns = crate::monitor::dns_store::UNDO,
+        domain = crate::monitor::domain_store::UNDO,
         cert = crate::monitor::cert_store::UNDO,
         http = crate::monitor::http_store::UNDO,
         status = crate::status::UNDO,

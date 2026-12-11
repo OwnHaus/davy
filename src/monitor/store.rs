@@ -149,6 +149,7 @@ pub fn add(c: &Connection, project: i64, m: &NewMonitor, now: Timestamp) -> Resu
     );
     let id = c.last_insert_rowid();
     write_kind(c, id, m)?;
+    super::domain_store::write(c, id, m.expiry.as_ref(), now)?;
     // The interval in force from now, which the status rollup judges each
     // gap between checks by.
     c.execute(
@@ -459,6 +460,9 @@ pub struct Listed {
     /// What an HTTP monitor sends. None for every other kind.
     #[serde(flatten)]
     pub request: Option<Request>,
+    /// The domain the monitor names and its registration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<super::domain_store::ListedDomain>,
 }
 
 /// What an HTTP monitor sends, as a listing shows it: the header names and
@@ -514,8 +518,10 @@ fn listed(c: &Connection, id: Option<i64>) -> Result<Vec<Listed>> {
         "SELECT m.id,p.slug,m.name,coalesce(m.url,'/api/heartbeat/'||m.heartbeat_token,{tcp},{dns},'check-in '||m.slug),m.state,m.last_check_at,
          (SELECT started_at FROM incidents i WHERE i.monitor_id=m.id AND i.resolved_at IS NULL),
          m.slug,m.source,m.kind,m.every_s,m.months,m.cron,m.zone,m.config_changes,
-         m.url,m.method,m.headers,m.body,m.expect,m.keyword,m.statuses,m.redirects,m.timeout_s
-         FROM monitors m JOIN projects p ON p.id=m.project_id WHERE ?1 IS NULL OR m.id=?1 ORDER BY m.id",
+         m.url,m.method,m.headers,m.body,m.expect,m.keyword,m.statuses,m.redirects,m.timeout_s,
+         m.domain,m.domain_expiry_s,d.state,d.expires_at,d.error
+         FROM monitors m JOIN projects p ON p.id=m.project_id LEFT JOIN rdap_domains d ON d.name=m.domain
+         WHERE ?1 IS NULL OR m.id=?1 ORDER BY m.id",
         tcp = super::tcp_store::TARGET_SQL,
         dns = super::dns_store::TARGET_SQL,
     ))?;
@@ -539,6 +545,7 @@ fn listed(c: &Connection, id: Option<i64>) -> Result<Vec<Listed>> {
             last_check_at: r.get(5)?,
             open_since: r.get(6)?,
             request,
+            domain: super::domain_store::listed_at(r, 24)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

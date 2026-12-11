@@ -35,9 +35,9 @@ fn dns(name: &str, record: &str, expect: &str, resolver: Option<&str>) -> Column
     )
 }
 
-/// The flags of TCP and DNS checks, none of which `--help` or a clap
-/// error shows before step 17.
-const HIDDEN: [&str; 10] = [
+/// The flags of TCP and DNS checks and of domains, none of which `--help`
+/// or a clap error shows before step 17.
+const HIDDEN: [&str; 13] = [
     "--tcp",
     "--tls",
     "--no-tls",
@@ -48,7 +48,14 @@ const HIDDEN: [&str; 10] = [
     "--resolver",
     "--no-resolver",
     "RECORD",
+    "--domain",
+    "--domain-expiry",
+    "--no-domain",
 ];
+
+/// The hint `add` prints for a monitor whose host is `example.com`.
+const EXAMPLE_HINT: &str =
+    "note: add --domain example.com to warn 30 days before the registration of example.com ends\n";
 
 #[test]
 fn dns_flags_are_hidden_and_off_without_unstable_uptime() {
@@ -132,7 +139,10 @@ fn add_stores_a_dns_check_and_edit_changes_it() {
     ];
     let (r, out, err) = on(&data, &spf);
     r.unwrap();
-    assert_eq!((out.as_str(), err.as_str()), ("1\texample.com TXT\n", ""));
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        ("1\texample.com TXT\n", EXAMPLE_HINT)
+    );
     let edits: [(&[&str], Columns); 5] = [
         (
             &["--expect", "a\"b", "--expect", "c\\065"],
@@ -432,7 +442,7 @@ fn add_warns_when_the_resolver_is_not_public_or_off_port_53() {
     ];
     let (r, _, err) = on(&data, &add);
     r.unwrap();
-    assert_eq!(err, "");
+    assert_eq!(err, EXAMPLE_HINT);
     let other_port = [
         "add",
         "shop",
@@ -446,8 +456,10 @@ fn add_warns_when_the_resolver_is_not_public_or_off_port_53() {
     r.unwrap();
     assert_eq!(
         err,
-        "note: a server run with --reach public asks a resolver only on port 53, so it fails \
-         this check as \"address is not public\". Give --resolver 9.9.9.9 to ask a public \
-         resolver\n"
+        format!(
+            "note: a server run with --reach public asks a resolver only on port 53, so it \
+             fails this check as \"address is not public\". Give --resolver 9.9.9.9 to ask a \
+             public resolver\n{EXAMPLE_HINT}"
+        )
     );
 }

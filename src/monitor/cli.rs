@@ -6,7 +6,9 @@ use super::{
     CheckUrl, Expect, NewMonitor, Target,
     checkin::MonitorSlug,
     cli_dns::{DnsEditFlags, DnsFlags},
+    cli_domain::{DomainEditFlags, DomainFlags},
     cli_request::{self, RequestFlags},
+    domain_store::ListedDomain,
     edit::Edit,
     http::{HttpTarget, Method},
     name::Host,
@@ -97,6 +99,8 @@ pub struct Add {
     tls: bool,
     #[command(flatten)]
     dns: DnsFlags,
+    #[command(flatten)]
+    domain: DomainFlags,
     /// Default 60s for --url, 1h for --heartbeat.
     #[arg(long, value_parser = duration)]
     every: Option<Duration>,
@@ -123,7 +127,8 @@ pub struct Add {
     "project", "name", "every", "url", "keyword", "no_keyword", "status_only", "timeout", "grace",
     "slug", "no_slug", "method", "header", "basic_auth", "bearer", "no_headers", "body", "no_body",
     "expect_status", "no_expect_status", "no_redirects", "redirects", "tls_expiry", "tcp", "tls",
-    "no_tls", "dns", "record", "expect", "no_expect", "resolver", "no_resolver",
+    "no_tls", "dns", "record", "expect", "no_expect", "resolver", "no_resolver", "domain",
+    "domain_expiry", "no_domain",
 ])))]
 #[command(group(ArgGroup::new("search").args(["keyword", "no_keyword", "status_only"])))]
 // clap lists every member of a required group in the usage line, hidden
@@ -206,6 +211,8 @@ pub struct EditArgs {
     no_tls: bool,
     #[command(flatten)]
     dns: DnsEditFlags,
+    #[command(flatten)]
+    domain: DomainEditFlags,
     #[arg(long)]
     json: bool,
 }
@@ -256,8 +263,9 @@ pub fn run(
             let tcp = args.tcp.as_ref().map(|_| "--tcp");
             let tls = args.tls_expiry.map(|_| "--tls-expiry");
             let flag = args.request.given().or(tcp).or(tls);
-            gate(unstable, flag.or_else(|| args.dns.given()))?;
-            add(out, err, stdin, &args)?;
+            let flag = flag.or_else(|| args.dns.given());
+            gate(unstable, flag.or_else(|| args.domain.given()))?;
+            add(out, err, stdin, &args, unstable)?;
         }
         Monitor::List { data, json } => list(out, &data, json, unstable)?,
         Monitor::Edit(args) => {
@@ -305,6 +313,7 @@ fn add(
     err: &mut impl Write,
     stdin: &mut dyn Read,
     args: &Add,
+    unstable: bool,
 ) -> anyhow::Result<()> {
     let target = match (&args.url, &args.tcp, args.dns.target(args.timeout)?) {
         (_, _, Some(dns)) => dns,
@@ -324,6 +333,7 @@ fn add(
     if let Some(Threshold(tls)) = args.tls_expiry {
         m = m.with_tls_expiry(tls).map_err(anyhow::Error::msg)?;
     }
+    let m = args.domain.apply(m)?;
     let mut c = crate::store::open(&args.data)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let project = crate::store::live_project(&tx, &args.project)?.map_err(anyhow::Error::msg)?;
@@ -334,6 +344,13 @@ fn add(
         writeln!(err, "{note}")?;
     }
     if let Some(note) = args.dns.note(Path::new(super::dns_check::RESOLV_CONF)) {
+        writeln!(err, "{note}")?;
+    }
+    // The hint names a flag that is off without --unstable-uptime.
+    if let Some(hint) = args.domain.hint(&m).filter(|_| unstable) {
+        writeln!(err, "{hint}")?;
+    }
+    if let Some(note) = args.domain.note() {
         writeln!(err, "{note}")?;
     }
     Ok(())
@@ -378,6 +395,7 @@ impl EditArgs {
             .into_iter()
             .find_map(|(given, flag)| given.then_some(flag))
             .or_else(|| self.dns.given())
+            .or_else(|| self.domain.given())
         })
     }
 
@@ -413,7 +431,7 @@ impl EditArgs {
             r.expect_status.clone().map(Some)
         };
         let url = self.url.as_deref().map(CheckUrl::parse).transpose();
-        Ok(Edit {
+        Ok(self.domain.change(Edit {
             project: None,
             name: self.name.clone(),
             every: self.every,
@@ -431,7 +449,7 @@ impl EditArgs {
             tcp: self.tcp.clone(),
             tls: (self.tls || self.no_tls).then_some(self.tls),
             ..self.dns.change()
-        })
+        }))
     }
 }
 
@@ -482,6 +500,9 @@ fn edit(
     if let Some(note) = change.method.and_then(cli_request::note) {
         writeln!(err, "{note}")?;
     }
+    if let Some(note) = args.domain.note() {
+        writeln!(err, "{note}")?;
+    }
     Ok(())
 }
 
@@ -494,6 +515,7 @@ fn slug(s: &str) -> anyhow::Result<MonitorSlug> {
 fn shown(mut m: Listed, unstable: bool) -> Listed {
     if !unstable {
         m.request = None;
+        m.domain = None;
     }
     m
 }
@@ -523,13 +545,29 @@ fn list(out: &mut impl Write, data: &Path, json: bool, unstable: bool) -> anyhow
         if unstable {
             write!(
                 out,
-                "\t{}",
-                m.request.as_ref().map_or_else(|| "-".into(), sends)
+                "\t{}\t{}",
+                m.request.as_ref().map_or_else(|| "-".into(), sends),
+                m.domain.as_ref().map_or_else(|| "-".into(), domain)
             )?;
         }
         writeln!(out)?;
     }
     Ok(())
+}
+
+/// A monitor's domain in one column: its name, what Davy knows of its
+/// registration and, when off, that it warns of nothing.
+fn domain(d: &ListedDomain) -> String {
+    let off = if d.expiry_s.is_none() {
+        " (warning off)"
+    } else {
+        ""
+    };
+    format!(
+        "{} {}{off}",
+        safe(&d.name),
+        safe(&d.registration.to_string())
+    )
 }
 
 /// What an HTTP check sends, in one column: its method, header names, the

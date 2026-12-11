@@ -204,7 +204,7 @@ fn add_stores_what_an_http_check_sends() {
     assert_eq!(
         out,
         "1\tshop\tapi\tpending\thttps://shop.example/health\t-\t-\t\
-         POST headers Content-Type,Authorization body 13 bytes expect 200-299,301 redirects none\n"
+         POST headers Content-Type,Authorization body 13 bytes expect 200-299,301 redirects none\t-\n"
     );
 }
 
@@ -440,6 +440,8 @@ fn the_old_json_fields_are_unchanged() {
 
 #[path = "cli_dns_tests.rs"]
 mod dns;
+#[path = "cli_domain_tests.rs"]
+mod domain;
 #[path = "cli_edit_tests.rs"]
 mod edit;
 #[path = "cli_flag_tests.rs"]

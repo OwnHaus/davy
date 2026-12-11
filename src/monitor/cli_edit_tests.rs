@@ -230,7 +230,7 @@ fn an_edit_repairs_a_column_that_no_longer_parses() {
     r.unwrap();
     assert_eq!(
         out,
-        format!("1\tshop\tapi\tpending\t{URL}\t-\t-\tunreadable: {host}\n")
+        format!("1\tshop\tapi\tpending\t{URL}\t-\t-\tunreadable: {host}\t-\n")
     );
     let (r, out, _) = on(&data, &["list", "--json"]);
     r.unwrap();
@@ -292,7 +292,7 @@ fn an_edit_repairs_a_column_of_the_wrong_type() {
         out,
         format!(
             "1\tshop\tapi\tpending\t{URL}\t-\t-\tunreadable: HTTP monitor 1: the column headers \
-             holds a value of the wrong type\n"
+             holds a value of the wrong type\t-\n"
         )
     );
     edited(&data, &["--no-headers", "--no-body"]);

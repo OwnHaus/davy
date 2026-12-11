@@ -331,7 +331,7 @@ fn the_migration_adds_both_tables_to_a_store_of_version_19() {
     let mut c = memory();
     write(&c, &rows(vec![row("2026-11-23", 1, 1, 1)])).unwrap();
     c.execute_batch(&format!(
-        "{dns} {tcp} {cert} {http} {status} {traces} {removal} {cap} {confirm} {} {} {} {} {} {} {} {} {UNDO} PRAGMA user_version=19;",
+        "{domain} {dns} {tcp} {cert} {http} {status} {traces} {removal} {cap} {confirm} {} {} {} {} {} {} {} {} {UNDO} PRAGMA user_version=19;",
         crate::accounts::sso::UNDO,
         crate::ledger::UNDO,
         crate::tokens::UNDO,
@@ -342,6 +342,7 @@ fn the_migration_adds_both_tables_to_a_store_of_version_19() {
         crate::vercel::UNDO,
         tcp = crate::monitor::tcp_store::UNDO,
         dns = crate::monitor::dns_store::UNDO,
+        domain = crate::monitor::domain_store::UNDO,
         cert = crate::monitor::cert_store::UNDO,
         http = crate::monitor::http_store::UNDO,
         status = crate::status::UNDO,

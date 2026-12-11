@@ -9,6 +9,7 @@ use crate::{
         checkin_store_tests::{memory, send},
         http::HttpTarget,
         http_store,
+        name::DomainName,
         store::{self, Added},
     },
 };
@@ -265,6 +266,18 @@ fn a_monitor_made_by_check_ins_only_takes_a_new_name() {
         Edit {
             slug: Some(None),
             name: Some("Sync".into()),
+            ..Edit::default()
+        },
+        Edit {
+            domain: Some(Some(DomainName::parse("example.com").unwrap())),
+            ..Edit::default()
+        },
+        Edit {
+            domain: Some(None),
+            ..Edit::default()
+        },
+        Edit {
+            domain_expiry: Some(None),
             ..Edit::default()
         },
     ];

@@ -2,8 +2,9 @@
 //! certificate expiry" and "Domain expiry" in `docs/design.md`).
 
 use super::name::{DomainName, Host};
+use super::rdap::Failure;
 use crate::event::Timestamp;
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 /// How long before `notAfter` a certificate warns by default.
 pub const DEFAULT_TLS: Duration = Duration::from_hours(14 * 24);
@@ -65,12 +66,13 @@ pub fn stage(valid: (Timestamp, Timestamp), threshold: Duration, now: Timestamp)
     }
 }
 
-/// The thresholds of a monitor's warnings. `None` is off. Only
-/// [`Expiry::new`] builds one, so the domain always covers the host.
+/// The thresholds of a monitor's warnings. `None` is off: a domain whose
+/// threshold is off is still asked for and shown, and warns of nothing.
+/// Only [`Expiry::new`] builds one, so the domain always covers the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expiry {
     tls: Option<Duration>,
-    domain: Option<(DomainName, Duration)>,
+    domain: Option<(DomainName, Option<Duration>)>,
 }
 
 impl Default for Expiry {
@@ -92,7 +94,7 @@ impl Expiry {
     /// domain either.
     pub fn new(
         tls: Option<Duration>,
-        domain: Option<(DomainName, Duration)>,
+        domain: Option<(DomainName, Option<Duration>)>,
         host: Option<&Host>,
     ) -> Result<Self, String> {
         let (low, high) = THRESHOLDS;
@@ -101,7 +103,7 @@ impl Expiry {
             return Err("the TLS expiry warning is 1 to 90 days ahead".into());
         }
         if let Some((name, threshold)) = &domain {
-            if !within(*threshold) {
+            if threshold.is_some_and(|d| !within(d)) {
                 return Err("the domain expiry warning is 1 to 90 days ahead".into());
             }
             match host {
@@ -112,9 +114,7 @@ impl Expiry {
                     ));
                 }
                 Some(host) if !name.covers(host) => {
-                    return Err(format!(
-                        "{name} is not {host} or a parent of it, name a parent or drop it with --no-domain"
-                    ));
+                    return Err(format!("{name} is not {host} or a parent of it"));
                 }
                 Some(Host::Name(_)) => {}
             }
@@ -126,9 +126,33 @@ impl Expiry {
         self.tls
     }
 
-    pub fn domain(&self) -> Option<(&DomainName, Duration)> {
+    pub fn domain(&self) -> Option<(&DomainName, Option<Duration>)> {
         self.domain
             .as_ref()
             .map(|(name, threshold)| (name, *threshold))
+    }
+}
+
+/// What Davy knows of a domain's registration, a row of `rdap_domains`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Registration {
+    /// Not asked for yet.
+    Pending,
+    /// The registration ends at this time.
+    Expires(Timestamp),
+    /// No RDAP service for the domain, a `404`, or an answer without an
+    /// expiration event. Shown, and never warned of.
+    NoData,
+    Failed(Failure),
+}
+
+impl fmt::Display for Registration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pending => f.write_str("pending"),
+            Self::Expires(at) => write!(f, "expires {}", crate::time::rfc3339_ms(*at)),
+            Self::NoData => f.write_str("no data from the registry"),
+            Self::Failed(why) => write!(f, "failed: {why}"),
+        }
     }
 }

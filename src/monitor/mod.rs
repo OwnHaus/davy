@@ -18,6 +18,7 @@ mod checkin_store_tests;
 mod checkin_tests;
 pub mod cli;
 mod cli_dns;
+mod cli_domain;
 mod cli_request;
 #[cfg(test)]
 mod cli_tests;
@@ -39,6 +40,9 @@ mod dns_store_tests;
 mod dns_testing;
 #[cfg(test)]
 mod dns_tests;
+pub mod domain_store;
+#[cfg(test)]
+mod domain_store_tests;
 pub mod edit;
 pub mod expiry;
 #[cfg(test)]
@@ -52,6 +56,9 @@ mod http_tests;
 pub mod name;
 #[cfg(test)]
 mod name_tests;
+pub mod rdap;
+#[cfg(test)]
+mod rdap_tests;
 #[cfg(test)]
 mod request_tests;
 pub(crate) mod retention;
@@ -195,8 +202,9 @@ pub struct NewMonitor {
     pub name: String,
     pub target: Target,
     pub every: Duration,
-    /// The warnings of an HTTP monitor or a TCP monitor with TLS, `None`
-    /// for a monitor that reads no certificate.
+    /// The warnings of an HTTP monitor or a TCP monitor with TLS, and of
+    /// any monitor that names a domain. `None` for a monitor that reads no
+    /// certificate and names no domain.
     pub expiry: Option<expiry::Expiry>,
 }
 
@@ -254,20 +262,66 @@ impl NewMonitor {
     /// or none, in place of the 14 days it starts with. Only an HTTP
     /// monitor and a TCP monitor with TLS read a certificate.
     pub fn with_tls_expiry(mut self, tls: Option<Duration>) -> Result<Self, String> {
-        if let Target::Tcp { tls: false, .. } = self.target {
-            return Err(
-                "a TCP check without --tls reads no certificate, so it takes no --tls-expiry"
-                    .into(),
-            );
+        match self.target {
+            Target::Tcp { tls: false, .. } => {
+                return Err(
+                    "a TCP check without --tls reads no certificate, so it takes no --tls-expiry"
+                        .into(),
+                );
+            }
+            Target::Dns { .. } => {
+                return Err("a DNS check reads no certificate, so it takes no --tls-expiry".into());
+            }
+            Target::Heartbeat { .. } => {
+                return Err("a heartbeat reads no certificate, so it takes no --tls-expiry".into());
+            }
+            Target::Http(_) | Target::Tcp { tls: true, .. } => {}
         }
-        if let Target::Dns { .. } = self.target {
-            return Err("a DNS check reads no certificate, so it takes no --tls-expiry".into());
-        }
-        if self.expiry.is_none() {
-            return Err("a heartbeat reads no certificate, so it takes no --tls-expiry".into());
-        }
-        self.expiry = Some(expiry::Expiry::new(tls, None, None)?);
+        let domain = self
+            .expiry
+            .as_ref()
+            .and_then(expiry::Expiry::domain)
+            .map(|(name, threshold)| (name.clone(), threshold));
+        self.expiry = Some(expiry::Expiry::new(tls, domain, self.host().as_ref())?);
         Ok(self)
+    }
+
+    /// The monitor watching the registration of `domain`, with its warning
+    /// threshold, or no domain. The domain is the monitor's host or a
+    /// parent of it, and a heartbeat has none.
+    pub fn with_domain(
+        mut self,
+        domain: Option<(name::DomainName, Option<Duration>)>,
+    ) -> Result<Self, String> {
+        let reads = match self.target {
+            Target::Heartbeat { .. } if domain.is_some() => {
+                return Err("a heartbeat has no host, so it takes no --domain".into());
+            }
+            Target::Http(_) | Target::Tcp { tls: true, .. } => true,
+            Target::Heartbeat { .. } | Target::Tcp { .. } | Target::Dns { .. } => false,
+        };
+        let tls = self.expiry.as_ref().and_then(expiry::Expiry::tls);
+        self.expiry = if reads || domain.is_some() {
+            Some(expiry::Expiry::new(tls, domain, self.host().as_ref())?)
+        } else {
+            None
+        };
+        Ok(self)
+    }
+
+    /// The host a domain of the monitor must cover. `None` for a heartbeat,
+    /// and for an HTTP monitor whose URL host is not a DNS name, as
+    /// `Host::of_url` refuses `https://a*b.example/`, which the URL parser
+    /// takes: such a monitor keeps its certificate warning and takes no
+    /// domain.
+    #[must_use]
+    pub fn host(&self) -> Option<name::Host> {
+        match &self.target {
+            Target::Http(http) => name::Host::of_url(http.url()).ok(),
+            Target::Tcp { host, .. } => Some(host.clone()),
+            Target::Dns { name, .. } => Some(name::Host::Name(name.clone())),
+            Target::Heartbeat { .. } => None,
+        }
     }
 }
 

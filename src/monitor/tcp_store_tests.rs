@@ -38,7 +38,7 @@ fn migration_37_adds_the_host_port_and_tls_of_a_tcp_monitor() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 38);
+    assert_eq!(version, 39);
     let columns: Vec<(String, String)> = c
         .prepare("SELECT name,type FROM pragma_table_info('monitors') WHERE name IN ('host','port','tls') ORDER BY cid")
         .unwrap()

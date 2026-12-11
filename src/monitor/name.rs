@@ -47,6 +47,28 @@ impl DnsName {
         &self.0
     }
 
+    /// Whether the name is one of the special-use names no registry
+    /// holds, such as `localhost`, `db.internal` or `printer.home.arpa`
+    /// (RFC 6761, RFC 6762, RFC 8375, RFC 9476 and ICANN's `internal`),
+    /// or a name under one. `lan` is in no RFC and is common on home
+    /// routers.
+    #[must_use]
+    pub fn is_special_use(&self) -> bool {
+        const TOP: [&str; 9] = [
+            "localhost",
+            "internal",
+            "local",
+            "lan",
+            "test",
+            "example",
+            "invalid",
+            "onion",
+            "alt",
+        ];
+        let top = self.0.rsplit('.').next().unwrap_or_default();
+        TOP.contains(&top) || self.0 == "home.arpa" || self.0.ends_with(".home.arpa")
+    }
+
     /// Whether `self` is `other` or a name under it, on a label boundary.
     #[must_use]
     pub fn is_within(&self, other: &DnsName) -> bool {

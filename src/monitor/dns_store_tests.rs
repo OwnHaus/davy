@@ -38,7 +38,7 @@ fn migration_38_adds_the_type_expected_values_and_resolver() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 38);
+    assert_eq!(version, 39);
     let columns: Vec<(String, String)> = c
         .prepare(
             "SELECT name,type FROM pragma_table_info('monitors')

@@ -8,7 +8,7 @@ use super::{
     dns_store,
     http::{Body, Headers, HttpTarget, Method, Statuses},
     http_store,
-    name::{DnsName, Host},
+    name::{DnsName, DomainName, Host},
     store::{self, Added},
     tcp_store,
 };
@@ -58,6 +58,12 @@ pub struct Edit {
     pub dns_expect: Option<Vec<String>>,
     /// `Some(None)` asks the first nameserver of `/etc/resolv.conf` again.
     pub resolver: Option<Option<SocketAddr>>,
+    /// The domain whose registration the monitor watches, `Some(None)` for
+    /// none.
+    pub domain: Option<Option<DomainName>>,
+    /// How long before the domain's registration ends it warns,
+    /// `Some(None)` for off.
+    pub domain_expiry: Option<Option<Duration>>,
 }
 
 impl Edit {
@@ -90,6 +96,10 @@ impl Edit {
             || self.record.is_some()
             || self.dns_expect.is_some()
             || self.resolver.is_some()
+    }
+
+    fn changes_domain(&self) -> bool {
+        self.domain.is_some() || self.domain_expiry.is_some()
     }
 }
 
@@ -158,6 +168,7 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Edited>
         });
     }
     let (m, dropped) = merged(id, &old, e)?;
+    let m = domain::merged(c, id, m, e)?;
     if let Some(Some(_)) = &e.slug {
         let pages = crate::status::store::pages_of_monitor(c, id)?;
         if !pages.is_empty() {
@@ -184,6 +195,7 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Edited>
         super::cert_store::forget(c, old.project, id)?;
     }
     write(c, id, project, &m, fresh)?;
+    super::domain_store::write(c, id, m.expiry.as_ref(), now)?;
     // Turning TLS on starts the warning of a new TCP monitor with TLS, and
     // turning it off clears it.
     if e.tls_expiry.is_some() || e.tls.is_some_and(|tls| Some(tls) != old.tls()) {
@@ -475,6 +487,7 @@ fn rename(c: &Connection, id: i64, old: &Stored, e: &Edit) -> Result<Added> {
         || e.changes_heartbeat()
         || e.changes_tcp()
         || e.changes_dns()
+        || e.changes_domain()
     {
         bail!(
             "monitor {id} was made by check-ins, which set its schedule and find it by project \
@@ -612,6 +625,8 @@ fn carry_incident(c: &Connection, id: i64, project: i64, name: &str, now: Timest
 
 #[path = "edit_dns.rs"]
 mod dns;
+#[path = "edit_domain.rs"]
+mod domain;
 #[path = "edit_tcp.rs"]
 mod tcp;
 

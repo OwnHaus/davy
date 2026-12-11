@@ -284,7 +284,7 @@ fn redirects(data: &Path) -> (Vec<String>, Vec<serde_json::Value>) {
     r.unwrap();
     let text = out
         .lines()
-        .map(|l| l.rsplit('\t').next().unwrap().to_owned())
+        .map(|l| l.split('\t').nth(7).unwrap().to_owned())
         .collect();
     let (r, out, _) = on(data, &["list", "--json"]);
     r.unwrap();

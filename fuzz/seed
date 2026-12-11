@@ -64,6 +64,8 @@ for p in sorted(fixtures.glob("tls/*.der")):
     put("cert_validity", p.stem, p.read_bytes())
 for p in sorted(fixtures.glob("dns/*.bin")):
     put("dns_message", p.stem, p.read_bytes())
+for p in sorted(fixtures.glob("rdap/*.json")):
+    put("rdap_domain", p.stem, p.read_bytes())
 
 
 # DNS replies to `example.com A` past the parser's limits, as the unit tests

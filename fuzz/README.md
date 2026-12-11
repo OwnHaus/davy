@@ -20,8 +20,9 @@ One `cargo fuzz` target per parser that reads untrusted bytes, as `SECURITY.md` 
 | `span_cold` | a cold span file ("Traces" in `docs/design.md`): footer and blooms, each block's columns alone and whole, and a trace looked up through the blooms |
 | `cert_validity` | the DER of a server's certificate, for the dates an HTTP check stores ("TLS certificate expiry" in `docs/design.md`) |
 | `dns_message` | the reply to a DNS check's query, read into records of printable ASCII ("DNS checks" in `docs/design.md`) |
+| `rdap_domain` | a registry's RDAP answer for a domain and the IANA bootstrap file, read into a date and an https URL, with every failure in Davy's own words ("Domain expiry" in `docs/design.md`) |
 
-`fuzz/seed` fills `fuzz/corpus/` from the requests, certificates and DNS replies in `e2e/fixtures`, and for the span targets adds inputs built up to 1 MiB: Collector batches of hundreds of Kubernetes resources, spans of long arrays, and a transaction and a container past the room they are charged, so the checks on the span budget see input larger than its fixed MiB.
+`fuzz/seed` fills `fuzz/corpus/` from the requests, certificates, DNS replies and RDAP answers in `e2e/fixtures`, and for the span targets adds inputs built up to 1 MiB: Collector batches of hundreds of Kubernetes resources, spans of long arrays, and a transaction and a container past the room they are charged, so the checks on the span budget see input larger than its fixed MiB.
 
 ## Running
 
