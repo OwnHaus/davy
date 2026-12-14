@@ -18,6 +18,9 @@ pub const MAX_MONITORS: usize = 100;
 pub const MAX_NOTE: usize = 200;
 /// The longest one-off window.
 pub const MAX_ONCE: Duration = Duration::from_hours(7 * 24);
+/// How far ahead of now a one-off window may start: two years, as one
+/// further ahead is a typo of its year more often than a plan.
+pub const MAX_AHEAD: Duration = Duration::from_hours(730 * 24);
 /// The longest hold. Runs of a recurring window merge, so without it a row
 /// that `fits` would refuse, an hourly run 24 hours long, holds for days.
 pub const MAX_HOLD: Duration = MAX_ONCE;
@@ -37,7 +40,8 @@ pub struct Window {
     pub scope: Scope,
     pub when: When,
     pub note: Option<Note>,
-    /// The status maintenance notice that announced it.
+    /// The status maintenance notice that announced it. Only `--announce`
+    /// sets it, which is step 14 of the plan, so this build never does.
     pub notice: Option<i64>,
 }
 
@@ -48,7 +52,11 @@ pub struct Note(Text<MAX_NOTE>);
 
 impl Note {
     pub fn parse(s: &str) -> Result<Self, String> {
-        if s.chars().any(char::is_control) {
+        // U+2028 and U+2029 are not control characters, yet they break
+        // the line in a terminal or an editor all the same.
+        if s.chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
             return Err(
                 "a note is one line, without a line break, a tab or another control character"
                     .to_owned(),
@@ -103,6 +111,36 @@ impl fmt::Display for Overlap {
             crate::time::rfc3339_ms(self.first),
             crate::time::rfc3339_ms(self.second)
         )
+    }
+}
+
+/// A span as `2026-12-13T02:00:00Z to 2026-12-13T04:00:00Z`.
+#[must_use]
+pub fn span_text((from, until): (Timestamp, Timestamp)) -> String {
+    format!(
+        "{} to {}",
+        crate::time::rfc3339_ms(from),
+        crate::time::rfc3339_ms(until)
+    )
+}
+
+/// The span of a one-off window, or the schedule of a recurring one as
+/// `cron 0 3 * * SUN Europe/Prague for 1h`, which quotes the crontab, as
+/// one such as `*/20 9-17 * * 1-5` reads no shorter in words.
+impl fmt::Display for When {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Once { from, until } => f.write_str(&span_text((*from, *until))),
+            Self::Every {
+                cron, zone, length, ..
+            } => write!(
+                f,
+                "cron {} {} for {}",
+                cron.as_str(),
+                zone.name(),
+                super::schedule::span(*length)
+            ),
+        }
     }
 }
 
@@ -275,6 +313,21 @@ fn jiff_at(ms: Timestamp) -> Option<jiff::Timestamp> {
     jiff::Timestamp::from_millisecond(ms).ok()
 }
 
-fn millis(d: Duration) -> Timestamp {
+/// How many ids a line names before it counts the rest.
+const NAMED: usize = 5;
+
+/// `ids` as `4, 7`, or past five as `1, 2, 3, 4, 5 and 2 more`, for a line
+/// that stays one line however many monitors or incidents there are.
+#[must_use]
+pub fn named(ids: &[i64]) -> String {
+    let named: Vec<String> = ids.iter().take(NAMED).map(i64::to_string).collect();
+    match ids.len().saturating_sub(NAMED) {
+        0 => named.join(", "),
+        more => format!("{} and {more} more", named.join(", ")),
+    }
+}
+
+/// `d` in milliseconds, saturated to what a [`Timestamp`] holds.
+pub(super) fn millis(d: Duration) -> Timestamp {
     Timestamp::try_from(d.as_millis()).unwrap_or(Timestamp::MAX)
 }

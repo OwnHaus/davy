@@ -89,12 +89,13 @@ pub struct Maintenance {
     /// What the public reads as its headline, such as `Database upgrade`.
     #[arg(long)]
     title: String,
-    /// The start of the window, an RFC 3339 time. A span such as 2h is
-    /// refused, as "in two hours" and "two hours ago" read alike.
+    /// The start of the window, an RFC 3339 time with its offset, such as
+    /// 2026-12-13T02:00:00Z. A span such as 2h is refused, as "in two
+    /// hours" and "two hours ago" read alike.
     #[arg(long)]
     from: String,
-    /// The end of the window, an RFC 3339 time. A window that ended is
-    /// published as completed.
+    /// The end of the window, an RFC 3339 time with its offset. A window
+    /// that ended is published as completed.
     #[arg(long)]
     until: String,
     /// A component's ID. Repeat it for each component.
@@ -153,14 +154,9 @@ fn at(flag: &str, s: &str, now: i64) -> Result<i64> {
         .map_err(|why| anyhow!("--{flag}: {why}"))
 }
 
-/// A time flag in Unix milliseconds, an RFC 3339 time only.
+/// A time flag in Unix milliseconds, an RFC 3339 time with its offset only.
 fn time_at(flag: &str, s: &str) -> Result<i64> {
-    time::parse(s)
-        .and_then(time::nanos)
-        .map(|ns| ns.div_euclid(1_000_000))
-        .ok_or_else(|| {
-            anyhow!("--{flag} is an RFC 3339 time such as 2026-12-08T10:00:00Z, not {s:?}")
-        })
+    time::flag_ms(flag, s).map_err(anyhow::Error::msg)
 }
 
 /// Refuses before anything is written when the command would ask and

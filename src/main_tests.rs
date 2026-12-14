@@ -666,3 +666,22 @@ fn davy_context_takes_the_trace_retention() {
     };
     assert_eq!((a.issue_id, a.traces.trace_retention_days), (7, 14));
 }
+
+#[test]
+fn maintenance_is_left_out_of_the_help_and_parses() {
+    let help = cli().render_long_help().to_string();
+    assert!(
+        help.contains("\n  monitor ") && !help.contains("\n  maintenance "),
+        "{help}"
+    );
+    let line = [
+        "davy",
+        "maintenance",
+        "list",
+        "--data",
+        "d",
+        "--unstable-uptime",
+    ];
+    let parsed = Cli::try_parse_from(line).unwrap();
+    assert!(matches!(parsed.command, Command::Maintenance(_)));
+}

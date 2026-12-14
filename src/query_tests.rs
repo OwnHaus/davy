@@ -527,3 +527,29 @@ fn the_notes_find_the_newest_payload_by_its_key() {
         "{plan:?}"
     );
 }
+
+#[test]
+fn a_snapshot_reads_in_one_transaction_and_still_hides_credentials() {
+    let (data, _) = store_with_one_event();
+    let site = crate::monitor::NewMonitor::new(
+        "Site",
+        crate::monitor::Target::Http(crate::monitor::http::HttpTarget::get(
+            crate::monitor::CheckUrl::parse("https://shop.example/health?token=x").unwrap(),
+            crate::monitor::Expect::Status,
+            Duration::from_secs(5),
+        )),
+        None,
+    )
+    .unwrap();
+    crate::monitor::store::add(&store::open(&data).unwrap(), 1, &site, 0).unwrap();
+    let mut c = open_snapshot(&data).unwrap();
+    let tx = c.transaction().unwrap();
+    let read: (String, Option<String>) = tx
+        .query_row("SELECT name, url FROM monitors", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(read, ("Site".to_owned(), None));
+    assert!(tx.execute_batch("PRAGMA journal_mode").is_err());
+    tx.commit().unwrap();
+}

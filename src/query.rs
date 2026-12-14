@@ -168,6 +168,20 @@ const CREDENTIALS: [(&str, &str); 13] = [
     ("confirmations", "hash"),
 ];
 
+/// [`open`] for a reader of the operator's, such as doctor, that reads
+/// several tables as of one moment in one read transaction: it also lets
+/// BEGIN, COMMIT and ROLLBACK through, and still hides `CREDENTIALS`. Agent
+/// SQL never gets it, as a transaction it left open would keep the WAL
+/// from being checkpointed.
+pub fn open_snapshot(data: &Path) -> Result<Connection> {
+    let mut c = open(data)?;
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Transaction { .. } => Authorization::Allow,
+        _ => only_reads(ctx),
+    }))?;
+    Ok(c)
+}
+
 /// SQLite counts ATTACH and most PRAGMAs as read-only, so `Statement::readonly`
 /// is not enough. This allows a query to select, read tables and call
 /// functions, and nothing else. The one pragma allowed is `data_version`,

@@ -61,6 +61,9 @@ enum Command {
     },
     /// Uptime checks of a URL and heartbeats from cron jobs.
     Monitor(Box<monitor::cli::MonitorArgs>),
+    /// Windows that hold the down alerts of monitors.
+    #[command(hide = true)]
+    Maintenance(monitor::maintenance_cli::MaintenanceArgs),
     /// Where alerts about issues and monitors go.
     Channel {
         #[command(subcommand)]
@@ -334,6 +337,7 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::McpConfig(args) => install::client::run(&mut out.lock(), &args)?,
         Command::Feedback(args) => feedback::run(&mut out.lock(), &args)?,
         Command::Monitor(args) => monitor::cli::main(&mut out.lock(), *args)?,
+        Command::Maintenance(args) => monitor::maintenance_cli::main(&mut out.lock(), args)?,
         Command::Channel { command } => alert::cli::run(&mut out.lock(), command)?,
         Command::User { command } => davy::accounts::cli::run(&mut out.lock(), command)?,
         Command::Oidc { command } => davy::oidc::cli::run(&mut out.lock(), command)?,

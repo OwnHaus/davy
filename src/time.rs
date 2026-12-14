@@ -93,6 +93,62 @@ pub fn instant(s: &str, now_ns: i64) -> Result<i64, String> {
         .ok_or_else(|| format!("expected 30m, 1h, 2d or an RFC 3339 timestamp, got {s:?}"))
 }
 
+/// The value of the time flag `--FLAG` in Unix milliseconds: an RFC 3339
+/// time with its offset and nothing else, so a span such as `2h`, a time
+/// without an offset or one with a zone annotation is never read as a time.
+pub fn flag_ms(flag: &str, s: &str) -> Result<i64, String> {
+    rfc3339_only(s)
+        .and_then(nanos)
+        .map(|ns| ns.div_euclid(1_000_000))
+        .ok_or_else(|| {
+            format!("--{flag} is an RFC 3339 time such as 2026-12-08T10:00:00Z, not {s:?}")
+        })
+}
+
+/// `s` when it has the shape of an RFC 3339 date-time,
+/// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|+HH:MM|-HH:MM)`, with at most nine
+/// fraction digits, an offset hour below 24 and no leap second, which a
+/// timestamp cannot hold; jiff then checks the calendar. jiff alone also
+/// reads the wider ISO 8601 and Temporal forms, such as `20261213T020000Z`
+/// or a `[zone]` annotation after the offset.
+fn rfc3339_only(s: &str) -> Option<Timestamp> {
+    let b = s.as_bytes();
+    let digits = |from: usize, to: usize| {
+        b.get(from..to)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+    };
+    let at = |i: usize, c: u8| b.get(i) == Some(&c);
+    let shaped = digits(0, 4)
+        && at(4, b'-')
+        && digits(5, 7)
+        && at(7, b'-')
+        && digits(8, 10)
+        && matches!(b.get(10), Some(b'T' | b't'))
+        && digits(11, 13)
+        && at(13, b':')
+        && digits(14, 16)
+        && at(16, b':')
+        && digits(17, 19)
+        && b.get(17..19) != Some(b"60");
+    let fraction = if at(19, b'.') {
+        let n = b.iter().skip(20).take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=9).contains(&n) {
+            return None;
+        }
+        n + 1
+    } else {
+        0
+    };
+    let offset = match b.get(19 + fraction..)? {
+        [b'Z' | b'z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => {
+            [h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit()) && [*h1, *h2] < *b"24"
+        }
+        _ => false,
+    };
+    (shaped && offset).then(|| s.parse().ok()).flatten()
+}
+
 /// The integer part of `n`, or `None` when `n` is not finite or does not fit an `i64`.
 #[expect(
     clippy::cast_possible_truncation,
@@ -160,6 +216,61 @@ mod tests {
         assert_eq!(ns("2026-11-20"), Some(1_795_132_800_000_000_000));
         assert_eq!(ns("yesterday"), None);
         assert_eq!(ns("1500-01-01T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn flag_ms_takes_an_rfc3339_time_with_an_offset_only() {
+        for (s, ms) in [
+            ("2026-12-13T02:00:00Z", 1_797_127_200_000),
+            ("2026-12-13T03:00:00+01:00", 1_797_127_200_000),
+            ("2026-12-12T21:30:00-04:30", 1_797_127_200_000),
+            ("2026-12-13t02:00:00z", 1_797_127_200_000),
+            ("2026-12-13T02:00:00-00:00", 1_797_127_200_000),
+            ("2026-12-14T01:59:00+23:59", 1_797_127_200_000),
+            ("2026-12-13T02:00:00.5Z", 1_797_127_200_500),
+            ("2026-12-13T02:00:00.123456789Z", 1_797_127_200_123),
+            ("1969-12-31T23:59:59.9995Z", -1),
+        ] {
+            assert_eq!(flag_ms("from", s), Ok(ms), "{s:?}");
+        }
+        for bad in [
+            "",
+            "2h",
+            "2026-12-13",
+            "2026-12-13T02",
+            "2026-12-13T02:00Z",
+            "2026-12-13T02:00:00",
+            "2026-12-13T02:00[Europe/Prague]",
+            "2026-12-13T02:00:00Z[Europe/Prague]",
+            "2026-12-13T02:00:00+05:00[Europe/Prague]",
+            "2026-12-13T02:00:00Z[u-ca=iso8601]",
+            "20261213T020000Z",
+            "2026-12-13 02:00:00Z",
+            "2026-12-13T02:00:60Z",
+            "2026-12-13T24:00:00Z",
+            "2026-02-30T02:00:00Z",
+            "2026-12-13T02:00:00+01",
+            "2026-12-13T02:00:00+0100",
+            "2026-12-13T02:00:00+01:00:00",
+            "2026-12-13T02:00:00+24:00",
+            "2026-12-13T02:00:00+01:60",
+            "2026-12-13T02:00:00+1a:00",
+            "2026-12-13T02:00:00,5Z",
+            "2026-12-13T02:00:00.Z",
+            "2026-12-13T02:00:00.1234567891Z",
+            "+002026-12-13T02:00:00Z",
+            " 2026-12-13T02:00:00Z",
+            "2026-12-13T02:00:00Z ",
+            "1500-01-01T00:00:00Z",
+        ] {
+            assert_eq!(
+                flag_ms("until", bad),
+                Err(format!(
+                    "--until is an RFC 3339 time such as 2026-12-08T10:00:00Z, not {bad:?}"
+                )),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

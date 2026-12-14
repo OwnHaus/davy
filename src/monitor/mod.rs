@@ -61,6 +61,12 @@ mod http_store_tests;
 #[cfg(test)]
 mod http_tests;
 pub mod maintenance;
+pub mod maintenance_cli;
+#[cfg(test)]
+mod maintenance_cli_edge_tests;
+#[cfg(test)]
+mod maintenance_cli_tests;
+pub mod maintenance_list;
 pub mod maintenance_store;
 #[cfg(test)]
 mod maintenance_store_bounds_tests;

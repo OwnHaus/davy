@@ -202,6 +202,12 @@ fn a_maintenance_window_is_two_times_and_one_that_ended_is_completed() {
         window("2026-12-07T11:00:00Z", "1h").0.unwrap_err(),
         "--until is an RFC 3339 time such as 2026-12-08T10:00:00Z, not \"1h\""
     );
+    assert_eq!(
+        window("2026-12-07T11:00:00", "2026-12-07T12:00:00Z")
+            .0
+            .unwrap_err(),
+        "--from is an RFC 3339 time such as 2026-12-08T10:00:00Z, not \"2026-12-07T11:00:00\""
+    );
     let state = |out: String| out.lines().nth(2).unwrap().to_owned();
     let (r, out, _) = window("2026-12-07T11:00:00Z", "2026-12-07T12:00:00Z");
     r.unwrap();

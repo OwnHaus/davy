@@ -4,11 +4,13 @@
 //! change refuses before it writes, so it leaves nothing but its row.
 
 use super::maintenance::{
-    LENGTH, MAX_MONITORS, MAX_ONCE, MAX_WINDOWS, Note, Scope, When, Window, fits,
+    LENGTH, MAX_AHEAD, MAX_MONITORS, MAX_ONCE, MAX_WINDOWS, Note, Scope, When, Window, fits,
+    millis, named,
 };
 use super::schedule::{Crontab, Zone, span};
 use crate::event::Timestamp;
 use crate::ledger::{self, Entry, What, Who};
+use crate::status::store::quoted;
 use crate::time::rfc3339_ms;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -49,8 +51,6 @@ pub const UNDO: &str = "DROP INDEX incidents_held; ALTER TABLE incidents DROP CO
 const KEPT_MS: Timestamp = 30 * 24 * 3600 * 1000;
 /// The most windows one sweep deletes of each kind.
 const SWEPT: i64 = 100;
-/// How many monitors of a window a ledger summary names.
-const NAMED: usize = 5;
 
 /// A change refused, with why. A refused change wrote nothing.
 pub type Refused<T> = std::result::Result<T, String>;
@@ -120,7 +120,7 @@ pub fn add(c: &Connection, now: Timestamp, w: &NewWindow) -> Result<Refused<i64>
     };
     recorded(c, now, "maintenance_add", |c| {
         let project = project_of(c, &w.scope)?;
-        let mut what = about(None, &w.scope, &w.when, project);
+        let mut what = about(None, &w.scope, &w.when, w.note.as_ref(), project);
         if counted(c, now)? >= MAX_WINDOWS {
             let why = format!("a data directory holds at most {MAX_WINDOWS} maintenance windows");
             return Ok((Err(why), what));
@@ -236,7 +236,6 @@ fn when_ok(when: &When, now: Timestamp) -> Refused<()> {
 }
 
 fn span_ok(from: Timestamp, until: Timestamp, now: Timestamp) -> Refused<()> {
-    let longest = i64::try_from(MAX_ONCE.as_millis()).unwrap_or(i64::MAX);
     if until <= from {
         Err("a window ends after it starts".to_owned())
     } else if until <= now {
@@ -244,8 +243,14 @@ fn span_ok(from: Timestamp, until: Timestamp, now: Timestamp) -> Refused<()> {
             "a window ends in the future, not at {}",
             rfc3339_ms(until)
         ))
-    } else if until.saturating_sub(from) > longest {
+    } else if until.saturating_sub(from) > millis(MAX_ONCE) {
         Err(format!("a one-off window lasts at most {}", span(MAX_ONCE)))
+    } else if from > now.saturating_add(millis(MAX_AHEAD)) {
+        Err(format!(
+            "a window starts at most {} ahead, not at {}",
+            span(MAX_AHEAD),
+            rfc3339_ms(from)
+        ))
     } else {
         Ok(())
     }
@@ -273,8 +278,9 @@ fn length_ok(cron: &Crontab, zone: &Zone, length: Duration, now: Timestamp) -> R
 /// window that ended stays ended, as the alerts it held went out.
 pub fn edit(c: &Connection, now: Timestamp, id: i64, change: Change) -> Result<Refused<()>> {
     recorded(c, now, "maintenance_edit", |c| {
-        let Some((mut w, project)) = found(c, id)? else {
-            return Ok((Err(format!("no maintenance window {id}")), unknown(id)));
+        let (mut w, project) = match found(c, id)? {
+            Ok(found) => found,
+            Err(why) => return Ok((Err(why), unknown(id))),
         };
         let refused = match (&mut w.when, change) {
             (When::Once { until, .. }, _) if *until <= now => {
@@ -295,7 +301,7 @@ pub fn edit(c: &Connection, now: Timestamp, id: i64, change: Change) -> Result<R
                 "window {id} is recurring, so it takes a length and no end"
             )),
         };
-        let what = about(Some(id), &w.scope, &w.when, project);
+        let what = about(Some(id), &w.scope, &w.when, w.note.as_ref(), project);
         if let Err(why) = refused {
             return Ok((Err(why), what));
         }
@@ -320,10 +326,11 @@ pub fn edit(c: &Connection, now: Timestamp, id: i64, change: Change) -> Result<R
 /// and `remove` is what takes it away.
 pub fn end(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
     recorded(c, now, "maintenance_end", |c| {
-        let Some((w, project)) = found(c, id)? else {
-            return Ok((Err(format!("no maintenance window {id}")), unknown(id)));
+        let (w, project) = match found(c, id)? {
+            Ok(found) => found,
+            Err(why) => return Ok((Err(why), unknown(id))),
         };
-        let mut what = about(Some(id), &w.scope, &w.when, project);
+        let mut what = about(Some(id), &w.scope, &w.when, w.note.as_ref(), project);
         let sql = match &w.when {
             When::Once { from, .. } if now <= *from => Err(format!(
                 "window {id} starts at {}, so it is removed rather than ended",
@@ -362,7 +369,7 @@ pub fn remove(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
             Stored::Unreadable => unknown(id),
             Stored::Found(w) => {
                 let project = project_of(c, &w.scope)?;
-                about(Some(id), &w.scope, &w.when, project)
+                about(Some(id), &w.scope, &w.when, w.note.as_ref(), project)
             }
         };
         c.execute("DELETE FROM maintenance WHERE id=?1", [id])?;
@@ -409,14 +416,14 @@ pub(super) fn covering(c: &Connection, monitor: i64, at: Timestamp) -> Result<Ve
 }
 
 /// A window's row as [`stored`] reads it.
-enum Stored {
+pub(super) enum Stored {
     Missing,
     /// A column holds what no window may, as only a hand-written row can.
     Unreadable,
     Found(Window),
 }
 
-fn stored(c: &Connection, id: i64) -> Result<Stored> {
+pub(super) fn stored(c: &Connection, id: i64) -> Result<Stored> {
     let row = c
         .query_row(
             "SELECT scope,project_id,starts_at,ends_at,cron,zone,length_s,cut_at,note,notice_id
@@ -486,18 +493,26 @@ fn recurring(cron: &str, zone: &str, length_s: i64, cut_at: Option<i64>) -> Opti
     })
 }
 
-/// Window `id` with the slug of the project its ledger rows name.
-fn found(c: &Connection, id: i64) -> Result<Option<(Window, Option<String>)>> {
-    let Some(w) = window(c, id)? else {
-        return Ok(None);
+/// Window `id` with the slug of the project its ledger rows name, or why
+/// a change of it is refused: there is none, or its row cannot be read,
+/// which only `remove` takes.
+fn found(c: &Connection, id: i64) -> Result<Refused<(Window, Option<String>)>> {
+    let w = match stored(c, id)? {
+        Stored::Missing => return Ok(Err(format!("no maintenance window {id}"))),
+        Stored::Unreadable => {
+            return Ok(Err(format!(
+                "window {id} cannot be read, so remove it with davy maintenance remove {id}"
+            )));
+        }
+        Stored::Found(w) => w,
     };
     let project = project_of(c, &w.scope)?;
-    Ok(Some((w, project)))
+    Ok(Ok((w, project)))
 }
 
 /// The slug of the project a window's ledger rows name: its own, or the
 /// one all its monitors belong to.
-fn project_of(c: &Connection, scope: &Scope) -> Result<Option<String>> {
+pub(super) fn project_of(c: &Connection, scope: &Scope) -> Result<Option<String>> {
     let slug = |sql: &str, id: i64| -> Result<Option<String>> {
         Ok(c.query_row(sql, [id], |r| r.get(0)).optional()?)
     };
@@ -523,37 +538,27 @@ fn project_of(c: &Connection, scope: &Scope) -> Result<Option<String>> {
 }
 
 /// What a change of window `id` was, for its ledger row, such as
-/// `cron 0 3 * * SUN Europe/Prague for 1h, project shop`.
-fn about(id: Option<i64>, scope: &Scope, when: &When, project: Option<String>) -> What {
-    let span = match when {
-        When::Once { from, until } => format!("{} to {}", rfc3339_ms(*from), rfc3339_ms(*until)),
-        When::Every {
-            cron, zone, length, ..
-        } => format!(
-            "cron {} {} for {}",
-            cron.as_str(),
-            zone.name(),
-            span(*length)
-        ),
-    };
+/// `cron 0 3 * * SUN Europe/Prague for 1h, project shop, note "db upgrade"`,
+/// the note cut to 40 characters.
+fn about(
+    id: Option<i64>,
+    scope: &Scope,
+    when: &When,
+    note: Option<&Note>,
+    project: Option<String>,
+) -> What {
     let covers = match (scope, &project) {
         (Scope::Project(_), Some(slug)) => format!("project {slug}"),
         (Scope::Project(id), None) => format!("project {id}"),
-        (Scope::Monitors(ids), _) => {
-            let named: Vec<String> = ids.iter().take(NAMED).map(i64::to_string).collect();
-            let more = ids.len().saturating_sub(NAMED);
-            let more = if more > 0 {
-                format!(" and {more} more")
-            } else {
-                String::new()
-            };
-            format!("monitors {}{more}", named.join(", "))
-        }
+        (Scope::Monitors(ids), _) => format!("monitors {}", named(ids)),
     };
     What {
         project,
         target: id.map(|id| format!("window {id}")),
-        summary: format!("{span}, {covers}"),
+        summary: match note {
+            Some(note) => format!("{when}, {covers}, note {}", quoted(note.as_str())),
+            None => format!("{when}, {covers}"),
+        },
         ..What::default()
     }
 }
@@ -564,10 +569,6 @@ fn unknown(id: i64) -> What {
         summary: format!("window {id}"),
         ..What::default()
     }
-}
-
-fn millis(d: Duration) -> Timestamp {
-    Timestamp::try_from(d.as_millis()).unwrap_or(Timestamp::MAX)
 }
 
 /// Deletes up to 100 windows of listed monitors with none left, and up to

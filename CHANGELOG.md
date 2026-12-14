@@ -11,6 +11,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - A log line with a `duration_ms`, `latency_ms` or `elapsed_ms` attribute shows the time and a bar in the logs list, darker the slower.
 - The issues list reads as an inbox: filter chips for status and project above the list, a dot for each status and project, a hollow ring for ignored, roomier rows, and an empty state that says whether nothing is open or the filters hide everything. On a phone each issue is a small card.
 
+### Changed
+
+- `davy status maintenance --from` and `--until` take an RFC 3339 time with its offset only, such as `2026-12-13T02:00:00Z`. A time without an offset, which they read as UTC, a date, a zone annotation such as `[Europe/Prague]` and the ISO 8601 basic form are refused now.
+
 ## 0.7.2 (2026-12-14)
 
 ### Security

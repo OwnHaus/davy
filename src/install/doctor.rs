@@ -47,7 +47,7 @@ pub struct Args {
     pub reach: crate::net::Reach,
     #[command(flatten)]
     pub traces: crate::traces::flags::Flags,
-    /// Adds the check `expiry` of the certificates monitors hold.
+    /// Adds the checks `expiry` and `maintenance` of the uptime checks.
     #[arg(long, hide = true)]
     pub unstable_uptime: bool,
 }
@@ -117,8 +117,9 @@ impl Args {
 pub async fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
     let mut checks = checks(&args.data, args.defaults()?, args.reach).await;
     if args.unstable_uptime {
-        let d = sh(&args.data.to_string_lossy());
-        checks.push(expiry::expiry(&args.data, &d, crate::time::now_ms()));
+        let (d, now) = (sh(&args.data.to_string_lossy()), crate::time::now_ms());
+        checks.push(expiry::expiry(&args.data, &d, now));
+        checks.push(maintenance::maintenance(&args.data, &d, now));
     }
     if args.json {
         #[derive(Serialize)]
@@ -668,6 +669,8 @@ mod cold;
 mod davy;
 #[path = "doctor_expiry.rs"]
 mod expiry;
+#[path = "doctor_maintenance.rs"]
+mod maintenance;
 #[path = "doctor_oidc.rs"]
 mod oidc;
 #[path = "doctor_owner.rs"]

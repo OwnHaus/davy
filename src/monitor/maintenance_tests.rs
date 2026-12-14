@@ -531,6 +531,9 @@ fn a_note_is_one_line_of_text() {
         "db\rupgrade",
         "db\tupgrade",
         "db\u{7}",
+        "db\u{85}upgrade",
+        "db\u{2028}upgrade",
+        "db\u{2029}upgrade",
     ] {
         assert_eq!(Note::parse(bad), Err(one_line.to_owned()), "{bad:?}");
     }
