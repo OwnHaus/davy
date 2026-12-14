@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.7.2 (2026-12-14)
+
 ### Security
 
 - Davy sends mail with lettre 0.11.26, which fixes RUSTSEC-2026-0665 to RUSTSEC-2026-0669: line breaks in SMTP command arguments, CR and LF in custom header names, a quadratic conversion of line endings, and two that do not reach Davy, as it never reads mail from files and is not built for wasm32.
