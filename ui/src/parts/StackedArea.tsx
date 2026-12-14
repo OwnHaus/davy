@@ -30,7 +30,7 @@ export function dayLabel(iso: string): string {
 }
 
 /** Up to `most` round steps of 1, 2 or 5 times a power of 10, from 0 to past `max`. */
-function ticks(max: number, most = 4): number[] {
+export function ticks(max: number, most = 4): number[] {
   if (max <= 0) return [0];
   const rough = max / most;
   const power = 10 ** Math.floor(Math.log10(rough));

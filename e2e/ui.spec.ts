@@ -277,6 +277,12 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(disk.locator("dt").filter({ hasText: /^Room left$/ })).toHaveCount(1);
     await expect(disk.getByTestId("room")).toContainText("Davy keeps");
 
+    // The calendar reads the last 13 weeks, today the last of them.
+    const activity = page.getByRole("region", { name: /^Activity/ });
+    await activity.getByRole("group", { name: /^Records accepted per day, / }).focus();
+    await page.keyboard.press("End");
+    await expect(activity.locator(".aread")).toContainText(/^[A-Z][a-z]{2} \d{1,2} UTC, today so far: \d+ records? accepted/);
+
     const rows = page.locator("#uprojects tbody tr");
     await expect(rows).toHaveCount(1);
     await expect(rows.locator("th")).toHaveText("logs");

@@ -10,6 +10,8 @@ import { get, query } from "../api/client";
 import type { UsageDays } from "../api/types";
 import type { Count, Limits, QuotaUse, Savings as SavingsData, SignalName, UsageProject, UsageReport } from "../api/usage";
 import { bytes, plural, shown } from "../lib/text";
+import { Activity } from "../parts/Activity";
+import { Forecast } from "../parts/Forecast";
 import { Outcomes } from "../parts/Outcomes";
 import { Savings } from "../parts/Savings";
 import { dayLabel } from "../parts/StackedArea";
@@ -43,14 +45,21 @@ function useUsage(project: string | undefined, since: string) {
     staleTime: 60_000,
     placeholderData: keepPreviousData,
   });
-  return { report, savings, days };
+  // The calendar always reads the last 90 days: the same read as the chart when that shows 90.
+  const activity = useQuery({
+    queryKey: ["usage-days", "90d", project],
+    queryFn: () => get<UsageDays>(`/usage/days${query({ since: "90d", project })}`),
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+  });
+  return { report, savings, days, activity };
 }
 
 export function Usage() {
   const search = route.useSearch();
   const navigate = useNavigate();
   const project = search.project;
-  const { report, savings, days } = useUsage(project, search.days === "90" ? "90d" : "30d");
+  const { report, savings, days, activity } = useUsage(project, search.days === "90" ? "90d" : "30d");
 
   useEffect(() => {
     document.title = "Usage - Davy";
@@ -75,6 +84,16 @@ export function Usage() {
           <Part id="u-disk" title="Disk" sub="the filesystem of the data directory">
             <Loaded q={report} what="the disk">
               {(r) => <DiskHeader r={r} />}
+            </Loaded>
+          </Part>
+          {report.data?.disk?.curve ? (
+            <Part id="u-forecast" title="Forecast" sub="used space over the next 90 days, UTC">
+              <Forecast disk={report.data.disk} />
+            </Part>
+          ) : null}
+          <Part id="u-activity" title="Activity" sub="records accepted per day, last 13 weeks, UTC">
+            <Loaded q={activity} what="the days">
+              {(d) => <Activity data={d} />}
             </Loaded>
           </Part>
           <Part id="u-stored" title="Stored per day" sub="logs and spans as stored, other signals as received, UTC days">
