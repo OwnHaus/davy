@@ -92,6 +92,10 @@ fn errors_on_the_benchmark_give_a_medium_forecast() {
         f,
         Forecast {
             traces: None,
+            // 160 MB a day until the 3.2 GB of room is taken on day 20.
+            curve: (0..=90)
+                .map(|t: u64| 449 * GB + 160 * MB * t.min(20))
+                .collect(),
             growth: 0,
             tiers: Tiers {
                 hot_days: None,

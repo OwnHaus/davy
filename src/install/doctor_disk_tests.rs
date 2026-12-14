@@ -28,6 +28,7 @@ fn full_in(days: Option<u64>) -> Forecast {
     });
     Forecast {
         traces: None,
+        curve: Vec::new(),
         growth: GIB,
         longest_days: 30,
         shortest_days: 30,

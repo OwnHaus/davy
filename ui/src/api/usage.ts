@@ -52,6 +52,8 @@ export type Disk = {
   /** The filesystem uses total minus headroom or more already. */
   past_limit: boolean;
   steady_state: number | null;
+  /** Used bytes at the end of each of the next 90 days, now first. */
+  curve?: number[] | null;
   days_left: number | null;
   worst_case: boolean | null;
   full_on: string | null;

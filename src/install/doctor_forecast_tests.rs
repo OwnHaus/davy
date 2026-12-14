@@ -16,6 +16,7 @@ fn full_in(basis: Basis, days: u64) -> Forecast {
     let full_on = Some(today.checked_add(jiff::Span::new().days(n)).unwrap());
     Forecast {
         traces: None,
+        curve: Vec::new(),
         growth: GIB,
         longest_days: 30,
         shortest_days: 30,

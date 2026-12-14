@@ -53,6 +53,8 @@ fn a_disk_that_fills_says_when() {
         f,
         Forecast {
             traces: None,
+            // 8 GB a day until the 208 GB of room is taken on day 26.
+            curve: (0..=90).map(|t: u64| (300 + 8 * t.min(26)) * GB).collect(),
             growth: 8 * GB,
             longest_days: 30,
             shortest_days: 30,

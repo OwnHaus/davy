@@ -103,3 +103,16 @@ fn a_date_past_ten_years_is_reported_as_beyond() {
     );
     assert_eq!(Fill::new(today, Some(0)).full_on, Some(today));
 }
+
+#[test]
+fn curve_climbs_until_each_part_has_taken_its_room() {
+    // Logs of 10 a day take 30, errors of 5 a day take 100: 15 a day for
+    // 3 days, then the errors alone.
+    assert_eq!(
+        curve(7, &TWO, 5),
+        vec![7, 22, 37, 52, 57, 62],
+        "used 7 plus what both parts add"
+    );
+    assert_eq!(curve(7, &[], 2), vec![7, 7, 7], "nothing grows");
+    assert_eq!(curve(0, &TWO, 0), vec![0], "today only");
+}

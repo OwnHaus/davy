@@ -90,13 +90,29 @@ fn report_of(input: &Input, today: u64) -> Report {
     }
 }
 
+/// The JSON as a string without `disk.curve`, which is 91 numbers: it has
+/// the day-by-day use from `used` now to `last` on the day it stops growing.
+fn without_curve(mut json: Value, first: u64, last: u64) -> String {
+    let curve = json["disk"]
+        .as_object_mut()
+        .unwrap()
+        .remove("curve")
+        .unwrap();
+    let curve = curve.as_array().unwrap();
+    assert_eq!(
+        (curve.len(), &curve[0], &curve[90]),
+        (91, &first.into(), &last.into())
+    );
+    json.to_string()
+}
+
 #[test]
 fn a_server_with_logs_answers_byte_for_byte_as_before() {
     let r = report_of(&logs_server(), 400 * MB);
     let mut out = Vec::new();
     r.text(&mut out).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), TEXT);
-    assert_eq!(r.json(false).to_string(), JSON);
+    assert_eq!(without_curve(r.json(false), 445 * GB, 469_680 * MB), JSON);
 
     // Cold days show beside today's logs, and in the JSON as logs_cold.
     let mut r = r;
@@ -134,7 +150,10 @@ fn a_server_with_errors_alone_answers_from_them() {
     let mut out = Vec::new();
     r.text(&mut out).unwrap();
     assert_eq!(
-        (String::from_utf8(out).unwrap(), r.json(false).to_string()),
+        (
+            String::from_utf8(out).unwrap(),
+            without_curve(r.json(false), 449 * GB, 452_780 * MB)
+        ),
         (ERRORS_TEXT.to_owned(), ERRORS_JSON.to_owned())
     );
 }
@@ -237,7 +256,10 @@ fn errors_that_never_fill_the_disk_say_so() {
     let mut out = Vec::new();
     r.text(&mut out).unwrap();
     assert_eq!(
-        (String::from_utf8(out).unwrap(), r.json(false).to_string()),
+        (
+            String::from_utf8(out).unwrap(),
+            without_curve(r.json(false), 440 * GB, 443_780 * MB)
+        ),
         (NEVER_TEXT.to_owned(), NEVER_JSON.to_owned())
     );
 }

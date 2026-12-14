@@ -46,6 +46,8 @@ pub const DAYS: usize = 7;
 /// days: 5%. On errors alone, errors that began recently lower it once
 /// they add more than this of the errors' growth.
 const MEDIUM_SHARE_PPM: u64 = 50_000;
+/// Days ahead of today that [`Forecast::curve`] reaches.
+pub const CURVE_DAYS: u32 = 90;
 /// The share of the filesystem the forecast keeps free.
 pub const HEADROOM_PERCENT: u64 = 10;
 pub const HEADROOM_REASON: &str = "10% of the filesystem stays free: filesystems reserve blocks, and index merges and SQLite checkpoints need room for a copy of what they rewrite";
@@ -190,6 +192,10 @@ pub struct Forecast {
     /// How logs split into hot and cold days.
     pub tiers: Tiers,
     pub headroom: u64,
+    /// Used space now and at the end of each of the next [`CURVE_DAYS`]
+    /// days at the bound's growth: the line `days_left` is the crossing of
+    /// with the limit.
+    pub curve: Vec<u64>,
     /// `None` when the disk never fills at this rate, or fills beyond
     /// [`HORIZON_DAYS`].
     pub days_left: Option<u64>,
@@ -319,8 +325,8 @@ pub fn forecast(input: &Input, what_if: &WhatIf) -> Result<Forecast, NoForecast>
     // What is on disk follows the settings, the cap follows the what-if.
     let shortest = input.projects.iter().map(|(_, n)| *n).min();
     let after = kept_after(input, what_if);
-    let longest = after.iter().map(|(_, n)| *n).max();
-    let longest = longest.unwrap_or(what_if.logs_days.unwrap_or(input.default_days));
+    let longest = (after.iter().map(|(_, n)| *n).max())
+        .unwrap_or(what_if.logs_days.unwrap_or(input.default_days));
     let found = errors::errors(
         &input.errors,
         &input.store,
@@ -344,7 +350,6 @@ pub fn forecast(input: &Input, what_if: &WhatIf) -> Result<Forecast, NoForecast>
     let limit = input.total.saturating_sub(headroom);
     let (traces, [bound_errors, estimate_errors]) = parts(input, found.as_ref());
     let (bound_errors, estimate_errors) = (&bound_errors, &estimate_errors);
-    let error_parts = found.as_ref().map_or(0, |f| f.bound.len());
     let freed = freed(input, longest);
     let tiers = Tiers::of(input);
     let run = |growth: u64, errors: &[Part]| {
@@ -372,7 +377,7 @@ pub fn forecast(input: &Input, what_if: &WhatIf) -> Result<Forecast, NoForecast>
     let by_project = split.as_ref().is_some_and(|s| s.by_project);
     let estimate = split.map(|s| estimate(input, s, estimate_errors, limit, b.days));
     let errors = found.as_ref().map(|f| Errors {
-        share_ppm: share_ppm(&b.parts, error_parts, b.days, b.left),
+        share_ppm: share_ppm(&b.parts, f.bound.len(), b.days, b.left),
         ..f.errors
     });
     Ok(Forecast {
@@ -384,6 +389,7 @@ pub fn forecast(input: &Input, what_if: &WhatIf) -> Result<Forecast, NoForecast>
         steady_state: b.steady_state,
         tiers,
         headroom,
+        curve: fill::curve(b.used, &b.parts, CURVE_DAYS),
         days_left: fill.days_left,
         full_on: fill.full_on,
         beyond_10_years: fill.beyond_10_years,
@@ -407,6 +413,8 @@ struct Bound {
     steady_state: u64,
     days: Option<u64>,
     parts: Vec<Part>,
+    /// Used space once a what-if's freed days are gone.
+    used: u64,
     left: u64,
 }
 
@@ -432,6 +440,7 @@ fn bound(input: &Input, growth: u64, logs: u64, freed: u64, errors: &[Part], lim
         steady_state,
         days: fill::days_left(used, limit, &parts),
         parts,
+        used,
         left: limit.saturating_sub(used),
     }
 }

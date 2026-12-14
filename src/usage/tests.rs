@@ -488,6 +488,7 @@ fn forecast_report(kept: (u32, u32), days_left: Option<u64>) -> Report {
         }),
         forecast: Ok(forecast::Forecast {
             traces: None,
+            curve: Vec::new(),
             growth: 10_000_000_000,
             shortest_days: kept.0,
             longest_days: kept.1,

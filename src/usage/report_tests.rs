@@ -58,6 +58,7 @@ fn report(logs: Option<Logs>, range: [Option<Date>; 2]) -> Report {
         }),
         forecast: Ok(Forecast {
             traces: None,
+            curve: Vec::new(),
             growth: 873_772_000,
             longest_days: 30,
             shortest_days: 30,

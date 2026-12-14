@@ -382,7 +382,7 @@ impl Report {
         });
         match &self.disk {
             Ok(d) => {
-                out["disk"] = self.disk_json(d, &size);
+                out["disk"] = self.disk_json(d, &size, human);
                 out["davy"] = json!({
                     "logs": size(d.logs()),
                     "logs_today": size(d.today),
@@ -489,10 +489,10 @@ impl Report {
         Some((f, f.logs.as_ref()?))
     }
 
-    fn disk_json(&self, d: &Disk, size: &impl Fn(u64) -> Value) -> Value {
+    fn disk_json(&self, d: &Disk, size: &impl Fn(u64) -> Value, human: bool) -> Value {
         let f = self.forecast.as_ref().ok();
         let g = &d.gaps;
-        json!({
+        let mut out = json!({
             "used": size(d.used()),
             "free": size(d.free),
             "total": size(d.total),
@@ -510,7 +510,13 @@ impl Report {
                 "skipped_count": g.skipped_count,
                 "stopped": g.stopped,
             })),
-        })
+        });
+        // Ninety-one sizes would swamp the text an agent reads, so only the
+        // JSON in bytes carries the line.
+        if let (false, Some(f)) = (human, f) {
+            out["curve"] = json!(f.curve);
+        }
+        out
     }
 
     /// When the disk fills, in a sentence, in a worst case why the day is

@@ -54,6 +54,19 @@ pub fn days_left(used: u64, limit: u64, parts: &[Part]) -> Option<u64> {
     None
 }
 
+/// Used space at the end of each of the next `days` days, the first entry
+/// being now: `used` plus the sum over the parts of `min(growth × t, room)`.
+/// It is the line [`days_left`] finds the crossing of.
+pub fn curve(used: u64, parts: &[Part], days: u32) -> Vec<u64> {
+    (0..=u64::from(days))
+        .map(|t| {
+            parts.iter().fold(used, |sum, p| {
+                sum.saturating_add(p.growth.saturating_mul(t).min(p.room))
+            })
+        })
+        .collect()
+}
+
 /// Days left, the day the disk fills and whether that is beyond
 /// [`HORIZON_DAYS`], which leaves both `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
