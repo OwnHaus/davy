@@ -222,7 +222,8 @@ pub fn ping(c: &Connection, monitor: i64, at: Timestamp, failed: bool) -> Result
 /// `due_at` at `at`, rolls the status days due, deletes expired history
 /// within [`super::retention::BUDGET`], the expiry warnings 30 days past
 /// their date, the domains no monitor names, the windows of listed
-/// monitors with none left and the one-off windows 30 days past their end.
+/// monitors with none left and the one-off windows 30 days past their end,
+/// and sends the `monitor.down` of each incident whose hold ended by `at`.
 /// A run that outlived its maximum runtime times out, a monitor with a slug
 /// missed a check-in, and any other heartbeat is late.
 pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
@@ -260,6 +261,7 @@ pub fn sweep(c: &Connection, at: Timestamp) -> Result<()> {
     super::cert_store::sweep(c, at)?;
     super::rdap_store::sweep(c)?;
     super::maintenance_store::sweep(c, at)?;
+    super::hold::release(c, at)?;
     Ok(())
 }
 
@@ -375,54 +377,92 @@ pub(super) fn record(
         "UPDATE monitors SET state=?2,last_check_at=?3,first_check_at=min(coalesce(first_check_at,?3),?3) WHERE id=?1",
         params![monitor, next, at],
     )?;
-    let notice = match change {
-        Some(Change::Opened(reason)) => {
-            let reason = reason.to_string();
-            c.execute(
-                "INSERT INTO incidents(monitor_id,started_at,reason) VALUES (?1,?2,?3)",
-                params![monitor, at, reason],
-            )?;
-            let id = c.last_insert_rowid();
-            Some(Notice::MonitorDown(Incident {
-                id,
-                monitor,
-                name,
-                reason,
-            }))
-        }
-        Some(Change::Resolved) => {
-            let open = c
-                .query_row(
-                    "SELECT id,reason,started_at FROM incidents WHERE monitor_id=?1 AND resolved_at IS NULL",
-                    [monitor],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?)),
-                )
-                .optional()?;
-            if let Some((_, _, started)) = open {
-                mark_rolled(c, monitor, started, at)?;
-            }
-            c.execute(
-                "UPDATE incidents SET resolved_at=?2 WHERE monitor_id=?1 AND resolved_at IS NULL",
-                params![monitor, at],
-            )?;
-            open.map(|(id, reason, _)| {
-                Notice::MonitorUp(Incident {
-                    id,
-                    monitor,
-                    name,
-                    reason,
-                })
-            })
-        }
+    let notices = match change {
+        Some(Change::Opened(reason)) => Some(opened(c, monitor, &name, reason.to_string(), at)?),
+        Some(Change::Resolved) => resolved(c, monitor, &name, at)?,
         None => None,
     };
-    if let Some(notice) = notice {
-        // The incident's times move the pages' `updated`, and stay in it
-        // after the incident expires.
-        crate::status::store::monitor_changed(c, monitor, at)?;
+    let Some(notices) = notices else {
+        return Ok(true);
+    };
+    // The incident's times move the pages' `updated`, and stay in it after
+    // the incident expires.
+    crate::status::store::monitor_changed(c, monitor, at)?;
+    for notice in notices {
         alert::store::notify(c, project, &notice, at)?;
     }
     Ok(true)
+}
+
+/// Opens an incident of `monitor` at `at` and returns its `monitor.down`,
+/// or nothing when a maintenance window holds it.
+fn opened(
+    c: &Connection,
+    monitor: i64,
+    name: &str,
+    reason: String,
+    at: Timestamp,
+) -> Result<Vec<Notice>> {
+    let hold = super::hold::of(c, monitor, at)?;
+    c.execute(
+        "INSERT INTO incidents(monitor_id,started_at,reason,held_by,held_until) VALUES (?1,?2,?3,?4,?5)",
+        params![monitor, at, reason, hold.map(|h| h.by), hold.map(|h| h.until)],
+    )?;
+    let incident = Incident {
+        id: c.last_insert_rowid(),
+        monitor,
+        name: name.to_owned(),
+        reason,
+        released: None,
+    };
+    Ok(match hold {
+        Some(_) => Vec::new(),
+        None => vec![Notice::MonitorDown(incident)],
+    })
+}
+
+/// Closes the open incident of `monitor` at `at` and returns its
+/// `monitor.up`, or `None` when none is open. One closed while held sends
+/// nothing, as nobody was told it was down. One whose hold ended before
+/// the sweep sent its `monitor.down` sends that first.
+fn resolved(
+    c: &Connection,
+    monitor: i64,
+    name: &str,
+    at: Timestamp,
+) -> Result<Option<Vec<Notice>>> {
+    let open = c
+        .query_row(
+            "SELECT id,reason,started_at,held_by,held_until FROM incidents WHERE monitor_id=?1 AND resolved_at IS NULL",
+            [monitor],
+            |r| {
+                let incident = Incident {
+                    id: r.get(0)?,
+                    monitor,
+                    name: name.to_owned(),
+                    reason: r.get(1)?,
+                    released: None,
+                };
+                Ok((incident, r.get::<_, Timestamp>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<Timestamp>>(4)?))
+            },
+        )
+        .optional()?;
+    let Some((incident, started, by, held_until)) = open else {
+        return Ok(None);
+    };
+    mark_rolled(c, monitor, started, at)?;
+    c.execute(
+        "UPDATE incidents SET resolved_at=?2,held_until=NULL WHERE monitor_id=?1 AND resolved_at IS NULL",
+        params![monitor, at],
+    )?;
+    Ok(Some(match held_until {
+        Some(until) if at < until => Vec::new(),
+        Some(_) => vec![
+            super::hold::held_down(incident.clone(), by, started),
+            Notice::MonitorUp(incident),
+        ],
+        None => vec![Notice::MonitorUp(incident)],
+    }))
 }
 
 /// Marks each day from `from` to `to` that monitor `monitor` has rolled

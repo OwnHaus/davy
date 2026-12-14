@@ -24,6 +24,39 @@ pub struct Incident {
     /// The monitor's name.
     pub name: String,
     pub reason: String,
+    /// Set on a `monitor.down` a maintenance window held and the sweep
+    /// sent once the window's run ended.
+    pub released: Option<Released>,
+}
+
+/// What a `monitor.down` sent late says of why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Released {
+    /// The maintenance window that held it.
+    pub by: i64,
+    /// When the incident started, which the late notice's `at` is not.
+    pub started_at: Timestamp,
+}
+
+impl Released {
+    /// ` (since 02:14 UTC, held by maintenance 3)` for a notice made at
+    /// `at`, with the date as well when the incident started on another
+    /// UTC day, as a one-off window holds for up to 7 days.
+    fn since(self, at: Timestamp) -> String {
+        let started = time::rfc3339_ms(self.started_at);
+        let (date, clock) = (started.get(..10), started.get(11..16));
+        let date = match date {
+            Some(d) if self.started_at.div_euclid(DAY_MS) != at.div_euclid(DAY_MS) => {
+                format!("{d} ")
+            }
+            _ => String::new(),
+        };
+        let clock = clock.unwrap_or(&started);
+        format!(
+            " (since {date}{clock} UTC, held by maintenance {})",
+            self.by
+        )
+    }
 }
 
 /// A project's use of a daily quota, as an alert shows it.
@@ -220,6 +253,10 @@ struct ExpiringBody<'a> {
 struct IncidentBody<'a> {
     id: i64,
     reason: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_by: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
 }
 
 impl Notice {
@@ -302,12 +339,19 @@ impl Notice {
                 lines.extend(issue.release.as_deref().map(|r| ("release", cut(r))));
                 lines
             }
-            Self::MonitorDown(i) | Self::MonitorUp(i) => vec![
-                ("monitor", i.name.clone()),
-                ("monitor_id", i.monitor.to_string()),
-                ("incident_id", i.id.to_string()),
-                ("reason", cut(&i.reason)),
-            ],
+            Self::MonitorDown(i) | Self::MonitorUp(i) => {
+                let mut lines = vec![
+                    ("monitor", i.name.clone()),
+                    ("monitor_id", i.monitor.to_string()),
+                    ("incident_id", i.id.to_string()),
+                    ("reason", cut(&i.reason)),
+                ];
+                if let Some(r) = i.released {
+                    lines.push(("started_at", time::rfc3339_ms(r.started_at)));
+                    lines.push(("held_by", r.by.to_string()));
+                }
+                lines
+            }
             Self::MonitorExpiring(e) => {
                 let mut lines = vec![
                     ("monitor", e.name.clone()),
@@ -384,6 +428,8 @@ impl Notice {
             incident: incident.map(|i| IncidentBody {
                 id: i.id,
                 reason: &i.reason,
+                held_by: i.released.map(|r| r.by),
+                started_at: i.released.map(|r| time::rfc3339_ms(r.started_at)),
             }),
             expiring: expiring.map(|e| ExpiringBody {
                 what: e.what.as_str(),
@@ -415,7 +461,10 @@ impl Notice {
         let text = match self {
             Self::IssueNew(issue) => format!("New issue: {}", cut(&issue.title)),
             Self::IssueRegressed(issue) => format!("Issue regressed: {}", cut(&issue.title)),
-            Self::MonitorDown(i) => format!("{} is down: {}", i.name, cut(&i.reason)),
+            Self::MonitorDown(i) => {
+                let held = i.released.map(|r| r.since(at)).unwrap_or_default();
+                format!("{} is down: {}{held}", i.name, cut(&i.reason))
+            }
             Self::MonitorUp(i) => format!("{} is up again", i.name),
             Self::MonitorExpiring(e) => format!("{}: {}", e.name, e.text(at)),
             Self::Feedback { feedback, .. } => format!(

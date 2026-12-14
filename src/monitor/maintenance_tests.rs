@@ -1,7 +1,7 @@
 //! The runs of a window and the gap test of a recurring one, at literal
 //! times.
 
-use super::maintenance::{Note, Overlap, Scope, When, Window, fits};
+use super::maintenance::{Hold, Note, Overlap, Scope, When, Window, fits, hold};
 use super::schedule::{Crontab, Zone};
 use std::{collections::BTreeSet, time::Duration};
 
@@ -537,5 +537,66 @@ fn a_note_is_one_line_of_text() {
     assert_eq!(
         Note::parse(&"x".repeat(201)),
         Err("the text holds 201 characters, not 1 to 200".to_owned())
+    );
+}
+
+fn once(id: i64, from: &str, until: &str) -> Window {
+    Window {
+        id,
+        scope: Scope::Project(1),
+        when: When::Once {
+            from: ms(from),
+            until: ms(until),
+        },
+        note: None,
+        notice: None,
+    }
+}
+
+#[test]
+fn a_hold_is_by_the_active_run_that_ends_last_and_the_lowest_id_on_a_tie() {
+    let windows = [
+        once(3, "2026-12-13T02:00:00Z", "2026-12-13T05:00:00Z"),
+        once(1, "2026-12-13T01:00:00Z", "2026-12-13T05:00:00Z"),
+        once(2, "2026-12-13T02:00:00Z", "2026-12-13T06:00:00Z"),
+        once(4, "2026-12-13T03:00:00Z", "2026-12-13T07:00:00Z"),
+    ];
+    let at = |s: &str| hold(&windows, ms(s));
+    let until = |by, s| Some(Hold { by, until: ms(s) });
+    assert_eq!(at("2026-12-13T00:59:59.999Z"), None);
+    assert_eq!(at("2026-12-13T01:00:00Z"), until(1, "2026-12-13T05:00:00Z"));
+    assert_eq!(at("2026-12-13T02:30:00Z"), until(2, "2026-12-13T06:00:00Z"));
+    assert_eq!(at("2026-12-13T03:00:00Z"), until(4, "2026-12-13T07:00:00Z"));
+    assert_eq!(at("2026-12-13T07:00:00Z"), None);
+    assert_eq!(
+        hold(&windows[..2], ms("2026-12-13T02:30:00Z")),
+        until(1, "2026-12-13T05:00:00Z")
+    );
+}
+
+#[test]
+fn runs_on_29_february_that_add_never_sees_hold_to_the_end_of_the_last() {
+    // 29 February 2028 is more than 400 days ahead, so `fits` reads no run
+    // of it, and its runs a minute apart merge into nearly two days.
+    let w = every("* * 29 2 *", "UTC", Duration::from_hours(24), None);
+    assert_eq!(
+        hold(&[w], ms("2028-02-29T00:00:30Z")),
+        Some(Hold {
+            by: 1,
+            until: ms("2028-03-01T23:59:00Z")
+        })
+    );
+}
+
+#[test]
+fn no_hold_lasts_more_than_7_days() {
+    // A row written by hand that `fits` would refuse is always active.
+    let w = every("0 * * * *", "UTC", Duration::from_hours(24), None);
+    assert_eq!(
+        hold(&[w], ms("2026-12-13T02:10:00Z")),
+        Some(Hold {
+            by: 1,
+            until: ms("2026-12-20T02:10:00Z")
+        })
     );
 }

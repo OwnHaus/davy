@@ -144,6 +144,7 @@ pub(super) fn incident() -> Incident {
         monitor: 1,
         name: "API".into(),
         reason: "HTTP 503".into(),
+        released: None,
     }
 }
 
@@ -242,6 +243,42 @@ fn an_email_has_the_plain_line_as_subject_and_the_details_in_its_body() {
     assert_eq!(
         mail(None, Notice::Test, 1_000).text,
         "Test notice from Davy\n\nat: 1970-01-01T00:00:01Z\n"
+    );
+}
+
+#[test]
+fn a_released_monitor_down_names_its_window_and_start_in_every_format() {
+    // 2026-11-20T02:14:00Z, released at 08:43:10 the same day and a day later.
+    let started_at = 1_795_140_840_000;
+    let down = Notice::MonitorDown(Incident {
+        released: Some(Released { by: 3, started_at }),
+        ..incident()
+    });
+    let (same_day, next_day) = (1_795_164_190_000, 1_795_250_590_000);
+    assert_eq!(
+        down.render(Kind::Webhook, 20, Some("shop"), same_day)
+            .unwrap(),
+        r#"{"id":20,"type":"monitor.down","project":"shop","at":"2026-11-20T08:43:10Z","monitor":{"id":1,"name":"API"},"incident":{"id":4,"reason":"HTTP 503","held_by":3,"started_at":"2026-11-20T02:14:00Z"}}"#
+    );
+    assert_eq!(
+        down.render(Kind::Slack, 20, Some("shop"), same_day)
+            .unwrap(),
+        r#"{"text":"[shop] API is down: HTTP 503 (since 02:14 UTC, held by maintenance 3)","unfurl_links":false,"unfurl_media":false}"#
+    );
+    assert_eq!(
+        down.render(Kind::Slack, 20, Some("shop"), next_day)
+            .unwrap(),
+        r#"{"text":"[shop] API is down: HTTP 503 (since 2026-11-20 02:14 UTC, held by maintenance 3)","unfurl_links":false,"unfurl_media":false}"#
+    );
+    let mail: Mail = serde_json::from_str(
+        &down
+            .render(Kind::Email, 19, Some("shop"), same_day)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        mail.text,
+        "[shop] API is down: HTTP 503 (since 02:14 UTC, held by maintenance 3)\n\nmonitor: API\nmonitor_id: 1\nincident_id: 4\nreason: HTTP 503\nstarted_at: 2026-11-20T02:14:00Z\nheld_by: 3\nat: 2026-11-20T08:43:10Z\n"
     );
 }
 

@@ -156,19 +156,26 @@ pub fn notify_project(c: &Connection, project: i64, notice: &Notice, at: Timesta
     fan_out(c, project, false, notice, at)
 }
 
-fn fan_out(
-    c: &Connection,
-    project: i64,
-    all_projects: bool,
-    notice: &Notice,
-    at: Timestamp,
-) -> Result<()> {
-    // A project being removed stops alerting at once, see src/removal.rs.
-    if !crate::removal::accepts(c, project)? {
-        return Ok(());
+/// Whether [`notify`] would store `notice` for `project` on every channel
+/// it goes to, none of them full for its class, so it drops nothing.
+pub fn room(c: &Connection, project: i64, notice: &Notice) -> Result<bool> {
+    let class = lane_class(lane(c, notice)?);
+    for (id, _) in targets(c, project, true)? {
+        if unsent(c, id, class)? >= MAX_UNSENT {
+            return Ok(false);
+        }
     }
-    let channels: Vec<(i64, Kind)> = c
-        .prepare(
+    Ok(true)
+}
+
+/// The confirmed channels a notice of `project` goes to, none for a project
+/// being removed, which stops alerting at once, see src/removal.rs.
+fn targets(c: &Connection, project: i64, all_projects: bool) -> Result<Vec<(i64, Kind)>> {
+    if !crate::removal::accepts(c, project)? {
+        return Ok(Vec::new());
+    }
+    let channels = c
+        .prepare_cached(
             "SELECT id,kind FROM channels WHERE (project_id=?1 OR (?2 AND project_id IS NULL))
              AND confirmed_at IS NOT NULL ORDER BY id",
         )?
@@ -176,6 +183,17 @@ fn fan_out(
             Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    Ok(channels)
+}
+
+fn fan_out(
+    c: &Connection,
+    project: i64,
+    all_projects: bool,
+    notice: &Notice,
+    at: Timestamp,
+) -> Result<()> {
+    let channels = targets(c, project, all_projects)?;
     if channels.is_empty() {
         return Ok(());
     }
@@ -262,6 +280,29 @@ pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
     Ok(Ok(()))
 }
 
+/// The type a notice is stored under: `monitor.digest` for a notice of a
+/// monitor made by check-ins, else its own.
+fn lane(c: &Connection, notice: &Notice) -> Result<&'static str> {
+    Ok(if super::monitor_digest::sdk(c, notice)? {
+        "monitor.digest"
+    } else {
+        notice.kind()
+    })
+}
+
+/// The rows of `class` that wait on `channel`. Feedback counts every row
+/// but the SDK ones, so it never pushes out an alert.
+fn unsent(c: &Connection, channel: i64, class: &str) -> Result<i64> {
+    Ok(c.query_row(
+        "SELECT count(*) FROM notifications WHERE channel_id=?1 AND sent_at IS NULL AND failed_at IS NULL
+           AND CASE WHEN type='monitor.digest' THEN 'sdk' WHEN type IN ('issue.new','issue.regressed','issue.cap') THEN 'issue'
+             WHEN type='feedback' THEN 'feedback' ELSE 'operator' END
+           IN (?2, iif(?2='feedback','issue',NULL), iif(?2='feedback','operator',NULL))",
+        params![channel, class],
+        |r| r.get(0),
+    )?)
+}
+
 /// The outbox budget a notice of `kind` counts against.
 fn lane_class(kind: &str) -> &'static str {
     match kind {
@@ -292,21 +333,12 @@ fn queue(
     at: Timestamp,
 ) -> Result<()> {
     let project = about.map(|(_, slug)| slug);
-    let sdk = super::monitor_digest::sdk(c, notice)?;
-    let lane = if sdk { "monitor.digest" } else { notice.kind() };
+    let lane = lane(c, notice)?;
+    let sdk = lane == "monitor.digest";
     // Each class has its own 100 rows, so a DSN holder who makes new issues
     // or flaps SDK monitors cannot crowd out a CLI or HTTP monitor notice.
-    // Feedback counts every row but the SDK ones: it never pushes out alerts.
     let class = lane_class(lane);
-    let unsent: i64 = c.query_row(
-        "SELECT count(*) FROM notifications WHERE channel_id=?1 AND sent_at IS NULL AND failed_at IS NULL
-           AND CASE WHEN type='monitor.digest' THEN 'sdk' WHEN type IN ('issue.new','issue.regressed','issue.cap') THEN 'issue'
-             WHEN type='feedback' THEN 'feedback' ELSE 'operator' END
-           IN (?2, iif(?2='feedback','issue',NULL), iif(?2='feedback','operator',NULL))",
-        params![channel, class],
-        |r| r.get(0),
-    )?;
-    if unsent >= MAX_UNSENT {
+    if unsent(c, channel, class)? >= MAX_UNSENT {
         // A DSN holder can fill the SDK class at will, so its losses are
         // kept apart: `dropped` then still says an operator alert was lost.
         let count = match class {

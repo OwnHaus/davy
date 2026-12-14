@@ -47,6 +47,13 @@ pub mod edit;
 pub mod expiry;
 #[cfg(test)]
 mod expiry_tests;
+mod hold;
+#[cfg(test)]
+mod hold_change_tests;
+#[cfg(test)]
+mod hold_release_tests;
+#[cfg(test)]
+mod hold_tests;
 pub mod http;
 pub mod http_store;
 #[cfg(test)]

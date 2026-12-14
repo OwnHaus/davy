@@ -59,6 +59,7 @@ fn down() -> String {
         monitor: 1,
         name: "API".into(),
         reason: "HTTP 503".into(),
+        released: None,
     })
     .render(Kind::Email, 19, Some("shop"), 1_795_164_190_000)
     .unwrap()

@@ -268,8 +268,9 @@ fn length_ok(cron: &Crontab, zone: &Zone, length: Duration, now: Timestamp) -> R
 }
 
 /// Moves the end of one-off window `id`, or changes the length of the
-/// runs of a recurring one. A one-off window that ended stays ended, as
-/// the alerts it held went out.
+/// runs of a recurring one, and the hold of the incidents it holds with
+/// it: to the end of its run in progress, or now when none is. A one-off
+/// window that ended stays ended, as the alerts it held went out.
 pub fn edit(c: &Connection, now: Timestamp, id: i64, change: Change) -> Result<Refused<()>> {
     recorded(c, now, "maintenance_edit", |c| {
         let Some((mut w, project)) = found(c, id)? else {
@@ -306,12 +307,15 @@ pub fn edit(c: &Connection, now: Timestamp, id: i64, change: Change) -> Result<R
             "UPDATE maintenance SET ends_at=coalesce(?2,ends_at),length_s=coalesce(?3,length_s) WHERE id=?1",
             params![id, until, length],
         )?;
+        let end = w.run_at(now).map_or(now, |(_, end)| end);
+        super::hold::moved(c, id, now, end)?;
         Ok((Ok(()), what))
     })
 }
 
 /// Ends one-off window `id` at `now`, or the run of recurring window `id`
-/// in progress, by setting `cut_at`. A one-off window that has not begun
+/// in progress, by setting `cut_at`, and releases the alerts it holds at
+/// the next sweep. A one-off window that has not begun
 /// is refused, as ending it would make a span that ends before it starts,
 /// and `remove` is what takes it away.
 pub fn end(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
@@ -338,6 +342,7 @@ pub fn end(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
             Err(why) => Ok((Err(why), what)),
             Ok(sql) => {
                 c.execute(sql, params![id, now])?;
+                super::hold::moved(c, id, now, now)?;
                 what.summary = format!("ended at {}, {}", rfc3339_ms(now), what.summary);
                 Ok((Ok(()), what))
             }
@@ -346,7 +351,8 @@ pub fn end(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
 }
 
 /// Deletes window `id`, also one whose row cannot be read, which its
-/// ledger row names only by its id.
+/// ledger row names only by its id, and releases the alerts it holds at
+/// the next sweep.
 pub fn remove(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
     recorded(c, now, "maintenance_remove", |c| {
         let what = match stored(c, id)? {
@@ -360,6 +366,7 @@ pub fn remove(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
             }
         };
         c.execute("DELETE FROM maintenance WHERE id=?1", [id])?;
+        super::hold::moved(c, id, now, now)?;
         Ok((Ok(()), what))
     })
 }
@@ -371,6 +378,34 @@ pub fn window(c: &Connection, id: i64) -> Result<Option<Window>> {
         Stored::Unreadable => bail!("the stored maintenance window {id} cannot be read"),
         Stored::Found(w) => Ok(Some(w)),
     }
+}
+
+/// The windows that cover monitor `monitor` at `at`: those of its project
+/// and those that list it, but no one-off window that ended by then, which
+/// the sweep keeps 30 days. A row that cannot be read holds nothing, and is
+/// reported.
+pub(super) fn covering(c: &Connection, monitor: i64, at: Timestamp) -> Result<Vec<Window>> {
+    let ids: Vec<i64> = c
+        .prepare_cached(
+            "SELECT id FROM maintenance WHERE project_id=(SELECT project_id FROM monitors WHERE id=?1)
+               AND (ends_at IS NULL OR ends_at>?2)
+             UNION SELECT w.id FROM maintenance_monitors l JOIN maintenance w ON w.id=l.maintenance_id
+               WHERE l.monitor_id=?1 AND (w.ends_at IS NULL OR w.ends_at>?2)",
+        )?
+        .query_map(params![monitor, at], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut windows = Vec::with_capacity(ids.len());
+    for id in ids {
+        match stored(c, id)? {
+            Stored::Found(w) => windows.push(w),
+            Stored::Missing => {}
+            Stored::Unreadable => crate::self_report::warn(
+                "monitor",
+                format!("the stored maintenance window {id} cannot be read, so it holds no alert"),
+            ),
+        }
+    }
+    Ok(windows)
 }
 
 /// A window's row as [`stored`] reads it.
@@ -393,7 +428,7 @@ fn stored(c: &Connection, id: i64) -> Result<Stored> {
     let Some(row) = row else {
         return Ok(Stored::Missing);
     };
-    let Some((scope, when, note, notice)) = row? else {
+    let Some((scope, when, note, notice)) = row else {
         return Ok(Stored::Unreadable);
     };
     let scope = match scope {
@@ -416,17 +451,19 @@ fn stored(c: &Connection, id: i64) -> Result<Stored> {
 }
 
 /// A stored row as its parts, with the project of a window of scope
-/// `project`, or `None` when a column holds what no window may.
+/// `project`, or `None` when a column holds what no window may, of the
+/// wrong type too, as SQLite keeps any type in any column.
 type Parts = (Option<i64>, When, Option<Note>, Option<i64>);
 
-fn read(r: &Row<'_>) -> Result<Option<Parts>> {
-    let scope: String = r.get(0)?;
-    let project: Option<i64> = r.get(1)?;
-    let once: (Option<i64>, Option<i64>) = (r.get(2)?, r.get(3)?);
-    let every: (Option<String>, Option<String>, Option<i64>) = (r.get(4)?, r.get(5)?, r.get(6)?);
-    let cut_at: Option<i64> = r.get(7)?;
-    let note: Option<String> = r.get(8)?;
-    let notice: Option<i64> = r.get(9)?;
+fn read(r: &Row<'_>) -> Option<Parts> {
+    let scope: String = r.get(0).ok()?;
+    let project: Option<i64> = r.get(1).ok()?;
+    let once: (Option<i64>, Option<i64>) = (r.get(2).ok()?, r.get(3).ok()?);
+    let every: (Option<String>, Option<String>, Option<i64>) =
+        (r.get(4).ok()?, r.get(5).ok()?, r.get(6).ok()?);
+    let cut_at: Option<i64> = r.get(7).ok()?;
+    let note: Option<String> = r.get(8).ok()?;
+    let notice: Option<i64> = r.get(9).ok()?;
     let when = match (once, every) {
         ((Some(from), Some(until)), (None, None, None)) => Some(When::Once { from, until }),
         ((None, None), (Some(cron), Some(zone), Some(length))) => {
@@ -434,13 +471,10 @@ fn read(r: &Row<'_>) -> Result<Option<Parts>> {
         }
         _ => None,
     };
-    let Ok(note) = note.map(|n| Note::parse(&n)).transpose() else {
-        return Ok(None);
-    };
+    let note = note.map(|n| Note::parse(&n)).transpose().ok()?;
     let scope_ok = (scope == "project") == project.is_some();
-    Ok(when
-        .filter(|_| scope_ok)
-        .map(|when| (project, when, note, notice)))
+    when.filter(|_| scope_ok)
+        .map(|when| (project, when, note, notice))
 }
 
 fn recurring(cron: &str, zone: &str, length_s: i64, cut_at: Option<i64>) -> Option<When> {

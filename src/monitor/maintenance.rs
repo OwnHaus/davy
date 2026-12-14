@@ -18,6 +18,9 @@ pub const MAX_MONITORS: usize = 100;
 pub const MAX_NOTE: usize = 200;
 /// The longest one-off window.
 pub const MAX_ONCE: Duration = Duration::from_hours(7 * 24);
+/// The longest hold. Runs of a recurring window merge, so without it a row
+/// that `fits` would refuse, an hourly run 24 hours long, holds for days.
+pub const MAX_HOLD: Duration = MAX_ONCE;
 /// The shortest and the longest run of a recurring window.
 pub const LENGTH: (Duration, Duration) = (Duration::from_mins(1), Duration::from_hours(24));
 /// `fits` reads the runs of this many days ahead, and at most `FIT_RUNS`.
@@ -162,6 +165,31 @@ impl When {
             }
         }
     }
+}
+
+/// An alert held: until when, and by which window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub by: i64,
+    pub until: Timestamp,
+}
+
+/// What `windows`, those that cover a monitor, hold of an incident that
+/// opens at `at`: the run active then that ends last, by the window with
+/// the lowest id on a tie, and for at most `MAX_HOLD`. `None` when no run
+/// is active.
+#[must_use]
+pub fn hold(windows: &[Window], at: Timestamp) -> Option<Hold> {
+    let last = at.saturating_add(millis(MAX_HOLD));
+    windows
+        .iter()
+        .filter_map(|w| {
+            w.run_at(at).map(|(_, until)| Hold {
+                by: w.id,
+                until: until.min(last),
+            })
+        })
+        .min_by_key(|h| (std::cmp::Reverse(h.until), h.by))
 }
 
 /// Refuses `length` for runs of `cron` in `zone` when two runs of the next

@@ -214,6 +214,7 @@ pub fn edit(c: &Connection, id: i64, e: &Edit, now: Timestamp) -> Result<Edited>
     }
     if project != old.project {
         carry_incident(c, id, project, &m.name, now)?;
+        super::hold::moved_monitor(c, id, now)?;
     }
     Ok(Edited {
         monitor: Added {
@@ -602,11 +603,13 @@ fn write(c: &Connection, id: i64, project: i64, m: &NewMonitor, fresh: bool) -> 
 
 /// Tells the channels of the new project about the incident a moved monitor
 /// brings along, so the `monitor.up` that closes it is not the first they
-/// hear of it. Channels of all projects heard of it when it opened.
+/// hear of it. Channels of all projects heard of it when it opened. One a
+/// maintenance window holds is told to nobody yet, and its release goes to
+/// the channels of the project the monitor is in then.
 fn carry_incident(c: &Connection, id: i64, project: i64, name: &str, now: Timestamp) -> Result<()> {
     let open = c
         .query_row(
-            "SELECT id,reason FROM incidents WHERE monitor_id=?1 AND resolved_at IS NULL",
+            "SELECT id,reason FROM incidents WHERE monitor_id=?1 AND resolved_at IS NULL AND held_until IS NULL",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -617,6 +620,7 @@ fn carry_incident(c: &Connection, id: i64, project: i64, name: &str, now: Timest
             monitor: id,
             name: name.to_owned(),
             reason,
+            released: None,
         });
         alert::store::notify_project(c, project, &notice, now)?;
     }
