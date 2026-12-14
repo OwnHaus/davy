@@ -10,7 +10,7 @@ import { cutText, joinCuts } from "../lib/cold";
 import { msOf, nsOf, sameDay, span } from "../lib/time";
 import { Histogram } from "../parts/Histogram";
 import { Brand } from "../parts/Icon";
-import { LogRowView, sameness, type LogRow } from "../parts/LogRows";
+import { LogRowView, durationMs, sameness, type LogRow } from "../parts/LogRows";
 import { LEVELS, RANGES, type LogsSearch, type Range } from "../search";
 import { RailButton, Shell, type KeyHint } from "./Shell";
 
@@ -242,6 +242,8 @@ export function Logs() {
   const problem = list.error ?? hist.error;
   const total = hist.data?.counts.reduce((a, b) => a + b, 0);
   const from = msOf(range.from ?? "0");
+  // A column for durations only while a line on the page has one, so other logs lose no room.
+  const timed = rows.some((r) => durationMs(r) !== null);
   const days = !sameDay(from, msOf(range.to ?? String(nsOf(Date.now()))));
 
   return (
@@ -282,7 +284,7 @@ export function Logs() {
           </p>
         ) : null}
         <div className="tscroll" ref={scroller}>
-          <ol className={days ? "lrows days" : "lrows"} aria-label="Logs, newest first">
+          <ol className={`lrows${days ? " days" : ""}${timed ? " timed" : ""}`} aria-label="Logs, newest first">
             {rows.map((r) => (
               <LogRowView
                 key={r.key}
@@ -291,6 +293,7 @@ export function Logs() {
                 open={open.has(r.key)}
                 project={!search.project}
                 days={days}
+                timed={timed}
                 onToggle={toggle}
                 onFilter={addTerm}
               />

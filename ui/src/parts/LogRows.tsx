@@ -39,6 +39,23 @@ export function attributeTerm(path: string[], v: JsonValue): string | null {
   return `${field}:"${v.replace(/["\\]/g, (c) => `\\${c}`)}"`;
 }
 
+/** Attributes that hold a duration in milliseconds. */
+const DURATIONS = ["duration_ms", "latency_ms", "elapsed_ms"];
+
+/** The milliseconds a line says it took, or null when none of its attributes says so. */
+export function durationMs(l: LogLine): number | null {
+  for (const [path, v] of flat(l.attributes)) {
+    if (path.length === 1 && DURATIONS.includes(path[0] ?? "") && typeof v === "number" && v >= 0) return v;
+  }
+  return null;
+}
+
+/** Brass step 1 to 5 of a duration: under 100 ms, 500 ms, 1 s, 5 s, and more. */
+export const slowness = (ms: number) => (ms < 100 ? 1 : ms < 500 ? 2 : ms < 1000 ? 3 : ms < 5000 ? 4 : 5);
+
+/** The bar grows with the log of the duration, so 10 ms and 5 s both show: 100% is 10 s. */
+const share = (ms: number) => Math.min(100, Math.max(4, (Math.log10(ms + 1) / 4) * 100));
+
 type RowProps = {
   row: LogRow;
   cur: boolean;
@@ -47,13 +64,16 @@ type RowProps = {
   project: boolean;
   /** Whether times say their day, when the range spans more than one. */
   days: boolean;
+  /** Whether rows keep a column for the duration, when a line on the page has one. */
+  timed: boolean;
   onToggle: (key: string) => void;
   onFilter: (term: string) => void;
 };
 
-export const LogRowView = memo(function LogRowView({ row, cur, open, project, days, onToggle, onFilter }: RowProps) {
+export const LogRowView = memo(function LogRowView({ row, cur, open, project, days, timed, onToggle, onFilter }: RowProps) {
   const ms = msOf(row.timestamp_ns);
   const attrs = flat(row.attributes);
+  const took = timed ? durationMs(row) : null;
   const cls = ["lrow", cur && "cur", open && "open", row.fresh && "fresh"].filter(Boolean).join(" ");
   const detail = useId();
   return (
@@ -68,6 +88,18 @@ export const LogRowView = memo(function LogRowView({ row, cur, open, project, da
         </span>
         <Level level={row.level} />
         <span className="c">{row.service === null ? row.source : shown(row.service)}</span>
+        {timed ? (
+          <span className="d">
+            {took === null ? null : (
+              <>
+                <span className="dn">{took < 10_000 ? `${Math.round(took)} ms` : `${(took / 1000).toFixed(1)} s`}</span>
+                <span className="db" aria-hidden="true">
+                  <i className={`w${slowness(took)}`} style={{ width: `${share(took)}%` }} />
+                </span>
+              </>
+            )}
+          </span>
+        ) : null}
         <span className="m">
           {project ? <span className="pj">{shown(row.project)}</span> : null}
           {shown(row.message)}

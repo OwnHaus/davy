@@ -469,6 +469,16 @@ tr.more td { padding: 10px 14px; height: auto; border-bottom: 0; }
 .lrows.days { --tw: 140px; }
 .lrow { border-bottom: 1px solid var(--line); scroll-margin-top: 4px; }
 .lhead { position: relative; display: grid; grid-template-columns: 12px var(--tw) 64px 104px minmax(0, 1fr); align-items: baseline; gap: 10px; width: 100%; min-height: 30px; padding: 6px 14px; font-size: 12.5px; }
+.lrows.timed .lhead { grid-template-columns: 12px var(--tw) 64px 104px 96px minmax(0, 1fr); }
+.lhead .d { display: flex; align-items: center; gap: 6px; min-width: 0; align-self: center; }
+.lhead .dn { flex: none; width: 46px; text-align: right; color: var(--muted); font-family: var(--font-mono); font-size: 11.5px; }
+.lhead .db { flex: 1; height: 6px; border-radius: 3px; background: var(--btn); overflow: hidden; }
+.lhead .db i { display: block; height: 100%; border-radius: 3px; }
+.lhead .db .w1 { background: var(--h1); }
+.lhead .db .w2 { background: var(--h2); }
+.lhead .db .w3 { background: var(--h3); }
+.lhead .db .w4 { background: var(--h4); }
+.lhead .db .w5 { background: var(--h5); }
 .lhead:hover { background: var(--hover); }
 .lrow.cur > .lhead { background: var(--cursor); }
 .lrow.cur > .lhead::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 0 2px 2px 0; background: var(--accent); }
@@ -683,7 +693,8 @@ table.otable td, table.otable tbody th { height: auto; padding-top: 5px; padding
   .foot .sp { display: none; }
   .views { margin-left: 0; }
   .lhead { grid-template-columns: 12px var(--tw) 60px minmax(0, 1fr); }
-  .lhead .c, .hhead .hint { display: none; }
+  .lrows.timed .lhead { grid-template-columns: 12px var(--tw) 60px minmax(0, 1fr); }
+  .lhead .c, .lhead .d, .hhead .hint { display: none; }
   .ldet { padding-left: 14px; }
 }
 @media (max-width: 1080px) {

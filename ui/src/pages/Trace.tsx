@@ -555,6 +555,7 @@ function Logs({ t }: { t: TracePage }) {
               open={open.has(r.key)}
               project={owners}
               days={false}
+              timed={false}
               onToggle={toggle}
               onFilter={(term) => void navigate({ to: "/logs", search: { q: `${q} ${term}`, ...range } })}
             />
