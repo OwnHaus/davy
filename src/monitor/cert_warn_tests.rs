@@ -421,3 +421,32 @@ fn the_queued_webhook_body_is_fixed() {
         r#"{"id":2,"type":"monitor.expiring","project":"shop","at":"2026-12-16T09:30:00Z","monitor":{"id":1,"name":"API"},"expiring":{"what":"certificate","name":"api.example.com:443","expires_at":"2026-12-30T00:00:00Z","days_left":13}}"#
     );
 }
+
+#[test]
+fn a_certificate_served_long_after_it_expired_warns_once() {
+    let (c, id) = api();
+    check(&c, id, OLD, "2027-01-02T00:00:00Z");
+    for day in 1..=5 {
+        let at = format!("2027-03-0{day}T00:00:00Z");
+        check(&c, id, OLD, &at);
+        store::sweep(&c, ms(&at)).unwrap();
+    }
+    assert_eq!(
+        sent(&c),
+        ["[shop] API: certificate for api.example.com expired 3 days ago (2026-12-30)"]
+    );
+    assert_eq!(rows(&c), []);
+}
+
+#[test]
+fn a_certificate_warns_until_30_days_after_its_not_after() {
+    let (c, id) = api();
+    check(&c, id, OLD, "2027-01-29T00:00:00Z");
+    assert_eq!((sent(&c), rows(&c)), (vec![], vec![]));
+    let (c, id) = api();
+    check(&c, id, OLD, "2027-01-28T23:59:59.999Z");
+    assert_eq!(
+        sent(&c),
+        ["[shop] API: certificate for api.example.com expired 29 days ago (2026-12-30)"]
+    );
+}

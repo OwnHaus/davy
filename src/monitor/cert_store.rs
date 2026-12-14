@@ -73,8 +73,10 @@ pub(super) fn write(c: &Connection, id: i64, url: &str, certificate: &Certificat
 /// already warned about for the stage, which it widens. A certificate
 /// inside the range, such as one a rollback brings back, sends nothing.
 /// The last stage stores the first too, and both send one notice. Nothing
-/// goes while `tls_expiry_s` is off. Call it in the transaction that wrote
-/// the certificate.
+/// goes while `tls_expiry_s` is off, nor for a `notAfter` [`KEPT_MS`] or
+/// more past: the sweep deletes the warnings of such a date, so a
+/// certificate still served long after it expired would send again after
+/// every sweep. Call it in the transaction that wrote the certificate.
 pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
     let row = c
         .query_row(
@@ -100,6 +102,9 @@ pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
     let Some((project, name, url, Some(secs), Some(from), Some(to), tcp)) = row else {
         return Ok(());
     };
+    if at.saturating_sub(to) >= KEPT_MS {
+        return Ok(());
+    }
     let subject = named(url.as_deref(), tcp);
     let (Ok(secs), Some(subject)) = (u64::try_from(secs), subject) else {
         return Ok(());
@@ -163,8 +168,8 @@ pub(super) fn forget(c: &Connection, project: i64, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// How long after its `notAfter` a warning's row stays. A domain whose
-/// date is this far past warns of it no more.
+/// How long after its `notAfter` a warning's row stays. A certificate or
+/// a domain whose date is this far past warns of it no more.
 pub(super) const KEPT_MS: Timestamp = 30 * 24 * 3600 * 1000;
 /// The most rows one sweep deletes.
 const SWEEP_ROWS: i64 = 1000;
