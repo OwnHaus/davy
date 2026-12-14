@@ -26,6 +26,26 @@ export function StatusMark({ status }: { status: Status }) {
   );
 }
 
+/** The status as a dot and a word, for lists that read like an inbox. */
+export function StatusDot({ status }: { status: Status }) {
+  return (
+    <span className={`stt st-${status}`}>
+      <i className={`sdot sd-${status}`} aria-hidden="true" />
+      <span>{status}</span>
+    </span>
+  );
+}
+
+/** The series hues a project may take. The greens are left out: a green dot already means resolved. */
+const PROJECT_HUES = [1, 2, 4, 5, 7, 8];
+
+/** A project keeps one of them, chosen from its slug, so it reads the same in every list. */
+export function ProjectDot({ slug }: { slug: string }) {
+  let h = 0;
+  for (const ch of slug) h = (h * 31 + ch.charCodeAt(0)) % PROJECT_HUES.length;
+  return <i className="pdot" style={{ background: `var(--s${PROJECT_HUES[h]})` }} aria-hidden="true" />;
+}
+
 /** Plain words, not a badge: a discarded issue keeps its status and only stops storing events. */
 export function Discarded({ at }: { at: string }) {
   return (

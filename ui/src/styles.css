@@ -228,7 +228,7 @@ kbd { background: var(--btn); color: var(--ink); border-radius: 3px; padding: 0 
 .reg { display: inline-flex; align-items: center; gap: 4px; color: var(--lv-warning); font-size: 11.5px; font-weight: 550; flex: none; margin-left: 8px; }
 
 /* List view */
-#vlist { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+#vlist { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; min-height: 0; }
 .tb { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 14px; height: 46px; }
 .search { position: relative; width: 320px; }
 .search input { width: 100%; height: 30px; border: 0; border-radius: var(--r-key); background: var(--panel); color: var(--ink); padding: 0 34px 0 10px; font: inherit; }
@@ -246,6 +246,7 @@ table.iss th.r button { flex-direction: row-reverse; }
 table.iss th button:hover { color: var(--ink); }
 table.iss th[aria-sort="ascending"] button, table.iss th[aria-sort="descending"] button { color: var(--accent); }
 table.iss td { height: 30px; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+#vlist table.iss.issues td { height: 36px; }
 table.iss td.chk, table.iss th.chk { padding: 0 0 0 14px; }
 table.iss input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; vertical-align: middle; }
 tr.row { cursor: default; position: relative; }
@@ -269,6 +270,26 @@ td.rel { color: var(--muted); }
 tr.row.done td.title a { color: var(--muted); font-weight: 400; }
 .empty { padding: 40px 20px; color: var(--muted); }
 .empty > .lamp { margin-bottom: 12px; opacity: .9; }
+.empty .et { color: var(--ink); font-weight: 600; font-size: 14px; margin: 0 0 4px; }
+.empty .btn { margin-top: 6px; }
+
+/* Inbox: status dots, project dots, filter chips. Status is told by fill, not hue alone:
+   solid brass is open, solid green is done, a hollow ring is set aside. */
+.sdot, .pdot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.sdot { box-sizing: border-box; }
+.sd-unresolved { background: var(--accent); }
+.sd-resolved { background: var(--ok); }
+.sd-ignored { box-shadow: inset 0 0 0 1.5px var(--faint); }
+.pdot { margin-right: 7px; vertical-align: 0; }
+td.cul .pdot { vertical-align: 1px; }
+.stt .sdot { margin: 0 1px; }
+.chips { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px 14px; overflow-x: auto; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { display: inline-flex; align-items: center; gap: 7px; flex: none; height: 26px; padding: 0 10px; border-radius: 13px; color: var(--muted); font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; }
+.chip:hover { background: var(--hover); color: var(--ink); }
+.chip[aria-pressed="true"], .chip.on { background: var(--cursor); color: var(--ink); font-weight: 600; box-shadow: none; }
+.chip .pdot { margin-right: 0; }
+.csep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
 
 /* Inspector */
 #insp { background: var(--panel); overflow: auto; padding: 14px 16px 16px; min-height: 0; }
@@ -671,6 +692,29 @@ table.otable td, table.otable tbody th { height: auto; padding-top: 5px; padding
 }
 @media (max-width: 600px) {
   #vlist col:nth-child(9), #vlist tr > :nth-child(9) { display: none; }
+}
+/* Phones: each issue becomes a small card, project and age above, the title in full below. */
+@media (max-width: 600px) {
+  table.iss.issues, table.iss.issues tbody { display: block; }
+  table.iss.issues colgroup, table.iss.issues thead { display: none; }
+  table.iss.issues tr.row { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 10px 14px 11px; border-bottom: 1px solid var(--line); }
+  table.iss.issues tr.row > td { display: block !important; height: auto !important; padding: 0; border: 0; background: none !important; }
+  table.iss.issues tr.row:hover { background: var(--hover); }
+  table.iss.issues tr.row.cur { background: var(--cursor); }
+  table.iss.issues tr.row.sel { background: var(--sel); }
+  table.iss.issues tr.row.cur td:first-child::before { display: none; }
+  table.iss.issues tr.row > td.chk, table.iss.issues tr.row > td:nth-child(7), table.iss.issues tr.row > td:nth-child(9) { display: none !important; }
+  table.iss.issues tr.row > td:nth-child(4) { grid-row: 1; grid-column: 1 / 3; display: flex !important; align-items: center; min-width: 0; }
+  table.iss.issues tr.row > td:nth-child(4) .fn { overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+  table.iss.issues tr.row > td:nth-child(8) { grid-row: 1; grid-column: 3; font-size: 12px; }
+  table.iss.issues tr.row > td.title { grid-row: 2; grid-column: 1 / 4; }
+  table.iss.issues td.title .tt { align-items: baseline; }
+  table.iss.issues td.title a { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 14px; line-height: 1.35; }
+  table.iss.issues tr.row > td:nth-child(2) { grid-row: 3; grid-column: 1; font-size: 12px; }
+  table.iss.issues tr.row > td:nth-child(5) { grid-row: 3; grid-column: 2; font-size: 12px; }
+  table.iss.issues tr.row > td:nth-child(6) { grid-row: 3; grid-column: 3; font-size: 12px; color: var(--muted); }
+  table.iss.issues tr.row > td:nth-child(6)::after { content: " events"; }
+  table.iss.issues tr.more > td, table.iss.issues tbody > tr > td[colspan] { display: block; padding: 8px 14px; }
 }
 @media (max-width: 1080px) {
   .body, .body.wide { grid-template-columns: 188px minmax(0, 1fr); }

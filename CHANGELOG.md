@@ -9,6 +9,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - `davy usage --json` and `GET /ui/api/usage` give `disk.curve`, the used bytes at the end of each of the next 90 days, the line the disk forecast finds the day the disk fills on.
 - The usage page draws that forecast against the limit, and a calendar of the last 13 weeks of records accepted per day.
 - A log line with a `duration_ms`, `latency_ms` or `elapsed_ms` attribute shows the time and a bar in the logs list, darker the slower.
+- The issues list reads as an inbox: filter chips for status and project above the list, a dot for each status and project, a hollow ring for ignored, roomier rows, and an empty state that says whether nothing is open or the filters hide everything. On a phone each issue is a small card.
 
 ## 0.7.2 (2026-12-14)
 

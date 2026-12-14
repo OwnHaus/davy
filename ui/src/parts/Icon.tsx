@@ -50,6 +50,7 @@ const PATHS = {
       <path d="M9.3 2.3H3.9a1.6 1.6 0 0 0-1.6 1.6v5.4" {...line} strokeWidth="1.5" />
     </>
   ),
+  x: <path d="m3.4 3.4 7.2 7.2m0-7.2-7.2 7.2" {...line} strokeWidth="1.7" />,
   check: <path d="m2.9 7.4 2.9 2.9 5.4-6" {...line} strokeWidth="1.8" />,
   agent: (
     <>

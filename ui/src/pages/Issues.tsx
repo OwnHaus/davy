@@ -1,9 +1,9 @@
-import { keepPreviousData, useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { Link, getRouteApi, useNavigate } from "@tanstack/react-router";
 import { memo, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { get, query } from "../api/client";
 import { useStatusChange } from "../api/status";
-import type { IssuePage, IssueRow, Sort, Status } from "../api/types";
+import type { IssuePage, IssueRow, Project, Sort, Status } from "../api/types";
 import { useKeys } from "../lib/keys";
 import { reducedMotion, useNow } from "../lib/live";
 import { plural, shown } from "../lib/text";
@@ -11,7 +11,7 @@ import { ago, stamp } from "../lib/time";
 import { StatusButtons, statusKey } from "../parts/Actions";
 import { Axis, Strip } from "../parts/HeatStrip";
 import { Brand, Icon } from "../parts/Icon";
-import { Discarded, Level, StatusMark } from "../parts/Marks";
+import { Discarded, Level, ProjectDot, StatusDot } from "../parts/Marks";
 import { rememberList, saveSort, savedSort, type IssuesSearch } from "../search";
 import { Inspector } from "./Inspector";
 import { IssuesRail, Shell, type KeyHint } from "./Shell";
@@ -193,6 +193,7 @@ export function Issues() {
     void navigate({ to: "/issues", search: { ...search, sort: s } });
   };
 
+  const filtered = search.status !== undefined || !!(search.project || search.environment || search.release || search.q);
   const allOn = live.length > 0 && chosen.length === live.length;
   const someOn = chosen.length > 0 && !allOn;
 
@@ -228,8 +229,9 @@ export function Issues() {
             )}
           </div>
         </div>
+        <FilterChips search={search} />
         <div className="tscroll" ref={scroller}>
-          <table className="iss">
+          <table className="iss issues">
             <colgroup>
               <col className="w-chk" />
               <col className="w-level" />
@@ -290,7 +292,24 @@ export function Issues() {
                   <td colSpan={9}>
                     <div className="empty">
                       {list.isPending || list.error ? null : <Brand size={28} />}
-                      {list.isPending ? "Loading issues" : list.error ? list.error.message : "No issues match. Clear the search or pick another status."}
+                      {list.isPending ? (
+                        "Loading issues"
+                      ) : list.error ? (
+                        list.error.message
+                      ) : filtered ? (
+                        <>
+                          <p className="et">No issues match these filters</p>
+                          <p>Another status or project may hold what you are after.</p>
+                          <button type="button" className="btn" onClick={() => void navigate({ to: "/issues", search: { sort: search.sort } })}>
+                            Clear filters
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <p className="et">Nothing to triage</p>
+                          <p>New errors from your projects appear here as they arrive, grouped into issues.</p>
+                        </>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -356,11 +375,12 @@ const Row = memo(function Row({ row, now, cur, sel, leaving, onCursor, onToggle,
         </div>
       </td>
       <td className="cul" title={culprit ? `${shown(row.project)} / ${culprit}` : shown(row.project)}>
+        <ProjectDot slug={row.project} />
         <span className="pj">{shown(row.project)}</span>
         {culprit ? <span className="fn">{culprit}</span> : <span className="dim">no culprit</span>}
       </td>
       <td>
-        <StatusMark status={row.status} />
+        <StatusDot status={row.status} />
       </td>
       <td className="r">{row.count.toLocaleString("en-US")}</td>
       <td className="r rel" title={stamp(row.first_seen)}>
@@ -375,6 +395,66 @@ const Row = memo(function Row({ row, now, cur, sel, leaving, onCursor, onToggle,
     </tr>
   );
 });
+
+const STATUS_CHIPS: [NonNullable<IssuesSearch["status"]>, string][] = [
+  ["unresolved", "Unresolved"],
+  ["resolved", "Resolved"],
+  ["ignored", "Ignored"],
+  ["all", "All"],
+];
+
+/** The same filters as the rail, one tap away above the list, with the narrower ones shown as removable. */
+function FilterChips({ search }: { search: IssuesSearch }) {
+  const navigate = useNavigate();
+  const projects = useQuery({ queryKey: ["projects"], queryFn: () => get<Project[]>("/projects"), staleTime: 60_000 });
+  const status = search.status ?? "unresolved";
+  const pick = (change: IssuesSearch) => void navigate({ to: "/issues", search: { ...search, ...change } });
+  const narrowed: [string, string, () => void][] = [];
+  if (search.environment) narrowed.push(["Environment", search.environment, () => pick({ environment: undefined })]);
+  if (search.release) narrowed.push(["Release", search.release, () => pick({ release: undefined })]);
+  return (
+    <div className="chips" role="toolbar" aria-label="Filter issues">
+      {STATUS_CHIPS.map(([value, label]) => (
+        <button
+          key={value}
+          type="button"
+          className="chip"
+          aria-pressed={status === value}
+          onClick={() => pick({ status: value === "unresolved" ? undefined : value })}
+        >
+          {value === "all" ? null : <i className={`sdot sd-${value}`} aria-hidden="true" />}
+          {label}
+        </button>
+      ))}
+      {(projects.data?.length ?? 0) > 1 ? (
+        <>
+          <span className="csep" aria-hidden="true" />
+          <button type="button" className="chip" aria-pressed={!search.project} onClick={() => pick({ project: undefined, release: undefined })}>
+            All projects
+          </button>
+          {projects.data?.map((p) => (
+            <button
+              key={p.slug}
+              type="button"
+              className="chip"
+              aria-pressed={search.project === p.slug}
+              onClick={() => pick({ project: p.slug, release: undefined })}
+            >
+              <ProjectDot slug={p.slug} />
+              {p.slug}
+            </button>
+          ))}
+        </>
+      ) : null}
+      {narrowed.map(([label, value, clear]) => (
+        <button key={label} type="button" className="chip on" aria-label={`Remove ${label.toLowerCase()} filter ${value}`} onClick={clear}>
+          {label}: {value}
+          <Icon name="x" size={10} />
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** Search as you type, written to the URL a quarter second after the last key. */
 function SearchBox({ search, ref }: { search: IssuesSearch; ref: Ref<HTMLInputElement> }) {
