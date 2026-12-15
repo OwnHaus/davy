@@ -106,7 +106,67 @@ pub fn counted(c: &Connection, now: Timestamp) -> Result<i64> {
 /// Adds window `w` at `now` and returns its id. A monitor listed twice
 /// counts once.
 pub fn add(c: &Connection, now: Timestamp, w: &NewWindow) -> Result<Refused<i64>> {
-    let w = &NewWindow {
+    let added = add_with(c, now, w, |_, _| Ok(Ok((None, ()))))?;
+    Ok(added.map(|(id, ())| id))
+}
+
+/// Adds window `w` at `now` as [`add`] does, and once the window passed
+/// its checks runs `notice` in the same transaction, which refuses the
+/// add or gives the id of the notice the window keeps with a value
+/// returned beside the window's id.
+pub(super) fn add_with<T>(
+    c: &Connection,
+    now: Timestamp,
+    w: &NewWindow,
+    notice: impl FnOnce(&Connection, &NewWindow) -> Result<Refused<(Option<i64>, T)>>,
+) -> Result<Refused<(i64, T)>> {
+    let w = &normalized(w);
+    recorded(c, now, "maintenance_add", |c| {
+        let project = project_of(c, &w.scope)?;
+        let mut what = about(None, &w.scope, &w.when, w.note.as_ref(), project);
+        if let Err(why) = checks(c, now, w)? {
+            return Ok((Err(why), what));
+        }
+        let (notice, value) = match notice(c, w)? {
+            Ok(given) => given,
+            Err(why) => return Ok((Err(why), what)),
+        };
+        let id = insert(c, now, w, notice)?;
+        what.target = Some(format!("window {id}"));
+        Ok((Ok((id, value)), what))
+    })
+}
+
+/// Runs `then` at `now` in a transaction once window `w` passed the
+/// checks of [`add`], and adds no window. Only a refusal writes the
+/// ledger row of `maintenance_add`, as no window was added; `then`
+/// writes the rows of what it does.
+pub(super) fn before_add<T>(
+    c: &Connection,
+    now: Timestamp,
+    w: &NewWindow,
+    then: impl FnOnce(&Connection, &NewWindow) -> Result<Refused<T>>,
+) -> Result<Refused<T>> {
+    let w = &normalized(w);
+    ledger::recorded_as(c, |c| {
+        let project = project_of(c, &w.scope)?;
+        let what = about(None, &w.scope, &w.when, w.note.as_ref(), project);
+        let result = match checks(c, now, w)? {
+            Ok(()) => then(c, w)?,
+            Err(why) => Err(why),
+        };
+        let entry = result.is_err().then(|| {
+            let mut entry = Entry::of(Who::Cli, "maintenance_add", what);
+            entry.at = now;
+            entry
+        });
+        Ok((result, entry))
+    })
+}
+
+/// `w` with its monitors in order, each once.
+fn normalized(w: &NewWindow) -> NewWindow {
+    NewWindow {
         scope: match &w.scope {
             Scope::Monitors(ids) => {
                 let mut ids = ids.clone();
@@ -117,24 +177,21 @@ pub fn add(c: &Connection, now: Timestamp, w: &NewWindow) -> Result<Refused<i64>
             Scope::Project(id) => Scope::Project(*id),
         },
         ..w.clone()
-    };
-    recorded(c, now, "maintenance_add", |c| {
-        let project = project_of(c, &w.scope)?;
-        let mut what = about(None, &w.scope, &w.when, w.note.as_ref(), project);
-        if counted(c, now)? >= MAX_WINDOWS {
-            let why = format!("a data directory holds at most {MAX_WINDOWS} maintenance windows");
-            return Ok((Err(why), what));
-        }
-        if let Err(why) = scope_ok(c, &w.scope)?.and_then(|()| when_ok(&w.when, now)) {
-            return Ok((Err(why), what));
-        }
-        let id = insert(c, now, w)?;
-        what.target = Some(format!("window {id}"));
-        Ok((Ok(id), what))
-    })
+    }
 }
 
-fn insert(c: &Connection, now: Timestamp, w: &NewWindow) -> Result<i64> {
+/// The checks of a new window `w` at `now`: the limit, its monitors or
+/// project, and its span or schedule.
+fn checks(c: &Connection, now: Timestamp, w: &NewWindow) -> Result<Refused<()>> {
+    if counted(c, now)? >= MAX_WINDOWS {
+        return Ok(Err(format!(
+            "a data directory holds at most {MAX_WINDOWS} maintenance windows"
+        )));
+    }
+    Ok(scope_ok(c, &w.scope)?.and_then(|()| when_ok(&w.when, now)))
+}
+
+fn insert(c: &Connection, now: Timestamp, w: &NewWindow, notice: Option<i64>) -> Result<i64> {
     let (scope, project) = match &w.scope {
         Scope::Project(id) => ("project", Some(*id)),
         Scope::Monitors(_) => ("monitors", None),
@@ -156,8 +213,8 @@ fn insert(c: &Connection, now: Timestamp, w: &NewWindow) -> Result<i64> {
         ),
     };
     c.execute(
-        "INSERT INTO maintenance(scope,project_id,starts_at,ends_at,cron,zone,length_s,cut_at,note,created_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        "INSERT INTO maintenance(scope,project_id,starts_at,ends_at,cron,zone,length_s,cut_at,note,notice_id,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             scope,
             project,
@@ -168,6 +225,7 @@ fn insert(c: &Connection, now: Timestamp, w: &NewWindow) -> Result<i64> {
             length,
             cut_at,
             w.note.as_ref().map(Note::as_str),
+            notice,
             now
         ],
     )?;
@@ -361,6 +419,17 @@ pub fn end(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
 /// ledger row names only by its id, and releases the alerts it holds at
 /// the next sweep.
 pub fn remove(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
+    remove_with(c, now, id, |_| Ok(Ok(())))
+}
+
+/// Deletes window `id` as [`remove`] does, once `first` ran in the same
+/// transaction and did not refuse, and gives what `first` gave.
+pub(super) fn remove_with<T>(
+    c: &Connection,
+    now: Timestamp,
+    id: i64,
+    first: impl FnOnce(&Connection) -> Result<Refused<T>>,
+) -> Result<Refused<T>> {
     recorded(c, now, "maintenance_remove", |c| {
         let what = match stored(c, id)? {
             Stored::Missing => {
@@ -372,9 +441,13 @@ pub fn remove(c: &Connection, now: Timestamp, id: i64) -> Result<Refused<()>> {
                 about(Some(id), &w.scope, &w.when, w.note.as_ref(), project)
             }
         };
+        let given = match first(c)? {
+            Ok(given) => given,
+            Err(why) => return Ok((Err(why), what)),
+        };
         c.execute("DELETE FROM maintenance WHERE id=?1", [id])?;
         super::hold::moved(c, id, now, now)?;
-        Ok((Ok(()), what))
+        Ok((Ok(given), what))
     })
 }
 

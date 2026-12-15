@@ -162,13 +162,20 @@ fn time_at(flag: &str, s: &str) -> Result<i64> {
 /// Refuses before anything is written when the command would ask and
 /// there is no terminal to ask on.
 fn can_ask(command: &str, ask: &Ask, terminal: bool) -> Result<()> {
-    if ask.yes || ask.draft || terminal {
+    need_terminal(
+        &format!("davy status {command}"),
+        ask.yes || ask.draft || terminal,
+        "add --yes to publish, or --draft to store a draft",
+    )
+}
+
+/// Refuses `command`, which asks before it publishes, unless it `can` ask
+/// or need not, and says what to add: `flags`.
+pub fn need_terminal(command: &str, can: bool, flags: &str) -> Result<()> {
+    if can {
         return Ok(());
     }
-    bail!(
-        "davy status {command} asks before it publishes, and there is no terminal to ask on: \
-         add --yes to publish, or --draft to store a draft"
-    )
+    bail!("{command} asks before it publishes, and there is no terminal to ask on: {flags}")
 }
 
 /// Asks `question` on `answer`, `[y/N]`.
@@ -316,17 +323,63 @@ fn then_publish(
         )?;
         return Ok(());
     }
-    if !ask.yes {
-        print::preview(err, p)?;
-        let answer = answer.ok_or_else(|| anyhow!("no terminal to ask on"))?;
-        if !yes(err, answer, "publish it?")? {
-            let what = store::about("draft", p.draft, "discarded");
-            write(c, now, "status_discard", what, |c| {
-                store::discard(c, &Who::Cli, p.draft)
-            })?;
-            bail!("not published, and draft {} is discarded", p.draft);
-        }
+    if !asked_publish(out, err, answer, c, ask.yes, p, now)? {
+        bail!("not published, and draft {} is discarded", p.draft);
     }
+    Ok(())
+}
+
+/// Shows the preview of draft `p` and asks on `answer` unless `yes`, then
+/// publishes it by its digest and prints what it published. False after
+/// a "no", which discards the draft, as it was stored only to be
+/// published. A refused publish fails, after what the refusal needs read.
+pub fn asked_publish(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    c: &Connection,
+    yes: bool,
+    p: &Preview,
+    now: i64,
+) -> Result<bool> {
+    if !asked(err, answer, yes, p, "publish it?")? {
+        let what = store::about("draft", p.draft, "discarded");
+        write(c, now, "status_discard", what, |c| {
+            store::discard(c, &Who::Cli, p.draft)
+        })?;
+        return Ok(false);
+    }
+    publish_read(out, err, c, p, now)?;
+    Ok(true)
+}
+
+/// Shows the preview of draft `p` and asks `question` on `answer`. True
+/// with no question and no preview when `yes`.
+pub fn asked(
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    yes: bool,
+    p: &Preview,
+    question: &str,
+) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    print::preview(err, p)?;
+    let answer = answer.ok_or_else(|| anyhow!("no terminal to ask on"))?;
+    self::yes(err, answer, question)
+}
+
+/// Publishes draft `p`, which was read or `--yes` stands for, by its
+/// digest, and prints what it published. A refused publish fails, after
+/// what the refusal needs read.
+pub fn publish_read(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    c: &Connection,
+    p: &Preview,
+    now: i64,
+) -> Result<()> {
     let what = store::about("draft", p.draft, "published");
     let result = store::recorded(c, &Who::Cli, now, "status_publish", what, |c| {
         store::publish(c, &Who::Cli, now, p.draft, &p.digest, false)
@@ -351,7 +404,8 @@ fn then_publish(
     }
 }
 
-fn published(out: &mut impl Write, p: &Preview) -> Result<()> {
+/// Prints that update `p` was published.
+pub fn published(out: &mut impl Write, p: &Preview) -> Result<()> {
     writeln!(
         out,
         "published update {} of {} {} on status page {}",

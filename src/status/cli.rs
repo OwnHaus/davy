@@ -3,7 +3,7 @@
 //! server, each change in one transaction with its ledger row.
 
 mod print;
-mod publish;
+pub(crate) mod publish;
 
 use super::{
     MAX_DESCRIPTION, MAX_NAME, MAX_TITLE, Slug, StatusHost, Text,
@@ -199,10 +199,16 @@ struct ComponentEditArgs {
 
 /// Runs `args` with the terminal on stdin, if there is one, to ask on.
 pub fn main(out: &mut impl Write, args: Status) -> Result<()> {
-    let stdin = std::io::stdin();
-    let mut terminal = std::io::IsTerminal::is_terminal(&stdin).then(|| stdin.lock());
+    let mut terminal = terminal();
     let answer = terminal.as_mut().map(|t| t as &mut dyn BufRead);
     run(out, &mut std::io::stderr(), answer, args, time::now_ms())
+}
+
+/// Stdin, when it is a terminal a command that publishes can ask on.
+#[must_use]
+pub fn terminal() -> Option<std::io::StdinLock<'static>> {
+    let stdin = std::io::stdin();
+    std::io::IsTerminal::is_terminal(&stdin).then(|| stdin.lock())
 }
 
 /// Runs `args` at `now`. A publishing command asks on `answer`, and
@@ -247,11 +253,11 @@ fn write<T>(
 }
 
 /// Text of a flag, refused with the flag's name.
-fn text<const N: usize>(flag: &str, s: &str) -> Result<Text<N>> {
+pub(crate) fn text<const N: usize>(flag: &str, s: &str) -> Result<Text<N>> {
     Text::parse(s).map_err(|why| anyhow!("--{flag}: {why}"))
 }
 
-fn slug(s: &str) -> Result<Slug> {
+pub(crate) fn slug(s: &str) -> Result<Slug> {
     refused(Slug::parse(s))
 }
 

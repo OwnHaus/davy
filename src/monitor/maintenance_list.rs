@@ -3,12 +3,13 @@
 //! `docs/design.md`).
 
 use super::maintenance::{Scope, When, Window, named, span_text};
+use super::maintenance_announce::covered;
 use super::maintenance_store::{Stored, project_of, stored};
 use crate::event::Timestamp;
 use crate::text::printable;
 use crate::time::rfc3339_ms;
 use anyhow::Result;
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
 
@@ -32,6 +33,24 @@ pub struct Shown {
     pub next: Option<(Timestamp, Timestamp)>,
     /// The incidents it holds, by id.
     pub holds: Vec<i64>,
+    /// Its status notice, `None` when it has none or the notice is gone.
+    pub notice: Option<Notice>,
+}
+
+/// The status notice of an announced window, which `davy status` can move
+/// apart from the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub id: i64,
+    /// The span it shows, start and end.
+    pub span: (Timestamp, Timestamp),
+    /// Readers see it, as it is no draft.
+    pub published: bool,
+    /// The components it names, by id.
+    pub components: Vec<i64>,
+    /// The components of its page whose monitors the window covers now,
+    /// by id, which `add --announce` named.
+    pub covered: Vec<i64>,
 }
 
 /// Every window at `now`, lowest id first, as of one moment: the windows,
@@ -56,6 +75,10 @@ pub fn list(c: &Transaction<'_>, now: Timestamp) -> Result<Vec<Listed>> {
                 active: window.run_at(now).filter(|_| covers(&window)),
                 next: window.next(now).filter(|_| covers(&window)),
                 holds: held.remove(&id).unwrap_or_default(),
+                notice: match window.notice {
+                    Some(n) => notice(c, n, &window.scope)?,
+                    None => None,
+                },
                 window,
             }),
         };
@@ -79,6 +102,37 @@ fn holds(c: &Connection, now: Timestamp) -> Result<BTreeMap<i64, Vec<i64>>> {
     Ok(by)
 }
 
+/// Notice `id` of a window of `scope`: its span, whether it is published
+/// and the components it names and the window covers. A maintenance
+/// always has an end, so one without is shown as it starts.
+fn notice(c: &Connection, id: i64, scope: &Scope) -> Result<Option<Notice>> {
+    let head = c
+        .query_row(
+            "SELECT page_id, starts_at, coalesce(ends_at,starts_at), published_at IS NOT NULL
+             FROM status_notices WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?), r.get(3)?)),
+        )
+        .optional()?;
+    let Some((page, span, published)) = head else {
+        return Ok(None);
+    };
+    let components = c
+        .prepare(
+            "SELECT component_id FROM status_notice_components WHERE notice_id=?1
+             ORDER BY component_id",
+        )?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(Notice {
+        id,
+        span,
+        published,
+        components,
+        covered: covered(c, page, scope)?,
+    }))
+}
+
 /// Whether `w` covers a monitor. A window of listed monitors with none
 /// left holds nothing until the sweep deletes it.
 fn covers(w: &Window) -> bool {
@@ -98,6 +152,29 @@ impl Shown {
             (Scope::Monitors(ids), _) if ids.is_empty() => "no monitor left".to_owned(),
             (Scope::Monitors(ids), _) => format!("monitors {}", named(ids)),
         }
+    }
+
+    /// Whether it covers a monitor, so it holds alerts.
+    #[must_use]
+    pub fn covers(&self) -> bool {
+        covers(&self.window)
+    }
+
+    /// The span of a one-off window, which an announced one's notice shows
+    /// unless it was moved through `davy status` or a publish was declined.
+    #[must_use]
+    pub fn span(&self) -> Option<(Timestamp, Timestamp)> {
+        match self.window.when {
+            When::Once { from, until } => Some((from, until)),
+            When::Every { .. } => None,
+        }
+    }
+
+    /// The span its notice shows when it is not the window's.
+    #[must_use]
+    pub fn apart(&self) -> Option<(Timestamp, Timestamp)> {
+        let n = self.notice.as_ref()?;
+        (Some(n.span) != self.span()).then_some(n.span)
     }
 
     /// `active`, `scheduled` or `ended`, or `-` for a window that covers
@@ -131,7 +208,17 @@ pub fn line(l: &Listed) -> String {
         s.state().to_owned(),
         or(s.next.map(span_text)),
         or((!s.holds.is_empty()).then(|| format!("holds {}", named(&s.holds)))),
-        or(s.window.notice.map(|n| format!("notice {n}"))),
+        or(s.window.notice.map(|n| {
+            let draft = if s.notice.as_ref().is_some_and(|n| !n.published) {
+                "draft "
+            } else {
+                ""
+            };
+            match s.apart() {
+                Some(span) => format!("{draft}notice {n} shows {}", span_text(span)),
+                None => format!("{draft}notice {n}"),
+            }
+        })),
         or(note),
     ]
     .join("\t")
@@ -171,6 +258,8 @@ struct Json<'a> {
     next: Option<Span>,
     holds: &'a [i64],
     notice: Option<i64>,
+    notice_span: Option<Span>,
+    notice_published: Option<bool>,
     note: Option<&'a str>,
 }
 
@@ -178,6 +267,15 @@ struct Json<'a> {
 struct Span {
     from: String,
     until: String,
+}
+
+impl Span {
+    fn of((from, until): (Timestamp, Timestamp)) -> Self {
+        Self {
+            from: rfc3339_ms(from),
+            until: rfc3339_ms(until),
+        }
+    }
 }
 
 fn json(id: i64, s: &Shown) -> Json<'_> {
@@ -194,12 +292,11 @@ fn json(id: i64, s: &Shown) -> Json<'_> {
         length_s: None,
         cut_at: None,
         active: s.active.is_some(),
-        next: s.next.map(|(from, until)| Span {
-            from: rfc3339_ms(from),
-            until: rfc3339_ms(until),
-        }),
+        next: s.next.map(Span::of),
         holds: &s.holds,
         notice: w.notice,
+        notice_span: s.notice.as_ref().map(|n| Span::of(n.span)),
+        notice_published: s.notice.as_ref().map(|n| n.published),
         note: w.note.as_ref().map(super::maintenance::Note::as_str),
     };
     if let Scope::Monitors(ids) = &w.scope {

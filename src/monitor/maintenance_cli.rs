@@ -3,16 +3,19 @@
 //! process, like `davy monitor`.
 
 use super::maintenance::{Note, Scope, When, millis, span_text};
+use super::maintenance_announce::{self as announce, Announce};
 use super::maintenance_list::{self, Listed};
 use super::maintenance_store::{self as store, Change, NewWindow, Refused};
 use super::schedule::{Crontab, Zone};
 use crate::event::Timestamp;
+use crate::status::cli::{publish::need_terminal, slug, text};
+use crate::status::{MAX_BODY, MAX_TITLE};
 use crate::time::{self, rfc3339_ms};
 use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Subcommand};
 use rusqlite::{Connection, OptionalExtension};
 use std::{
-    io::Write,
+    io::{BufRead, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -30,8 +33,8 @@ pub struct MaintenanceArgs {
 pub enum Maintenance {
     /// Holds the down alerts of monitors for a span, or on a schedule with
     /// --cron. Checks keep running. Prints the window's ID and its next
-    /// span.
-    Add(Add),
+    /// span. With --announce, also tells the readers of a status page.
+    Add(Box<Add>),
     /// Prints each window with its schedule, state, next span and the
     /// incidents it holds.
     List {
@@ -41,22 +44,29 @@ pub enum Maintenance {
         json: bool,
     },
     /// Moves the end of a one-off window, or sets the length of the runs of
-    /// a recurring one. Prints what add prints.
+    /// a recurring one. Prints what add prints. On an announced window,
+    /// asks to publish the new end on its notice.
     Edit(EditArgs),
     /// Ends a one-off window now, or the run in progress of a recurring
-    /// one, and sends the alerts it held at the next sweep.
+    /// one, and sends the alerts it held at the next sweep. On an announced
+    /// window, asks to publish its notice as completed.
     End {
         /// The ID that `davy maintenance list` prints.
         id: i64,
         #[arg(long)]
         data: PathBuf,
+        #[command(flatten)]
+        update: Update,
     },
     /// Deletes a window, and sends the alerts it held at the next sweep.
+    /// On an announced window, asks to publish its notice as completed.
     Remove {
         /// The ID that `davy maintenance list` prints.
         id: i64,
         #[arg(long)]
         data: PathBuf,
+        #[command(flatten)]
+        update: Update,
     },
 }
 
@@ -95,6 +105,34 @@ pub struct Add {
     /// Why, for the list and the ledger, up to 200 characters.
     #[arg(long, value_parser = note)]
     note: Option<Note>,
+    /// Also drafts a maintenance notice for the window's span on this
+    /// status page, naming its components whose monitors the window
+    /// covers, and asks before it publishes. A one-off window only.
+    #[arg(long, value_name = "PAGE", conflicts_with = "cron",
+          requires_all = ["title", "message"])]
+    announce: Option<String>,
+    /// The notice's headline, such as `Database upgrade`.
+    #[arg(long, requires = "announce")]
+    title: Option<String>,
+    /// The text of the notice's first update.
+    #[arg(long, requires = "announce")]
+    message: Option<String>,
+    /// Publish the notice without asking.
+    #[arg(long, requires = "announce")]
+    yes: bool,
+}
+
+/// What `edit`, `end` and `remove` publish on the notice of an announced
+/// window.
+#[derive(Args)]
+pub struct Update {
+    /// The text of the notice's update. Default: one that says the new end,
+    /// or that the maintenance is complete or cancelled.
+    #[arg(long)]
+    message: Option<String>,
+    /// Publish the update without asking.
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Args)]
@@ -111,6 +149,8 @@ pub struct EditArgs {
     /// a recurring one.
     #[arg(long = "for", id = "length", value_name = "D", value_parser = duration)]
     length: Option<Duration>,
+    #[command(flatten)]
+    update: Update,
 }
 
 fn duration(s: &str) -> Result<Duration, String> {
@@ -140,28 +180,42 @@ fn note(s: &str) -> Result<Note, String> {
     Note::parse(s)
 }
 
-/// Runs `args` now.
+/// Runs `args` now, with the terminal on stdin, if there is one, to ask
+/// on.
 pub fn main(out: &mut impl Write, args: MaintenanceArgs) -> Result<()> {
-    run(out, args, time::now_ms())
+    let mut terminal = crate::status::cli::terminal();
+    let answer = terminal.as_mut().map(|t| t as &mut dyn BufRead);
+    run(out, &mut std::io::stderr(), answer, args, time::now_ms())
 }
 
 /// Runs `args` at `now`. A change the store refuses fails with its reason
-/// after its ledger row.
-pub fn run(out: &mut impl Write, args: MaintenanceArgs, now: Timestamp) -> Result<()> {
+/// after its ledger row. A command that publishes on a status page asks
+/// on `answer`, and without one refuses unless `--yes`.
+pub fn run(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    answer: Option<&mut dyn BufRead>,
+    args: MaintenanceArgs,
+    now: Timestamp,
+) -> Result<()> {
     if !args.unstable_uptime {
         bail!("davy maintenance is not finished, so it is off in this release");
     }
     match args.command {
-        Maintenance::Add(args) => add(out, args, now),
+        Maintenance::Add(args) => add((out, err), answer, *args, now),
         Maintenance::List { data, json } => list(out, &data, json, now),
-        Maintenance::Edit(args) => edit(out, &args, now),
-        Maintenance::End { id, data } => {
-            refused(store::end(&crate::store::open(&data)?, now, id)?)?;
+        Maintenance::Edit(args) => edit((out, err), answer, &args, now),
+        Maintenance::End { id, data, update } => {
+            let c = crate::store::open(&data)?;
+            let follow = follow_of(&c, ("end", id), &update, answer, now)?;
+            refused(store::end(&c, now, id)?)?;
             writeln!(out, "{id}\tended at {}", rfc3339_ms(now))?;
-            Ok(())
+            announce::follow(out, err, &c, id, follow, now)
         }
-        Maintenance::Remove { id, data } => {
-            refused(store::remove(&crate::store::open(&data)?, now, id)?)
+        Maintenance::Remove { id, data, update } => {
+            let c = crate::store::open(&data)?;
+            let follow = follow_of(&c, ("remove", id), &update, answer, now)?;
+            announce::remove((out, err), &c, id, follow, (&data, now))
         }
     }
 }
@@ -171,7 +225,20 @@ fn refused<T>(r: Refused<T>) -> Result<T> {
     r.map_err(anyhow::Error::msg)
 }
 
-fn add(out: &mut impl Write, args: Add, now: Timestamp) -> Result<()> {
+fn add(
+    (out, err): (&mut impl Write, &mut impl Write),
+    answer: Option<&mut dyn BufRead>,
+    args: Add,
+    now: Timestamp,
+) -> Result<()> {
+    let announcing = announcing(&args)?;
+    if announcing.is_some() {
+        need_terminal(
+            "davy maintenance add --announce",
+            args.yes || answer.is_some(),
+            "add --yes to publish",
+        )?;
+    }
     let c = crate::store::open(&args.data)?;
     let scope = match &args.project {
         Some(slug) => Scope::Project(project(&c, slug)?),
@@ -204,11 +271,35 @@ fn add(out: &mut impl Write, args: Add, now: Timestamp) -> Result<()> {
         when,
         note: args.note,
     };
-    let id = refused(store::add(&c, now, &window)?)?;
+    let Some(a) = announcing else {
+        let id = refused(store::add(&c, now, &window)?)?;
+        return shown(out, &c, id, now);
+    };
+    let id = announce::add((out, err), answer, &c, now, &window, &a)?;
     shown(out, &c, id, now)
 }
 
-fn edit(out: &mut impl Write, args: &EditArgs, now: Timestamp) -> Result<()> {
+/// The notice `add --announce` drafts, with its flags checked before
+/// anything is written. Clap takes --title and --message only with
+/// --announce, and needs both with it.
+fn announcing(args: &Add) -> Result<Option<Announce>> {
+    let Some(page) = &args.announce else {
+        return Ok(None);
+    };
+    Ok(Some(Announce {
+        page: slug(page)?,
+        title: text::<MAX_TITLE>("title", args.title.as_deref().unwrap_or_default())?,
+        body: text::<MAX_BODY>("message", args.message.as_deref().unwrap_or_default())?,
+        yes: args.yes,
+    }))
+}
+
+fn edit(
+    (out, err): (&mut impl Write, &mut impl Write),
+    answer: Option<&mut dyn BufRead>,
+    args: &EditArgs,
+    now: Timestamp,
+) -> Result<()> {
     let c = crate::store::open(&args.data)?;
     // Clap takes exactly one of the two, so the last arm does not run.
     let change = match (args.until, args.length) {
@@ -216,8 +307,20 @@ fn edit(out: &mut impl Write, args: &EditArgs, now: Timestamp) -> Result<()> {
         (None, Some(length)) => Change::For(length),
         _ => bail!("edit takes --until or --for"),
     };
+    let follow = follow_of(&c, ("edit", args.id), &args.update, answer, now)?;
     refused(store::edit(&c, now, args.id, change)?)?;
-    shown(out, &c, args.id, now)
+    shown(out, &c, args.id, now)?;
+    announce::follow(out, err, &c, args.id, follow, now)
+}
+
+fn follow_of<'a>(
+    c: &Connection,
+    of: (&str, i64),
+    u: &Update,
+    answer: Option<&'a mut dyn BufRead>,
+    now: Timestamp,
+) -> Result<announce::Follow<'a>> {
+    announce::follow_of(c, of, (u.yes, u.message.as_deref()), answer, now)
 }
 
 /// Prints window `id` and its next span, `-` when it has none.

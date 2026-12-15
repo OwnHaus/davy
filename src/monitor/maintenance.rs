@@ -40,8 +40,8 @@ pub struct Window {
     pub scope: Scope,
     pub when: When,
     pub note: Option<Note>,
-    /// The status maintenance notice that announced it. Only `--announce`
-    /// sets it, which is step 14 of the plan, so this build never does.
+    /// The status maintenance notice that announced it, which only
+    /// `--announce` sets.
     pub notice: Option<i64>,
 }
 

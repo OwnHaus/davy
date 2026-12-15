@@ -39,16 +39,54 @@ pub(super) fn open(data: &Path) -> Connection {
     crate::store::open(data).unwrap()
 }
 
-/// Runs `davy maintenance ARGS --data DATA` at `at`, and gives its result
-/// and stdout.
+/// Runs `davy maintenance ARGS --data DATA` at `at` with no terminal, and
+/// gives its result and stdout.
 pub(super) fn davy(data: &Path, at: &str, args: &[&str]) -> (Result<(), String>, String) {
+    let (result, out, _) = asked(data, at, args, None);
+    (result, out)
+}
+
+/// Runs `davy maintenance ARGS --data DATA` at `at`, with `answer` typed
+/// on its terminal, or none, and gives its result, stdout and stderr.
+pub(super) fn asked(
+    data: &Path,
+    at: &str,
+    args: &[&str],
+    answer: Option<&str>,
+) -> (Result<(), String>, String, String) {
+    let mut out = Vec::new();
+    let (result, err) = written(data, at, args, answer, &mut out);
+    (result, String::from_utf8(out).unwrap(), err)
+}
+
+/// [`asked`] with stdout on `out`, and its result and stderr.
+pub(super) fn written(
+    data: &Path,
+    at: &str,
+    args: &[&str],
+    answer: Option<&str>,
+    out: &mut impl std::io::Write,
+) -> (Result<(), String>, String) {
+    let mut terminal = answer.map(|a| std::io::Cursor::new(a.as_bytes().to_vec()));
+    let answer = terminal.as_mut().map(|t| t as &mut dyn std::io::BufRead);
+    typed(data, at, args, answer, out)
+}
+
+/// [`written`] with `answer` as its terminal, or none.
+pub(super) fn typed(
+    data: &Path,
+    at: &str,
+    args: &[&str],
+    answer: Option<&mut dyn std::io::BufRead>,
+    out: &mut impl std::io::Write,
+) -> (Result<(), String>, String) {
     let mut line = vec!["davy", "maintenance"];
     line.extend(args);
     line.extend(["--data", data.to_str().unwrap()]);
     let Top::Maintenance(args) = Davy::try_parse_from(line).unwrap().command;
-    let mut out = Vec::new();
-    let result = run(&mut out, args, ms(at)).map_err(|e| format!("{e:#}"));
-    (result, String::from_utf8(out).unwrap())
+    let mut err = Vec::new();
+    let result = run(out, &mut err, answer, args, ms(at)).map_err(|e| format!("{e:#}"));
+    (result, String::from_utf8(err).unwrap())
 }
 
 /// The stdout of `davy maintenance ARGS --unstable-uptime` at `at`, which
@@ -162,7 +200,8 @@ fn list_json_gives_each_field_with_null_where_a_window_has_none() {
         json!({"id": id, "scope": scope, "project": project, "monitors": monitors,
                "from": span.0, "until": span.1, "cron": null, "zone": null, "length_s": null,
                "cut_at": null, "active": active, "next": {"from": span.0, "until": span.1},
-               "holds": if active { json!([1]) } else { json!([]) }, "notice": null, "note": note})
+               "holds": if active { json!([1]) } else { json!([]) }, "notice": null,
+               "notice_span": null, "notice_published": null, "note": note})
     };
     let night = ("2026-12-13T02:00:00Z", "2026-12-13T04:00:00Z");
     let now = ("2026-12-11T10:15:00Z", "2026-12-11T10:45:00Z");
@@ -175,7 +214,8 @@ fn list_json_gives_each_field_with_null_where_a_window_has_none() {
              "until": null, "cron": "0 3 * * SUN", "zone": "Europe/Prague", "length_s": 3600,
              "cut_at": null, "active": false,
              "next": {"from": "2026-12-13T02:00:00Z", "until": "2026-12-13T03:00:00Z"},
-             "holds": [], "notice": null, "note": null},
+             "holds": [], "notice": null, "notice_span": null, "notice_published": null,
+             "note": null},
         ])
     );
     let empty = fixture("maintenance-cli-json-empty");
@@ -521,8 +561,9 @@ fn list_shows_the_notice_of_a_window_and_where_a_run_was_cut() {
         .execute_batch(
             "INSERT INTO status_pages(id,slug,title,feed_tag,created_at,changed_at)
              VALUES (1,'acme','Acme','acme.com,2026-12-07',0,0);
-             INSERT INTO status_notices(id,page_id,kind,title,impact,starts_at,created_at)
-             VALUES (5,1,'maintenance','Database upgrade','none',0,0);
+             INSERT INTO status_notices(id,page_id,kind,title,impact,starts_at,ends_at,
+               published_at,created_at)
+             VALUES (5,1,'maintenance','Database upgrade','none',1797127200000,1797134400000,0,0);
              UPDATE maintenance SET notice_id=5 WHERE id=1;",
         )
         .unwrap();
@@ -541,8 +582,12 @@ fn list_shows_the_notice_of_a_window_and_where_a_run_was_cut() {
     );
     let got: Value = serde_json::from_str(&on(&data, cut, &["list", "--json"])).unwrap();
     assert_eq!(
-        (&got[0]["notice"], &got[0]["cut_at"]),
-        (&json!(5), &Value::Null)
+        (
+            &got[0]["notice"],
+            &got[0]["notice_published"],
+            &got[0]["cut_at"]
+        ),
+        (&json!(5), &json!(true), &Value::Null)
     );
     assert_eq!(
         (&got[2]["notice"], &got[2]["cut_at"]),
