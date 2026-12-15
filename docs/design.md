@@ -4135,3 +4135,235 @@ No test sleeps or waits on wall time. The clock is a parameter of the store, the
 - Windows cover listed monitors or a project. There are no monitor groups.
 - Agents read monitors and windows at `read` and change neither at any level. No agent starts or ends a window.
 - Each step that changes the schema brings its own migration, as `main` is always releasable.
+
+## Comparing cohorts
+
+An agent that shipped a release asks whether it made things worse, and a person asks whether one region or environment is slower than another. Today the answer is spread over `release_health`, `span_stats` and `sql`, each with its own window and its own idea of a group. This section plans one question that puts 2 to 6 cohorts side by side over one window: their errors, their sessions and users, and their latency with its distribution.
+
+### What an operator gets
+
+- `compare_cohorts {"project": "shop", "dimension": "release"}` compares the two newest releases of `shop` over the last 7 days: events and errors per hour and per 1,000 sessions, the issues seen only in one of them, crash-free sessions and users, and the median, p95 and p99 of the entry spans of each.
+- `compare_cohorts {"project": "shop", "dimension": "environment", "values": ["production", "staging"], "since": "24h"}` does the same for two environments.
+- `compare_cohorts {"dimension": "project", "values": ["shop", "billing"]}` compares projects, and `{"project": "shop", "dimension": "attributes.resource.cloud.region", "values": ["eu-central-1", "us-east-1"]}` the latency of any span attribute.
+- `davy compare release 1.4.0 1.5.0 --project shop` prints the same as a table.
+- The web UI gains a Compare page: a builder to pick the project, the dimension and the values, and a card per cohort side by side, each with a small histogram of its durations and the median marked.
+
+Each number comes from data Davy already stores, except the error counts per release and environment, which need one new table (see "Errors").
+
+### Cohorts
+
+A cohort is the set of records that hold one value of one dimension, inside the window and the project. A call names one dimension and 2 to 6 values, and each value is one cohort. What each dimension reads:
+
+| Dimension | Errors | Sessions and users | Spans |
+|---|---|---|---|
+| `release` | `event_hourly.release` | `release_sessions`, `release_users` | attribute `sentry.release` |
+| `environment` | `event_hourly.environment` | `release_sessions`, `release_users` | attribute `sentry.environment` |
+| `project` | `event_hourly.project_id` | `release_sessions`, `release_users` | the `project` fast field |
+| `service` | none | none | the `service` field |
+| `attributes.<path>` | none | none | the attribute, as `span_stats` groups by it |
+
+- Errors, sessions and spans share a release and an environment by contract: an event's `release` and `environment` are columns, a session names both, and every span carries them as `sentry.release` and `sentry.environment`, from the Sentry SDKs or from OTLP's `service.version` and `deployment.environment.name` (see "Field mapping"). So the release dimension compares the same deploy across all three.
+- Regions and other attributes are span attributes only. OTLP resource attributes are on segments as `resource.<key>` ("Field mapping"), so a region is `attributes.resource.cloud.region` with the default `segment: true`, and an attribute that SDKs set on child spans needs `segment: false`.
+- `service` and `attributes.<path>` read spans only. Events have no service, and their other tags live only in the payloads Davy keeps (the first 50 of an issue, then every 100th, see "Storage"), so a count by a tag would count a sample that leans towards new issues. Sessions carry a release and an environment and nothing else.
+- Log lines are not read. A log line carries no release by contract, its attributes are named by each shipper, and Davy has no sums or percentiles over a numeric log attribute: "Aggregations over logs" left them for later. The web UI reads `duration_ms`, `latency_ms` and `elapsed_ms` only to draw a bar on a log line. Log durations wait for that work, and then join this question as a fourth source.
+
+**Matching.** A value matches a record whose value is the same string, byte for byte and case included, as Davy stored it. A release and an environment are matched against the columns of `event_hourly` and `release_sessions` and against the span attribute. A span attribute is matched against its value as `span_stats` shows it for the same path, so a value copied from a `span_stats` group matches. A project is matched by slug, and an unknown slug or a project being removed is refused, as by every tool. A release of more than 200 characters or an environment of more than 64 can match nothing, as ingest drops such a value, so it is refused with the limit. Other values take 1 to 1,000 characters, the cap of every text a span tool takes. A value given twice is refused. A value that matches nothing is not an error: its cohort answers zeros, and `notes` says which values matched nothing in any source, so a typo is seen.
+
+**Values left out.** For `release` only, `values` may be left out, and the call compares the project's two newest releases by `first_seen` in `releases` that were first seen before `until`, the newer first. The answer names them. The other dimensions need values: listing an environment's, a service's or an attribute's values is what `release_health` and `span_stats` already answer, and a guess at the six biggest would read every span of the window.
+
+**One project.** `project` is required for every dimension but `project`, which takes slugs as values and refuses `project`. The same release name in two projects is two releases, and a sum over both would compare neither.
+
+### The window
+
+- `since` and `until` as every tool takes them, a duration back from now or an RFC 3339 time. `since` defaults to `7d`, as `release_health` does, and `until` to now.
+- The window is whole UTC hours: `since` is floored to its hour and `until` raised to the end of its hour, so errors, sessions and spans cover the same span of time. Errors and sessions are stored per hour, and a window inside an hour would count part of a row as all of it.
+- At least 1 hour and at most 90 days, the retention of `release_sessions` and `release_users`. A longer window, or an `until` before `since`, is refused with the limit.
+- Users are stored per UTC day, so users count over the whole days the window touches, and the answer gives those days as `users_days`.
+- Each source starts no earlier than what it keeps. Errors follow the project's error retention, as the rollup loses an event when its row is deleted. Spans start no earlier than the first day the project keeps traces and leave out what `Kept` leaves out, as `span_stats` does. A source that starts later than `since` says so in `from`.
+
+### The numbers
+
+Every cohort answers the same blocks, each left out when its dimension does not read that source (see the table above), so a missing block means "not measured" and a zero means "measured, none".
+
+**Errors.** From `event_hourly`, the rows of the window and the cohort:
+
+- `events`: the error events stored, of any level, as `issue_hourly` counts them. Discarded issues store none and count none.
+- `errors`: those of level `fatal` or `error`.
+- `per_hour`: `events` over the hours of the window, two decimals.
+- `per_1k_sessions`: `1000 * events / started`, two decimals, only where the dimension has sessions and the cohort has at least one. Events without sessions, such as those of a server SDK that sends none, still count in `events`, so the rate is a ratio of two counts and not a share.
+- `issues`: the issues with at least one event in the cohort.
+- `top_issues`: up to 5, the most events first and then the lower id, each `{id, title, events, only_here}`. `only_here` is true when no other cohort of the call has an event of the issue in the window, which is how a new release's regressions show.
+
+**Sessions.** From `release_sessions`, summed over the hours of the window, as `release_health` sums them:
+
+- `started`, `errored`, `crashed`, `abnormal`. Each session counts once and in the hour it started, and `errored` includes `crashed` ("What else the SDKs send").
+- `crash_free`: `100 * (started - crashed) / started`, floored to two decimals, the function `release_health` uses. Null without sessions.
+- `errored_share`: `100 * errored / started`, floored to two decimals, the share of sessions an error touched.
+
+**Users.** From `release_users`, over `users_days`:
+
+- `users`: the distinct values of `user`. A user is a `did`, hashed per project, so the same person counts once in a cohort however many releases and days they come back on, and two projects never share one.
+- `errored_users`: the users with a row whose `flags` has the errored or the crashed bit (`flags & 6`). `crashed_users`: the crashed bit (`flags & 4`), as `release_health` counts them.
+- `crash_free_users`: `100 * (users - crashed_users) / users`, floored to two decimals.
+- The block is left out when the cohort has no user, as server SDKs send counts and no `did`, which is what `crash_free_users: null` means in `release_health`.
+
+**Spans.** One read over the span days of the window, as `span_stats` reads them:
+
+- Entry spans by default (`segment: true`), as a request's segment is what its caller waits for; `segment: false` reads every span.
+- `count`, `errors` (status error), `error_rate` (errors over count, four decimals), `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`.
+- Percentiles come from the log-scale histogram of `span_stats` ("Queries" under "Traces"), with its 1% relative error, by nearest rank `ceil(p * n / 100)` over the spans counted, a bucket answering its geometric middle. They are estimates within 1%, not exact. Counts are of the spans stored and never scaled, and `sample_rate {low, high}` is given as `span_stats` gives it.
+- Nearest rank makes p95 the longest span for fewer than 20 spans, and p99 for fewer than 100, so `p95_ms` is left out below 20 spans and `p99_ms` below 100, and `notes` says why. A cohort with spans always has `p50_ms` and `max_ms`.
+
+**Distribution.** With `distribution: true` the answer adds `edges_ms`, 25 edges at most shared by every cohort, and each cohort's `bins`, the count of its spans in each of up to 24 bins. The bins cover the buckets from the lowest to the highest bucket any cohort holds, cut into runs of whole buckets as even as they can be, so a bin's count is exact and the bins of a cohort sum to its `count`. When fewer than 24 buckets are held, each is one bin. The buckets are log-spaced, so equal runs are equal widths on a log axis, which is how the page draws them. The edges are the bucket edges, the first of the bucket under 1 µs being 0 and the last of the top bucket being the longest span. The median is `p50_ms`, and the page marks it on the bins.
+
+**Seen.** Each cohort has `seen {from, to}`, the first and last hour in the window that holds an event or a session of it, so a release that went out on the last day of a week is not read as quiet for the six before. Spans give no hours, as a span read keeps no first and last end per group.
+
+### Cost bounds
+
+The call reads SQLite first and spans second, each under its own budget, so it ends within about 6 s.
+
+- **SQLite: 1 s** for errors, sessions and users together, on the read-only connection of `query::open`, with the interrupt handle `query::run` uses. Errors and sessions are read one UTC day of the window per statement, newest first, and the budget is looked at between days. Where it runs out, that source gives `unscanned_to`, the end of the newest day left unread, as every older day is unread too, and its counts are of the days read. Users take one `count(DISTINCT user)` over all their days, which cannot be split by day without counting a user twice. When the interrupt stops it, the users block is left out of every cohort and `notes` says so.
+- `event_hourly` and `release_sessions` are read by their primary keys, `(project_id, hour, ...)`, so a statement reads only the project's rows of one day. A day holds a row per hour, release, environment and issue seen in it, at most one per event. `release_sessions` holds at most 100 release and environment pairs per project and hour. `release_users` holds up to a row per user, release, environment and day, and the 1,000,000 started sessions per project and day cap how many users a day can add: the users read is the one that can grow, and the reason it is the one left out.
+- **Spans: 5 s**, the budget of `span_stats`, with its `unscanned_to` and `cold`, through the same read. A cohort filter goes in the query text as a quoted term per value, `attributes.sentry\.release:"1.5.0" OR ...`, so the index finds the candidate spans, and `segment:true AND` in front of it by default. A quoted term on an attribute matches by words, so `"1.5"` also finds `1.5.0`. The tally then keeps a group only for a value that is one of the cohorts, byte for byte, and drops the rest. So the tally holds at most 6 groups and 6 histograms of 5.5 KB, never drops one, and `capped`, `partial` and `up_to` cannot occur.
+- `project` and `service` are read from fast fields. A release, an environment and any other attribute read the stored document of each candidate span, the slow path of `span_stats` grouped by an attribute, but only for spans the quoted terms found, never for every span of the window. Step 4 measures the release dimension with `examples/span_query.rs` on its corpus, hot, cold on disk and from the store, and writes the numbers here. If the release read of a hot day of 5M spans takes more than 1 s, fast fields for `sentry.release` and `sentry.environment` become their own planned item, as they change the day schema.
+- Cold days are read as `span_stats` reads them. Fast-field dimensions read the column frame. Attribute dimensions read rows narrowed by the words the query requires, then the index in memory. A call over 90 cold days is cut by the budget and says `unscanned_to`, and the caller narrows the window.
+- No log is read, hot or cold.
+- In the web UI each comparison holds one of the 8 places of the log search, as a trace read does, and a ninth at once answers `429` with `Retry-After: 1`.
+
+### Errors
+
+Error counts per release and environment cannot come from the tables Davy has. `issue_hourly` counts per issue and hour, but an issue spans releases. `issue_tags` says which issues saw a release, not how often. `events` holds `release` and `environment` for every event, but its only index by time is `events_project_received(project_id, received_at)`, so a count over 30 days of a busy project reads every event row of the window, millions of rows for one card. Migration 41 adds a rollup:
+
+```sql
+event_hourly(project_id INTEGER NOT NULL, hour INTEGER NOT NULL, release TEXT NOT NULL,
+             environment TEXT NOT NULL, issue_id INTEGER NOT NULL,
+             events INTEGER NOT NULL, errors INTEGER NOT NULL,
+             PRIMARY KEY(project_id, hour, release, environment, issue_id)) WITHOUT ROWID
+```
+
+- `hour` is the event's own time floored to the hour in unix milliseconds, as `issue_hourly` floors it, so the counts of a cohort and of an issue agree. An event without a release or environment is stored with the empty string, as a `WITHOUT ROWID` key holds no null. An event whose release is the empty string counts with those without one, and the answer calls both "no release".
+- Ingest bumps the row in `store.rs` next to its bump of `issue_hourly`, in the same transaction: one more upsert per event. Step 2 measures the cost with the ingest benchmark of "Load check" and writes the numbers here. If it is above 10% of the events per second, the writer sums the bumps of a transaction in memory and upserts once per key at commit.
+- Every path that takes an event out of `issue_hourly` takes it out of `event_hourly` in the same transaction, and a row whose `events` reaches 0 is deleted. Error retention in `src/retention/errors.rs` already reads each deleted event's issue and hour, and reads its release and environment too. Project removal deletes the project's rows in `src/removal/sweep.rs`. A test for each path asserts that `event_hourly` sums to what `events` holds.
+- The migration fills the table from `events` in rowid order with one upsert per event, not a `GROUP BY`, so SQLite builds no temporary B-tree as large as the table. It reads every event once, as migration 16 did, and runs in the one transaction of the upgrade. Step 2 measures it on 10,000,000 events, and the CHANGELOG gives that time as the upgrade note.
+- There is no cap on pairs. An event costs a row in `events` already, so `event_hourly` holds at most as many rows as the events it counts, and in practice one per hour, release, environment and issue. The event quotas bound both.
+- The `sql` tool reads it, and its notes in `query.rs` describe it as they describe `issue_hourly`.
+- Users affected by errors come from sessions only. `events.user_id` holds the SDK's `user.id`, which a distinct count over a window would read from every event row, and which is a personal id that `release_users` deliberately does not keep. Users stay with `did`, hashed.
+
+### MCP tools
+
+One new tool, `compare_cohorts`, of level `read` in the `access::need` table, so a read token sees it, and like the other read tools it leaves no ledger row. It takes the server from 26 tools to 27. The tool, `davy compare` and the Compare page answer what `compare::view` builds.
+
+A new tool and not an extension of `release_health`: that tool lists every release with sessions since a time, with no end and no spans, and callers read that list. A comparison has another shape, the cohorts given, one window and three sources, and folding it into `release_health` would change the answer of every existing call.
+
+| Tool | Input | Output |
+|---|---|---|
+| `compare_cohorts` | `dimension` (`release`, `environment`, `project`, `service` or `attributes.<path>`), `values?` (2 to 6 strings, optional for `release` only), `project?` (required but for `project`), `since?` (default `7d`), `until?`, `segment?` (default true), `distribution?` (default false) | `{dimension, project?, since, until, hours, users_days?, cohorts: [{value, seen?, errors?, sessions?, users?, spans?, bins?}], edges_ms?, from?, unscanned_to?, cold?, sample_rate?, notes}`. Cohorts come in the order given, or newest release first. `from` and `unscanned_to` are per source (`errors`, `sessions`, `spans`). |
+
+```json
+{"dimension": "release", "project": "shop", "since": "2026-12-08T10:00:00Z", "until": "2026-12-15T11:00:00Z", "hours": 169,
+ "users_days": {"from": "2026-12-08", "to": "2026-12-15"},
+ "cohorts": [
+  {"value": "1.5.0", "seen": {"from": "2026-12-14T09:00:00Z", "to": "2026-12-15T10:00:00Z"},
+   "errors": {"events": 412, "errors": 398, "per_hour": 2.43, "per_1k_sessions": 9.81, "issues": 17,
+              "top_issues": [{"id": 91, "title": "TypeError: cart is undefined", "events": 260, "only_here": true}]},
+   "sessions": {"started": 41980, "errored": 655, "crashed": 120, "abnormal": 3, "crash_free": 99.71, "errored_share": 1.56},
+   "users": {"users": 9120, "errored_users": 301, "crashed_users": 77, "crash_free_users": 99.15},
+   "spans": {"count": 182044, "errors": 1203, "error_rate": 0.0066, "p50_ms": 84.122, "p95_ms": 611.904, "p99_ms": 1730.5, "max_ms": 30012.7}},
+  {"value": "1.4.2", "seen": {"from": "2026-12-08T10:00:00Z", "to": "2026-12-15T10:00:00Z"}, "errors": {"...": "..."}}],
+ "notes": ["Percentiles are within 1% and counts are of the spans stored, never scaled."]}
+```
+
+- Outputs are compact JSON in the style of the span tools: durations in milliseconds with three decimals, times in RFC 3339, no null fields.
+- Refusals name the rule and the way out, in the words of the other tools: `compare_cohorts takes 2 to 6 values and got 1`, `the value "1.5.0" is given twice`, `a release has at most 200 characters, and this one has 214`, `the window is 120 days, and a comparison covers at most 90`, `project is required for the dimension release: give the project's slug, or compare projects with dimension project`, `shop has no release first seen before until, so give values`, and for a bad dimension the refusal of `span_stats` for a bad `by`, naming the five forms. An attribute path follows the rules of `span_stats` (at most `MAX_PATH_PARTS` parts and `MAX_PATH_BYTES`).
+- `schema` gains `event_hourly` and the fields of the answer. The tool's description says what each dimension reads, that a missing block is "not measured", and that `release_health` and `span_stats` list the values to compare.
+
+### CLI
+
+- `davy compare DIMENSION [VALUE]... [--project SLUG] [--since 7d] [--until T] [--all-spans] [--distribution] [--json]` prints one column per cohort and one row per number, a missing block as `-`. `--json` prints what `compare_cohorts` answers. What a read left out (`unscanned_to`, the users cut, the cold note) goes to stderr, so stdout stays the table.
+- It opens the data read-only and answers through `compare::view`, so it runs next to `davy serve`, as `davy traces` does.
+
+### Web UI
+
+**Route.** `/compare?project&dimension&value&value&since&until&all` (each `value` once per cohort, `all` for every span). The URL holds the whole comparison, so a link shows what its sender saw. The page is lazy-loaded, as the usage page is: it holds a chart part no other page uses, and `scripts/ui` prints the first visit's script with and without it in the UI step.
+
+**API.**
+
+- `GET /ui/api/compare?project&dimension&value...&since&until&segment` answers `ComparePage`: what `compare_cohorts` answers with `distribution` always on. A refusal of the tool is `400` with its text. An unknown project or one being removed is `404`.
+- `GET /ui/api/compare/values?project&dimension&since&until` answers `{values: [{value, seen?}]}`, at most 50, for the builder. `release`: the project's releases by `first_seen`, newest first. `environment`: the environments in `issue_tags` of the project's issues and in `release_sessions` of the window. `service`: `span_stats` by service over the window's segments, the most spans first, within 1 s. `project`: the projects the person sees. `attributes.<path>`: none, as listing an attribute's values reads stored documents, so the builder takes typed values there.
+- Both are `GET` behind the session cookie, hold one of the 8 places of the log search, and enter the route list `PROTECTED` in `src/ui/mod.rs` and the trust boundaries table of `docs/architecture.md`.
+
+**Builder.** One row at the top: the project, the dimension (Release, Environment, Project, Service, Span attribute, the last with a path field), the window (1h, 24h, 7d, 30d, 90d), All spans, and the values. Each value is an input with a native `datalist` of the suggestions and a Remove button, and Add value adds one up to 6. Compare is disabled with the reason beside it ("Pick at least 2 values") until there are 2, and a value given twice is marked at the field before any request. Compare writes the URL, and the page reads only the URL. For Release with no values the page asks with none and shows the two newest releases, as the tool picks them.
+
+**Cards.** One card per cohort, in the order of the values, in a grid of up to 3 a row at 1240 px and wider, 2 down to 720 px and 1 below. The first card is the baseline. Each card holds, top to bottom:
+
+- The value as its heading, cut with an ellipsis and whole in its title, and `seen`.
+- Errors: events, errors, per hour and per 1,000 sessions, issues, and the top 3 issues as links to their page, each issue seen only here marked "only here" in words.
+- Sessions: crash-free sessions as the large number, then the errored share, the sessions started and the users block.
+- Latency: p50, p95 and p99 with the span count beside them, the error rate, and the distribution.
+- Each card after the first gives the change of each headline number against the baseline as signed text, such as `p95 +18% vs 1.4.2` and `crash-free -0.21 pt`. The sign and the words carry the change, and colour only repeats it.
+
+**Distribution.** `ui/src/parts/Distribution.tsx` draws each card's bins as bars on the shared edges, so the axes of all cards line up and a slower cohort sits further right. A bar's height is its share of the cohort's spans, so cohorts of very different sizes compare by shape. A solid line marks the median, labeled with `p50_ms`, and a dashed one p95 when it is given. The SVG has `role="img"` and a label that says the range and the median, such as "Durations from 2 ms to 3.4 s, median 84 ms", and a visually hidden table of the bins follows it, as `HistogramTable` does for the log histogram.
+
+**States.**
+
+- No comparison yet: the builder and one sentence, "Pick a dimension and 2 to 6 values to compare them side by side."
+- A dimension without errors or sessions says once above the cards: "Services and span attributes are compared by their spans only. Errors and sessions are counted per release, environment and project."
+- A cohort that matched nothing: its card says "Nothing in this window" and suggests checking the spelling, with a link to the values list.
+- No spans in the window: the latency block says so and links to the setup page.
+- A cut: a note above the cards for each source with `unscanned_to` ("Spans that end before 12 Dec 14:00 were not all read: a shorter window reads them all"), and one when users were left out. Cut numbers are never shown as whole.
+- A `400` shows the tool's text under the builder. A `429` shows "Too many comparisons at once" with a Try again button.
+
+**Access.** Each card is a `section` named by its heading, and its numbers are a `dl`, so a screen reader hears the name with each number. The builder uses native `select`, `input` and `button` elements with visible labels. Focus moves to the first card's heading after a comparison loads, and the order of the cards is the order of the values. The page passes the axe check of the end-to-end suite in both schemes.
+
+**Links.** The issue page's list of releases an issue appeared in links "Compare these releases" with its two newest. The navigation gains Compare. Both come with the step that opens the feature.
+
+### Security
+
+- The tool is a read at level `read`. It takes `project` as a slug and refuses a project being removed, as every tool does. Tokens reach every project, so leaving `project` out is possible only for `dimension: project`, whose values name the projects.
+- The answer holds counts, the values the caller gave, the release names it picked when given none, and the ids and titles of up to 5 issues per cohort, which `sql` and `issue_context` already show at the same level. It never holds a payload, a stack, a user id, a `did` or its hash, a log line, or an attribute value the caller did not name. Asking for one value of an attribute says only how many spans hold it, which `search_spans` already answers.
+- A value reaches the span query only as a quoted term, escaped as `search_spans` escapes `service` and `name`, so it cannot add a term, and it passes the query limits (`check_limits`). The dimension is parsed to one of five forms, so no value or path names a raw index field.
+- Every source keeps to retention: the rollup loses an event with its row, sessions and users keep 90 days, and the span read takes `Kept`.
+- A browser DSN is public, so anyone can send events and sessions with a made-up release and change its numbers, as `release_health` already says of sessions. The answer is what SDKs claimed. Rows of `event_hourly` cost no more than the events, which the quotas bound.
+
+### Out of scope
+
+- Event tags other than release and environment, as the payloads are a sample. A column per tag waits for real use.
+- Users from `events.user_id`.
+- Logs as a source: counts by service and level, and percentiles of `duration_ms` and its kin. They come after sums and percentiles over a numeric log attribute.
+- Two dimensions at once, such as release by environment, more than 6 cohorts, and a cohort of everything else.
+- Comparing one value over two windows, such as this week against last week, and aligning releases by their age, such as each release's first 24 hours.
+- Significance tests and verdicts such as "regressed". The answer gives counts beside each percentile, and the agent or the person judges.
+- Alerts on a comparison, saved comparisons and export.
+- Fast fields for `sentry.release` and `sentry.environment` on spans, unless step 4 measures that they are needed.
+
+### Implementation plan
+
+Each step is one commit and ends in a check that passes. The hidden flag `--unstable-compare`, on `davy serve` and `davy compare`, gates every reader until step 9 removes it. Without it the tool is not in the router, `/ui/api/compare` and `/ui/api/compare/values` answer `404` as an unknown route does, and `davy compare` refuses. Only tests, `examples/` and `e2e/` set it, so no release between the steps ships half a comparison. The page has no link before step 9, and opened by its URL without the flag it says comparing is not on in this server.
+
+The rollup is not gated. It must count from the upgrade on, so that a comparison opened in step 9 has the weeks before it, and nothing reads it without the flag but the `sql` tool. It changes no answer of an existing tool. Migration 41 lands in step 2 with its writes and deletes, and no later step changes it, as a migration that shipped in a release never changes and `main` stays releasable between the steps.
+
+No test sleeps or waits on wall time: the clock is a parameter of the window and the view, and the budgets are parameters that tests set to `Duration::ZERO`. The code goes in `src/compare/{mod,window,rollup,errors,sessions,spans,bins,view,cli}.rs`, `src/mcp_compare.rs` with its router added to `tool_router` in `src/mcp.rs`, `src/ui/compare.rs`, `ui/src/pages/Compare.tsx` and `ui/src/parts/Distribution.tsx`, each with its own test file. The roadmap item is `in progress` from step 1.
+
+1. **Model.** `Dimension`, `Cohorts` (2 to 6 distinct values, the length limits per dimension), `Window` (whole hours, 1 hour to 90 days, `users_days`), the answer types and the rounding of each number. No migration and no read. Ends in parser tests with literal values for every refusal, a window floored and raised across a day and a year, and the rounding of `crash_free`, `errored_share` and `per_1k_sessions` at their edges.
+2. **The rollup.** Migration 41, the bump in `store.rs`, the subtraction in error retention, the delete in the removal sweep, the backfill, the `sql` notes, and the ingest and backfill numbers written into "Errors". Ends in the migration test from schema 40 with a backfill equal to a count over `events`, events of two releases and of none, an event whose release is the empty string, a discarded issue counting nothing, error retention and project removal leaving the sums equal to `events`, and rows at 0 deleted.
+3. **Errors, sessions and users.** `compare::errors` and `compare::sessions` under the 1 s budget, a statement per day newest first, the users count under the interrupt, `top_issues` and `only_here`, `seen`, and the default releases. Ends in tests with literal rows of `crash_free` equal to `release_health` over the same rows, each dimension summing the right rows, a cut by a zero budget giving `unscanned_to` per source, the users left out under the interrupt, an issue seen in two cohorts that is `only_here` in neither, and the two newest releases picked by `first_seen` before `until`.
+4. **Spans.** `query_stats` gains a list of values that the tally keeps groups for, and hands back each group's histogram. `compare::spans` builds the quoted terms and reads with the 5 s budget, and `compare::bins` builds the shared edges. Then the measurement of the release dimension with `examples/span_query.rs`, written into "Cost bounds". Ends in tests that `1.5` and `1.5.0` are two cohorts, that hot, cold and uploaded days give the same answer, that a zero budget gives `unscanned_to`, that the bins of each cohort sum to its count and share their edges, that p95 is left out under 20 spans and p99 under 100, that `segment: false` reads child spans, and that `sample_rate` matches `span_stats`.
+5. **MCP.** `compare_cohorts` behind the flag, its `access::need` row, its row in "Agent tokens", `schema`, and its call in `e2e/mcp.mjs` with the flag. Ends in a test per field and per refusal, access tests that a `read` token calls it and that it writes no ledger row, a project being removed refused, and a marker test that a payload, a user id and an attribute value not asked for never reach the answer.
+6. **CLI.** `davy compare` behind the flag. Ends in CLI tests on a fixture data directory of the table, of `--json` equal to the tool's answer byte for byte, of the stderr notes, and of the refusal without the flag.
+7. **UI routes.** `/ui/api/compare` and `/ui/api/compare/values` behind the flag, the 8 places, the route list and the trust boundaries table. Ends in tests in `src/ui/compare_tests.rs` of each answer against `compare::view`, a `400` with the tool's text, a `404` for an unknown project and without the flag, a `429` with `Retry-After: 1` at the ninth read, and the values list per dimension.
+8. **The page.** `Compare.tsx`, the builder, the cards, the deltas against the baseline, `Distribution.tsx`, and each state above. Ends in `e2e/compare.spec.ts` over a server with the flag, with a comparison of each dimension, a cut, a cohort that matched nothing and a refusal, the axe check in both schemes, and the bundle size printed by `scripts/ui`.
+9. **Open it, end to end and docs.** The flag goes, and every command refuses `--unstable-compare` with clap's error for an unknown argument, as `--unstable-uptime` does since it went, asserted in `src/main_tests.rs`. The navigation link and the issue page's link. `e2e/compare.mjs` in `e2e/run.sh` sends events, sessions and spans of two releases through the SDK routes, then checks the tool, the CLI and the page agree on every number. README with the tool, CHANGELOG with the upgrade note on migration 41, and the roadmap. Ends in `e2e/run.sh` passing.
+
+### Settled questions
+
+- One dimension and 2 to 6 values a call. Six cards fit two rows of a wide screen, and an agent that wants more asks twice.
+- Release, environment and project read all three sources. Service and span attributes read spans only, and the answer leaves a source out, never fills it with zeros.
+- Event tags and logs wait. A tag is in a sampled payload, and a log line has no release and no numeric aggregation yet.
+- Error counts come from a new hourly rollup per project, release, environment and issue, filled at the upgrade and kept with the events. A scan of `events` per comparison would read millions of rows for one card.
+- Users come from sessions only, hashed. `events.user_id` stays out.
+- Latency is of entry spans by default, with percentiles from the span stats histogram, within 1%. p95 is left out under 20 spans and p99 under 100, where nearest rank makes them the longest span.
+- The window is whole hours, 1 hour to 90 days, as errors and sessions are hourly and sessions are kept 90 days. Users cover whole days and say which.
+- SQLite gets 1 s and spans 5 s. Each source cut says `unscanned_to`, and the users count, which cannot be cut by day, is left out whole when it runs out.
+- A cohort filter is a quoted term to find candidates and an exact match to count them, so `1.5` never counts `1.5.0`.
+- A new tool, `compare_cohorts`, at level `read`. `release_health` keeps its answer.
+- The readers are gated by `--unstable-compare` until the last step. The rollup is not, so the data is there when the gate goes.
