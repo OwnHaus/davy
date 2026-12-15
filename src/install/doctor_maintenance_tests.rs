@@ -87,8 +87,7 @@ fn an_active_window_warns_with_the_incidents_it_holds() {
     );
     let quiet =
         "window 2 (monitors 1, 2) is active until 2026-12-11T10:45:00Z and holds no incident";
-    let fix =
-        "to send what it holds now, davy maintenance end 2 --data /srv/davy --unstable-uptime";
+    let fix = "to send what it holds now, davy maintenance end 2 --data /srv/davy";
     assert_eq!(checked(&data, NOW), not_ok(NAME, Status::Warn, quiet, fix));
     down(&c, 1, "2026-12-11T10:20:00Z");
     let one = "window 2 (monitors 1, 2) is active until 2026-12-11T10:45:00Z and holds incident 1";
@@ -181,8 +180,8 @@ fn a_row_that_cannot_be_read_warns_with_how_to_remove_it() {
             Status::Warn,
             "window 1 cannot be read, so it holds no alert; window 2 (project shop) is active \
              until 2026-12-11T11:00:00Z and holds no incident",
-            "to delete it, davy maintenance remove 1 --data /srv/davy --unstable-uptime; \
-             to send what it holds now, davy maintenance end 2 --data /srv/davy --unstable-uptime"
+            "to delete it, davy maintenance remove 1 --data /srv/davy; \
+             to send what it holds now, davy maintenance end 2 --data /srv/davy"
         )
     );
 }
@@ -281,14 +280,24 @@ fn an_active_window_names_five_monitors_and_incidents_and_counts_the_rest() {
 }
 
 #[tokio::test]
-async fn doctor_checks_maintenance_only_with_unstable_uptime() {
-    let (data, c) = fixture("doctor-maintenance-gate");
+async fn doctor_prints_the_maintenance_check() {
+    let (data, c) = fixture("doctor-maintenance-line");
     drop(c);
     let d = data.to_str().unwrap();
-    let (_, without) = crate::test_support::doctor(&["--data", d]).await;
-    let (_, with) = crate::test_support::doctor(&["--data", d, "--unstable-uptime"]).await;
-    assert!(!without.contains(" maintenance "), "{without}");
-    assert!(with.contains("\nok    maintenance no window\n"), "{with}");
+    let (_, printed) = crate::test_support::doctor(&["--data", d]).await;
+    assert!(
+        printed.contains("\nok    maintenance   no window\n"),
+        "{printed}"
+    );
+    // Each detail and each fix starts in column 21, after the longest name.
+    let token = format!("{d}/token is missing\n");
+    let fix = format!("--data {d} --public-url URL\n");
+    assert!(
+        printed.contains(&format!(
+            "\nfail  token         {token}                    fix: davy setup {fix}"
+        )),
+        "{printed}"
+    );
     std::fs::remove_dir_all(&data).unwrap();
 }
 
@@ -408,7 +417,7 @@ fn a_window_whose_notice_was_moved_through_davy_status_is_named() {
             "window 1 (project shop) runs 2026-12-13T02:00:00Z to 2026-12-13T04:00:00Z, \
              but its notice 1 shows 2026-12-13T02:00:00Z to 2026-12-13T02:00:00Z",
             "to publish the window's span on its notice, davy maintenance edit 1 \
-             --until 2026-12-13T04:00:00Z --data /srv/davy --unstable-uptime"
+             --until 2026-12-13T04:00:00Z --data /srv/davy"
         )
     );
 }
@@ -422,7 +431,7 @@ fn an_active_window_completed_early_on_its_page_can_only_end() {
     // A notice that reads completed takes no update, so the components it
     // names are not checked.
     component(&c, 2);
-    let end = "davy maintenance end 1 --data /srv/davy --unstable-uptime";
+    let end = "davy maintenance end 1 --data /srv/davy";
     assert_eq!(
         checked(&data, at),
         not_ok(
@@ -456,7 +465,7 @@ fn a_window_moved_past_its_completed_notice_can_only_be_removed() {
             "window 1 (project shop) runs 2026-12-14T02:00:00Z to 2026-12-14T04:00:00Z, \
              but its notice 1 reads completed since 2026-12-13T04:00:00Z",
             "to remove the window as its notice says, \
-             davy maintenance remove 1 --data /srv/davy --unstable-uptime"
+             davy maintenance remove 1 --data /srv/davy"
         )
     );
 }

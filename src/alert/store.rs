@@ -296,8 +296,8 @@ fn unsent(c: &Connection, channel: i64, class: &str) -> Result<i64> {
     Ok(c.query_row(
         "SELECT count(*) FROM notifications WHERE channel_id=?1 AND sent_at IS NULL AND failed_at IS NULL
            AND CASE WHEN type='monitor.digest' THEN 'sdk' WHEN type IN ('issue.new','issue.regressed','issue.cap') THEN 'issue'
-             WHEN type='feedback' THEN 'feedback' ELSE 'operator' END
-           IN (?2, iif(?2='feedback','issue',NULL), iif(?2='feedback','operator',NULL))",
+             WHEN type='monitor.expiring' THEN 'expiry' WHEN type='feedback' THEN 'feedback' ELSE 'operator' END
+           IN (?2, iif(?2='feedback','issue',NULL), iif(?2='feedback','operator',NULL), iif(?2='feedback','expiry',NULL))",
         params![channel, class],
         |r| r.get(0),
     )?)
@@ -310,14 +310,17 @@ fn lane_class(kind: &str) -> &'static str {
         // A DSN holder sets off issue.cap too, once an hour per project.
         "issue.new" | "issue.regressed" | "issue.cap" => "issue",
         "feedback" => "feedback",
+        // Hundreds of monitors behind one certificate warn at once, and a
+        // down alert must never wait for room behind them.
+        "monitor.expiring" => "expiry",
         _ => "operator",
     }
 }
 
 /// Stores one notification row, or counts it as dropped when the channel
 /// already has [`MAX_UNSENT`] of its class: issue notices with the cap on
-/// new issues, SDK monitor notices and the operator's own monitor and test
-/// notices each have their own. A dropped SDK notice counts in `sdk_dropped`, any other in
+/// new issues, SDK monitor notices, expiry warnings and the operator's own
+/// monitor and test notices each have their own. A dropped SDK notice counts in `sdk_dropped`, any other in
 /// `dropped`. Feedback does not count against an alert, so it cannot push
 /// one out. The body holds the row's ID, so the row is stored first. An
 /// issue notice of a project is due when the channel's waiting issue rows
@@ -390,7 +393,8 @@ pub struct Due {
 /// The oldest unsent alert of each channel, or its oldest feedback when no
 /// alert waits, when it is due by `now`. A row waiting for its retry holds
 /// back the newer alerts of its channel, so a receiver never gets
-/// `monitor.up` before its `monitor.down`, and feedback never holds back an
+/// `monitor.up` before its `monitor.down`. An expiry warning never holds
+/// back an issue or another monitor alert, and feedback never holds back an
 /// alert. Issue rows that wait for their window hold back nothing. When
 /// their window ends they go out together, as one [`Digest`] when there are
 /// several, with links that start at `public_url`.
@@ -400,7 +404,7 @@ pub fn due(c: &Connection, now: Timestamp, public_url: &Url) -> Result<Vec<Due>>
          FROM channels ch JOIN notifications n ON n.id=(SELECT id FROM notifications
            WHERE channel_id=ch.id AND sent_at IS NULL AND failed_at IS NULL
            AND (type<>'monitor.digest' OR (next_at<=?1 AND ch.sdk_next_at<=?1))
-           ORDER BY issue IS NOT NULL AND attempts=0 AND next_at>?1,type='monitor.digest',type='feedback',id LIMIT 1)
+           ORDER BY issue IS NOT NULL AND attempts=0 AND next_at>?1,type='monitor.digest',type='monitor.expiring',type='feedback',id LIMIT 1)
          WHERE n.next_at<=?1 AND ch.confirmed_at IS NOT NULL ORDER BY n.id",
     )?;
     let rows = q.query_map([now], |r| {

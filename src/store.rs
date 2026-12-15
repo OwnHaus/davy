@@ -333,9 +333,6 @@ pub enum Job {
         monitor: i64,
         at: Timestamp,
         checked: crate::monitor::check::Checked,
-        /// Whether the check may send `monitor.expiring`, which only
-        /// `--unstable-uptime` turns on for now.
-        warns: bool,
     },
     /// A result of the RDAP task: a bootstrap, or what a registry said of
     /// a domain.
@@ -556,9 +553,8 @@ fn run<'a>(
             monitor,
             at,
             checked,
-            warns,
         } => {
-            crate::monitor::store::checked(c, *monitor, *at, checked, *warns)?;
+            crate::monitor::store::checked(c, *monitor, *at, checked)?;
             Ok(Ok(()))
         }
         Job::Rdap(write) => Ok(Ok(crate::monitor::rdap_store::apply(c, write)?)),

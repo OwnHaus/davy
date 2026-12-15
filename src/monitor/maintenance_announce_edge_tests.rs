@@ -45,7 +45,7 @@ impl<F: FnOnce()> BufRead for Meanwhile<F> {
     }
 }
 
-/// `davy maintenance ARGS --unstable-uptime` at `at`, where `then`
+/// `davy maintenance ARGS` at `at`, where `then`
 /// happens while the question waits and `answer` is typed after it.
 pub(super) fn during(
     data: &Path,
@@ -54,14 +54,12 @@ pub(super) fn during(
     answer: &[u8],
     then: impl FnOnce(),
 ) -> (Result<(), String>, String, String) {
-    let mut args = args.to_vec();
-    args.push("--unstable-uptime");
     let mut terminal = Meanwhile {
         then: Some(then),
         typed: Cursor::new(answer.to_vec()),
     };
     let mut out = Vec::new();
-    let (result, err) = typed(data, at, &args, Some(&mut terminal), &mut out);
+    let (result, err) = typed(data, at, args, Some(&mut terminal), &mut out);
     (result, String::from_utf8(out).unwrap(), err)
 }
 
@@ -139,13 +137,13 @@ fn a_discard_that_fails_names_the_kept_draft_and_the_first_error() {
     assert_eq!(
         result.unwrap_err(),
         "no window is added and draft 1 is kept, as its discard failed \
-         (held: Error code 1811: constraint failed): stream did not contain valid UTF-8"
+         (the database refused the change: held): stream did not contain valid UTF-8"
     );
     let (result, _, _) = during(&data, NOW, &night(&[]), b"n\n", || ());
     assert_eq!(
         result.unwrap_err(),
         "not published, so no window is added and draft 2 is kept, as its discard failed \
-         (held: Error code 1811: constraint failed)"
+         (the database refused the change: held)"
     );
     assert_eq!(windows(&data), 0);
     assert_eq!(notices(&data).len(), 2);
@@ -163,7 +161,7 @@ fn a_window_that_fails_to_be_written_takes_back_its_publish() {
     let (result, out, _) = during(&data, NOW, &night(&[]), b"y\n", || ());
     assert_eq!(
         result.unwrap_err(),
-        "no window is added and draft 1 is discarded: full: Error code 1811: constraint failed"
+        "no window is added and draft 1 is discarded: the database refused the change: full"
     );
     assert_eq!(out, "");
     assert_eq!((windows(&data), notices(&data)), (0, Vec::<String>::new()));
@@ -309,4 +307,80 @@ fn a_notice_names_the_components_of_its_page_whose_monitors_the_window_covers() 
         );
         assert_eq!(got, [named], "{scope:?}");
     }
+}
+
+#[test]
+fn said_words_what_sqlite_refused_and_keeps_every_other_cause() {
+    use super::maintenance_announce::said;
+    use anyhow::Context as _;
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE t(x INTEGER NOT NULL UNIQUE); INSERT INTO t VALUES(1)")
+        .unwrap();
+    let raised = c
+        .execute_batch("CREATE TRIGGER no BEFORE INSERT ON t BEGIN SELECT RAISE(ABORT,'no'); END")
+        .and_then(|()| c.execute("INSERT INTO t VALUES(2)", []));
+    let e = anyhow::Error::from(raised.unwrap_err()).context("adding");
+    assert_eq!(said(&e), "adding: the database refused the change: no");
+    let bare = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+        None,
+    );
+    assert_eq!(
+        said(&anyhow::Error::from(bare)),
+        "the database refused the change"
+    );
+    let plain = Err::<(), _>(std::io::Error::other("closed")).context("writing");
+    assert_eq!(said(&plain.unwrap_err()), "writing: closed");
+}
+
+/// The error SQLite gives with `code` and message `why`, under `adding`.
+fn failed(code: std::ffi::c_int, why: Option<&str>) -> String {
+    use anyhow::Context as _;
+    let e = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), why.map(Into::into));
+    let e = Err::<(), _>(e).context("adding").unwrap_err();
+    super::maintenance_announce::said(&e)
+}
+
+#[test]
+fn said_tells_a_busy_or_full_database_from_a_refused_change() {
+    use rusqlite::ffi::{SQLITE_BUSY, SQLITE_FULL, SQLITE_LOCKED};
+    let busy = "adding: the database is busy with another write, run the command again";
+    assert_eq!(failed(SQLITE_BUSY, Some("database is locked")), busy);
+    assert_eq!(failed(SQLITE_BUSY, None), busy);
+    assert_eq!(
+        failed(SQLITE_LOCKED, Some("database table is locked")),
+        busy
+    );
+    let full = "adding: the disk of the database is full, free space and run the command again";
+    assert_eq!(failed(SQLITE_FULL, Some("database or disk is full")), full);
+    assert_eq!(failed(SQLITE_FULL, None), full);
+}
+
+#[test]
+fn said_names_what_failed_when_sqlite_gives_no_message() {
+    use rusqlite::ffi::{SQLITE_CONSTRAINT, SQLITE_IOERR, SQLITE_MISUSE, SQLITE_READONLY};
+    assert_eq!(
+        failed(SQLITE_READONLY, None),
+        "adding: the database cannot be written"
+    );
+    assert_eq!(
+        failed(
+            SQLITE_READONLY,
+            Some("attempt to write a readonly database")
+        ),
+        "adding: the database cannot be written: attempt to write a readonly database"
+    );
+    assert_eq!(
+        failed(SQLITE_IOERR, None),
+        "adding: the disk failed to read or write the database"
+    );
+    assert_eq!(
+        failed(SQLITE_CONSTRAINT, Some("held")),
+        "adding: the database refused the change: held"
+    );
+    assert_eq!(failed(SQLITE_MISUSE, None), "adding: the database failed");
+    assert_eq!(
+        failed(SQLITE_MISUSE, Some("bad parameter")),
+        "adding: the database failed: bad parameter"
+    );
 }

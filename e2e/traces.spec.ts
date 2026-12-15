@@ -169,17 +169,15 @@ test("the waterfall shows the trace, opens a span, and links its error and logs"
     await noAxeViolations(page, "empty trace");
   });
 
-  await test.step("without the uptime flag the Uptime page asks for no maintenance windows", async () => {
-    const asked: string[] = [];
-    page.on("request", (r) => {
-      if (r.url().includes("/ui/api/maintenance")) asked.push(r.url());
-    });
+  await test.step("the Uptime page of a server with no window names the command that adds one", async () => {
     const list = page.waitForResponse((r) => r.url().endsWith("/ui/api/monitors") && r.ok());
+    const windows = page.waitForResponse((r) => r.url().endsWith("/ui/api/maintenance") && r.ok());
     await page.goto(`${URL}/ui/monitors`);
     expect(await (await list).json()).not.toHaveProperty("uptime");
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Maintenance" })).toHaveCount(0);
-    expect(asked).toEqual([]);
+    expect(await (await windows).json()).toEqual({ windows: [] });
+    const maintenance = page.getByRole("region", { name: "Maintenance" });
+    await expect(maintenance).toContainText("No maintenance window.");
+    await expect(maintenance).toContainText("davy maintenance add --project my-app --for 30m");
   });
 
   expect(problems).toEqual([]);

@@ -1,9 +1,8 @@
 //! `--domain`, `--domain-expiry` and `--no-domain` of `davy monitor add`
-//! and `edit`: hidden and off without `--unstable-uptime`, stored with a
-//! `pending` row, refused where the monitor's host has no such parent, and
+//! and `edit`: stored with a `pending` row, refused where the monitor's host has no such parent, and
 //! the hint `add` prints for a host of two labels.
 
-use super::{count, davy, fixture, on, refused, rejected};
+use super::{count, fixture, on, refused, rejected};
 use clap::error::ErrorKind;
 use serde_json::Value;
 use std::path::Path;
@@ -36,7 +35,7 @@ fn named(name: &str, secs: Option<i64>) -> (Option<String>, Option<i64>) {
     (Some(name.to_owned()), secs)
 }
 
-/// The last column of each line `list --unstable-uptime` prints.
+/// The last column of each line `list` prints.
 fn listed(data: &Path) -> Vec<String> {
     let (r, out, _) = on(data, &["list"]);
     r.unwrap();
@@ -47,46 +46,6 @@ fn listed(data: &Path) -> Vec<String> {
 
 fn hint(name: &str) -> String {
     format!("note: add --domain {name} to warn 30 days before the registration of {name} ends\n")
-}
-
-#[test]
-fn domain_flags_are_off_without_unstable_uptime() {
-    let data = fixture("monitor-cli-domain-gate");
-    let off = |flag: &str| format!("{flag} is not finished, so it is off in this release");
-    let add = ["add", "shop", "api", "--url", API];
-    for (flag, extra) in [
-        ("--domain", ["--domain", "example.com"]),
-        ("--domain-expiry", ["--domain-expiry", "7d"]),
-    ] {
-        let args = [add.as_slice(), &extra].concat();
-        assert_eq!(davy(&data, &args, "").0.unwrap_err(), off(flag));
-    }
-    assert_eq!(count(&data), 0);
-    on(
-        &data,
-        &[add.as_slice(), &["--domain", "example.com"]].concat(),
-    )
-    .0
-    .unwrap();
-    for (flag, edit) in [
-        (
-            "--domain",
-            ["edit", "1", "--domain", "api.example.com"].as_slice(),
-        ),
-        ("--domain-expiry", &["edit", "1", "--domain-expiry", "off"]),
-        ("--no-domain", &["edit", "1", "--no-domain"]),
-    ] {
-        assert_eq!(davy(&data, edit, "").0.unwrap_err(), off(flag));
-    }
-    assert_eq!(domains(&data), [named("example.com", Some(2_592_000))]);
-    // Without the flag, list shows no domain, in text or in JSON.
-    let (r, out, _) = davy(&data, &["list"], "");
-    r.unwrap();
-    assert!(!out.contains("example.com pending"), "{out}");
-    let (r, out, _) = davy(&data, &["list", "--json"], "");
-    r.unwrap();
-    let json: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(json[0].get("domain"), None, "{out}");
 }
 
 /// The note for `--domain api.example.com`.
@@ -376,14 +335,6 @@ fn add_hints_at_the_domain_of_a_host_of_two_labels() {
     );
     r.unwrap();
     assert_eq!(err, hint("example.com"));
-    // Without --unstable-uptime, add says nothing of domains.
-    let (r, _, err) = davy(
-        &data,
-        &["add", "shop", "i", "--url", "https://example.com/"],
-        "",
-    );
-    r.unwrap();
-    assert_eq!(err, "");
     assert_eq!(domains(&data).iter().filter(|d| d.0.is_some()).count(), 0);
 }
 

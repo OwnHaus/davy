@@ -318,7 +318,7 @@ fn schema_notes_name_the_columns_of_the_uptime_checks() {
     ] {
         assert!(notes.contains(named), "{named}");
     }
-    // The monitors tool is named by the MCP server only when it lists it.
+    // The MCP server adds the note of the monitors tool, not the schema.
     assert!(!s.contains("monitors tool"));
 }
 

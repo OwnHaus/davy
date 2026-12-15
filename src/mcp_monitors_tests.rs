@@ -1,9 +1,8 @@
-//! The `monitors` tool on `/mcp`, against a real store writer: the gate
-//! `--unstable-uptime`, who reads it, its arguments and errors, the marker
-//! test on its answers, and that no tool of any level changes, starts or
-//! ends a monitor or a window.
+//! The `monitors` tool on `/mcp`, against a real store writer: who reads
+//! it, its arguments and errors, the marker test on its answers, and that
+//! no tool of any level changes, starts or ends a monitor or a window.
 
-use super::super::access::tests::{ADMIN, Server, server, server_with};
+use super::super::access::tests::{ADMIN, Server, server};
 use super::{CHECKS, NOTE};
 use crate::{
     access::Level,
@@ -31,12 +30,11 @@ enum Top {
     Monitor(MonitorArgs),
 }
 
-/// Runs `davy monitor ARGS --unstable-uptime --data DATA`, which must
-/// succeed.
+/// Runs `davy monitor ARGS --data DATA`, which must succeed.
 pub(super) fn monitor(data: &Path, args: &[&str]) {
     let mut line = vec!["davy", "monitor"];
     line.extend(args);
-    line.extend(["--unstable-uptime", "--data", data.to_str().unwrap()]);
+    line.extend(["--data", data.to_str().unwrap()]);
     let Top::Monitor(parsed) = Davy::try_parse_from(line).unwrap().command;
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let ran = run(&mut out, &mut err, &mut "".as_bytes(), parsed);
@@ -64,10 +62,10 @@ pub(super) fn window(data: &Path, note: &str) -> i64 {
         .unwrap()
 }
 
-/// A server with `--unstable-uptime`, the HTTP monitor 1 `API` and the
-/// heartbeat 2 `backup` of project `api`, and one window.
+/// A server with the HTTP monitor 1 `API` and the heartbeat 2 `backup` of
+/// project `api`, and one window.
 fn uptime() -> Server {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let url = "https://api.example/health";
     monitor(
         &s.data,
@@ -113,22 +111,16 @@ async fn refused(s: &Server, token: &str, args: Value) -> String {
 }
 
 #[tokio::test]
-async fn without_unstable_uptime_no_token_sees_or_calls_the_tool() {
+async fn every_token_sees_the_tool() {
     let s = server(Some(ADMIN));
     let read = s.token("reader", Level::Read, false);
     for token in [ADMIN, read.as_str()] {
-        assert!(!s.tools(token).await.contains(&"monitors".to_owned()));
-        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                          "params": {"name": "monitors", "arguments": {}}});
-        let (status, body) = s.post(Some(token), call).await;
-        assert_eq!(status, 200, "{body}");
-        let message = body["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("tool not found"), "{body}");
+        assert!(s.tools(token).await.contains(&"monitors".to_owned()));
     }
 }
 
 #[tokio::test]
-async fn every_level_reads_monitors_and_windows_with_the_flag() {
+async fn every_level_reads_monitors_and_windows() {
     let s = uptime();
     let tokens = [
         s.token("reader", Level::Read, false),
@@ -468,15 +460,13 @@ async fn limit_and_after_page_the_monitors_by_id() {
 }
 
 #[tokio::test]
-async fn schema_names_the_monitors_tool_only_when_the_server_lists_it() {
-    for uptime in [true, false] {
-        let s = server_with(Some(ADMIN), uptime);
-        let read = s.token("reader", Level::Read, false);
-        let (text, error) = s.call(&read, "schema", json!({})).await;
-        assert!(!error, "{text}");
-        assert!(text.contains("monitors.kind is http"), "{text}");
-        assert_eq!(text.contains("The monitors tool shows"), uptime, "{text}");
-    }
+async fn schema_names_the_monitors_tool() {
+    let s = server(Some(ADMIN));
+    let read = s.token("reader", Level::Read, false);
+    let (text, error) = s.call(&read, "schema", json!({})).await;
+    assert!(!error, "{text}");
+    assert!(text.contains("monitors.kind is http"), "{text}");
+    assert!(text.contains("The monitors tool shows"), "{text}");
 }
 
 #[tokio::test]

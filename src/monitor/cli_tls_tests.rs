@@ -1,6 +1,5 @@
-//! `--tls-expiry` of `davy monitor add` and `edit`: hidden and off without
-//! `--unstable-uptime`, stored in seconds or as off, refused out of range
-//! and for a heartbeat.
+//! `--tls-expiry` of `davy monitor add` and `edit`: stored in seconds or
+//! as off, refused out of range and for a heartbeat.
 
 use super::{Davy, URL, added, count, davy, fixture, on, refused};
 use clap::{Parser, error::ErrorKind};
@@ -14,27 +13,6 @@ fn tls_expiry(data: &Path) -> Vec<Option<i64>> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
-}
-
-#[test]
-fn tls_expiry_is_hidden_and_off_without_unstable_uptime() {
-    for command in ["add", "edit"] {
-        let help = Davy::try_parse_from(["davy", "monitor", command, "--help"])
-            .err()
-            .unwrap()
-            .render()
-            .to_string();
-        assert!(!help.contains("--tls-expiry"), "{help}");
-    }
-    let data = fixture("monitor-cli-tls-gate");
-    let off = "--tls-expiry is not finished, so it is off in this release";
-    let add = ["add", "shop", "api", "--url", URL, "--tls-expiry", "3d"];
-    assert_eq!(davy(&data, &add, "").0.unwrap_err(), off);
-    assert_eq!(count(&data), 0);
-    davy(&data, &add[..5], "").0.unwrap();
-    let edit = ["edit", "1", "--tls-expiry", "off"];
-    assert_eq!(davy(&data, &edit, "").0.unwrap_err(), off);
-    assert_eq!(tls_expiry(&data), [Some(1_209_600)]);
 }
 
 #[test]
@@ -67,7 +45,7 @@ fn a_threshold_out_of_range_or_for_a_heartbeat_is_refused() {
     assert_eq!(add("12h"), range);
     assert_eq!(count(&data), 0);
     let clap = |args: &[&str]| {
-        let mut line = vec!["davy", "monitor", "--unstable-uptime"];
+        let mut line = vec!["davy", "monitor"];
         line.extend(args);
         let e = Davy::try_parse_from(line).err().unwrap();
         (e.kind(), e.to_string().lines().next().unwrap().to_owned())

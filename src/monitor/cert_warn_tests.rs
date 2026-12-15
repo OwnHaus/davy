@@ -15,7 +15,7 @@ use std::time::Duration;
 
 const URL: &str = "https://api.example.com/";
 /// 90 days, warned from 2026-12-16 and again from 2026-12-29.
-const OLD: (&str, &str) = ("2026-10-01T00:00:00Z", DEC_30);
+pub(super) const OLD: (&str, &str) = ("2026-10-01T00:00:00Z", DEC_30);
 /// The `notAfter` of [`OLD`].
 const DEC_30: &str = "2026-12-30T00:00:00Z";
 /// 90 days, warned from 2026-12-22, six days after [`OLD`].
@@ -46,7 +46,7 @@ fn monitor(url: &str, tls: Option<Duration>) -> (Connection, i64) {
 }
 
 /// The default monitor of [`URL`], warning 14 days ahead.
-fn api() -> (Connection, i64) {
+pub(super) fn api() -> (Connection, i64) {
     monitor(URL, Some(Duration::from_hours(14 * 24)))
 }
 
@@ -68,9 +68,9 @@ fn answer(url: &str, host: &str, dates: (&str, &str)) -> Checked {
 }
 
 /// Stores a check of [`URL`] at `at`, judged for warnings.
-fn check(c: &Connection, id: i64, dates: (&str, &str), at: &str) {
+pub(super) fn check(c: &Connection, id: i64, dates: (&str, &str), at: &str) {
     let got = answer(URL, "api.example.com:443", dates);
-    assert!(store::checked(c, id, ms(at), &got, true).unwrap());
+    assert!(store::checked(c, id, ms(at), &got).unwrap());
 }
 
 /// The Slack lines of `monitor.expiring` queued so far.
@@ -193,7 +193,7 @@ fn a_redirect_to_a_new_host_at_every_check_sends_one_notice() {
     .enumerate()
     {
         let got = answer(URL, &format!("edge-{n}.example.net:443"), OLD);
-        assert!(store::checked(&c, id, ms(at), &got, true).unwrap());
+        assert!(store::checked(&c, id, ms(at), &got).unwrap());
     }
     assert_eq!(
         sent(&c),
@@ -212,7 +212,7 @@ fn an_http_url_names_its_host_without_the_port() {
     let url = "http://api.example.com:8080/health";
     let (c, id) = monitor(url, Some(Duration::from_hours(14 * 24)));
     let got = answer(url, "api.example.com:443", OLD);
-    assert!(store::checked(&c, id, ms("2026-12-20T00:00:00Z"), &got, true).unwrap());
+    assert!(store::checked(&c, id, ms("2026-12-20T00:00:00Z"), &got).unwrap());
     assert_eq!(
         sent(&c),
         ["[shop] API: certificate for api.example.com expires in 10 days (2026-12-30)"]
@@ -292,8 +292,9 @@ fn a_rollback_to_a_warned_certificate_sends_nothing() {
 #[test]
 fn a_certificate_already_past_its_point_at_the_upgrade_sends_one() {
     let (c, id) = api();
+    // 0.7.2 stored the certificate and warned of nothing.
     let got = answer(URL, "api.example.com:443", OLD);
-    assert!(store::checked(&c, id, ms("2026-12-20T00:00:00Z"), &got, false).unwrap());
+    super::cert_store::write(&c, id, URL, &got.certificate).unwrap();
     assert_eq!((sent(&c), rows(&c)), (vec![], vec![]));
     check(&c, id, OLD, "2026-12-29T06:00:00Z");
     check(&c, id, OLD, "2026-12-29T06:01:00Z");
@@ -305,16 +306,10 @@ fn a_certificate_already_past_its_point_at_the_upgrade_sends_one() {
 }
 
 #[test]
-fn nothing_goes_without_the_flag_or_with_the_warning_off() {
-    let (c, id) = api();
-    let got = answer(URL, "api.example.com:443", OLD);
-    assert!(store::checked(&c, id, ms("2026-12-29T06:00:00Z"), &got, false).unwrap());
+fn nothing_goes_with_the_warning_off() {
     let (off, quiet) = monitor(URL, None);
     check(&off, quiet, OLD, "2026-12-29T06:00:00Z");
-    assert_eq!(
-        (sent(&c), rows(&c), sent(&off), rows(&off)),
-        (vec![], vec![], vec![], vec![])
-    );
+    assert_eq!((sent(&off), rows(&off)), (vec![], vec![]));
 }
 
 #[test]
@@ -342,7 +337,7 @@ fn the_rows_of_a_monitor_go_on_a_url_edit_a_move_and_its_removal() {
     edit(&c, id, &moved_url, 2).unwrap();
     assert_eq!(rows(&c), [row(1, "2", 1, DEC_30)]);
     let got = answer(v2, "api.example.com:443", OLD);
-    assert!(store::checked(&c, id, ms("2026-12-20T00:05:00Z"), &got, true).unwrap());
+    assert!(store::checked(&c, id, ms("2026-12-20T00:05:00Z"), &got).unwrap());
     assert_eq!(rows(&c), both);
     let moved = Edit {
         project: Some(2),
@@ -350,7 +345,7 @@ fn the_rows_of_a_monitor_go_on_a_url_edit_a_move_and_its_removal() {
     };
     edit(&c, id, &moved, 3).unwrap();
     assert_eq!(rows(&c), [row(1, "2", 1, DEC_30)]);
-    assert!(store::checked(&c, id, ms("2026-12-20T00:10:00Z"), &got, true).unwrap());
+    assert!(store::checked(&c, id, ms("2026-12-20T00:10:00Z"), &got).unwrap());
     assert_eq!(rows(&c), [row(1, "2", 1, DEC_30), row(2, "1", 1, DEC_30)]);
     assert_eq!(
         sent(&c),
@@ -382,7 +377,7 @@ fn a_check_of_the_url_an_edit_replaced_writes_and_warns_nothing() {
     };
     edit(&c, id, &to, 1).unwrap();
     let late = answer(URL, "api.example.com:443", OLD);
-    assert!(store::checked(&c, id, ms("2026-12-29T06:00:00Z"), &late, true).unwrap());
+    assert!(store::checked(&c, id, ms("2026-12-29T06:00:00Z"), &late).unwrap());
     let stored: (Option<String>, Option<i64>) = c
         .query_row(
             "SELECT tls_host,tls_not_after FROM monitors WHERE id=?1",

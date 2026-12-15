@@ -62,7 +62,6 @@ enum Command {
     /// Uptime checks of a URL and heartbeats from cron jobs.
     Monitor(Box<monitor::cli::MonitorArgs>),
     /// Windows that hold the down alerts of monitors.
-    #[command(hide = true)]
     Maintenance(monitor::maintenance_cli::MaintenanceArgs),
     /// Where alerts about issues and monitors go.
     Channel {

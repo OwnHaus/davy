@@ -7,7 +7,7 @@
 use super::checkin_store_tests::ms;
 use super::name::DomainName;
 use super::rdap_store::DAY_MS;
-use super::rdap_task::{REDIRECTS, Step, TIMEOUT, Task, wait_of};
+use super::rdap_task::{Lazy, REDIRECTS, Step, TIMEOUT, Task, wait_of};
 use super::rdap_testing::{Registry, json, raw};
 use super::tls_testing::{Clock, Issued, leaf, leaf_ip, root, trusting};
 use super::{CheckUrl, Expect, NewMonitor, Target, http::HttpTarget, store};
@@ -89,6 +89,15 @@ impl Rig {
             .step(&mut c, &self.writer.sender, now)
             .await
             .unwrap()
+    }
+
+    /// Like [`Rig::step`], for `lazy` in place of the rig's task.
+    pub async fn lazy_step<F>(&self, lazy: &mut Lazy<F>, now: Timestamp) -> Step
+    where
+        F: FnOnce() -> anyhow::Result<Task>,
+    {
+        let mut c = crate::store::open(&self.dir).unwrap();
+        lazy.step(&mut c, &self.writer.sender, now).await.unwrap()
     }
 
     /// The state, `next_at`, failures and error of the row of `name`.

@@ -14,7 +14,7 @@ use std::path::Path;
 
 const DAY_MS: i64 = 86_400_000;
 
-/// Runs `davy monitor ARGS --unstable-uptime`, which must succeed.
+/// Runs `davy monitor ARGS`, which must succeed.
 pub(super) fn add(data: &Path, args: &[&str]) {
     let (r, _, err) = on(data, args);
     r.unwrap_or_else(|e| panic!("{args:?}: {e}\n{err}"));

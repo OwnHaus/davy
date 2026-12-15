@@ -296,11 +296,10 @@ open_since: string | null,
  */
 hourly: Array<Hour>, 
 /**
- * With `--unstable-uptime`, the monitor as the MCP tool `monitors`
- * shows it: its target and the fields of its kind, its open incident
- * and whether a window holds it, its certificate and domain and the
- * windows that cover it. Left out without the flag, and for a monitor
- * of a project being removed.
+ * The monitor as the MCP tool `monitors` shows it: its target and the
+ * fields of its kind, its open incident and whether a window holds it,
+ * its certificate and domain and the windows that cover it. Left out
+ * for a monitor of a project being removed.
  */
 tool?: UptimeMonitor, };
 
@@ -308,12 +307,7 @@ export type MonitorPage = { monitors: Array<MonitorRow>,
 /**
  * The start of the first hour of every row's hourly chart.
  */
-hours_from: string, 
-/**
- * `true` with `--unstable-uptime`, which routes the windows, and left
- * out without it.
- */
-uptime?: boolean, };
+hours_from: string, };
 
 export type Incident = { id: number, started: string, resolved: string | null, reason: string, };
 

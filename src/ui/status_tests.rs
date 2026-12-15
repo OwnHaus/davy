@@ -42,14 +42,7 @@ async fn site() -> Site {
     let cache = StatusCache::new(db, notices, public, Box::new(time::now_ms));
     cache.refresh().await.unwrap();
     let defaults = crate::retention::Defaults::default();
-    let ui = build_on(
-        &data,
-        NO_HASH_WAIT,
-        None,
-        defaults,
-        Arc::clone(&cache),
-        false,
-    );
+    let ui = build_on(&data, NO_HASH_WAIT, None, defaults, Arc::clone(&cache));
     let cookie = ui.person(ANN, time::now_ms());
     Site {
         data,

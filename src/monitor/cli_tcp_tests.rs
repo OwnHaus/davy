@@ -1,9 +1,9 @@
 //! `--tcp`, `--tls` and `--no-tls` of `davy monitor add` and `edit`:
-//! hidden and off without `--unstable-uptime`, stored as host, port and
-//! TLS, and refused beside the flags of another kind.
+//! stored as host, port and TLS, and refused beside the flags of another
+//! kind.
 
-use super::{Davy, URL, count, davy, fixture, on, refused, rejected, sql};
-use clap::{Parser, error::ErrorKind};
+use super::{URL, count, fixture, on, refused, rejected, sql};
+use clap::error::ErrorKind;
 use std::path::Path;
 
 /// `host`, `port`, `tls` and `tls_expiry_s` of each monitor.
@@ -32,39 +32,6 @@ fn certificate(data: &Path) -> (Option<String>, Option<i64>, Option<i64>) {
 
 fn tcp(host: &str, port: i64, tls: bool, expiry: Option<i64>) -> Columns {
     (Some(host.into()), Some(port), Some(tls), expiry)
-}
-
-#[test]
-fn tcp_flags_are_hidden_and_off_without_unstable_uptime() {
-    for command in ["add", "edit"] {
-        let help = Davy::try_parse_from(["davy", "monitor", command, "--help"])
-            .err()
-            .unwrap()
-            .render()
-            .to_string();
-        for flag in ["--tcp", "--tls", "--no-tls"] {
-            assert!(help.split_whitespace().all(|w| w != flag), "{help}");
-        }
-    }
-    let data = fixture("monitor-cli-tcp-gate");
-    let add = ["add", "shop", "db", "--tcp", "localhost:5432"];
-    assert_eq!(
-        davy(&data, &add, "").0.unwrap_err(),
-        "--tcp is not finished, so it is off in this release"
-    );
-    assert_eq!(count(&data), 0);
-    on(&data, &add).0.unwrap();
-    for (flag, edit) in [
-        ("--tcp", ["edit", "1", "--tcp", "localhost:5433"].as_slice()),
-        ("--tls", &["edit", "1", "--tls"]),
-        ("--no-tls", &["edit", "1", "--no-tls"]),
-    ] {
-        assert_eq!(
-            davy(&data, edit, "").0.unwrap_err(),
-            format!("{flag} is not finished, so it is off in this release")
-        );
-    }
-    assert_eq!(columns(&data), [tcp("localhost", 5432, false, None)]);
 }
 
 #[test]

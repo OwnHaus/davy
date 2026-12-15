@@ -58,7 +58,6 @@ fn join<const N: usize>(threads: [(&str, std::thread::JoinHandle<()>); N]) -> an
     Ok(())
 }
 
-#[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 fn admin_routes(
     data: &std::path::Path,
     app: &App,
@@ -67,7 +66,6 @@ fn admin_routes(
     retention: crate::retention::Defaults,
     shared: crate::usage::Shared,
     status: Arc<StatusCache>,
-    monitors: bool,
 ) -> anyhow::Result<Router> {
     // `/mcp` answers agent tokens without an admin token too; the scrub
     // settings and the upload answer the admin token only.
@@ -79,7 +77,6 @@ fn admin_routes(
         retention,
         shared,
         status,
-        monitors,
     )?;
     let admin = match token {
         Some(token) => mcp
@@ -134,12 +131,10 @@ impl Flusher {
 }
 
 /// What the timed tasks send through: the mail of confirmations and
-/// alerts, the addresses checks and deliveries may connect to, and whether
-/// checks send `monitor.expiring`.
+/// alerts, and the addresses checks and deliveries may connect to.
 struct Outbound {
     mailing: alert::confirm_task::Mailing,
     reach: net::Reach,
-    warns: bool,
 }
 
 impl Outbound {
@@ -147,7 +142,6 @@ impl Outbound {
         Self {
             mailing,
             reach: options.reach,
-            warns: options.unstable_uptime,
         }
     }
 }
@@ -157,11 +151,7 @@ fn tasks(
     data: &std::path::Path,
     sender: &store::Sender,
     retention: crate::retention::Defaults,
-    Outbound {
-        mailing,
-        reach,
-        warns,
-    }: Outbound,
+    Outbound { mailing, reach }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
     (log_writer, traces, status): (&LogWriter, &TraceWriter, Arc<StatusCache>),
@@ -182,7 +172,7 @@ fn tasks(
         store::open(data)?,
         monitor::check::readers(data)?,
         monitor::check::Clients::new(reach)?,
-        (sender.clone(), warns),
+        sender.clone(),
         CHECK_EVERY,
     );
     let notifier = alert::deliver::run(
@@ -229,7 +219,7 @@ fn tasks(
             ("drop rules", tokio::spawn(drops)),
             ("quotas", tokio::spawn(quotas)),
             ("status pages", tokio::spawn(super::status::keep(status))),
-            ("rdap", rdap(data, sender, warns)?),
+            ("rdap", rdap(data, sender, monitor::rdap_task::Task::new)?),
         ],
         Flusher {
             stop,
@@ -238,39 +228,22 @@ fn tasks(
     ))
 }
 
-/// The RDAP task, which asks registries when domains expire, under
-/// `--unstable-uptime`, and without it, or without a task to run, a task
-/// that does nothing, so no RDAP request goes out.
-fn rdap(
+/// The RDAP task, which asks registries when domains expire. It builds
+/// its task with `new` only once a monitor names a domain, so a server
+/// without one sends no RDAP request and never needs what `new` needs.
+fn rdap<F>(
     data: &std::path::Path,
     sender: &store::Sender,
-    unstable: bool,
-) -> anyhow::Result<tokio::task::JoinHandle<()>> {
-    let Some(task) = rdap_task(unstable, monitor::rdap_task::Task::new) else {
-        return Ok(tokio::spawn(std::future::pending()));
-    };
+    new: F,
+) -> anyhow::Result<tokio::task::JoinHandle<()>>
+where
+    F: FnOnce() -> anyhow::Result<monitor::rdap_task::Task> + Send + 'static,
+{
     Ok(tokio::spawn(monitor::rdap_task::run(
         store::open(data)?,
         sender.clone(),
-        task,
+        new,
     )))
-}
-
-/// The RDAP task `new` builds, under `--unstable-uptime` only. A task that
-/// cannot be built, as where the addresses of this host cannot be read,
-/// is reported and left out, so the server still starts.
-fn rdap_task<T>(unstable: bool, new: impl FnOnce() -> anyhow::Result<T>) -> Option<T> {
-    if !unstable {
-        return None;
-    }
-    new()
-        .inspect_err(|e| {
-            self_report::warn(
-                "monitor",
-                format!("domain expiry is off, as the RDAP task cannot start: {e:#}"),
-            );
-        })
-        .ok()
 }
 
 /// Stops the tasks. They hold senders, and the writer thread ends only when
@@ -430,9 +403,6 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
-    /// Whether checks send `monitor.expiring` and `/mcp` lists the
-    /// `monitors` tool, from the hidden `--unstable-uptime`.
-    pub unstable_uptime: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -478,7 +448,6 @@ pub async fn serve(
         retention,
         shared,
         status.clone(),
-        &options,
     )?;
     let health = health(data, &writer, &log_writer, &trace_writer)?;
     let routes = super::status::layer(router(app, reached.merge(health)), status.clone());
@@ -526,7 +495,7 @@ pub async fn serve(
 }
 
 /// The routes a token or a session reaches: `/mcp`, the scrub settings,
-/// the source map upload and the web UI, each told of `--unstable-uptime`.
+/// the source map upload and the web UI.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 fn reached(
     data: &std::path::Path,
@@ -538,7 +507,6 @@ fn reached(
     retention: crate::retention::Defaults,
     shared: crate::usage::Shared,
     status: Arc<StatusCache>,
-    options: &Options,
 ) -> anyhow::Result<Router> {
     let ui = crate::ui::serve(
         data,
@@ -549,18 +517,8 @@ fn reached(
         shared.clone(),
         oidc,
         status.clone(),
-        options.unstable_uptime,
     )?;
-    let admin = admin_routes(
-        data,
-        app,
-        token,
-        public_url,
-        retention,
-        shared,
-        status,
-        options.unstable_uptime,
-    )?;
+    let admin = admin_routes(data, app, token, public_url, retention, shared, status)?;
     Ok(admin.merge(ui))
 }
 

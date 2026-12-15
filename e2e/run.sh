@@ -54,7 +54,7 @@ trap cleanup EXIT
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 URL="http://127.0.0.1:$PORT"
 TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-uptime >"$SCRATCH/server.log" 2>&1 &
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" >"$SCRATCH/server.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi
@@ -543,6 +543,10 @@ assert ctx['issue']['title'].startswith('TypeError: Cannot read properties of un
 print('source maps: sentry-cli upload, symbolicated top frame parseOrder at ../src/app.js:5')
 PY
 node "$ROOT/e2e/alerts.mjs" "$BIN" "$SCRATCH/alerts"
+# Uptime checks of every kind, and a maintenance window, against local
+# servers, on a server of their own. See "More kinds of uptime checks" in
+# docs/design.md.
+node "$ROOT/e2e/uptime.mjs" "$BIN" "$SCRATCH/uptime"
 # Backup and restore of the running server, while it takes logs, and a
 # second server on the restored directory. See "Backup and restore" in
 # docs/design.md.
@@ -568,7 +572,7 @@ assert f.endswith('.json') and not f.startswith('.'),f
 print('self report: davy crash saved one crash file, mode 0600 in a directory of mode 0700')
 PY
 (umask 077; : > "$SCRATCH/data/logs/2020-01-01")
-DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-uptime >>"$SCRATCH/server.log" 2>&1 &
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" >>"$SCRATCH/server.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi

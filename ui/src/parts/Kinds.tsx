@@ -1,7 +1,5 @@
-// What the Uptime pages show with --unstable-uptime: every kind of monitor
-// as the `monitors` tool shows it, and the maintenance windows. The UI
-// learns of the flag from `uptime` in the monitor list, which only a
-// server with it sends.
+// What the Uptime pages show of each kind of monitor, as the `monitors`
+// tool shows it, and of the maintenance windows.
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { get } from "../api/client";
@@ -134,11 +132,11 @@ const when = (w: MaintenanceWindow) => {
 /** Active first, then by the start of the next run, then the rest by id. */
 const rank = (l: MaintenanceListed) => ("unreadable" in l || !l.next ? Infinity : l.active ? 0 : Date.parse(l.next.from));
 
-/** The Maintenance list under the monitors, while the server runs with the flag. */
-export function Maintenance({ on, names }: { on: boolean; names: Map<number, string> }) {
-  const q = useWindows(on);
+/** The Maintenance list under the monitors. */
+export function Maintenance({ names }: { names: Map<number, string> }) {
+  const q = useWindows(true);
   const now = useNow();
-  if (!on || (!q.data && !q.error)) return null;
+  if (!q.data && !q.error) return null;
   // Two windows that never run again rank NaN apart, which falls to the id.
   const all = [...(q.data?.windows ?? [])].sort((a, b) => rank(a) - rank(b) || a.id - b.id);
   return (

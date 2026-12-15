@@ -1,11 +1,10 @@
 //! `--dns`, `--type`, `--expect` and `--resolver` of `davy monitor add`
-//! and `edit`: hidden and off without `--unstable-uptime`, stored as name,
-//! type, values and resolver, refused beside the flags of another kind,
-//! and the note `add` prints about the system resolver.
+//! and `edit`: stored as name, type, values and resolver, refused beside
+//! the flags of another kind, and the note `add` prints about the system resolver.
 
 use super::super::cli_dns::resolver_note;
-use super::{Davy, URL, count, davy, fixture, on, refused, rejected, sql};
-use clap::{Parser, error::ErrorKind};
+use super::{URL, count, fixture, on, refused, rejected, sql};
+use clap::error::ErrorKind;
 use std::path::Path;
 
 /// `host`, `dns_type`, `dns_expect` and `resolver` of each monitor.
@@ -35,91 +34,9 @@ fn dns(name: &str, record: &str, expect: &str, resolver: Option<&str>) -> Column
     )
 }
 
-/// The flags of TCP and DNS checks and of domains, none of which `--help`
-/// or a clap error shows before step 17.
-const HIDDEN: [&str; 13] = [
-    "--tcp",
-    "--tls",
-    "--no-tls",
-    "--dns",
-    "--type",
-    "--expect",
-    "--no-expect",
-    "--resolver",
-    "--no-resolver",
-    "RECORD",
-    "--domain",
-    "--domain-expiry",
-    "--no-domain",
-];
-
 /// The hint `add` prints for a monitor whose host is `example.com`.
 const EXAMPLE_HINT: &str =
     "note: add --domain example.com to warn 30 days before the registration of example.com ends\n";
-
-#[test]
-fn dns_flags_are_hidden_and_off_without_unstable_uptime() {
-    let shown = |args: &[&str]| {
-        Davy::try_parse_from([["davy", "monitor"].as_slice(), args].concat())
-            .err()
-            .unwrap()
-            .render()
-            .to_string()
-    };
-    let conflict = shown(&[
-        "add",
-        "shop",
-        "x",
-        "--data",
-        "d",
-        "--url",
-        URL,
-        "--heartbeat",
-    ]);
-    assert!(conflict.contains("cannot be used with"), "{conflict}");
-    for text in [
-        shown(&["add", "--help"]),
-        shown(&["edit", "--help"]),
-        conflict,
-    ] {
-        for flag in HIDDEN {
-            assert!(!text.contains(flag), "{flag} in {text}");
-        }
-    }
-    let data = fixture("monitor-cli-dns-gate");
-    let add = [
-        "add",
-        "shop",
-        "mx",
-        "--dns",
-        "example.com",
-        "--resolver",
-        "9.9.9.9",
-    ];
-    assert_eq!(
-        davy(&data, &add, "").0.unwrap_err(),
-        "--dns is not finished, so it is off in this release"
-    );
-    assert_eq!(count(&data), 0);
-    on(&data, &add).0.unwrap();
-    for (flag, edit) in [
-        ("--dns", ["edit", "1", "--dns", "example.org"].as_slice()),
-        ("--type", &["edit", "1", "--type", "MX"]),
-        ("--expect", &["edit", "1", "--expect", "192.0.2.1"]),
-        ("--no-expect", &["edit", "1", "--no-expect"]),
-        ("--resolver", &["edit", "1", "--resolver", "1.1.1.1"]),
-        ("--no-resolver", &["edit", "1", "--no-resolver"]),
-    ] {
-        assert_eq!(
-            davy(&data, edit, "").0.unwrap_err(),
-            format!("{flag} is not finished, so it is off in this release")
-        );
-    }
-    assert_eq!(
-        columns(&data),
-        [dns("example.com", "A", "[]", Some("9.9.9.9:53"))]
-    );
-}
 
 #[test]
 fn add_stores_a_dns_check_and_edit_changes_it() {

@@ -260,8 +260,62 @@ async fn store(writer: &Sender, write: Write) -> Result<(), Refused> {
     }
 }
 
-/// Runs `task` until it is aborted, with `c` to read and `writer` to store.
-pub async fn run(mut c: Connection, writer: Sender, mut task: Task) {
+/// The task built at its first use, when a monitor first names a domain,
+/// so a server whose monitors name none never builds its client and never
+/// reads the addresses of its host for it.
+pub struct Lazy<F> {
+    new: Option<F>,
+    task: Option<Task>,
+}
+
+impl<F: FnOnce() -> Result<Task>> Lazy<F> {
+    /// A task that `new` builds when it is first needed.
+    pub const fn new(new: F) -> Self {
+        Self {
+            new: Some(new),
+            task: None,
+        }
+    }
+
+    /// One step of the task at `now`, see [`Task::step`]. The first step
+    /// that finds a monitor naming a domain builds the task. One that
+    /// cannot be built, as where the addresses of this host cannot be
+    /// read, is reported once and leaves domain expiry off until the next
+    /// start, so the server runs on.
+    pub async fn step(
+        &mut self,
+        c: &mut Connection,
+        writer: &Sender,
+        now: Timestamp,
+    ) -> Result<Step> {
+        let task = if let Some(task) = &mut self.task {
+            task
+        } else {
+            if !rdap_store::wanted(c)? {
+                return Ok(Step::Idle);
+            }
+            let Some(new) = self.new.take() else {
+                return Ok(Step::Idle);
+            };
+            match new() {
+                Ok(task) => self.task.insert(task),
+                Err(e) => {
+                    crate::self_report::warn(
+                        "monitor",
+                        format!("domain expiry is off, as the RDAP task cannot start: {e:#}"),
+                    );
+                    return Ok(Step::Idle);
+                }
+            }
+        };
+        task.step(c, writer, now).await
+    }
+}
+
+/// Runs the task `new` builds until it is aborted, with `c` to read and
+/// `writer` to store, building it as [`Lazy`] says.
+pub async fn run(mut c: Connection, writer: Sender, new: impl FnOnce() -> Result<Task>) {
+    let mut task = Lazy::new(new);
     loop {
         let wait = match task.step(&mut c, &writer, time::now_ms()).await {
             Ok(step) => wait_for(step),

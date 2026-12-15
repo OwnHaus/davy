@@ -496,7 +496,7 @@ async fn escaped_everywhere(record: RecordType, expected: &str, answered: Vec<u8
             AMPLE,
         )
         .await;
-        assert!(super::store::checked(&c, id, at_ms, &got, true).unwrap());
+        assert!(super::store::checked(&c, id, at_ms, &got).unwrap());
     }
     let column = |sql: &str| -> Vec<String> {
         c.prepare(sql)

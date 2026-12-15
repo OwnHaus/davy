@@ -168,7 +168,6 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         status,
-        false,
     )
     .unwrap();
     let early = mcp_tool(
@@ -299,7 +298,6 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         status,
-        false,
     )
     .unwrap();
     let found = mcp_tool(
@@ -376,28 +374,34 @@ fn a_server_without_spans_forgets_a_removed_project() {
     );
 }
 
-#[test]
-fn the_rdap_task_runs_only_under_the_flag_and_never_stops_the_server() {
-    let built = || Ok("task");
-    assert_eq!(rdap_task(false, built), None);
-    assert_eq!(rdap_task(true, built), Some("task"));
-    // A task that cannot be built leaves domain expiry off, not the server.
-    let fails = || -> anyhow::Result<&str> { anyhow::bail!("the addresses of this host") };
-    assert_eq!(rdap_task(true, fails), None);
-}
-
-/// `davy serve` with `--unstable-uptime` or without it, past what this
-/// test needs.
-fn uptime_options(on: bool) -> Options {
-    Options {
-        self_report: false,
-        new_issues_per_hour: 100,
-        confirm_email_recipients: false,
-        trusted_proxies: super::super::client::TrustedProxies::default(),
-        reach: net::Reach::Any,
-        span_quota_default: None,
-        unstable_uptime: on,
-    }
+/// `serve` spawns the RDAP task, which builds its client once a monitor
+/// names a domain. The builder here fails, so nothing goes out.
+#[tokio::test]
+async fn the_rdap_task_runs_and_builds_its_client_once_a_monitor_names_a_domain() {
+    let data = scratch("serve-rdap");
+    let c = store::open(&data).unwrap();
+    let project = store::create_project(&c, "shop").unwrap();
+    let target = monitor::Target::Http(monitor::http::HttpTarget::get(
+        monitor::CheckUrl::parse("https://www.example.com/health").unwrap(),
+        monitor::Expect::Status,
+        Duration::from_secs(10),
+    ));
+    let domain = monitor::name::DomainName::parse("example.com").unwrap();
+    let web = monitor::NewMonitor::new("web", target, None)
+        .unwrap()
+        .with_domain(Some((domain, None)))
+        .unwrap();
+    monitor::store::add(&c, project.0, &web, 0).unwrap();
+    let writer = store::Writer::start(store::open(&data).unwrap(), 8);
+    let (built, building) = tokio::sync::oneshot::channel();
+    let task = rdap(&data, &writer.sender, move || {
+        built.send(()).unwrap();
+        anyhow::bail!("the addresses of this host were not read")
+    })
+    .unwrap();
+    building.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
 }
 
 /// A session of a person in `data`, as a `Cookie` value.
@@ -433,81 +437,74 @@ async fn answer(
     (status, serde_json::from_slice(&body).unwrap_or_default())
 }
 
-/// The flag reaches the web UI and `/mcp` through [`reached`], as `serve`
-/// builds them: without it the windows are no route, a monitor row has no
-/// `tool`, the list no `uptime` and `/mcp` no `monitors` tool.
+/// The uptime parts reach the web UI and `/mcp` through [`reached`], as
+/// `serve` builds them: the windows' route, the `tool` of a monitor row
+/// and the `monitors` tool.
 #[tokio::test]
-async fn the_uptime_flag_reaches_the_ui_and_mcp_as_serve_builds_them() {
+async fn the_uptime_parts_reach_the_ui_and_mcp_as_serve_builds_them() {
     use axum::{body::Body, http::Request};
-    for on in [false, true] {
-        let data = scratch(&format!("serve-uptime-{on}"));
-        let c = store::open(&data).unwrap();
-        let project = store::create_project(&c, "shop").unwrap();
-        let target = monitor::Target::Http(monitor::http::HttpTarget::get(
-            monitor::CheckUrl::parse("https://shop.example/health").unwrap(),
-            monitor::Expect::Status,
-            Duration::from_secs(10),
-        ));
-        let web = monitor::NewMonitor::new("web", target, None).unwrap();
-        monitor::store::add(&c, project.0, &web, 0).unwrap();
-        let cookie = session_cookie(&c);
-        let writer = store::Writer::start(store::open(&data).unwrap(), 8);
-        let (spans, _inbox) = trace_queue();
-        let app = App {
-            keys: Arc::new(Keys::new(store::open(&data).unwrap())),
-            sender: writer.sender.clone(),
-            logs: logs::store::LogQueue::bounded(1, 1 << 20).0,
-            sourcemaps: Arc::new(sourcemaps::Store::open(&data)),
-            budget: body::Budget::new(body::MEMORY),
-            usage: Counter::default(),
-            traces: super::super::Traces::new(spans),
-        };
-        let public = url::Url::parse("https://davy.example/").unwrap();
-        let routes = reached(
-            &data,
-            &app,
-            writer.ui.clone(),
-            Some(Token::new(MCP_TOKEN)),
-            None,
-            &public,
-            crate::retention::Defaults::default(),
-            crate::usage::Shared::default(),
-            crate::http::status::cache(&data, &public).unwrap(),
-            &uptime_options(on),
-        )
-        .unwrap();
-        let get = |path: &str| {
-            Request::get(path)
-                .header("host", "davy.example")
-                .header("cookie", &cookie)
-                .body(Body::empty())
-                .unwrap()
-        };
-        let (windows, _) = answer(&routes, get("/ui/api/maintenance")).await;
-        assert_eq!(windows, if on { 200 } else { 404 }, "flag {on}");
-        let (status, list) = answer(&routes, get("/ui/api/monitors")).await;
-        assert_eq!(status, 200);
-        assert_eq!(list["monitors"][0]["tool"].is_object(), on, "{list}");
-        assert_eq!(
-            list.get("uptime"),
-            on.then_some(&serde_json::Value::Bool(true))
-        );
-        let tools = Request::post("/mcp")
-            .header("host", "localhost")
-            .header("content-type", "application/json")
-            .header("accept", "application/json, text/event-stream")
-            .header("authorization", format!("Bearer {MCP_TOKEN}"))
-            .body(Body::from(
-                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
-            ))
-            .unwrap();
-        let (status, tools) = answer(&routes, tools).await;
-        assert_eq!(status, 200);
-        let named = tools["result"]["tools"]
-            .as_array()
+    let data = scratch("serve-uptime");
+    let c = store::open(&data).unwrap();
+    let project = store::create_project(&c, "shop").unwrap();
+    let target = monitor::Target::Http(monitor::http::HttpTarget::get(
+        monitor::CheckUrl::parse("https://shop.example/health").unwrap(),
+        monitor::Expect::Status,
+        Duration::from_secs(10),
+    ));
+    let web = monitor::NewMonitor::new("web", target, None).unwrap();
+    monitor::store::add(&c, project.0, &web, 0).unwrap();
+    let cookie = session_cookie(&c);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 8);
+    let (spans, _inbox) = trace_queue();
+    let app = App {
+        keys: Arc::new(Keys::new(store::open(&data).unwrap())),
+        sender: writer.sender.clone(),
+        logs: logs::store::LogQueue::bounded(1, 1 << 20).0,
+        sourcemaps: Arc::new(sourcemaps::Store::open(&data)),
+        budget: body::Budget::new(body::MEMORY),
+        usage: Counter::default(),
+        traces: super::super::Traces::new(spans),
+    };
+    let public = url::Url::parse("https://davy.example/").unwrap();
+    let routes = reached(
+        &data,
+        &app,
+        writer.ui.clone(),
+        Some(Token::new(MCP_TOKEN)),
+        None,
+        &public,
+        crate::retention::Defaults::default(),
+        crate::usage::Shared::default(),
+        crate::http::status::cache(&data, &public).unwrap(),
+    )
+    .unwrap();
+    let get = |path: &str| {
+        Request::get(path)
+            .header("host", "davy.example")
+            .header("cookie", &cookie)
+            .body(Body::empty())
             .unwrap()
-            .iter()
-            .any(|t| t["name"] == "monitors");
-        assert_eq!(named, on);
-    }
+    };
+    let (windows, _) = answer(&routes, get("/ui/api/maintenance")).await;
+    assert_eq!(windows, 200);
+    let (status, list) = answer(&routes, get("/ui/api/monitors")).await;
+    assert_eq!(status, 200);
+    assert!(list["monitors"][0]["tool"].is_object(), "{list}");
+    let tools = Request::post("/mcp")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", format!("Bearer {MCP_TOKEN}"))
+        .body(Body::from(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        ))
+        .unwrap();
+    let (status, tools) = answer(&routes, tools).await;
+    assert_eq!(status, 200);
+    let named = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "monitors");
+    assert!(named);
 }

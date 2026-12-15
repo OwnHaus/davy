@@ -129,7 +129,7 @@ fn apart(id: i64, s: &Shown, d: &str, now: Timestamp) -> Option<(String, String)
                 n.id,
                 rfc3339_ms(shows.1)
             ),
-            format!("{as_it}, davy maintenance {verb} {id} --data {d} --unstable-uptime"),
+            format!("{as_it}, davy maintenance {verb} {id} --data {d}"),
         ));
     }
     let notice = format!("its notice {} shows {}", n.id, span_text(shows));
@@ -152,13 +152,13 @@ fn apart(id: i64, s: &Shown, d: &str, now: Timestamp) -> Option<(String, String)
     let warning = format!("{runs}, but {notice}");
     let mut fix = format!(
         "to publish the window's span on its notice, \
-         davy maintenance edit {id} --until {} --data {d} --unstable-uptime",
+         davy maintenance edit {id} --until {} --data {d}",
         rfc3339_ms(until)
     );
     if s.active.is_some() {
         fix = format!(
             "{fix}, or to end the window as its notice says, davy maintenance end {id} \
-             --data {d} --unstable-uptime"
+             --data {d}"
         );
     }
     Some((warning, fix))
@@ -226,7 +226,7 @@ fn command(verb: &str, id: i64, d: &str) -> String {
         "end" => "to send what it holds now",
         _ => "to delete it",
     };
-    format!("{when}, davy maintenance {verb} {id} --data {d} --unstable-uptime")
+    format!("{when}, davy maintenance {verb} {id} --data {d}")
 }
 
 #[cfg(test)]

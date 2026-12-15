@@ -26,27 +26,22 @@ const OTHER_TARGETS: [&str; 3] = ["url", "heartbeat", "tcp"];
 pub struct DnsFlags {
     /// Ask a resolver for the records of NAME. Up when it answers with at
     /// least one record of --type that holds every --expect value.
-    #[arg(long, hide = true, value_parser = DnsName::parse)]
+    #[arg(long, value_parser = DnsName::parse)]
     pub dns: Option<DnsName>,
     /// The record type of --dns: A, AAAA, CNAME, MX, NS or TXT. Default A.
-    #[arg(long = "type", hide = true, conflicts_with_all = OTHER_TARGETS, value_parser = RecordType::parse)]
+    #[arg(long = "type", conflicts_with_all = OTHER_TARGETS, value_parser = RecordType::parse)]
     record: Option<RecordType>,
     /// A value that must be among the records of --dns, as 192.0.2.1 or
     /// "10 mx.example.com". Give it again for more.
-    #[arg(long = "expect", hide = true, conflicts_with_all = OTHER_TARGETS)]
+    #[arg(long = "expect", conflicts_with_all = OTHER_TARGETS)]
     expect: Vec<String>,
     /// The resolver --dns asks, as IP[:PORT]. Default the first nameserver
     /// of /etc/resolv.conf.
-    #[arg(long, hide = true, conflicts_with_all = OTHER_TARGETS, value_parser = parse_resolver)]
+    #[arg(long, conflicts_with_all = OTHER_TARGETS, value_parser = parse_resolver)]
     resolver: Option<SocketAddr>,
 }
 
 impl DnsFlags {
-    /// The flag given that `--unstable-uptime` turns on.
-    pub(super) fn given(&self) -> Option<&'static str> {
-        self.dns.as_ref().map(|_| "--dns")
-    }
-
     /// The DNS check these flags give with `timeout`, or None without
     /// `--dns`.
     pub(super) fn target(&self, timeout: Option<Duration>) -> anyhow::Result<Option<Target>> {
@@ -79,40 +74,26 @@ impl DnsFlags {
 #[derive(Args)]
 pub struct DnsEditFlags {
     /// The name a DNS check asks for.
-    #[arg(long, hide = true, value_parser = DnsName::parse)]
+    #[arg(long, value_parser = DnsName::parse)]
     dns: Option<DnsName>,
     /// The record type a DNS check asks for.
-    #[arg(long = "type", hide = true, value_parser = RecordType::parse)]
+    #[arg(long = "type", value_parser = RecordType::parse)]
     record: Option<RecordType>,
     /// The values a DNS check expects, in place of the stored ones.
-    #[arg(long = "expect", hide = true, conflicts_with = "no_expect")]
+    #[arg(long = "expect", conflicts_with = "no_expect")]
     expect: Vec<String>,
     /// Expect no value, so any record of the type is up.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     no_expect: bool,
     /// The resolver a DNS check asks, as IP[:PORT].
-    #[arg(long, hide = true, value_parser = parse_resolver, conflicts_with = "no_resolver")]
+    #[arg(long, value_parser = parse_resolver, conflicts_with = "no_resolver")]
     resolver: Option<SocketAddr>,
     /// Ask the first nameserver of /etc/resolv.conf again.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     no_resolver: bool,
 }
 
 impl DnsEditFlags {
-    /// The first flag given, as each needs `--unstable-uptime`.
-    pub(super) fn given(&self) -> Option<&'static str> {
-        [
-            (self.dns.is_some(), "--dns"),
-            (self.record.is_some(), "--type"),
-            (!self.expect.is_empty(), "--expect"),
-            (self.no_expect, "--no-expect"),
-            (self.resolver.is_some(), "--resolver"),
-            (self.no_resolver, "--no-resolver"),
-        ]
-        .into_iter()
-        .find_map(|(given, flag)| given.then_some(flag))
-    }
-
     /// The change of these flags alone.
     pub(super) fn change(&self) -> Edit {
         let expect = if self.no_expect {

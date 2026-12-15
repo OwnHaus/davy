@@ -156,7 +156,7 @@ export function Monitors() {
               ) : null}
             </tbody>
           </table>
-          <Maintenance on={list.data?.uptime === true} names={new Map(all.map((m) => [m.id, m.name]))} />
+          <Maintenance names={new Map(all.map((m) => [m.id, m.name]))} />
         </div>
       </main>
     </Shell>

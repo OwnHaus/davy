@@ -285,34 +285,28 @@ fn roll(c: &Connection, at: Timestamp) -> Result<i64> {
     }
 }
 
-/// The HTTP monitors due for a check at `now`, and the TCP and DNS
-/// monitors with `tcp`, the longest waiting first. A monitor is due `every` after its
+/// The HTTP, TCP and DNS monitors due for a check at `now`, the longest
+/// waiting first. A monitor is due `every` after its
 /// last check, or 10 s after it while it is `Failing`, and at once when it
 /// was never checked. Each is its id only, as a check reads its row when it
 /// starts.
-pub fn due(c: &Connection, now: Timestamp, tcp: bool) -> Result<Vec<Due>> {
+pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
     let mut q = c.prepare_cached(
-        "SELECT id FROM monitors WHERE (kind='http' OR (?3 AND kind IN ('tcp','dns'))) AND (last_check_at IS NULL
+        "SELECT id FROM monitors WHERE kind IN ('http','tcp','dns') AND (last_check_at IS NULL
          OR last_check_at+CASE state WHEN 'failing' THEN ?2 ELSE every_s*1000 END<=?1)
         AND project_id NOT IN (SELECT id FROM removed_projects)
          ORDER BY coalesce(last_check_at,0),id",
     )?;
-    let rows = q.query_map(params![now, CONFIRM_AFTER_MS, tcp], |r| {
+    let rows = q.query_map(params![now, CONFIRM_AFTER_MS], |r| {
         Ok(Due { id: r.get(0)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Stores the result of an HTTP, TCP or DNS check that started at `at`, and the
-/// certificate of its answer, which `warns` judges for `monitor.expiring`.
+/// certificate of its answer, which it judges for `monitor.expiring`.
 /// False when the monitor is gone.
-pub fn checked(
-    c: &Connection,
-    monitor: i64,
-    at: Timestamp,
-    checked: &Checked,
-    warns: bool,
-) -> Result<bool> {
+pub fn checked(c: &Connection, monitor: i64, at: Timestamp, checked: &Checked) -> Result<bool> {
     let kept = record(
         c,
         monitor,
@@ -329,7 +323,6 @@ pub fn checked(
         && answered
         && let Some(url) = &checked.url
         && super::cert_store::write(c, monitor, url, &checked.certificate)?
-        && warns
     {
         super::cert_store::warn(c, monitor, at)?;
     }

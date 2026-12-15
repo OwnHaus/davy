@@ -131,7 +131,7 @@ pub(super) fn check(domains: &Domains, now: Timestamp) -> Part {
     );
     warn(
         bootstrap(domains, now),
-        "check that davy serve runs with --unstable-uptime and reaches data.iana.org over HTTPS",
+        "check that davy serve runs and reaches data.iana.org over HTTPS",
     );
     if part.warnings.is_empty() {
         part.detail = Some(nearest(domains, now));

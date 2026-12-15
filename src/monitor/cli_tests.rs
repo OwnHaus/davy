@@ -1,6 +1,6 @@
 //! `davy monitor` run as a person runs it, on a data directory with the
 //! project `shop`: the flags of what an HTTP check sends, their refusals,
-//! the gate `--unstable-uptime`, and the edits that repair a row.
+//! and the edits that repair a row.
 
 use super::cli::{MonitorArgs, run};
 use clap::{Parser, error::ErrorKind};
@@ -41,11 +41,9 @@ pub(super) fn davy(data: &Path, args: &[&str], stdin: &str) -> Ran {
     (result, text(out), text(err))
 }
 
-/// As [`davy`] with `--unstable-uptime` and nothing on standard input.
+/// As [`davy`] with nothing on standard input.
 pub(super) fn on(data: &Path, args: &[&str]) -> Ran {
-    let mut args = args.to_vec();
-    args.push("--unstable-uptime");
-    davy(data, &args, "")
+    davy(data, args, "")
 }
 
 /// The error of [`on`], with nothing on stdout.
@@ -57,7 +55,7 @@ fn refused(data: &Path, args: &[&str]) -> String {
 
 /// The kind of error clap gives for `davy monitor ARGS`.
 fn rejected(args: &[&str]) -> ErrorKind {
-    let mut line = vec!["davy", "monitor", "--unstable-uptime"];
+    let mut line = vec!["davy", "monitor"];
     line.extend(args);
     line.extend(["--data", "/nowhere"]);
     Davy::try_parse_from(line).err().unwrap().kind()
@@ -110,50 +108,6 @@ fn added(data: &Path, flags: &[&str]) {
 }
 
 #[test]
-fn the_new_flags_are_off_without_unstable_uptime() {
-    let data = fixture("monitor-cli-gate");
-    let add = |flags: &[&str]| {
-        let mut args = vec!["add", "shop", "api", "--url", URL];
-        args.extend(flags);
-        davy(&data, &args, "").0.unwrap_err()
-    };
-    let off = |flag: &str| format!("{flag} is not finished, so it is off in this release");
-    assert_eq!(add(&["--method", "post"]), off("--method"));
-    assert_eq!(add(&["--header", "Accept: */*"]), off("--header"));
-    assert_eq!(add(&["--basic-auth", "a:b"]), off("--basic-auth"));
-    assert_eq!(add(&["--bearer", "t"]), off("--bearer"));
-    assert_eq!(add(&["--body", "x"]), off("--body"));
-    assert_eq!(add(&["--expect-status", "200"]), off("--expect-status"));
-    assert_eq!(add(&["--no-redirects"]), off("--no-redirects"));
-    assert_eq!(count(&data), 0);
-    davy(&data, &["add", "shop", "api", "--url", URL], "")
-        .0
-        .unwrap();
-    let edit = |flags: &[&str]| {
-        let mut args = vec!["edit", "1"];
-        args.extend(flags);
-        davy(&data, &args, "").0.unwrap_err()
-    };
-    let flags: [&[&str]; 11] = [
-        &["--method", "post"],
-        &["--header", "Accept: */*"],
-        &["--basic-auth", "a:b"],
-        &["--bearer", "t"],
-        &["--body", "x"],
-        &["--expect-status", "200"],
-        &["--no-redirects"],
-        &["--no-headers"],
-        &["--no-body"],
-        &["--no-expect-status"],
-        &["--redirects"],
-    ];
-    for flags in flags {
-        assert_eq!(edit(flags), off(flags[0]));
-    }
-    assert_eq!(request(&data), (None, None, None, None, None));
-}
-
-#[test]
 fn add_stores_what_an_http_check_sends() {
     let data = fixture("monitor-cli-add-request");
     std::fs::write(data.join("token"), "sk_test_1\n").unwrap();
@@ -177,7 +131,6 @@ fn add_stores_what_an_http_check_sends() {
             "--expect-status",
             "200-299,301",
             "--no-redirects",
-            "--unstable-uptime",
         ],
         "{\"ping\":true}",
     );
@@ -403,38 +356,26 @@ fn a_heartbeat_takes_no_request() {
 }
 
 #[test]
-fn the_old_json_fields_are_unchanged() {
+fn a_list_and_an_edit_show_what_an_http_check_sends() {
     let data = fixture("monitor-cli-old-json");
     added(&data, &[]);
-    let old = r#"{"id":1,"project":"shop","name":"api","target":"https://shop.example/health","slug":null,"source":"cli","config_changes":0,"schedule":null,"state":"pending","last_check_at":null,"open_since":null"#;
-    let sends =
-        r#","method":"GET","headers":[],"body_bytes":null,"statuses":null,"redirects":"all""#;
-    let listed = |args: &[&str], unstable: bool| -> String {
-        let (r, out, _) = if unstable {
-            on(&data, args)
-        } else {
-            davy(&data, args, "")
-        };
+    let fields = r#"{"id":1,"project":"shop","name":"api","target":"https://shop.example/health","slug":null,"source":"cli","config_changes":0,"schedule":null,"state":"pending","last_check_at":null,"open_since":null,"method":"GET","headers":[],"body_bytes":null,"statuses":null,"redirects":"all"}"#;
+    let listed = |args: &[&str]| -> String {
+        let (r, out, _) = on(&data, args);
         r.unwrap();
         out
     };
-    assert_eq!(listed(&["list", "--json"], false), format!("[{old}}}]\n"));
+    assert_eq!(listed(&["list", "--json"]), format!("[{fields}]\n"));
     assert_eq!(
-        listed(&["list", "--json"], true),
-        format!("[{old}{sends}}}]\n")
+        listed(&["list"]),
+        format!("1\tshop\tapi\tpending\t{URL}\t-\t-\tGET redirects all\t-\n")
     );
-    let (r, out, _) = davy(&data, &["list"], "");
-    r.unwrap();
-    assert_eq!(out, format!("1\tshop\tapi\tpending\t{URL}\t-\t-\n"));
-    let edited = listed(&["edit", "1", "--every", "2m", "--json"], false);
-    assert_eq!(edited, format!("{old}}}\n"));
-    davy(&data, &["add", "shop", "backup", "--heartbeat"], "")
-        .0
-        .unwrap();
-    let both: Value = serde_json::from_str(&listed(&["list", "--json"], true)).unwrap();
+    let edited = listed(&["edit", "1", "--every", "2m", "--json"]);
+    assert_eq!(edited, format!("{fields}\n"));
+    listed(&["add", "shop", "backup", "--heartbeat"]);
+    let both: Value = serde_json::from_str(&listed(&["list", "--json"])).unwrap();
     assert_eq!(both[1].get("method"), None);
-    let (r, out, _) = on(&data, &["list"]);
-    r.unwrap();
+    let out = listed(&["list"]);
     assert!(out.lines().nth(1).unwrap().ends_with("\t-\t-\t-"), "{out}");
 }
 

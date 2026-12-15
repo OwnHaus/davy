@@ -75,8 +75,11 @@ pub fn apply(c: &Connection, write: &Write) -> Result<()> {
             registration,
             retry_after,
         } => {
-            if looked(c, name, *at, registration, *retry_after)? {
-                warn(c, name, *at)?;
+            if looked(c, name, *at, registration, *retry_after)? && !warn(c, name, *at)? {
+                c.execute(
+                    "UPDATE rdap_domains SET next_at=min(next_at,?2) WHERE name=?1",
+                    params![name, at.saturating_add(HOUR_MS)],
+                )?;
             }
             Ok(())
         }
@@ -192,8 +195,10 @@ fn last_day(wait: Timestamp, expires: Option<Timestamp>, at: Timestamp) -> Times
 /// warned of for this date sends nothing. Monitors whose warning is off,
 /// projects being removed and a date [`KEPT_MS`] or more past send
 /// nothing: the sweep deletes the warnings of such a date, so they would
-/// send again on every lookup.
-fn warn(c: &Connection, name: &str, at: Timestamp) -> Result<()> {
+/// send again on every lookup. A warning a channel has no room for writes
+/// nothing and makes it false, so the lookup comes again within an hour
+/// and sends it then.
+fn warn(c: &Connection, name: &str, at: Timestamp) -> Result<bool> {
     let expires: Option<Timestamp> = c
         .query_row(
             "SELECT expires_at FROM rdap_domains WHERE name=?1",
@@ -203,7 +208,7 @@ fn warn(c: &Connection, name: &str, at: Timestamp) -> Result<()> {
         .optional()?
         .flatten();
     let Some(expires) = expires.filter(|&expires| at.saturating_sub(expires) < KEPT_MS) else {
-        return Ok(());
+        return Ok(true);
     };
     let monitors: Vec<(i64, i64, String, i64)> = c
         .prepare_cached(
@@ -214,34 +219,39 @@ fn warn(c: &Connection, name: &str, at: Timestamp) -> Result<()> {
         )?
         .query_map([name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut sent = true;
     for (id, project, monitor, secs) in monitors {
         let threshold = Duration::from_secs(secs.cast_unsigned());
         let Some(last) = domain_stage(expires, threshold, at).row() else {
             continue;
         };
-        let mut fresh = false;
+        if super::cert_store::warned(c, project, "domain", name, last, expires)? {
+            continue;
+        }
+        let notice = Notice::MonitorExpiring(Expiring {
+            monitor: id,
+            name: monitor,
+            what: What::Domain,
+            subject: name.to_owned(),
+            expires_at: expires,
+        });
+        if !crate::alert::store::room(c, project, &notice)? {
+            sent = false;
+            continue;
+        }
         for stage in 1..=last {
-            fresh = c.execute(
+            c.execute(
                 "INSERT INTO expiry_warnings(project_id,what,subject,stage,not_after_low,not_after_high)
                  VALUES(?1,'domain',?2,?3,?4,?4)
                  ON CONFLICT(project_id,what,subject,stage) DO UPDATE
                  SET not_after_low=min(not_after_low,?4),not_after_high=max(not_after_high,?4)
                  WHERE ?4 NOT BETWEEN not_after_low AND not_after_high",
                 params![project, name, stage, expires],
-            )? == 1;
+            )?;
         }
-        if fresh {
-            let notice = Notice::MonitorExpiring(Expiring {
-                monitor: id,
-                name: monitor,
-                what: What::Domain,
-                subject: name.to_owned(),
-                expires_at: expires,
-            });
-            crate::alert::store::notify(c, project, &notice, at)?;
-        }
+        crate::alert::store::notify(c, project, &notice, at)?;
     }
-    Ok(())
+    Ok(sent)
 }
 
 /// Deletes up to 1,000 rows of domains no monitor names, through

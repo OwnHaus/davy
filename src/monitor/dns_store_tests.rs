@@ -175,7 +175,7 @@ fn a_row_that_no_longer_parses_is_unreadable_and_names_the_column_without_its_va
 }
 
 #[test]
-fn due_lists_a_dns_monitor_only_when_uptime_checks_are_on() {
+fn due_lists_tcp_and_dns_monitors() {
     let c = memory();
     let tcp = Target::Tcp {
         host: super::name::Host::parse("db.example.com").unwrap(),
@@ -185,13 +185,10 @@ fn due_lists_a_dns_monitor_only_when_uptime_checks_are_on() {
     };
     let tcp = add(&c, tcp);
     let dns = add(&c, dns("example.com", RecordType::A, &[], None));
-    let due = |on: bool| -> Vec<i64> {
-        store::due(&c, 1_000, on)
-            .unwrap()
-            .into_iter()
-            .map(|d| d.id)
-            .collect()
-    };
-    assert_eq!(due(false), Vec::<i64>::new());
-    assert_eq!(due(true), [tcp, dns]);
+    let due: Vec<i64> = store::due(&c, 1_000)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(due, [tcp, dns]);
 }

@@ -22,7 +22,7 @@ use tower::ServiceExt;
 
 pub(in crate::mcp) const ADMIN: &str = "a-test-token-that-is-long-enough!";
 
-pub(in crate::mcp) const READ_TOOLS: [&str; 15] = [
+pub(in crate::mcp) const READ_TOOLS: [&str; 16] = [
     "connect_project",
     "count_logs",
     "drop_rules",
@@ -30,6 +30,7 @@ pub(in crate::mcp) const READ_TOOLS: [&str; 15] = [
     "issue_context",
     "ledger",
     "log_patterns",
+    "monitors",
     "project_status",
     "release_health",
     "schema",
@@ -66,12 +67,6 @@ pub(in crate::mcp) struct Server {
 /// A store with project `api` and a writer, `/mcp` with the admin token
 /// `admin`.
 pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
-    server_with(admin, false)
-}
-
-/// [`server`], listing the `monitors` tool with `uptime`, as
-/// `--unstable-uptime` does.
-pub(in crate::mcp) fn server_with(admin: Option<&str>, uptime: bool) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -87,7 +82,6 @@ pub(in crate::mcp) fn server_with(admin: Option<&str>, uptime: bool) -> Server {
         Defaults::default(),
         usage::Shared::default(),
         status.clone(),
-        uptime,
     )
     .unwrap();
     Server {
@@ -202,7 +196,6 @@ fn the_table_classifies_every_tool_and_no_other_name() {
         &TRIAGE_TOOLS,
         &["set_retention", "drop_rule_live"],
         &STATUS_TOOLS,
-        &["monitors"],
     ]);
     assert_eq!(names, all);
     for name in &names {

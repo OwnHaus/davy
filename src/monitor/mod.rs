@@ -46,6 +46,8 @@ mod domain_store_tests;
 pub mod edit;
 pub mod expiry;
 #[cfg(test)]
+mod expiry_room_tests;
+#[cfg(test)]
 mod expiry_tests;
 mod hold;
 #[cfg(test)]
@@ -85,6 +87,8 @@ pub mod name;
 #[cfg(test)]
 mod name_tests;
 pub mod rdap;
+#[cfg(test)]
+mod rdap_lazy_tests;
 pub mod rdap_store;
 #[cfg(test)]
 mod rdap_store_tests;

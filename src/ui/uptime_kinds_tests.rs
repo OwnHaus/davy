@@ -1,7 +1,7 @@
-//! The Uptime routes with `--unstable-uptime`: each kind of monitor as the
-//! `monitors` tool shows it, a held incident, the maintenance windows and
-//! their route, which is no route without the flag, and the marker test of
-//! "Web UI" in "More kinds of uptime checks" of `docs/design.md`.
+//! The Uptime routes: each kind of monitor as the `monitors` tool shows
+//! it, a held incident, the maintenance windows and their route, and the
+//! marker test of "Web UI" in "More kinds of uptime checks" of
+//! `docs/design.md`.
 
 use super::{NO_HASH_WAIT, Reply, Ui, build_on, status_cache};
 use crate::{
@@ -29,20 +29,19 @@ enum Top {
     Monitor(MonitorArgs),
 }
 
-/// Runs `davy monitor ARGS --unstable-uptime --data DATA`, which must
-/// succeed.
+/// Runs `davy monitor ARGS --data DATA`, which must succeed.
 pub(super) fn monitor(data: &Path, args: &[&str]) {
     let mut line = vec!["davy", "monitor"];
     line.extend(args);
-    line.extend(["--unstable-uptime", "--data", data.to_str().unwrap()]);
+    line.extend(["--data", data.to_str().unwrap()]);
     let Top::Monitor(parsed) = Davy::try_parse_from(line).unwrap().command;
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let ran = run(&mut out, &mut err, &mut "".as_bytes(), parsed);
     ran.unwrap_or_else(|e| panic!("{args:?}: {e:#}"));
 }
 
-/// The fields of a monitor row before `--unstable-uptime`, which a server
-/// without the flag still gives byte for byte.
+/// The fields of a monitor row besides `tool`, as before the kinds of
+/// uptime checks.
 const ROW: [&str; 12] = [
     "every_s",
     "hourly",
@@ -58,19 +57,12 @@ const ROW: [&str; 12] = [
     "url",
 ];
 
-/// A UI on its own data directory, with `--unstable-uptime` when `uptime`,
-/// project `shop` and a person, whose cookie it gives.
-pub(super) fn site(uptime: bool) -> (Ui, std::path::PathBuf, String) {
+/// A UI on its own data directory, with project `shop` and a person, whose
+/// cookie it gives.
+pub(super) fn site() -> (Ui, std::path::PathBuf, String) {
     let data = crate::test_support::scratch("ui-kinds");
     let status = status_cache(&data);
-    let s = build_on(
-        &data,
-        NO_HASH_WAIT,
-        None,
-        Defaults::default(),
-        status,
-        uptime,
-    );
+    let s = build_on(&data, NO_HASH_WAIT, None, Defaults::default(), status);
     store::create_project(&s.db, "shop").unwrap();
     let cookie = s.person("ann@example.com", time::now_ms());
     (s, data, cookie)
@@ -151,8 +143,8 @@ fn keys(row: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn with_the_flag_each_kind_shows_as_the_tool_shows_it() {
-    let (s, data, cookie) = site(true);
+async fn each_kind_shows_as_the_tool_shows_it() {
+    let (s, data, cookie) = site();
     let now = time::now_ms();
     let window = kinds(&data, &s, now);
     let list = get(&s, "/ui/api/monitors", &cookie).await;
@@ -228,43 +220,6 @@ async fn with_the_flag_each_kind_shows_as_the_tool_shows_it() {
     );
 }
 
-#[tokio::test]
-async fn without_the_flag_the_route_is_unknown_and_the_fields_stay() {
-    let (s, data, cookie) = site(false);
-    let now = time::now_ms();
-    kinds(&data, &s, now);
-    let unknown = get(&s, "/ui/api/no-such-thing", &cookie).await;
-    let m = get(&s, "/ui/api/maintenance", &cookie).await;
-    assert_eq!(
-        (m.status, &m.body),
-        (404, &json!({ "error": "no such route" }))
-    );
-    assert_eq!((m.status, m.body), (unknown.status, unknown.body));
-    let list = get(&s, "/ui/api/monitors", &cookie).await;
-    let rows = list.body["monitors"].as_array().unwrap();
-    assert_eq!(rows.len(), 4);
-    for row in rows {
-        let all: Vec<&str> = row
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert!(!all.contains(&"tool"), "{row}");
-    }
-    let web = &rows[3];
-    assert_eq!(keys(web), ROW);
-    let expected = json!({
-        "id": 1, "project": "shop", "name": "web", "kind": "http",
-        "url": "https://shop.example/health", "state": "pending", "every_s": 60,
-        "last_heard": null, "open_since": null, "schedule": null, "slug": null,
-        "hourly": web["hourly"],
-    });
-    assert_eq!(web, &expected);
-    let one = get(&s, "/ui/api/monitors/1", &cookie).await;
-    assert_eq!(one.body["monitor"], expected);
-}
-
 /// Monitor 5 `hook` sends a header and a body to a URL with a query string
 /// and a fragment, 6 `bearer` a bearer token, and 7 `login` has a login in
 /// its URL, which the CLI refuses, so it is written to its row. Gives the
@@ -294,7 +249,7 @@ fn marked(data: &Path) -> String {
 
 #[tokio::test]
 async fn no_uptime_route_shows_a_header_value_body_login_query_or_heartbeat_token() {
-    let (s, data, cookie) = site(true);
+    let (s, data, cookie) = site();
     kinds(&data, &s, time::now_ms());
     let token = marked(&data);
     let mut seen = String::new();
@@ -334,7 +289,7 @@ async fn no_uptime_route_shows_a_header_value_body_login_query_or_heartbeat_toke
 
 #[tokio::test]
 async fn every_monitor_has_its_fields_past_the_page_of_the_tool() {
-    let (s, data, cookie) = site(true);
+    let (s, data, cookie) = site();
     kinds(&data, &s, time::now_ms());
     let columns: Vec<String> = s
         .db

@@ -32,25 +32,15 @@ pub struct DomainFlags {
     /// Warn before the registration of this domain ends, as its registry's
     /// RDAP service says. The monitor's host or a parent of it, such as
     /// example.com for api.example.com.
-    #[arg(long, hide = true, value_parser = DomainName::parse, conflicts_with = "heartbeat")]
+    #[arg(long, value_parser = DomainName::parse, conflicts_with = "heartbeat")]
     domain: Option<DomainName>,
     /// Warn this long before the domain's registration ends, 1d to 90d,
     /// or `off`. Default 30d.
-    #[arg(long, hide = true, value_parser = domain_expiry, conflicts_with = "heartbeat")]
+    #[arg(long, value_parser = domain_expiry, conflicts_with = "heartbeat")]
     domain_expiry: Option<DomainThreshold>,
 }
 
 impl DomainFlags {
-    /// The first flag given, as each needs `--unstable-uptime`.
-    pub(super) fn given(&self) -> Option<&'static str> {
-        [
-            (self.domain.is_some(), "--domain"),
-            (self.domain_expiry.is_some(), "--domain-expiry"),
-        ]
-        .into_iter()
-        .find_map(|(given, flag)| given.then_some(flag))
-    }
-
     /// `m` watching the domain given, with the threshold given or 30 days.
     pub(super) fn apply(&self, m: NewMonitor) -> anyhow::Result<NewMonitor> {
         let threshold = self.domain_expiry.map(|DomainThreshold(t)| t);
@@ -124,29 +114,18 @@ fn note(name: &DomainName) -> Option<String> {
 #[derive(Args)]
 pub struct DomainEditFlags {
     /// The domain whose registration the monitor watches, as add --domain.
-    #[arg(long, hide = true, value_parser = DomainName::parse, conflicts_with = "no_domain")]
+    #[arg(long, value_parser = DomainName::parse, conflicts_with = "no_domain")]
     domain: Option<DomainName>,
     /// How long before the domain's registration ends the monitor warns,
     /// as add --domain-expiry.
-    #[arg(long, hide = true, value_parser = domain_expiry, conflicts_with = "no_domain")]
+    #[arg(long, value_parser = domain_expiry, conflicts_with = "no_domain")]
     domain_expiry: Option<DomainThreshold>,
     /// Stop watching the domain's registration.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     no_domain: bool,
 }
 
 impl DomainEditFlags {
-    /// The first flag given, as each needs `--unstable-uptime`.
-    pub(super) fn given(&self) -> Option<&'static str> {
-        [
-            (self.domain.is_some(), "--domain"),
-            (self.domain_expiry.is_some(), "--domain-expiry"),
-            (self.no_domain, "--no-domain"),
-        ]
-        .into_iter()
-        .find_map(|(given, flag)| given.then_some(flag))
-    }
-
     /// The note for a `--domain` that may not be a registered domain.
     pub(super) fn note(&self) -> Option<String> {
         self.domain.as_ref().and_then(note)

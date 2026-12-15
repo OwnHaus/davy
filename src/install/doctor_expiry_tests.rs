@@ -231,11 +231,11 @@ fn a_certificate_that_never_expires_is_never_the_nearest() {
 
 /// The line `davy doctor` prints for [`root`]. It reads the same at any
 /// time, so the test of the binary's path does not depend on its clock.
-const ROOT_LINE: &str = "\nok    expiry    no certificate a monitor warns about ever expires\n";
+const ROOT_LINE: &str = "\nok    expiry        no certificate a monitor warns about ever expires\n";
 
 #[tokio::test]
-async fn doctor_checks_expiry_only_with_unstable_uptime() {
-    let data = crate::test_support::scratch("doctor-gate");
+async fn doctor_prints_the_expiry_check() {
+    let data = crate::test_support::scratch("doctor-expiry-line");
     let c = crate::store::open(&data).unwrap();
     crate::store::create_project(&c, "shop").unwrap();
     let target = HttpTarget::get(
@@ -252,9 +252,7 @@ async fn doctor_checks_expiry_only_with_unstable_uptime() {
     .unwrap();
     drop(c);
     let d = data.to_str().unwrap();
-    let (_, without) = crate::test_support::doctor(&["--data", d]).await;
-    let (_, with) = crate::test_support::doctor(&["--data", d, "--unstable-uptime"]).await;
-    assert!(!without.contains(" expiry "), "{without}");
-    assert!(with.contains(ROOT_LINE), "{with}");
+    let (_, printed) = crate::test_support::doctor(&["--data", d]).await;
+    assert!(printed.contains(ROOT_LINE), "{printed}");
     std::fs::remove_dir_all(&data).unwrap();
 }

@@ -188,9 +188,8 @@ fn check(refused: &Refused, d: &str) -> Check {
     )
 }
 
-/// How to fix what `refused` names. The fix for a TCP or DNS monitor
-/// names a flag that only `--unstable-uptime` turns on, so only such a
-/// monitor changes the fix of a release without it.
+/// How to fix what `refused` names. Without a TCP or DNS monitor among
+/// them, the fix reads as it did before those kinds existed.
 fn fix(refused: &Refused, d: &str) -> String {
     let url = format!("a public URL with davy monitor edit ID --url URL --data {d}");
     let channel = format!(

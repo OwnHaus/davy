@@ -216,7 +216,6 @@ async fn flip(server: &Server, site: &seed::Served, down: bool) -> Result<Durati
                 certificate: Certificate::None,
                 url: None,
             },
-            warns: false,
         };
         store::submit(&server.writer.sender, job)
             .await

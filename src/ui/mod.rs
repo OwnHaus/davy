@@ -53,8 +53,7 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 /// UI queue, `budget` the memory budget of ingest, `usage` the last disk
 /// walk and the places for usage reads, shared with the MCP tool `usage`,
 /// `sso` the OpenID Connect provider people may sign in through,
-/// `status` the status pages' cache, and `uptime` whether the server runs
-/// with `--unstable-uptime`.
+/// and `status` the status pages' cache.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub fn serve(
     data: &Path,
@@ -65,12 +64,10 @@ pub fn serve(
     usage: crate::usage::Shared,
     sso: Option<crate::oidc::Provider>,
     status: Arc<crate::status::cache::StatusCache>,
-    uptime: bool,
 ) -> anyhow::Result<Router> {
     let local = Local::new(store::open(data)?, writes.clone()).with_sso(sso)?;
-    let reads = Reads::new(store::open(data)?, data.to_owned(), budget, writes, status)
-        .with_usage(usage)
-        .with_uptime(uptime);
+    let reads =
+        Reads::new(store::open(data)?, data.to_owned(), budget, writes, status).with_usage(usage);
     Ok(router(
         Arc::new(local),
         Arc::new(reads),

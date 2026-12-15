@@ -6,6 +6,7 @@ import { createServer as createTcpServer } from 'node:net'
 import { once } from 'node:events'
 import path from 'node:path'
 import assert from 'node:assert/strict'
+import { stopOnSignal } from './stop.mjs'
 
 const [bin, scratch] = process.argv.slice(2)
 const data = path.join(scratch, 'data')
@@ -78,10 +79,17 @@ davy('channel', 'add', 'email', 'ops@example.com', '--all')
 davy('monitor', 'add', 'shop', 'API', '--url', `http://127.0.0.1:${sitePort}/`, '--every', '30s', '--timeout', '2s')
 const [, pingPath] = davy('monitor', 'add', 'shop', 'cron', '--heartbeat', '--every', '1m', '--grace', '0s').split('\t')
 
-const serve = (...flags) => spawn(bin, ['serve', '--data', data, '--listen', `127.0.0.1:${davyPort}`, '--public-url', url, '--mail-from', 'Davy <alerts@davy.example>', ...flags], {
-  env: { ...process.env, DAVY_SMTP_URL: `smtp://127.0.0.1:${smtpPort}` },
-  stdio: 'inherit',
-})
+// Each server this run starts, for stopOnSignal.
+const servers = []
+stopOnSignal(() => servers)
+const serve = (...flags) => {
+  const server = spawn(bin, ['serve', '--data', data, '--listen', `127.0.0.1:${davyPort}`, '--public-url', url, '--mail-from', 'Davy <alerts@davy.example>', ...flags], {
+    env: { ...process.env, DAVY_SMTP_URL: `smtp://127.0.0.1:${smtpPort}` },
+    stdio: 'inherit',
+  })
+  servers.push(server)
+  return server
+}
 const up = async () => {
   for (let i = 0; ; i++) {
     try { await fetch(`${url}/`); break } catch (error) { if (i > 100) throw error }

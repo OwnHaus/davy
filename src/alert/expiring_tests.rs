@@ -138,3 +138,74 @@ fn a_domain_notice_adds_the_auto_renew_hint_to_slack_and_e_mail_only() {
         r#"{"id":31,"type":"monitor.expiring","project":"shop","at":"2026-12-09T09:00:00Z","monitor":{"id":4,"name":"API"},"expiring":{"what":"domain","name":"example.com","expires_at":"2026-12-22T23:59:59Z","days_left":13}}"#
     );
 }
+
+/// A store with project 1 and one webhook of it, filled with `n` unsent
+/// rows of `kind`.
+fn outbox(kind: &str, n: i64) -> rusqlite::Connection {
+    let mut c = rusqlite::Connection::open_in_memory().unwrap();
+    crate::store::init(&mut c).unwrap();
+    crate::store::create_project(&c, "shop").unwrap();
+    let hook = super::Destination::Webhook(
+        crate::monitor::CheckUrl::parse("https://hooks.example/x").unwrap(),
+    );
+    super::store::add(&c, Some(1), &hook, false, 0).unwrap();
+    c.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+         INSERT INTO notifications(channel_id,type,payload,created_at,next_at) SELECT 1,?1,'',0,0 FROM n",
+        rusqlite::params![kind, n],
+    )
+    .unwrap();
+    c
+}
+
+fn down() -> Notice {
+    Notice::MonitorDown(super::Incident {
+        id: 1,
+        monitor: 1,
+        name: "API".into(),
+        reason: "HTTP 503".into(),
+        released: None,
+    })
+}
+
+/// The unsent rows of the channel and its `dropped`.
+fn waiting(c: &rusqlite::Connection) -> (i64, i64) {
+    let listed = &super::store::list(c).unwrap()[0];
+    (listed.unsent, listed.dropped)
+}
+
+#[test]
+fn a_full_class_of_expiry_warnings_leaves_room_for_a_down_alert() {
+    let c = outbox("monitor.expiring", 100);
+    let warning = expiring("api.example.com:443", NOT_AFTER);
+    assert!(!super::store::room(&c, 1, &warning).unwrap());
+    assert!(super::store::room(&c, 1, &down()).unwrap());
+    super::store::notify(&c, 1, &down(), AT).unwrap();
+    assert_eq!(waiting(&c), (101, 0));
+}
+
+#[test]
+fn a_full_class_of_down_alerts_leaves_room_for_an_expiry_warning() {
+    let c = outbox("monitor.down", 100);
+    let warning = expiring("api.example.com:443", NOT_AFTER);
+    assert!(super::store::room(&c, 1, &warning).unwrap());
+    assert!(!super::store::room(&c, 1, &down()).unwrap());
+}
+
+#[test]
+fn a_down_alert_goes_out_before_the_expiry_warnings_queued_ahead_of_it() {
+    let c = outbox("monitor.expiring", 3);
+    super::store::notify(&c, 1, &down(), AT).unwrap();
+    let public = url::Url::parse("https://davy.example/").unwrap();
+    let due = super::store::due(&c, AT, &public).unwrap();
+    assert_eq!(due.iter().map(|d| d.id).collect::<Vec<_>>(), [4]);
+}
+
+#[test]
+fn feedback_counts_the_expiry_warnings_among_the_rows_it_waits_behind() {
+    let c = outbox("monitor.expiring", 100);
+    c.execute("UPDATE channels SET feedback=1", []).unwrap();
+    let feedback = crate::feedback::Feedback::new(None, "sql".into(), "slow".into(), None).unwrap();
+    crate::feedback::add(&c, &feedback, AT).unwrap();
+    assert_eq!(waiting(&c), (100, 1));
+}

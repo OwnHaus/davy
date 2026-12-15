@@ -207,7 +207,7 @@ async fn a_tcp_check_stores_its_certificate_and_warns_before_it_expires() {
     let port = serve(&leaf(&root, "localhost", FROM, UNTIL), &root).await;
     let (c, id) = tcp_monitor(port);
     let got = tls_check(&root, "localhost", port).await;
-    assert!(store::checked(&c, id, ms("2030-07-20T12:00:00"), &got, true).unwrap());
+    assert!(store::checked(&c, id, ms("2030-07-20T12:00:00"), &got).unwrap());
     let certificate = (
         Some(format!("localhost:{port}")),
         Some(ms(FROM)),
@@ -228,7 +228,7 @@ async fn a_tcp_check_stores_its_certificate_and_warns_before_it_expires() {
         certificate: Certificate::None,
         url: Some(format!("localhost:{port}")),
     };
-    assert!(store::checked(&c, id, ms("2030-07-20T12:01:00"), &down, true).unwrap());
+    assert!(store::checked(&c, id, ms("2030-07-20T12:01:00"), &down).unwrap());
     assert_eq!(stored(&c, id), certificate);
     assert_eq!(sent(&c).len(), 1);
 }

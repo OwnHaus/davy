@@ -179,15 +179,13 @@ fn status_failure(t: &HttpTarget, status: u16) -> Option<Reason> {
 }
 
 /// Every `period`, checks the due monitors from `c`, at most 16 at a time,
-/// and stores each result through `writer`. `unstable` is what
-/// `--unstable-uptime` turns on: TCP and DNS checks, and `monitor.expiring` from
-/// the writer. Each check reads its row through one of `readers` when it
-/// starts. Runs until aborted.
+/// and stores each result through `writer`. Each check reads its row
+/// through one of `readers` when it starts. Runs until aborted.
 pub async fn run(
     c: Connection,
     readers: Readers,
     clients: Clients,
-    (writer, unstable): (crate::store::Sender, bool),
+    writer: crate::store::Sender,
     period: Duration,
 ) {
     let readers = Arc::new(readers);
@@ -196,26 +194,17 @@ pub async fn run(
         "checker",
         period,
         MAX_CHECKS,
-        move || due(&c, &waiting, time::now_ms(), unstable),
+        move || due(&c, &waiting, time::now_ms()),
         |due| due.id,
-        |due| {
-            let writer = (writer.clone(), unstable);
-            check_and_store(clients.clone(), Arc::clone(&readers), due, writer)
-        },
+        |due| check_and_store(clients.clone(), Arc::clone(&readers), due, writer.clone()),
     )
     .await;
 }
 
-/// The monitors due at `now`, TCP and DNS monitors only with `tcp`, without those
-/// that wait after a failed read.
-pub(super) fn due(
-    c: &Connection,
-    readers: &Readers,
-    now: Timestamp,
-    tcp: bool,
-) -> anyhow::Result<Vec<Due>> {
+/// The monitors due at `now`, without those that wait after a failed read.
+pub(super) fn due(c: &Connection, readers: &Readers, now: Timestamp) -> anyhow::Result<Vec<Due>> {
     let waiting = readers.waiting(now);
-    let mut due = store::due(c, now, tcp)?;
+    let mut due = store::due(c, now)?;
     due.retain(|d| !waiting.contains(&d.id));
     Ok(due)
 }
@@ -223,13 +212,12 @@ pub(super) fn due(
 /// Reads the row of `due`, checks it and stores the result. A monitor
 /// removed since it was due is skipped, and one edited is checked as its
 /// row is now. A row Davy cannot read is down without a request. One that
-/// SQLite failed to read is reported and waits a minute. The writer
-/// sends `monitor.expiring` when `warns`.
+/// SQLite failed to read is reported and waits a minute.
 pub(super) async fn check_and_store(
     clients: Clients,
     readers: Arc<Readers>,
     due: Due,
-    (writer, warns): (crate::store::Sender, bool),
+    writer: crate::store::Sender,
 ) {
     let at = time::now_ms();
     let checked = match readers.read(due.id, at + RETRY_AFTER_MS).await {
@@ -266,7 +254,6 @@ pub(super) async fn check_and_store(
         monitor: due.id,
         at,
         checked,
-        warns,
     };
     queue_and_wait(&writer, job).await;
 }

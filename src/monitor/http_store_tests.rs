@@ -75,7 +75,7 @@ fn a_monitor_reads_back_what_it_sends_and_the_due_list_holds_only_its_id() {
         )
     );
     assert_eq!(http_store::read(&c, id).unwrap(), Some(post()));
-    assert_eq!(store::due(&c, 0, false).unwrap(), [Due { id }]);
+    assert_eq!(store::due(&c, 0).unwrap(), [Due { id }]);
 }
 
 #[test]

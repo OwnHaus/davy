@@ -100,7 +100,7 @@ async fn a_check_stores_the_certificate_its_answer_came_over() {
     );
     let (c, id) = monitor(&url);
     assert_eq!(stored(&c, id), (Some(1_209_600), None, None, None));
-    assert!(store::checked(&c, id, 1_000, &got, false).unwrap());
+    assert!(store::checked(&c, id, 1_000, &got).unwrap());
     assert_eq!(
         stored(&c, id),
         (
@@ -127,7 +127,7 @@ async fn an_http_url_whose_host_is_no_dns_name_redirects_to_the_https_host_it_st
     let got = checked(&root, &["a*b.example", "tls.example.com"], &url).await;
     assert_eq!((&got.outcome, got.status), (&Outcome::Up, Some(200)));
     let (c, id) = monitor(&url);
-    assert!(store::checked(&c, id, 1_000, &got, false).unwrap());
+    assert!(store::checked(&c, id, 1_000, &got).unwrap());
     assert_eq!(
         stored(&c, id),
         (
@@ -162,7 +162,7 @@ async fn an_answer_over_plain_http_clears_the_certificate_and_a_failure_keeps_it
         url: Some(url.clone()),
         ..https
     };
-    assert!(store::checked(&c, id, 1_000, &https, false).unwrap());
+    assert!(store::checked(&c, id, 1_000, &https).unwrap());
     let failed = Checked {
         outcome: Outcome::Down(Reason::Timeout),
         status: None,
@@ -170,7 +170,7 @@ async fn an_answer_over_plain_http_clears_the_certificate_and_a_failure_keeps_it
         certificate: Certificate::None,
         url: Some(url.clone()),
     };
-    assert!(store::checked(&c, id, 61_000, &failed, false).unwrap());
+    assert!(store::checked(&c, id, 61_000, &failed).unwrap());
     let host = Some(format!("tls.example.com:{tls}"));
     assert_eq!(
         stored(&c, id),
@@ -186,7 +186,7 @@ async fn an_answer_over_plain_http_clears_the_certificate_and_a_failure_keeps_it
         (&plain.outcome, plain.status, &plain.certificate),
         (&Outcome::Up, Some(200), &Certificate::None)
     );
-    assert!(store::checked(&c, id, 71_000, &plain, false).unwrap());
+    assert!(store::checked(&c, id, 71_000, &plain).unwrap());
     assert_eq!(stored(&c, id), (Some(1_209_600), None, None, None));
 }
 
@@ -262,7 +262,7 @@ async fn a_certificate_from_a_root_not_trusted_fails_the_check() {
 /// the dates in unix milliseconds.
 fn kept(got: &Checked, url: &str) -> (Option<String>, Option<i64>, Option<i64>) {
     let (c, id) = monitor(url);
-    assert!(store::checked(&c, id, 1_000, got, false).unwrap());
+    assert!(store::checked(&c, id, 1_000, got).unwrap());
     let (_, host, from, after) = stored(&c, id);
     (host, from, after)
 }
@@ -417,9 +417,9 @@ fn an_unreadable_certificate_keeps_the_stored_one() {
         },
     };
     let read = answer(Certificate::Read(served));
-    assert!(store::checked(&c, id, 1_000, &read, false).unwrap());
+    assert!(store::checked(&c, id, 1_000, &read).unwrap());
     let unreadable = answer(Certificate::Unreadable);
-    assert!(store::checked(&c, id, 61_000, &unreadable, false).unwrap());
+    assert!(store::checked(&c, id, 61_000, &unreadable).unwrap());
     assert_eq!(
         stored(&c, id),
         (

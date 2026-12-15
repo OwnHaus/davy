@@ -1,5 +1,5 @@
 //! The values of the request flags of `davy monitor add` and `edit`:
-//! what `--help` shows of them, the files and standard input they read,
+//! the `--help` that lists them with the flags of every kind, the files and standard input they read,
 //! their limits, the notes a method prints and the redirects a list shows.
 
 use super::{Davy, POST_NOTE, URL, added, count, davy, fixture, on, refused, request};
@@ -16,51 +16,70 @@ fn help(command: &str) -> String {
 }
 
 #[test]
-fn help_shows_no_request_flag_until_they_are_finished() {
-    let add = help("add");
-    let edit = help("edit");
-    for flag in [
-        "--bearer",
+fn both_help_texts_list_the_flags_of_every_kind() {
+    let add = [
         "--method",
         "--header",
         "--basic-auth",
+        "--bearer",
         "--body",
         "--expect-status",
-    ] {
-        assert!(!add.contains(flag), "{flag} in {add}");
-        assert!(!edit.contains(flag), "{flag} in {edit}");
-    }
-    for flag in [
+        "--no-redirects",
+        "--tls-expiry",
+        "--tcp",
+        "--tls",
+        "--dns",
+        "--type",
+        "--expect",
+        "--resolver",
+        "--domain",
+        "--domain-expiry",
+    ];
+    let edit = [
         "--no-headers",
         "--no-body",
         "--no-expect-status",
         "--redirects",
-    ] {
-        assert!(!edit.contains(flag), "{flag} in {edit}");
+        "--no-tls",
+        "--no-expect",
+        "--no-resolver",
+        "--no-domain",
+    ];
+    // An option line starts with the flag, after its short form if any, so
+    // a flag named only in another flag's text is not listed.
+    let listed = |text: &str, flag: &str| {
+        text.lines().any(|line| {
+            let line = line.trim_start();
+            let long = line
+                .split_once(", ")
+                .filter(|(short, _)| short.len() == 2 && short.starts_with('-'))
+                .map_or(line, |(_, long)| long);
+            long.strip_prefix(flag)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+    };
+    let (add_help, edit_help) = (help("add"), help("edit"));
+    for flag in add {
+        assert!(listed(&add_help, flag), "{flag} in {add_help}");
+        assert!(listed(&edit_help, flag), "{flag} in {edit_help}");
     }
+    for flag in edit {
+        assert!(listed(&edit_help, flag), "{flag} in {edit_help}");
+    }
+    // Each usage line is clap's own, not one that leaves flags out.
     assert!(
-        add.contains(
-            "--url <URL>                The URL to GET. A status of 400 or more is down. Its \
-             host and path show in lists, the web UI and to agents: put a secret in a header, \
-             not in the URL\n"
-        ),
-        "{add}"
+        add_help.contains("Usage: davy monitor add [OPTIONS]"),
+        "{add_help}"
     );
     assert!(
-        edit.contains(
-            "--url <URL>                The URL an HTTP check GETs. Its host and path show: put \
-             a secret in a header\n"
-        ),
-        "{edit}"
+        edit_help.contains("Usage: davy monitor edit [OPTIONS]"),
+        "{edit_help}"
     );
-    assert!(
-        edit.contains(
-            "Usage: davy monitor edit [OPTIONS] --data <DATA> <--project <PROJECT>|--name <NAME>|\
-             --every <EVERY>|--url <URL>|--keyword <KEYWORD>|--no-keyword <NO_KEYWORD>|\
-             --status-only|--timeout <TIMEOUT>|--grace <GRACE>|--slug <SLUG>|--no-slug> <ID>\n"
-        ),
-        "{edit}"
-    );
+    let url = "The URL an HTTP check GETs. Its host and path show: put a secret in a header. \
+        Refused for another origin while a header off the safe list or a body is stored, unless \
+        the edit gives them again or clears them";
+    let flat = edit_help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(url), "{edit_help}");
 }
 
 #[test]
@@ -170,16 +189,7 @@ fn a_header_file_may_have_a_bom_and_blank_lines_and_names_a_bad_line() {
 #[test]
 fn headers_on_standard_input_are_read_once() {
     let data = fixture("monitor-cli-header-stdin");
-    let add = [
-        "add",
-        "shop",
-        "api",
-        "--url",
-        URL,
-        "--header",
-        "@-",
-        "--unstable-uptime",
-    ];
+    let add = ["add", "shop", "api", "--url", URL, "--header", "@-"];
     assert_eq!(
         davy(&data, &add, "").0.unwrap_err(),
         "--header @- holds no header. Leave --header out to send none"
@@ -190,7 +200,7 @@ fn headers_on_standard_input_are_read_once() {
         request(&data).1.as_deref(),
         Some(r#"[["Accept","text/html"],["X-Api-Key","k1"]]"#)
     );
-    let edit = ["edit", "1", "--header", "@-", "--unstable-uptime"];
+    let edit = ["edit", "1", "--header", "@-"];
     assert_eq!(
         davy(&data, &edit, "\n\n").0.unwrap_err(),
         "--header @- holds no header. Give --no-headers to send none"
@@ -243,18 +253,8 @@ fn a_file_over_its_limit_is_refused_with_the_limit() {
     let (r, _, _) = davy(
         &data,
         &[
-            "add",
-            "shop",
-            "api",
-            "--url",
-            URL,
-            "--method",
-            "post",
-            "--header",
-            json,
-            "--body",
+            "add", "shop", "api", "--url", URL, "--method", "post", "--header", json, "--body",
             "@-",
-            "--unstable-uptime",
         ],
         &"a".repeat(16 * 1024 + 1),
     );

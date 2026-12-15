@@ -13,6 +13,7 @@ import { once } from 'node:events'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
+import { stopOnSignal } from './stop.mjs'
 
 const [bin, scratch] = process.argv.slice(2)
 const data = path.join(scratch, 'data')
@@ -92,8 +93,12 @@ const until = async (done, what) => {
 // Every check and delivery may use the receiver as its proxy; one under
 // --reach public must not.
 const env = { ...process.env, HTTP_PROXY: target, http_proxy: target, NO_PROXY: '', no_proxy: '' }
+// Each server this run starts, for stopOnSignal.
+const servers = []
+stopOnSignal(() => servers)
 const serve = async (...flags) => {
   const server = spawn(bin, ['serve', '--data', data, '--listen', url.slice('http://'.length), '--public-url', url, '--no-self-report', ...flags], { stdio: 'inherit', env })
+  servers.push(server)
   for (let i = 0; ; i++) {
     try { if ((await fetch(`${url}/healthz`)).ok) break } catch (error) { if (i > 100) throw error }
     await new Promise(resolve => setTimeout(resolve, 100))
@@ -113,8 +118,8 @@ const outcome = (checks, hooks) => [
 ]
 const ran = (checks, hooks) => () => outcome(checks, hooks).every(rows => rows.length > 0)
 const monitor = (name, target) => added('monitor', 'add', 'reach', name, '--url', target, '--every', '1h', '--timeout', '2s')
-const tcp = (name, target) => added('monitor', 'add', 'reach', name, '--tcp', target, '--every', '1h', '--timeout', '2s', '--unstable-uptime')
-const dns = name => added('monitor', 'add', 'reach', name, '--dns', 'example.com', '--expect', '192.0.2.1', '--resolver', nameserver, '--every', '1h', '--timeout', '2s', '--unstable-uptime')
+const tcp = (name, target) => added('monitor', 'add', 'reach', name, '--tcp', target, '--every', '1h', '--timeout', '2s')
+const dns = name => added('monitor', 'add', 'reach', name, '--dns', 'example.com', '--expect', '192.0.2.1', '--resolver', nameserver, '--every', '1h', '--timeout', '2s')
 const channels = phase => [
   added('channel', 'add', 'webhook', `${target}/${phase}-hook`, '--project', 'reach'),
   added('channel', 'add', 'slack', `${target}/${phase}-slack`, '--project', 'reach'),
@@ -130,7 +135,7 @@ const tcpLiteral = tcp('tcp literal', `127.0.0.1:${port}`)
 const tcpNamed = tcp('tcp name', `localhost:${port}`)
 const dnsLocal = dns('dns local')
 let checks = [literal, named, proxied, ownCheck, tcpLiteral, tcpNamed, dnsLocal].filter(Boolean)
-let server = await serve('--reach', 'public', '--unstable-uptime')
+let server = await serve('--reach', 'public')
 for (const hook of hooks) davy('channel', 'test', String(hook))
 await until(ran(checks, hooks), 'the refused checks and deliveries')
 assert.deepEqual(outcome(checks, hooks), [
@@ -151,7 +156,7 @@ assert.equal(queries.length, 0)
 
 hooks = channels('any')
 checks = [monitor('literal', `${target}/any-check`), monitor('name', `http://localhost:${port}/any-name`), monitor('proxy', 'http://name.invalid/any-proxy'), tcp('tcp name', `localhost:${port}`), dns('dns local')]
-server = await serve('--unstable-uptime')
+server = await serve()
 for (const hook of hooks) davy('channel', 'test', String(hook))
 await until(ran(checks, hooks), 'the checks and deliveries')
 assert.deepEqual(outcome(checks, hooks), [[[1, 200, null]], [[1, 200, null]], [[1, 200, null]], [[1, null, null]], [[1, null, null]], [[1, null]], [[1, null]]])

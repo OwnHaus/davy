@@ -17,7 +17,7 @@ use std::time::Duration;
 const HOUR_MS: Timestamp = 3600 * 1000;
 /// The registration of `example.com` ends here, so a 30-day warning
 /// starts on 2026-12-11.
-const ENDS: &str = "2027-01-10T00:00:00Z";
+pub(super) const ENDS: &str = "2027-01-10T00:00:00Z";
 
 /// A monitor named `name` of `project` that names `domain` and warns
 /// `days` ahead.
@@ -37,7 +37,7 @@ fn monitor(c: &Connection, project: i64, name: &str, domain: &str, days: Option<
 
 /// Project 1 with a Slack channel and a monitor of `example.com` that
 /// warns 30 days ahead.
-fn shop() -> Connection {
+pub(super) fn shop() -> Connection {
     let c = memory();
     let slack = Destination::Slack(CheckUrl::parse("https://hooks.example/x").unwrap());
     crate::alert::store::add(&c, Some(1), &slack, false, 0).unwrap();
@@ -45,7 +45,12 @@ fn shop() -> Connection {
     c
 }
 
-fn looked(c: &Connection, at: Timestamp, registration: Registration, wait: Option<Duration>) {
+pub(super) fn looked(
+    c: &Connection,
+    at: Timestamp,
+    registration: Registration,
+    wait: Option<Duration>,
+) {
     let write = Write::Domain {
         name: "example.com".into(),
         at,

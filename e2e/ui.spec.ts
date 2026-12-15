@@ -199,12 +199,12 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
   await test.step("Uptime lists every kind, a heartbeat's ping and the maintenance windows", async () => {
     davy("monitor", "add", "logs", "login page", "--url", `${URL}/ui/login`);
     const host = new globalThis.URL(URL).host;
-    const tcp = davy("monitor", "add", "logs", "database", "--tcp", host, "--unstable-uptime").trim().split("\t")[0]!;
-    const window = davy("maintenance", "add", "--monitor", tcp, "--for", "30m", "--note", "schema change", "--unstable-uptime").trim().split("\t")[0]!;
+    const tcp = davy("monitor", "add", "logs", "database", "--tcp", host).trim().split("\t")[0]!;
+    const window = davy("maintenance", "add", "--monitor", tcp, "--for", "30m", "--note", "schema change").trim().split("\t")[0]!;
     const later = new Date(Date.now() + 2 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
-    davy("maintenance", "add", "--monitor", tcp, "--from", later, "--for", "30m", "--unstable-uptime");
-    const ended = davy("maintenance", "add", "--project", "logs", "--for", "30m", "--unstable-uptime").trim().split("\t")[0]!;
-    davy("maintenance", "end", ended, "--unstable-uptime");
+    davy("maintenance", "add", "--monitor", tcp, "--from", later, "--for", "30m");
+    const ended = davy("maintenance", "add", "--project", "logs", "--for", "30m").trim().split("\t")[0]!;
+    davy("maintenance", "end", ended);
     const pingPath = davy("monitor", "add", "logs", "nightly", "--heartbeat").trim().split("\t")[1]!;
     expect((await page.request.post(`${URL}${pingPath}`)).status()).toBe(200);
     await views.getByRole("link", { name: "Uptime" }).click();

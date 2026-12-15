@@ -476,14 +476,8 @@ fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
     let m = NewMonitor::new("API", http("http://a.test/", Expect::Status), None).unwrap();
     let id = store::add(&c, 1, &m, 0).unwrap().id;
     backup(&c);
-    let due = |now| -> Vec<i64> {
-        store::due(&c, now, false)
-            .unwrap()
-            .iter()
-            .map(|h| h.id)
-            .collect()
-    };
-    assert_eq!(store::due(&c, 0, false).unwrap(), [Due { id }]);
+    let due = |now| -> Vec<i64> { store::due(&c, now).unwrap().iter().map(|h| h.id).collect() };
+    assert_eq!(store::due(&c, 0).unwrap(), [Due { id }]);
     let up = Checked {
         outcome: Outcome::Up,
         status: Some(200),
@@ -491,7 +485,7 @@ fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
         certificate: Certificate::None,
         url: Some("http://a.test/".to_owned()),
     };
-    assert!(store::checked(&c, id, 1000, &up, false).unwrap());
+    assert!(store::checked(&c, id, 1000, &up).unwrap());
     assert_eq!(due(60_999), [] as [i64; 0]);
     assert_eq!(due(61_000), [id]);
     let down = Checked {
@@ -501,7 +495,7 @@ fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
         certificate: Certificate::None,
         url: Some("http://a.test/".to_owned()),
     };
-    assert!(store::checked(&c, id, 61_000, &down, false).unwrap());
+    assert!(store::checked(&c, id, 61_000, &down).unwrap());
     assert_eq!(status(&c, id).0, State::Failing);
     assert_eq!(due(70_999), [] as [i64; 0]);
     assert_eq!(due(71_000), [id]);
@@ -519,5 +513,5 @@ fn an_http_monitor_is_due_each_interval_and_10_s_after_a_failure() {
             (61_000, false, Some(503), Some(40))
         ]
     );
-    assert!(!store::checked(&c, 99, 1000, &up, false).unwrap());
+    assert!(!store::checked(&c, 99, 1000, &up).unwrap());
 }

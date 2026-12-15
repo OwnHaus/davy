@@ -1,7 +1,7 @@
 //! `davy maintenance` run as a person runs it, at literal times, on a data
 //! directory with the project `shop` and its monitors `API` and `Web`:
-//! each command and its output, the list in text and JSON, each refusal
-//! with or without its ledger row, and the gate `--unstable-uptime`.
+//! each command and its output, the list in text and JSON, and each refusal
+//! with or without its ledger row.
 
 use super::checkin_store_tests::ms;
 use super::hold_tests::down;
@@ -89,29 +89,25 @@ pub(super) fn typed(
     (result, String::from_utf8(err).unwrap())
 }
 
-/// The stdout of `davy maintenance ARGS --unstable-uptime` at `at`, which
+/// The stdout of `davy maintenance ARGS` at `at`, which
 /// must succeed.
 pub(super) fn on(data: &Path, at: &str, args: &[&str]) -> String {
-    let mut args = args.to_vec();
-    args.push("--unstable-uptime");
-    let (result, out) = davy(data, at, &args);
+    let (result, out) = davy(data, at, args);
     result.unwrap();
     out
 }
 
-/// The error of `davy maintenance ARGS --unstable-uptime` at [`NOW`], with
+/// The error of `davy maintenance ARGS` at [`NOW`], with
 /// nothing on stdout.
 pub(super) fn refused(data: &Path, args: &[&str]) -> String {
-    let mut args = args.to_vec();
-    args.push("--unstable-uptime");
-    let (result, out) = davy(data, NOW, &args);
+    let (result, out) = davy(data, NOW, args);
     assert_eq!(out, "");
     result.unwrap_err()
 }
 
 /// The error clap gives for `davy maintenance ARGS`.
 pub(super) fn rejected(args: &[&str]) -> clap::Error {
-    let mut line = vec!["davy", "maintenance", "--unstable-uptime"];
+    let mut line = vec!["davy", "maintenance"];
     line.extend(args);
     line.extend(["--data", "/nowhere"]);
     Davy::try_parse_from(line).err().unwrap()
@@ -462,40 +458,9 @@ fn the_flags_that_go_together_are_checked_by_clap() {
     for (args, kind) in cases {
         assert_eq!(rejected(args).kind(), kind, "{args:?}");
     }
-    let mut line = vec![
-        "davy",
-        "maintenance",
-        "--unstable-uptime",
-        "add",
-        "--project",
-        "shop",
-    ];
+    let mut line = vec!["davy", "maintenance", "add", "--project", "shop"];
     line.extend(["--cron", "0 3 * * *", "--for", "1h", "--data", "d"]);
     assert!(Davy::try_parse_from(line).is_ok());
-}
-
-#[test]
-fn without_the_flag_each_command_refuses_and_writes_nothing() {
-    let data = fixture("maintenance-cli-gate");
-    let commands: [&[&str]; 5] = [
-        &["add", "--project", "shop", "--for", "1h"],
-        &["list"],
-        &["edit", "1", "--for", "1h"],
-        &["end", "1"],
-        &["remove", "1"],
-    ];
-    for args in commands {
-        let (result, out) = davy(&data, NOW, args);
-        let e = result.unwrap_err();
-        assert_eq!(
-            e,
-            "davy maintenance is not finished, so it is off in this release"
-        );
-        assert_eq!(out, "");
-    }
-    let c = open(&data);
-    assert_eq!(number(&c, "SELECT count(*) FROM maintenance"), 0);
-    assert_eq!(number(&c, "SELECT count(*) FROM ledger"), 0);
 }
 
 #[test]

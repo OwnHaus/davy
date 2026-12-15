@@ -668,20 +668,32 @@ fn davy_context_takes_the_trace_retention() {
 }
 
 #[test]
-fn maintenance_is_left_out_of_the_help_and_parses() {
+fn maintenance_is_in_the_help_and_parses() {
     let help = cli().render_long_help().to_string();
     assert!(
-        help.contains("\n  monitor ") && !help.contains("\n  maintenance "),
+        help.contains("\n  monitor ") && help.contains("\n  maintenance "),
         "{help}"
     );
-    let line = [
-        "davy",
-        "maintenance",
-        "list",
-        "--data",
-        "d",
-        "--unstable-uptime",
-    ];
+    let line = ["davy", "maintenance", "list", "--data", "d"];
     let parsed = Cli::try_parse_from(line).unwrap();
     assert!(matches!(parsed.command, Command::Maintenance(_)));
+}
+
+#[test]
+fn the_old_uptime_flag_is_refused_by_every_command_that_took_it() {
+    use clap::error::ErrorKind::UnknownArgument;
+    let lines: [&[&str]; 5] = [
+        &["serve", "--data", "d", "--listen", "127.0.0.1:0"],
+        &["monitor", "list", "--data", "d"],
+        &["maintenance", "list", "--data", "d"],
+        &["doctor", "--data", "d"],
+        &["monitor", "add", "shop", "x", "--data", "d", "--heartbeat"],
+    ];
+    for line in lines {
+        let ok = [["davy"].as_slice(), line].concat();
+        let old = [ok.as_slice(), &["--unstable-uptime"]].concat();
+        let kind = |args: &[&str]| Cli::try_parse_from(args).err().map(|e| e.kind());
+        assert_ne!(kind(&ok), Some(UnknownArgument), "{ok:?}");
+        assert_eq!(kind(&old), Some(UnknownArgument), "{old:?}");
+    }
 }

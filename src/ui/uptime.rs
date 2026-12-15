@@ -1,8 +1,7 @@
-//! What the Uptime page adds with `--unstable-uptime`: each monitor as the
-//! MCP tool `monitors` shows it, built by the same reader so the two never
-//! differ, and the maintenance windows ("Web UI" of "More kinds of uptime
-//! checks" in `docs/design.md`). Without the flag none of it is routed or
-//! read.
+//! What the Uptime page shows of each monitor as the MCP tool `monitors`
+//! shows it, built by the same reader so the two never differ, and the
+//! maintenance windows ("Web UI" of "More kinds of uptime checks" in
+//! `docs/design.md`).
 
 use super::{Refusal, issues::Query, issues::Reads, json};
 use crate::{
@@ -28,7 +27,7 @@ pub struct MaintenancePage {
     pub windows: Vec<Listed>,
 }
 
-/// `GET /ui/api/maintenance`, routed only with `--unstable-uptime`.
+/// `GET /ui/api/maintenance`.
 pub(super) async fn maintenance(
     State(reads): State<Arc<Reads>>,
     uri: Uri,
@@ -48,7 +47,7 @@ fn windows(c: &Connection, now: Timestamp) -> Result<MaintenancePage> {
 /// Monitor `monitor`, or every monitor, as the `monitors` tool shows it at
 /// `now`, by id. A monitor of a project being removed is not in it. When
 /// the read fails, the error goes to the log and the map is empty, so the
-/// page still shows what it showed without the flag.
+/// page still shows each monitor without its tool fields.
 pub(super) fn tools(
     tx: &Transaction<'_>,
     monitor: Option<i64>,

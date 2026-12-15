@@ -53,8 +53,6 @@ pub struct Reads {
     writes: store::Sender,
     usage: crate::usage::Shared,
     status: Arc<crate::status::cache::StatusCache>,
-    /// The server runs with `--unstable-uptime`.
-    uptime: bool,
 }
 
 impl Reads {
@@ -75,7 +73,6 @@ impl Reads {
             writes,
             usage: crate::usage::Shared::default(),
             status,
-            uptime: false,
         }
     }
 
@@ -93,18 +90,6 @@ impl Reads {
     #[must_use]
     pub fn with_usage(self, usage: crate::usage::Shared) -> Self {
         Self { usage, ..self }
-    }
-
-    /// The same, for a server run with `--unstable-uptime` when `on`, whose
-    /// Uptime routes show every kind of monitor and the maintenance windows.
-    #[must_use]
-    pub fn with_uptime(self, on: bool) -> Self {
-        Self { uptime: on, ..self }
-    }
-
-    /// Whether the server runs with `--unstable-uptime`.
-    pub(super) fn uptime(&self) -> bool {
-        self.uptime
     }
 
     /// The status pages' cache.

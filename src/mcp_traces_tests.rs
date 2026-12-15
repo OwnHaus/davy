@@ -52,7 +52,6 @@ fn server(name: &str) -> Server {
         defaults,
         usage::Shared::default(),
         status,
-        false,
     )
     .unwrap();
     Server {
@@ -154,7 +153,7 @@ async fn a_read_token_sees_the_trace_tools() {
     let unlocked = s.token("trusted", Level::Full, true);
     let (read, all) = (s.tools(&read).await, s.tools(&unlocked).await);
     let has = |names: &[String]| TRACE_TOOLS.iter().all(|t| names.iter().any(|n| n == t));
-    assert_eq!((read.len(), all.len()), (16, 24));
+    assert_eq!((read.len(), all.len()), (17, 25));
     assert_eq!((has(&read), has(&all)), (true, true));
 }
 

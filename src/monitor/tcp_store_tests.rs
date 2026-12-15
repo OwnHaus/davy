@@ -170,7 +170,7 @@ fn a_row_that_no_longer_parses_is_unreadable_and_names_the_column_without_its_va
 }
 
 #[test]
-fn due_lists_a_tcp_monitor_only_when_tcp_checks_are_on() {
+fn due_lists_a_tcp_monitor_with_the_http_ones() {
     let c = memory();
     let http = Target::Http(super::http::HttpTarget::get(
         super::CheckUrl::parse("https://api.example.com/").unwrap(),
@@ -179,13 +179,10 @@ fn due_lists_a_tcp_monitor_only_when_tcp_checks_are_on() {
     ));
     let http = add(&c, http);
     let tcp = add(&c, tcp("db.example.com", 5432, false));
-    let due = |on: bool| -> Vec<i64> {
-        store::due(&c, 1_000, on)
-            .unwrap()
-            .into_iter()
-            .map(|d| d.id)
-            .collect()
-    };
-    assert_eq!(due(false), [http]);
-    assert_eq!(due(true), [http, tcp]);
+    let due: Vec<i64> = store::due(&c, 1_000)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(due, [http, tcp]);
 }

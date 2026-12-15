@@ -124,7 +124,7 @@ fn up(c: &Connection, monitor: i64, at: i64) {
         certificate: Certificate::None,
         url: None,
     };
-    assert!(monitors::checked(c, monitor, at, &ok, false).unwrap());
+    assert!(monitors::checked(c, monitor, at, &ok).unwrap());
 }
 
 fn count(c: &Connection, sql: &str) -> i64 {

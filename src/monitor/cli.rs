@@ -25,17 +25,15 @@ use std::{
 
 #[derive(Args)]
 pub struct MonitorArgs {
-    /// Turns on the parts of uptime checks that are not finished.
-    #[arg(long, global = true, hide = true)]
-    pub unstable_uptime: bool,
     #[command(subcommand)]
     pub command: Monitor,
 }
 
 #[derive(Subcommand)]
 pub enum Monitor {
-    /// Adds an HTTP check with --url, or a heartbeat with --heartbeat. Prints
-    /// the monitor's ID and its URL or ping path.
+    /// Adds an HTTP check with --url, a TCP check with --tcp, a DNS check
+    /// with --dns, or a heartbeat with --heartbeat. Prints the monitor's ID
+    /// and its target or ping path.
     Add(Add),
     /// Prints each monitor with its state, last check and open incident.
     List {
@@ -59,11 +57,6 @@ pub enum Monitor {
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("target").required(true).args(["url", "heartbeat", "tcp", "dns"])))]
-// As for edit below: the usage line names only the targets --help shows.
-#[command(
-    override_usage = "davy monitor add [OPTIONS] --data <DATA> <--url <URL>|--heartbeat> \
-<PROJECT> <NAME>"
-)]
 #[command(group(ArgGroup::new("request").multiple(true).conflicts_with_all(["heartbeat", "tcp", "dns"]).args([
     "method", "header", "basic_auth", "bearer", "body", "expect_status", "no_redirects",
 ])))]
@@ -91,12 +84,12 @@ pub struct Add {
     heartbeat: bool,
     /// Connect to HOST:PORT, an IPv6 address in brackets. Up when the
     /// connection is made within the timeout.
-    #[arg(long, hide = true, value_parser = Host::parse_with_port)]
+    #[arg(long, value_parser = Host::parse_with_port)]
     tcp: Option<(Host, u16)>,
     /// With --tcp, up only when a TLS handshake verifies the certificate
     /// for the host too. The target group takes one target, so refusing
     /// the others leaves only --tcp.
-    #[arg(long, hide = true, conflicts_with_all = ["url", "heartbeat", "dns"])]
+    #[arg(long, conflicts_with_all = ["url", "heartbeat", "dns"])]
     tls: bool,
     #[command(flatten)]
     dns: DnsFlags,
@@ -119,7 +112,7 @@ pub struct Add {
     /// Warn this long before the certificate expires, 1d to 90d, or `off`.
     /// Default 14d, or a quarter of the certificate's lifetime when that
     /// is shorter.
-    #[arg(long, hide = true, value_parser = tls_expiry, conflicts_with = "heartbeat")]
+    #[arg(long, value_parser = tls_expiry, conflicts_with = "heartbeat")]
     tls_expiry: Option<Threshold>,
 }
 
@@ -132,16 +125,6 @@ pub struct Add {
     "domain_expiry", "no_domain",
 ])))]
 #[command(group(ArgGroup::new("search").args(["keyword", "no_keyword", "status_only"])))]
-// clap lists every member of a required group in the usage line, hidden
-// ones too, so this names the flags --help shows until step 17 unhides the rest.
-// The error for a missing group lists them too, and has no override: it
-// comes only when no target or change is given, and each flag it names
-// says that it is off when given without --unstable-uptime.
-#[command(
-    override_usage = "davy monitor edit [OPTIONS] --data <DATA> <--project <PROJECT>|\
---name <NAME>|--every <EVERY>|--url <URL>|--keyword <KEYWORD>|--no-keyword <NO_KEYWORD>|\
---status-only|--timeout <TIMEOUT>|--grace <GRACE>|--slug <SLUG>|--no-slug> <ID>"
-)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each bool is a flag of davy monitor edit that clap fills"
@@ -160,22 +143,24 @@ pub struct EditArgs {
     /// How often an HTTP check runs, or a heartbeat expects a ping.
     #[arg(long, value_parser = duration)]
     every: Option<Duration>,
-    /// The URL an HTTP check GETs. Its host and path show: put a secret in a header.
+    /// The URL an HTTP check GETs. Its host and path show: put a secret in a
+    /// header. Refused for another origin while a header off the safe list or
+    /// a body is stored, unless the edit gives them again or clears them.
     #[arg(long)]
     url: Option<String>,
     #[command(flatten)]
     request: RequestFlags,
     /// Send no header.
-    #[arg(long, hide = true, conflicts_with_all = ["header", "basic_auth", "bearer"])]
+    #[arg(long, conflicts_with_all = ["header", "basic_auth", "bearer"])]
     no_headers: bool,
     /// Send no body.
-    #[arg(long, hide = true, conflicts_with = "body")]
+    #[arg(long, conflicts_with = "body")]
     no_body: bool,
     /// Up on every status below 400 again.
-    #[arg(long, hide = true, conflicts_with = "expect_status")]
+    #[arg(long, conflicts_with = "expect_status")]
     no_expect_status: bool,
     /// Follow redirects again, for a GET, HEAD or OPTIONS check.
-    #[arg(long, hide = true, conflicts_with = "no_redirects")]
+    #[arg(long, conflicts_with = "no_redirects")]
     redirects: bool,
     /// Up only when the first 1 MiB of the body contains this text.
     #[arg(long)]
@@ -199,16 +184,16 @@ pub struct EditArgs {
     #[arg(long)]
     no_slug: bool,
     /// Warn this long before the certificate expires, as add --tls-expiry.
-    #[arg(long, hide = true, value_parser = tls_expiry)]
+    #[arg(long, value_parser = tls_expiry)]
     tls_expiry: Option<Threshold>,
     /// The HOST:PORT a TCP check connects to.
-    #[arg(long, hide = true, value_parser = Host::parse_with_port)]
+    #[arg(long, value_parser = Host::parse_with_port)]
     tcp: Option<(Host, u16)>,
     /// Make a TCP check verify a TLS handshake too.
-    #[arg(long, hide = true, conflicts_with = "no_tls")]
+    #[arg(long, conflicts_with = "no_tls")]
     tls: bool,
     /// Make a TCP check stop at the connection, without TLS.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     no_tls: bool,
     #[command(flatten)]
     dns: DnsEditFlags,
@@ -258,35 +243,13 @@ pub fn run(
     stdin: &mut dyn Read,
     args: MonitorArgs,
 ) -> anyhow::Result<()> {
-    let unstable = args.unstable_uptime;
     match args.command {
-        Monitor::Add(args) => {
-            let tcp = args.tcp.as_ref().map(|_| "--tcp");
-            let tls = args.tls_expiry.map(|_| "--tls-expiry");
-            let flag = args.request.given().or(tcp).or(tls);
-            let flag = flag.or_else(|| args.dns.given());
-            gate(unstable, flag.or_else(|| args.domain.given()))?;
-            add(out, err, stdin, &args, unstable)?;
-        }
-        Monitor::List { data, json } => list(out, &data, json, unstable)?,
-        Monitor::Edit(args) => {
-            gate(unstable, args.unstable_flag())?;
-            edit(out, err, stdin, args, unstable)?;
-        }
+        Monitor::Add(args) => add(out, err, stdin, &args)?,
+        Monitor::List { data, json } => list(out, &data, json)?,
+        Monitor::Edit(args) => edit(out, err, stdin, args)?,
         Monitor::Remove { id, data } => remove(out, &data, id, time::now_ms())?,
     }
     Ok(())
-}
-
-/// Refuses a flag of the unfinished uptime checks without
-/// `--unstable-uptime`.
-fn gate(unstable: bool, flag: Option<&str>) -> anyhow::Result<()> {
-    match flag {
-        Some(flag) if !unstable => {
-            anyhow::bail!("{flag} is not finished, so it is off in this release")
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Removes a monitor and names each status page that loses its component,
@@ -314,7 +277,6 @@ fn add(
     err: &mut impl Write,
     stdin: &mut dyn Read,
     args: &Add,
-    unstable: bool,
 ) -> anyhow::Result<()> {
     let target = match (&args.url, &args.tcp, args.dns.target(args.timeout)?) {
         (_, _, Some(dns)) => dns,
@@ -347,8 +309,7 @@ fn add(
     if let Some(note) = args.dns.note(Path::new(super::dns_check::RESOLV_CONF)) {
         writeln!(err, "{note}")?;
     }
-    // The hint names a flag that is off without --unstable-uptime.
-    if let Some(hint) = args.domain.hint(&m).filter(|_| unstable) {
+    if let Some(hint) = args.domain.hint(&m) {
         writeln!(err, "{hint}")?;
     }
     if let Some(note) = args.domain.note() {
@@ -380,26 +341,6 @@ fn http(url: &str, args: &Add, stdin: &mut dyn Read) -> anyhow::Result<HttpTarge
 }
 
 impl EditArgs {
-    /// The first flag given that `--unstable-uptime` turns on.
-    fn unstable_flag(&self) -> Option<&'static str> {
-        self.request.given().or_else(|| {
-            [
-                (self.no_headers, "--no-headers"),
-                (self.no_body, "--no-body"),
-                (self.no_expect_status, "--no-expect-status"),
-                (self.redirects, "--redirects"),
-                (self.tls_expiry.is_some(), "--tls-expiry"),
-                (self.tcp.is_some(), "--tcp"),
-                (self.tls, "--tls"),
-                (self.no_tls, "--no-tls"),
-            ]
-            .into_iter()
-            .find_map(|(given, flag)| given.then_some(flag))
-            .or_else(|| self.dns.given())
-            .or_else(|| self.domain.given())
-        })
-    }
-
     /// The change these flags make, without the project, which needs the
     /// store.
     fn change(&self, stdin: &mut dyn Read) -> anyhow::Result<Edit> {
@@ -459,7 +400,6 @@ fn edit(
     err: &mut impl Write,
     stdin: &mut dyn Read,
     args: EditArgs,
-    unstable: bool,
 ) -> anyhow::Result<()> {
     let mut change = args.change(stdin)?;
     let mut c = crate::store::open(&args.data)?;
@@ -486,7 +426,7 @@ fn edit(
         .flatten();
     tx.commit()?;
     match row {
-        Some(row) => writeln!(out, "{}", serde_json::to_string(&shown(row, unstable))?)?,
+        Some(row) => writeln!(out, "{}", serde_json::to_string(&row)?)?,
         None => writeln!(out, "{}\t{}", edited.monitor.id, edited.monitor.target)?,
     }
     match edited.dropped.as_slice() {
@@ -512,46 +452,27 @@ fn slug(s: &str) -> anyhow::Result<MonitorSlug> {
         .ok_or_else(|| anyhow::anyhow!("a slug is 1 to 50 characters of A-Z a-z 0-9 _ -"))
 }
 
-/// `m` without what `--unstable-uptime` turns on, unless it is given.
-fn shown(mut m: Listed, unstable: bool) -> Listed {
-    if !unstable {
-        m.request = None;
-        m.domain = None;
-    }
-    m
-}
-
-fn list(out: &mut impl Write, data: &Path, json: bool, unstable: bool) -> anyhow::Result<()> {
-    let monitors: Vec<Listed> = store::list(&crate::store::open(data)?)?
-        .into_iter()
-        .map(|m| shown(m, unstable))
-        .collect();
+fn list(out: &mut impl Write, data: &Path, json: bool) -> anyhow::Result<()> {
+    let monitors: Vec<Listed> = store::list(&crate::store::open(data)?)?;
     if json {
         writeln!(out, "{}", serde_json::to_string(&monitors)?)?;
         return Ok(());
     }
     let at = |ms: Option<i64>| ms.map_or_else(|| "-".to_owned(), time::rfc3339_ms);
     for m in monitors {
-        write!(
+        writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             m.id,
             safe(&m.project),
             safe(&m.name),
             m.state.as_str(),
             safe(&m.target),
             at(m.last_check_at),
-            at(m.open_since)
+            at(m.open_since),
+            m.request.as_ref().map_or_else(|| "-".into(), sends),
+            m.domain.as_ref().map_or_else(|| "-".into(), domain)
         )?;
-        if unstable {
-            write!(
-                out,
-                "\t{}\t{}",
-                m.request.as_ref().map_or_else(|| "-".into(), sends),
-                m.domain.as_ref().map_or_else(|| "-".into(), domain)
-            )?;
-        }
-        writeln!(out)?;
     }
     Ok(())
 }

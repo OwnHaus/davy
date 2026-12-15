@@ -1,7 +1,5 @@
 //! The flags of `davy monitor add` and `edit` for what an HTTP check
 //! sends, and the files and standard input that `@FILE` and `@-` read.
-//! Behind `--unstable-uptime` until "More kinds of uptime checks" in
-//! `docs/design.md` is done.
 
 use super::http::{
     Body, Headers, MAX_HEADER_BYTES, MAX_HEADER_VALUE, MAX_REQUEST_BODY, Method, Statuses,
@@ -15,64 +13,42 @@ use std::io::Read;
 const MAX_HEADER_FILE: usize = 2 * MAX_HEADER_BYTES;
 
 /// The flags add and edit share. A value that starts with `@` always
-/// names a file, and `@-` standard input. They stay hidden until step 17
-/// of "More kinds of uptime checks" opens them.
+/// names a file, and `@-` standard input.
 #[derive(clap::Args)]
 pub(super) struct RequestFlags {
     /// GET, the default, HEAD, POST, PUT, PATCH, DELETE or OPTIONS.
-    #[arg(long, hide = true, value_parser = Method::parse)]
+    #[arg(long, value_parser = Method::parse)]
     pub method: Option<Method>,
     /// `Name: value`, repeated, or @FILE with one header per line, or @-
     /// for standard input. A leading @ always reads a file. On an edit it
     /// replaces every stored header. An argument shows in ps and in shell
     /// history, so give a secret as @FILE or @-.
-    #[arg(long, hide = true, allow_hyphen_values = true)]
+    #[arg(long, allow_hyphen_values = true)]
     pub header: Vec<String>,
     /// USER:PASSWORD, or @FILE or @-, sent as an Authorization header. On
     /// an edit it replaces every stored header. An argument shows in ps and
     /// in shell history, so prefer @FILE or @-.
-    #[arg(
-        long,
-        hide = true,
-        allow_hyphen_values = true,
-        conflicts_with = "bearer"
-    )]
+    #[arg(long, allow_hyphen_values = true, conflicts_with = "bearer")]
     pub basic_auth: Option<String>,
     /// A token, or @FILE or @-, sent as `Authorization: Bearer TOKEN`. On
     /// an edit it replaces every stored header. An argument shows in ps and
     /// in shell history, so prefer @FILE or @-.
-    #[arg(long, hide = true, allow_hyphen_values = true)]
+    #[arg(long, allow_hyphen_values = true)]
     pub bearer: Option<String>,
     /// Up to 16 KiB to send, or @FILE or @-. Needs a Content-Type header
     /// and a POST, PUT, PATCH or DELETE. A leading @ always reads a file.
     /// An argument shows in ps and in shell history, so prefer @FILE or @-.
-    #[arg(long, hide = true, allow_hyphen_values = true)]
+    #[arg(long, allow_hyphen_values = true)]
     pub body: Option<String>,
     /// Up only on these statuses, such as `200-299,301`. Default below 400.
-    #[arg(long, hide = true, value_parser = Statuses::parse)]
+    #[arg(long, value_parser = Statuses::parse)]
     pub expect_status: Option<Statuses>,
     /// Judge the first answer, without following a redirect.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     pub no_redirects: bool,
 }
 
 impl RequestFlags {
-    /// The first of these flags given, for the refusal without
-    /// `--unstable-uptime`.
-    pub fn given(&self) -> Option<&'static str> {
-        [
-            (self.method.is_some(), "--method"),
-            (!self.header.is_empty(), "--header"),
-            (self.basic_auth.is_some(), "--basic-auth"),
-            (self.bearer.is_some(), "--bearer"),
-            (self.body.is_some(), "--body"),
-            (self.expect_status.is_some(), "--expect-status"),
-            (self.no_redirects, "--no-redirects"),
-        ]
-        .into_iter()
-        .find_map(|(given, flag)| given.then_some(flag))
-    }
-
     /// True when a header flag is given, so the stored list is replaced.
     pub fn sets_headers(&self) -> bool {
         !self.header.is_empty() || self.basic_auth.is_some() || self.bearer.is_some()

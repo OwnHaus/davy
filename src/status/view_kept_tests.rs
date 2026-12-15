@@ -162,7 +162,7 @@ fn a_mark_on_a_day_older_than_the_checks_kept_leaves_its_bar() {
     let before = letters(&seen(&c, page, NOW - MIN).components[0], TODAY - 37);
     assert_eq!(&before[..8], "uuMMMMMM");
     // The check at NOW passes and resolves the incident.
-    assert!(monitors::checked(&c, m, NOW, &up(), false).unwrap());
+    assert!(monitors::checked(&c, m, NOW, &up()).unwrap());
     let marks: i64 = c
         .query_row(
             "SELECT count(*) FROM status_reroll WHERE day<?1",
@@ -206,7 +206,7 @@ fn an_expired_incident_leaves_updated_where_it_was() {
     component(&c, m, "API", NOW - 35 * DAY_MS, false);
     checks(&c, m, Day(TODAY - 33).start(), NOW - 32 * DAY_MS);
     incident(&c, m, NOW - 32 * DAY_MS, None);
-    assert!(monitors::checked(&c, m, NOW - 31 * DAY_MS, &up(), false).unwrap());
+    assert!(monitors::checked(&c, m, NOW - 31 * DAY_MS, &up()).unwrap());
     assert_eq!(seen(&c, page, NOW).updated, NOW - 31 * DAY_MS);
     let held = roll(&c, NOW, AMPLE).unwrap();
     retention::prune(&c, NOW, held, AMPLE).unwrap();

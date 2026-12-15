@@ -2,7 +2,7 @@
 //! out never shows, every value it shows does, and no tool source reaches
 //! a writer of monitors or windows.
 
-use super::super::access::tests::{ADMIN, server_with};
+use super::super::access::tests::{ADMIN, server};
 use super::tests::{monitor, open, window};
 use crate::{access::Level, monitor::shown::MAX_CHECKS};
 use base64::Engine as _;
@@ -153,7 +153,7 @@ fn marked(data: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn no_answer_of_the_tool_shows_a_header_value_body_login_query_or_heartbeat_token() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let read = s.token("reader", Level::Read, false);
     let secrets = marked(&s.data);
     let mut calls = vec![

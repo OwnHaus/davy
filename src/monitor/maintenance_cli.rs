@@ -22,9 +22,6 @@ use std::{
 
 #[derive(Args)]
 pub struct MaintenanceArgs {
-    /// Turns on `davy maintenance`, which is not finished.
-    #[arg(long, global = true, hide = true)]
-    pub unstable_uptime: bool,
     #[command(subcommand)]
     pub command: Maintenance,
 }
@@ -198,9 +195,6 @@ pub fn run(
     args: MaintenanceArgs,
     now: Timestamp,
 ) -> Result<()> {
-    if !args.unstable_uptime {
-        bail!("davy maintenance is not finished, so it is off in this release");
-    }
     match args.command {
         Maintenance::Add(args) => add((out, err), answer, *args, now),
         Maintenance::List { data, json } => list(out, &data, json, now),

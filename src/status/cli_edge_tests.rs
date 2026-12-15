@@ -235,7 +235,6 @@ fn removing_a_monitor_names_the_pages_that_lose_its_component() {
     let remove = || {
         let mut out = Vec::new();
         let args = MonitorArgs {
-            unstable_uptime: false,
             command: Monitor::Remove {
                 id: 1,
                 data: data.clone(),

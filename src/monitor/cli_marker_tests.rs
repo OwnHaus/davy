@@ -113,7 +113,7 @@ fn sql_tool(data: &Path) -> String {
     seen
 }
 
-/// What `davy doctor --unstable-uptime` gives, on a public and on any
+/// What `davy doctor` gives, on a public and on any
 /// network, with each monitor holding a certificate that expired in 2000,
 /// so `expiry` names every one.
 async fn doctor(data: &Path) -> String {
@@ -124,7 +124,7 @@ async fn doctor(data: &Path) -> String {
     let d = data.to_str().unwrap();
     let mut seen = String::new();
     for reach in ["public", "any"] {
-        let line = ["--data", d, "--json", "--reach", reach, "--unstable-uptime"];
+        let line = ["--data", d, "--json", "--reach", reach];
         let (r, out) = crate::test_support::doctor(&line).await;
         write!(seen, "{}\n{out}", r.err().unwrap_or_default()).unwrap();
     }
@@ -152,7 +152,6 @@ async fn no_output_shows_a_header_value_a_token_a_login_or_a_body() {
             "@-",
             "--body",
             "MARK-body-3",
-            "--unstable-uptime",
         ],
         "MARK-bearer-2\n",
     );

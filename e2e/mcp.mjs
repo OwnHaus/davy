@@ -22,8 +22,7 @@ async function call(name, args) {
   return { text: result.content[0].text, isError: result.isError === true }
 }
 
-// monitors needs --unstable-uptime, which run.sh gives davy serve. A
-// heartbeat shows its schedule and slug, never its ping URL, whose token
+// A heartbeat shows its schedule and slug, never its ping URL, whose token
 // is its credential.
 const uptime = JSON.parse((await call('monitors', { project: 'checkins-10' })).text)
 const backup = uptime.monitors.find(m => m.slug === 'backup')

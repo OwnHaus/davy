@@ -43,7 +43,7 @@ pub(super) fn page(name: &str) -> PathBuf {
     data
 }
 
-/// `davy maintenance ARGS --unstable-uptime` at `at`, with `answer` typed
+/// `davy maintenance ARGS` at `at`, with `answer` typed
 /// on its terminal, or none.
 pub(super) fn davy(
     data: &Path,
@@ -51,9 +51,7 @@ pub(super) fn davy(
     args: &[&str],
     answer: Option<&str>,
 ) -> (Result<(), String>, String, String) {
-    let mut args = args.to_vec();
-    args.push("--unstable-uptime");
-    asked(data, at, &args, answer)
+    asked(data, at, args, answer)
 }
 
 /// The args that add the night window of `shop` and announce it on `acme`.
@@ -564,8 +562,7 @@ impl std::io::Write for Closed {
 #[test]
 fn add_announce_keeps_the_window_of_a_notice_out_before_stdout_failed() {
     let data = page("announce-closed");
-    let mut args = night(&["--yes"]);
-    args.push("--unstable-uptime");
+    let args = night(&["--yes"]);
     let (result, _) = written(&data, NOW, &args, None, &mut Closed);
     assert_eq!(result.unwrap_err(), "broken pipe");
     assert_eq!(notices(&data), [format!("1 {} {} true", NIGHT.0, NIGHT.1)]);

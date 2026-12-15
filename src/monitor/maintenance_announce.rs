@@ -84,8 +84,49 @@ pub fn add(
             Ok(id)
         }
         Ok(Err(why)) => bail!("{why}; {}", none(c)),
-        Err(error) => Err(error.context(none(c))),
+        Err(error) => Err(anyhow!("{}: {}", none(c), said(&error))),
     }
+}
+
+/// Error `e` as a person reads it: its chain joined as `{:#}` joins it,
+/// with what SQLite says in Davy's words, never its code and text, such
+/// as `Error code 1811: constraint failed`.
+pub(super) fn said(e: &anyhow::Error) -> String {
+    let mut parts = Vec::new();
+    for cause in e.chain() {
+        if cause.is::<rusqlite::ffi::Error>() {
+            continue;
+        }
+        parts.push(match cause.downcast_ref::<rusqlite::Error>() {
+            Some(rusqlite::Error::SqliteFailure(f, why)) => sqlite(f.code, why.as_deref()),
+            _ => cause.to_string(),
+        });
+    }
+    parts.join(": ")
+}
+
+/// What SQLite's `code`, with its message `why`, means to the person who
+/// ran the command. A busy or full database is no refusal of the change:
+/// the same command can pass once the other writer is done or the disk
+/// has room, so it says so.
+fn sqlite(code: rusqlite::ErrorCode, why: Option<&str>) -> String {
+    use rusqlite::ErrorCode::{
+        ConstraintViolation, DatabaseBusy, DatabaseLocked, DiskFull, ReadOnly, SystemIoFailure,
+    };
+    let what = match code {
+        DatabaseBusy | DatabaseLocked => {
+            return "the database is busy with another write, run the command again".to_owned();
+        }
+        DiskFull => {
+            return "the disk of the database is full, free space and run the command again"
+                .to_owned();
+        }
+        ReadOnly => "the database cannot be written",
+        SystemIoFailure => "the disk failed to read or write the database",
+        ConstraintViolation => "the database refused the change",
+        _ => "the database failed",
+    };
+    why.map_or_else(|| what.to_owned(), |why| format!("{what}: {why}"))
 }
 
 /// Publishes draft `p` at `now` in the transaction of `c`, with its
@@ -111,7 +152,10 @@ fn discarded(c: &Connection, now: Timestamp, draft: i64) -> String {
     match result {
         Ok(Ok(())) => format!("draft {draft} is discarded"),
         Ok(Err(why)) => format!("draft {draft} is not discarded ({why})"),
-        Err(e) => format!("draft {draft} is kept, as its discard failed ({e:#})"),
+        Err(e) => format!(
+            "draft {draft} is kept, as its discard failed ({})",
+            said(&e)
+        ),
     }
 }
 
@@ -397,7 +441,7 @@ pub fn remove(
         Err(error) => {
             removed(c)?;
             let changed = format!("window {id} is removed, but its notice {notice} did not change");
-            return Err(error.context(changed));
+            return Err(anyhow!("{changed}: {}", said(&error)));
         }
     };
     let kept = |c| {
@@ -427,6 +471,6 @@ pub fn remove(
     match store::remove_with(c, now, id, |c| publish_in(c, now, &preview)) {
         Ok(Ok(done)) => published(out, &done),
         Ok(Err(why)) => bail!("{why}; {}", kept(c)),
-        Err(error) => Err(error.context(kept(c))),
+        Err(error) => Err(anyhow!("{}: {}", kept(c), said(&error))),
     }
 }

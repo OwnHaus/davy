@@ -47,9 +47,6 @@ pub struct Args {
     pub reach: crate::net::Reach,
     #[command(flatten)]
     pub traces: crate::traces::flags::Flags,
-    /// Adds the checks `expiry` and `maintenance` of the uptime checks.
-    #[arg(long, hide = true)]
-    pub unstable_uptime: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -116,11 +113,9 @@ impl Args {
 
 pub async fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
     let mut checks = checks(&args.data, args.defaults()?, args.reach).await;
-    if args.unstable_uptime {
-        let (d, now) = (sh(&args.data.to_string_lossy()), crate::time::now_ms());
-        checks.push(expiry::expiry(&args.data, &d, now));
-        checks.push(maintenance::maintenance(&args.data, &d, now));
-    }
+    let (d, now) = (sh(&args.data.to_string_lossy()), crate::time::now_ms());
+    checks.push(expiry::expiry(&args.data, &d, now));
+    checks.push(maintenance::maintenance(&args.data, &d, now));
     if args.json {
         #[derive(Serialize)]
         struct Report<'a> {
@@ -129,11 +124,13 @@ pub async fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
         serde_json::to_writer_pretty(&mut *out, &Report { checks: &checks })?;
         writeln!(out)?;
     } else {
+        // 13 fits the longest name, `status rollup`, so every detail starts
+        // in the same column.
         for c in &checks {
             let status = format!("{:?}", c.status).to_lowercase();
-            writeln!(out, "{status:<5} {:<9} {}", c.name, c.detail)?;
+            writeln!(out, "{status:<5} {:<13} {}", c.name, c.detail)?;
             if let Some(fix) = &c.fix {
-                writeln!(out, "{:16}fix: {fix}", "")?;
+                writeln!(out, "{:20}fix: {fix}", "")?;
             }
         }
     }

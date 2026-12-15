@@ -1,8 +1,7 @@
 //! The MCP tool `monitors`: the monitors and maintenance windows as an
 //! agent reads them, never a credential. No tool adds, changes, starts or
-//! ends a monitor or a window; a person does at the CLI. Listed only with
-//! `--unstable-uptime`. See "More kinds of uptime checks" in
-//! docs/design.md.
+//! ends a monitor or a window; a person does at the CLI. See "More kinds
+//! of uptime checks" in docs/design.md.
 
 use super::{Reply, Tools, json};
 use crate::{
@@ -25,14 +24,8 @@ const CHECKS: usize = 20;
 /// How many monitors show when `limit` is left out.
 const LIMIT: usize = 100;
 
-/// What `schema` adds to its notes when the server lists this tool.
-pub(super) fn schema_note(listed: bool) -> &'static str {
-    if listed {
-        "\nThe monitors tool shows each monitor with its incident, certificate, domain and the windows that cover it, read from these tables without a credential."
-    } else {
-        ""
-    }
-}
+/// What `schema` adds to its notes of this tool.
+pub(super) const SCHEMA_NOTE: &str = "\nThe monitors tool shows each monitor with its incident, certificate, domain and the windows that cover it, read from these tables without a credential.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]

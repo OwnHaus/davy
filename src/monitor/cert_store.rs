@@ -76,7 +76,9 @@ pub(super) fn write(c: &Connection, id: i64, url: &str, certificate: &Certificat
 /// goes while `tls_expiry_s` is off, nor for a `notAfter` [`KEPT_MS`] or
 /// more past: the sweep deletes the warnings of such a date, so a
 /// certificate still served long after it expired would send again after
-/// every sweep. Call it in the transaction that wrote the certificate.
+/// every sweep. When a channel it goes to has no room for it, nothing is
+/// written, so the next check sends it. Call it in the transaction that
+/// wrote the certificate.
 pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
     let row = c
         .query_row(
@@ -112,18 +114,8 @@ pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
     let Some(last) = stage((from, to), Duration::from_secs(secs), at).row() else {
         return Ok(());
     };
-    let mut fresh = false;
-    for stage in 1..=last {
-        fresh = c.execute(
-            "INSERT INTO expiry_warnings(project_id,what,subject,stage,not_after_low,not_after_high)
-             VALUES(?1,'certificate',?2,?3,?4,?4)
-             ON CONFLICT(project_id,what,subject,stage) DO UPDATE
-             SET not_after_low=min(not_after_low,?4),not_after_high=max(not_after_high,?4)
-             WHERE ?4 NOT BETWEEN not_after_low AND not_after_high",
-            params![project, id.to_string(), stage, to],
-        )? == 1;
-    }
-    if !fresh {
+    let key = id.to_string();
+    if warned(c, project, "certificate", &key, last, to)? {
         return Ok(());
     }
     let notice = Notice::MonitorExpiring(Expiring {
@@ -133,7 +125,38 @@ pub(super) fn warn(c: &Connection, id: i64, at: Timestamp) -> Result<()> {
         subject,
         expires_at: to,
     });
+    if !crate::alert::store::room(c, project, &notice)? {
+        return Ok(());
+    }
+    for stage in 1..=last {
+        c.execute(
+            "INSERT INTO expiry_warnings(project_id,what,subject,stage,not_after_low,not_after_high)
+             VALUES(?1,'certificate',?2,?3,?4,?4)
+             ON CONFLICT(project_id,what,subject,stage) DO UPDATE
+             SET not_after_low=min(not_after_low,?4),not_after_high=max(not_after_high,?4)
+             WHERE ?4 NOT BETWEEN not_after_low AND not_after_high",
+            params![project, key, stage, to],
+        )?;
+    }
     crate::alert::store::notify(c, project, &notice, at)
+}
+
+/// Whether `stage` of `subject`, a `what` of `project`, already warned of
+/// a date range that holds `not_after`, so a warning of it sends nothing.
+pub(super) fn warned(
+    c: &Connection,
+    project: i64,
+    what: &str,
+    subject: &str,
+    stage: i64,
+    not_after: Timestamp,
+) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM expiry_warnings WHERE project_id=?1 AND what=?2 AND subject=?3
+           AND stage=?4 AND ?5 BETWEEN not_after_low AND not_after_high)",
+        params![project, what, subject, stage, not_after],
+        |r| r.get(0),
+    )?)
 }
 
 /// What a certificate warning names: for a monitor with `url` its
