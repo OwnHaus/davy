@@ -117,7 +117,7 @@ fn protected(
         .merge(connect::routes(Arc::clone(&reads), public_url))
         .merge(usage::routes(Arc::clone(&reads), retention))
         .merge(traces::routes(Arc::clone(&reads), retention))
-        .merge(issues::routes(reads))
+        .merge(issues::routes(reads, retention))
         .route(
             "/ui/api/{*rest}",
             any(|| async { refuse(StatusCode::NOT_FOUND, "no such route") }),

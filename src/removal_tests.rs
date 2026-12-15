@@ -249,6 +249,7 @@ fn every_table_of_a_project_is_swept() {
         keyed(&c, "issue_id"),
         [
             "events",
+            "issue_days",
             "issue_hourly",
             "issue_tags",
             "latest_payloads",

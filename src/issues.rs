@@ -14,6 +14,8 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Write as _};
 
+pub mod days;
+
 /// Issues on one page of the list.
 pub const PAGE: usize = 50;
 /// Events on one page of an issue's events.

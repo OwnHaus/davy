@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- The issue page shows the issue's last 14 weeks, a square per UTC day shaded by its events, with the day's count and the release with the most events of that day under the pointer or the arrow keys, and which days fall outside the project's error retention. `GET /ui/api/issues/{id}` gives them as `days`, `days_from` and `kept_from`. The upgrade to schema version 41 counts the stored events per day once, about 4 seconds per million events.
+
 ## 0.8.0 (2026-12-15)
 
 ### Added

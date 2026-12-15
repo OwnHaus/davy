@@ -132,9 +132,10 @@ const MONITOR_ROWS: [&str; 3] = [
 const CHANNEL_ROWS: &str = "DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE channel_id=?1 LIMIT ?2)";
 const ISSUES: &str = "SELECT id FROM issues WHERE project_id=?1 LIMIT ?2";
 /// What goes with issue ?1 before the issue: [`issues`] runs these in turn.
-const ISSUE_ROWS: [&str; 4] = [
+const ISSUE_ROWS: [&str; 5] = [
     "UPDATE user_feedback SET issue_id=NULL WHERE issue_id=?1",
     "DELETE FROM issue_hourly WHERE issue_id=?1",
+    "DELETE FROM issue_days WHERE issue_id=?1",
     "DELETE FROM issue_tags WHERE issue_id=?1",
     "DELETE FROM latest_payloads WHERE issue_id=?1",
 ];
@@ -385,10 +386,10 @@ fn channel(c: &Connection, id: i64) -> Result<bool> {
 
 /// Deletes up to [`BATCH`] issues of project `id`, which the error sweep
 /// left as a discard mark or user feedback kept them, with their hourly
-/// counts, tags and payload rows, and keeps the highest id in `id_floor`,
-/// as retention does, so no issue takes one of their ids. An issue a row
-/// of another table still points at stays, and `stuck` says why, rather
-/// than fail the writer's batch, ingest included.
+/// and daily counts, tags and payload rows, and keeps the highest id in
+/// `id_floor`, as retention does, so no issue takes one of their ids. An
+/// issue a row of another table still points at stays, and `stuck` says
+/// why, rather than fail the writer's batch, ingest included.
 fn issues(c: &Connection, id: i64, stuck: &mut Option<String>) -> Result<bool> {
     let ids: Vec<i64> = c
         .prepare_cached(ISSUES)?

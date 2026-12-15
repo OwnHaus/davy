@@ -230,3 +230,32 @@ fn a_removal_takes_its_share_of_the_error_sweep_and_no_more() {
     // events of the live project in a batch of their own.
     assert_eq!((events(1), events(2)), (50, 0));
 }
+
+#[test]
+fn an_issue_left_without_events_goes_with_its_daily_counts() {
+    let c = store();
+    seed_row(&c, "issues", 1);
+    let issue = number(&c, "SELECT id FROM issues WHERE project_id=?1", 1);
+    c.execute("INSERT INTO issue_days VALUES(?1, 0, 'v1', 2)", [issue])
+        .unwrap();
+    super::super::remove(&c, 1, "shop", 1).unwrap().unwrap();
+    sweep(&c, 1).unwrap();
+    assert_eq!(
+        number(&c, "SELECT count(*) FROM issues WHERE project_id=?1", 1),
+        0
+    );
+    assert_eq!(
+        number(
+            &c,
+            "SELECT count(*) FROM issue_days WHERE issue_id=?1",
+            issue
+        ),
+        0
+    );
+    let stuck: Option<String> = c
+        .query_row("SELECT stuck FROM removed_projects WHERE id=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stuck, None);
+}

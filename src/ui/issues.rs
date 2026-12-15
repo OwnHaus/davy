@@ -9,11 +9,15 @@ use crate::{
     event_view::{self, EventView},
     heap,
     http::{Failure, body, internal},
-    issues::{self, Cursor, Filter, IssueIds, MAX_TEXT, Sort, Status},
+    issues::{
+        self, Cursor, Filter, IssueIds, MAX_TEXT, Sort, Status,
+        days::{self, IssueDay},
+    },
     logs::{
         LogLevel, LogSource,
         store::{self as log_store, LogHit},
     },
+    retention::{self, Defaults},
     store::{self, IssueDetail, IssueStatus, Job, ReleaseCount},
     time,
 };
@@ -138,16 +142,24 @@ impl Reads {
     }
 }
 
-pub fn routes(reads: Arc<Reads>) -> Router {
+/// The issue routes. A project without an error retention of its own
+/// keeps what `retention` says, which the issue page's calendar shows.
+pub fn routes(reads: Arc<Reads>, retention: Defaults) -> Router {
+    let detail = Router::new()
+        .route("/ui/api/issues/{id}", get(detail))
+        .with_state(Arc::new(Detail {
+            reads: Arc::clone(&reads),
+            retention,
+        }));
     Router::new()
         .route("/ui/api/projects", get(projects))
         .route("/ui/api/issues", get(list))
         .route("/ui/api/issues/status", post(set_status))
-        .route("/ui/api/issues/{id}", get(detail))
         .route("/ui/api/issues/{id}/events", get(events))
         .route("/ui/api/issues/{id}/event", get(event))
         .route("/ui/api/issues/{id}/logs", get(logs))
         .with_state(Arc::clone(&reads))
+        .merge(detail)
         .merge(super::logs::routes(reads))
 }
 
@@ -283,34 +295,57 @@ async fn list(State(reads): State<Arc<Reads>>, uri: Uri) -> Result<Response, Ref
     json(&page)
 }
 
-/// One issue with its chart and its releases.
+/// One issue with its charts and its releases.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct IssueView {
     pub issue: IssueDetail,
     pub hourly: Vec<u32>,
     pub hours_from: String,
+    /// The last 98 UTC days, oldest first, the last one today.
+    pub days: Vec<IssueDay>,
+    /// The start of the first of `days`.
+    pub days_from: String,
+    /// Where the project's error retention begins, when that is after
+    /// `days_from`, else null.
+    pub kept_from: Option<String>,
     pub releases: Vec<ReleaseCount>,
 }
 
+/// The issue page's state: the reads, and the retention of a project
+/// without its own, for where its calendar begins.
+struct Detail {
+    reads: Arc<Reads>,
+    retention: Defaults,
+}
+
 async fn detail(
-    State(reads): State<Arc<Reads>>,
+    State(detail): State<Arc<Detail>>,
     Path(id): Path<String>,
     uri: Uri,
 ) -> Result<Response, Refusal> {
     Query::parse(&uri, &[])?;
     let id = issue_id(&id)?;
-    let view = reads
+    let defaults = detail.retention;
+    let view = detail
+        .reads
         .run(move |c| {
             let Some(issue) = store::issue(c, id)? else {
                 return Ok(None);
             };
-            let from = issues::hours_from(time::now_ms());
+            let now = time::now_ms();
+            let from = issues::hours_from(now);
+            let first = days::days_from(now);
+            let own = retention::stored(c, &issue.project)?.and_then(|s| s.errors_days);
+            let cutoff = defaults.error_days().of(own).cutoff_ms(now);
             Ok(Some(IssueView {
-                issue,
                 hourly: issues::hourly(c, id, from)?,
                 hours_from: time::rfc3339_ms(from),
+                days: days::days(c, id, first)?,
+                days_from: time::rfc3339_ms(first),
+                kept_from: days::kept_from(first, cutoff).map(time::rfc3339_ms),
                 releases: store::issue_releases(c, id)?,
+                issue,
             }))
         })
         .await?

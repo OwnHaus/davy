@@ -193,6 +193,52 @@ async fn an_issue_shows_its_events_its_latest_event_and_the_logs_around_it() {
 }
 
 #[tokio::test]
+async fn an_issue_gives_its_last_98_utc_days_and_where_retention_left_them() {
+    const DAY: i64 = 86_400_000;
+    let (s, cookie) = shop();
+    let at = time::now_ms();
+    for release in [json!("v2"), json!("v1"), json!("v2")] {
+        add(
+            &s,
+            json!({ "message": "boom", "timestamp": time::rfc3339_ms(at), "release": release }),
+        );
+    }
+    add(
+        &s,
+        json!({ "message": "boom", "timestamp": time::rfc3339_ms(at - 7 * DAY) }),
+    );
+    let r = read(&s, &cookie, "/ui/api/issues/1").await;
+    assert_eq!(r.status, 200);
+    let from = time::parse(r.body["days_from"].as_str().unwrap())
+        .unwrap()
+        .as_millisecond();
+    assert_eq!(from.rem_euclid(DAY), 0);
+    // A request that crossed midnight moves the window a day.
+    let today = usize::try_from((at - from) / DAY).unwrap();
+    assert!(today == 97 || today == 96, "{today}");
+    let days = r.body["days"].as_array().unwrap();
+    assert_eq!(days.len(), 98);
+    assert_eq!(days[today], json!({ "count": 3, "release": "v2" }));
+    assert_eq!(days[today - 7], json!({ "count": 1, "release": null }));
+    assert_eq!(days[0], json!({ "count": 0, "release": null }));
+    let busy = days.iter().filter(|d| d["count"] != 0).count();
+    assert_eq!(busy, 2);
+    assert_eq!(r.body["kept_from"], Value::Null);
+    s.db.execute("UPDATE projects SET error_retention_days=30", [])
+        .unwrap();
+    let before = time::now_ms();
+    let r = read(&s, &cookie, "/ui/api/issues/1").await;
+    let after = time::now_ms();
+    let kept = time::parse(r.body["kept_from"].as_str().unwrap())
+        .unwrap()
+        .as_millisecond();
+    assert!(
+        (before - 30 * DAY..=after - 30 * DAY).contains(&kept),
+        "{kept}"
+    );
+}
+
+#[tokio::test]
 async fn reading_an_event_waits_while_ingest_holds_the_memory() {
     let (s, cookie) = shop();
     add(&s, node_event());

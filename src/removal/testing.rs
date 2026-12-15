@@ -254,6 +254,7 @@ pub fn held(c: &Connection, id: i64) -> BTreeMap<String, i64> {
         ("checks", "monitor_id", "monitors"),
         ("notifications of channels", "channel_id", "channels"),
         ("issue_hourly", "issue_id", "issues"),
+        ("issue_days", "issue_id", "issues"),
         ("issue_tags", "issue_id", "issues"),
         ("latest_payloads", "issue_id", "issues"),
     ] {
@@ -300,6 +301,7 @@ pub fn seeded() -> BTreeMap<String, i64> {
         ("issues", 2),
         ("releases", 2),
         ("issue_hourly", 2),
+        ("issue_days", 2),
         ("issue_tags", 4),
     ];
     all.extend(more.map(|(t, n)| (t.to_owned(), n)));

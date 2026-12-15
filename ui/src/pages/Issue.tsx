@@ -12,6 +12,7 @@ import { agoLong, stamp } from "../lib/time";
 import { StatusButtons, statusKey } from "../parts/Actions";
 import { Breadcrumbs, Contexts, CopyButton, Exceptions, LogLines, Pairs, UserAndTrace } from "../parts/Event";
 import { Axis, Strip, StripTable, peakWords } from "../parts/HeatStrip";
+import { IssueDays } from "../parts/IssueDays";
 import { Icon } from "../parts/Icon";
 import { Discarded, Level, Regressed, StatusMark } from "../parts/Marks";
 import { lastList, savedSort } from "../search";
@@ -248,6 +249,7 @@ function Summary({ view }: { view: IssueView }) {
           ) : null}
         </dl>
       </div>
+      <IssueDays view={view} />
     </div>
   );
 }

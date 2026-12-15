@@ -59,7 +59,27 @@ discarded_at: string | null, };
 
 export type ReleaseCount = { release: string, events: number, last_seen: string, };
 
-export type IssueView = { issue: IssueDetail, hourly: Array<number>, hours_from: string, releases: Array<ReleaseCount>, };
+export type IssueDay = { count: number, 
+/**
+ * The release with the most events that day, the first in byte order
+ * among equals, null when no event of the day names one.
+ */
+release: string | null, };
+
+export type IssueView = { issue: IssueDetail, hourly: Array<number>, hours_from: string, 
+/**
+ * The last 98 UTC days, oldest first, the last one today.
+ */
+days: Array<IssueDay>, 
+/**
+ * The start of the first of `days`.
+ */
+days_from: string, 
+/**
+ * Where the project's error retention begins, when that is after
+ * `days_from`, else null.
+ */
+kept_from: string | null, releases: Array<ReleaseCount>, };
 
 export type EventItem = { event_id: string, timestamp: string, release: string | null, environment: string | null, 
 /**

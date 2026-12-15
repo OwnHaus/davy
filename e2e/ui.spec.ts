@@ -88,6 +88,30 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     // trace page, which then names no span.
     const traceId = page.locator("dt", { hasText: /^Trace id$/ }).locator("xpath=following-sibling::dd[1]");
     await expect(traceId.locator("a.tlink")).toHaveText(/^[0-9a-f]{32}$/);
+    // The 14 weeks end on the page's today, and the count it reads out is
+    // the API's for the day it names, found by its label, so a run that
+    // crosses midnight UTC between the two still agrees.
+    const id = Number(page.url().split("/").at(-1));
+    const weeks = page.getByRole("group", { name: /^Events per day, / });
+    await expect(weeks.locator("rect.sq")).toHaveCount(98);
+    await weeks.focus();
+    await page.keyboard.press("End");
+    const tip = page.locator("#tip");
+    await expect(tip).toHaveClass(/show/);
+    await expect(tip).toContainText("today so far");
+    const said = page.locator(".weeks [aria-live]");
+    await expect(said).toHaveText(/^[A-Z][a-z]{2} \d{1,2} UTC: [\d,]+ events?, .*today so far\.$/);
+    const [, label, n = ""] = (await said.textContent())?.match(/^(\w{3} \d{1,2}) UTC: ([\d,]+) /) ?? [];
+    const view = (await (await page.request.get(`${URL}/ui/api/issues/${id}`)).json()) as { days: { count: number }[]; days_from: string };
+    const dayLabel = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+    const counts = new Map(view.days.map((d, i) => [dayLabel(Date.parse(view.days_from) + i * 86_400_000), d.count]));
+    expect(view.days.reduce((t, d) => t + d.count, 0)).toBeGreaterThan(0);
+    expect(Number(n.replaceAll(",", ""))).toBe(counts.get(label ?? ""));
+    await expect(tip).toContainText(`UTC${n} event`);
+    await weeks.blur();
+    await expect(tip).not.toHaveClass(/show/);
+    // The tip fades out, and axe would measure its colours half way.
+    await page.waitForFunction(() => document.getAnimations().length === 0);
     await noAxeViolations(page, "issue");
     await scheme(page, "dark");
     await noAxeViolations(page, "issue, dark");

@@ -304,6 +304,8 @@ fn recount(c: &Connection, issue: i64, taken: &Taken) -> Result<()> {
 pub(crate) fn forget(c: &Connection, issue: i64) -> Result<()> {
     c.prepare_cached("DELETE FROM issue_hourly WHERE issue_id=?1")?
         .execute([issue])?;
+    c.prepare_cached("DELETE FROM issue_days WHERE issue_id=?1")?
+        .execute([issue])?;
     c.prepare_cached("DELETE FROM issue_tags WHERE issue_id=?1")?
         .execute([issue])?;
     // A discarded issue stays with no event, so its mark outlives its

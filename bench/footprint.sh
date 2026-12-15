@@ -467,6 +467,7 @@ print(f"payload_bytes={one('SELECT coalesce(sum(length(payload)), 0) FROM events
 print(f"latest_payloads={one('SELECT count(*) FROM latest_payloads')}")
 print(f"freelist_bytes={one('PRAGMA freelist_count') * one('PRAGMA page_size')}")
 print(f"hourly_rows={one('SELECT count(*) FROM issue_hourly')}")
+print(f"day_rows={one('SELECT count(*) FROM issue_days')}")
 print(f"tag_rows={one('SELECT count(*) FROM issue_tags')}")
 # Space freed inside the pages of events stays there. A compacted copy shows
 # what the same rows take without such holes.

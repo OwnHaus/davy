@@ -23,7 +23,7 @@ use crate::{
     alert::{Kind, store::Listed},
     event_view::{Breadcrumb, Context, Cut, EventView, ExceptionView, FrameView, Pair, Request},
     firsts::First,
-    issues::{EventItem, EventPage, IssuePage, IssueRow, Project, Sort, Status},
+    issues::{EventItem, EventPage, IssuePage, IssueRow, Project, Sort, Status, days::IssueDay},
     ledger::{ActorKind, Outcome, Row},
     logs::{LogLevel, LogSource},
     monitor::{
@@ -72,6 +72,7 @@ fn file() -> String {
         decl::<IssuePage>(&c),
         decl::<IssueDetail>(&c),
         decl::<ReleaseCount>(&c),
+        decl::<IssueDay>(&c),
         decl::<IssueView>(&c),
         decl::<EventItem>(&c),
         decl::<EventPage>(&c),

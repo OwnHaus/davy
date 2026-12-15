@@ -287,8 +287,9 @@ fn schema_lists_tables_and_notes() {
     assert!(!s.contains("issues_text_data"));
     assert!(s.contains("payload_json(payload)"));
     assert!(s.contains(
-        "issues.event_count, first_seen, last_seen and issue_hourly follow the events kept."
+        "issues.event_count, first_seen, last_seen, issue_hourly and issue_days follow the events kept."
     ));
+    assert!(s.contains("issue_days.day is the start of its day in unix milliseconds."));
     assert!(!s.contains("last_seen stays"));
 }
 

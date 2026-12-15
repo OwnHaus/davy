@@ -1,8 +1,9 @@
 // A calendar of UTC days: a column per week, a row per weekday from Monday,
 // each day a square in one of the five brass steps. The usage page's
-// Activity draws it, and says what a day counts and how to read it out.
+// Activity and the issue page's 14 weeks draw it; each says what a day
+// counts and how to read it out.
 
-import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent, type SVGProps } from "react";
 import { day } from "../lib/time";
 
 const WEEKDAYS = ["Mon", "", "Wed", "", "Fri", "", ""];
@@ -14,11 +15,11 @@ const TOP = 18;
 /** The weekday of the UTC day `2026-12-14`, 0 for Monday. */
 const weekday = (iso: string) => (new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7;
 /** `Dec 14` of the UTC day `2026-12-14`. */
-const dayOf = (iso: string) => day(Date.parse(`${iso}T00:00:00Z`));
+export const dayOf = (iso: string) => day(Date.parse(`${iso}T00:00:00Z`));
 
 /** The square of a step, for a legend. */
-function Square({ step, x = 0 }: { step: number; x?: number }) {
-  return <rect className={`sq a${step}`} x={x} y={0} width={SIZE} height={SIZE} rx={4} />;
+export function Square({ step, x = 0, gone = false }: { step: number; x?: number; gone?: boolean }) {
+  return <rect className={`sq a${step}${gone ? " gone" : ""}`} x={x} y={0} width={SIZE} height={SIZE} rx={4} />;
 }
 
 /** Five squares, from the least step to the most. */
@@ -40,11 +41,13 @@ type Props = {
   label: string;
   /** The day picked, by the pointer or the keys. */
   at: number | null;
-  /** A day picked, or none. */
-  onPick: (at: number | null) => void;
+  /** A day picked, with its square, or none. */
+  onPick: (at: number | null, square?: SVGRectElement) => void;
+  /** More of a day's square: a class, data the readout reads. */
+  more?: (i: number) => SVGProps<SVGRectElement>;
 };
 
-export function Calendar({ days, steps, label, at, onPick }: Props) {
+export function Calendar({ days, steps, label, at, onPick, more }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
   // A screen narrower than the grid scrolls it, and opens on today.
@@ -56,6 +59,7 @@ export function Calendar({ days, steps, label, at, onPick }: Props) {
   const cols = col(days.length - 1) + 1;
   const x = (i: number) => LEFT + col(i) * (SIZE + GAP);
   const y = (i: number) => TOP + ((i + first) % 7) * (SIZE + GAP);
+  const square = (i: number) => svg.current?.querySelectorAll<SVGRectElement>("rect.sq")[i];
   const onKey = (e: KeyboardEvent) => {
     const from = at ?? days.length - 1;
     const to = { ArrowLeft: from - 7, ArrowRight: from + 7, ArrowUp: from - 1, ArrowDown: from + 1, Home: 0, End: days.length - 1 }[e.key];
@@ -63,8 +67,9 @@ export function Calendar({ days, steps, label, at, onPick }: Props) {
     e.preventDefault();
     // A step past either end keeps the day, so a week step keeps its row.
     if (to < 0 || to >= days.length) return;
-    svg.current?.querySelectorAll("rect.sq")[to]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    onPick(to);
+    const picked = square(to);
+    picked?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    onPick(to, picked);
   };
   // A month is named above the first column it starts in. The first day's
   // month is named too, unless another starts in the same column.
@@ -82,7 +87,8 @@ export function Calendar({ days, steps, label, at, onPick }: Props) {
         aria-label={label}
         onKeyDown={onKey}
         onFocus={(e) => {
-          if (e.currentTarget.matches(":focus-visible")) onPick(at ?? days.length - 1);
+          const i = at ?? days.length - 1;
+          if (e.currentTarget.matches(":focus-visible")) onPick(i, square(i));
         }}
         onBlur={() => onPick(null)}
       >
@@ -99,19 +105,23 @@ export function Calendar({ days, steps, label, at, onPick }: Props) {
               {dayOf(days[i] ?? "").split(" ")[0]}
             </text>
           ))}
-          {days.map((d, i) => (
-            <rect
-              key={d}
-              className={`sq a${steps[i] ?? 0}${at === i ? " on" : ""}`}
-              x={x(i)}
-              y={y(i)}
-              width={SIZE}
-              height={SIZE}
-              rx={4}
-              onPointerEnter={() => onPick(i)}
-              onPointerLeave={() => onPick(null)}
-            />
-          ))}
+          {days.map((d, i) => {
+            const own = more?.(i);
+            return (
+              <rect
+                key={d}
+                {...own}
+                className={`sq a${steps[i] ?? 0}${own?.className ? ` ${own.className}` : ""}${at === i ? " on" : ""}`}
+                x={x(i)}
+                y={y(i)}
+                width={SIZE}
+                height={SIZE}
+                rx={4}
+                onPointerEnter={(e) => onPick(i, e.currentTarget)}
+                onPointerLeave={() => onPick(null)}
+              />
+            );
+          })}
         </g>
       </svg>
     </div>

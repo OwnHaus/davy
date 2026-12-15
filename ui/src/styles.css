@@ -806,7 +806,12 @@ table.otable td, table.otable tbody th { height: auto; padding-top: 5px; padding
 .sq.a3 { fill: var(--h3); }
 .sq.a4 { fill: var(--h4); }
 .sq.a5 { fill: var(--h5); }
-.act .sq.on { stroke: var(--ink); stroke-width: 2; }
+.act .sq.on { stroke: var(--ink); stroke-width: 2; stroke-dasharray: none; }
 .alegend { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--faint); }
 .alegend svg { display: block; }
+.sq.gone { fill: var(--panel); stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 2; }
+.weeks { grid-column: 1 / -1; }
+.dlegend { flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; }
+.dlegend span { display: inline-flex; align-items: center; gap: 6px; }
+.weeks .kept { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .fcast .dot { fill: var(--accent); }
