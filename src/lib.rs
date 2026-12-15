@@ -6,6 +6,7 @@ pub mod alert;
 pub mod backup;
 pub mod beat;
 pub mod cold_store;
+pub mod compare;
 pub mod connect;
 pub mod context;
 pub mod discard;

@@ -45,7 +45,7 @@
       "id": "compare-cohorts",
       "title": "Comparing cohorts",
       "what": "Two to six releases, environments, projects, services or span attributes side by side: errors, crash-free sessions and users, and latency with its spread.",
-      "status": "next"
+      "status": "in progress"
     },
     {
       "id": "integrations",
