@@ -58,6 +58,7 @@ fn join<const N: usize>(threads: [(&str, std::thread::JoinHandle<()>); N]) -> an
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 fn admin_routes(
     data: &std::path::Path,
     app: &App,
@@ -66,6 +67,7 @@ fn admin_routes(
     retention: crate::retention::Defaults,
     shared: crate::usage::Shared,
     status: Arc<StatusCache>,
+    monitors: bool,
 ) -> anyhow::Result<Router> {
     // `/mcp` answers agent tokens without an admin token too; the scrub
     // settings and the upload answer the admin token only.
@@ -77,6 +79,7 @@ fn admin_routes(
         retention,
         shared,
         status,
+        monitors,
     )?;
     let admin = match token {
         Some(token) => mcp
@@ -427,8 +430,8 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
-    /// Whether checks send `monitor.expiring`, from the hidden
-    /// `--unstable-uptime`.
+    /// Whether checks send `monitor.expiring` and `/mcp` lists the
+    /// `monitors` tool, from the hidden `--unstable-uptime`.
     pub unstable_uptime: bool,
 }
 
@@ -483,6 +486,7 @@ pub async fn serve(
         retention,
         shared,
         status.clone(),
+        options.unstable_uptime,
     )?;
     let health = health(data, &writer, &log_writer, &trace_writer)?;
     let routes = super::status::layer(router(app, admin.merge(ui).merge(health)), status.clone());

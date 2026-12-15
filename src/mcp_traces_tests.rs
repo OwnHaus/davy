@@ -52,6 +52,7 @@ fn server(name: &str) -> Server {
         defaults,
         usage::Shared::default(),
         status,
+        false,
     )
     .unwrap();
     Server {

@@ -21,7 +21,9 @@ pub mod store;
 mod tests;
 
 pub(crate) use notice::slack;
-pub use notice::{Expiring, Incident, Issue, IssueCap, Mail, Notice, Quota, Released, What};
+pub use notice::{
+    Expiring, Incident, Issue, IssueCap, Mail, Notice, Quota, Released, What, days_left,
+};
 
 use crate::{monitor::CheckUrl, secret, text::hex};
 use anyhow::anyhow;

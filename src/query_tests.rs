@@ -292,6 +292,36 @@ fn schema_lists_tables_and_notes() {
     assert!(!s.contains("last_seen stays"));
 }
 
+/// The notes name each column the uptime checks added, so an agent's SQL
+/// reads them right.
+#[test]
+fn schema_notes_name_the_columns_of_the_uptime_checks() {
+    let (_data, c) = store_with_one_event();
+    let s = schema(&c).unwrap();
+    assert!(s.contains("CREATE TABLE expiry_warnings("));
+    let notes = &s[s.find("Notes:").unwrap()..];
+    for named in [
+        "monitors.kind is http, heartbeat, tcp or dns",
+        "method (NULL is GET)",
+        "statuses is",
+        "redirects is NULL",
+        "tls_expiry_s",
+        "tls_host",
+        "tls_valid_from and tls_not_after",
+        "253402300799000",
+        "host and port",
+        "tls is 1",
+        "dns_type",
+        "dns_expect",
+        "resolver ip:port",
+        "expiry_warnings holds",
+    ] {
+        assert!(notes.contains(named), "{named}");
+    }
+    // The monitors tool is named by the MCP server only when it lists it.
+    assert!(!s.contains("monitors tool"));
+}
+
 #[test]
 fn payload_json_reads_a_payload_kept_only_for_being_the_newest() {
     let (data, c) = store_with_one_event();

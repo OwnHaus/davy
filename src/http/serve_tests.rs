@@ -168,6 +168,7 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         status,
+        false,
     )
     .unwrap();
     let early = mcp_tool(
@@ -298,6 +299,7 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         status,
+        false,
     )
     .unwrap();
     let found = mcp_tool(

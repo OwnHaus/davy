@@ -72,14 +72,21 @@ pub fn stage(valid: (Timestamp, Timestamp), threshold: Duration, now: Timestamp)
 /// of a certificate's lifetime has no part here.
 #[must_use]
 pub fn domain_stage(expires: Timestamp, threshold: Duration, now: Timestamp) -> Stage {
-    let threshold = Timestamp::try_from(threshold.as_millis()).unwrap_or(Timestamp::MAX);
-    if now < expires.saturating_sub(threshold) {
+    if now < domain_warns_at(expires, threshold) {
         Stage::Fine
     } else if expires.saturating_sub(now) < LAST_MS {
         Stage::Last
     } else {
         Stage::Near
     }
+}
+
+/// The warning point of a domain whose registration ends at `expires`:
+/// `threshold` before it.
+#[must_use]
+pub fn domain_warns_at(expires: Timestamp, threshold: Duration) -> Timestamp {
+    let threshold = Timestamp::try_from(threshold.as_millis()).unwrap_or(Timestamp::MAX);
+    expires.saturating_sub(threshold)
 }
 
 /// The thresholds of a monitor's warnings. `None` is off: a domain whose

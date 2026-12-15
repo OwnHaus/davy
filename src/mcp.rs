@@ -82,7 +82,9 @@ log_patterns lists the shapes of the lines with the most bytes; pass a row's id 
 /// Projects without a retention of their own keep what `retention` says,
 /// and `usage` holds the last disk walk and the places for usage reads,
 /// shared with the web UI. The status page tools refresh `status`, the
-/// pages' cache, after each write.
+/// pages' cache, after each write. `monitors` lists the `monitors` tool,
+/// from the hidden `--unstable-uptime`.
+#[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub fn router(
     data: PathBuf,
     writes: store::Sender,
@@ -91,6 +93,7 @@ pub fn router(
     retention: Defaults,
     usage: usage::Shared,
     status: Arc<StatusCache>,
+    monitors: bool,
 ) -> anyhow::Result<Router> {
     let public_origin = crate::http::public_origin(public_url);
     let gate = Arc::new(access::Gate {
@@ -104,7 +107,7 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: tool_router(),
+        tool_router: tool_router(monitors),
         status,
     };
     let config = StreamableHttpServerConfig::default()
@@ -129,13 +132,18 @@ pub fn router(
         .layer(middleware::from_fn_with_state(gate, access::require)))
 }
 
-/// Every tool of the server.
-fn tool_router() -> ToolRouter<Tools> {
-    Tools::tool_router()
+/// Every tool, with `monitors` only under `--unstable-uptime`.
+fn tool_router(monitors: bool) -> ToolRouter<Tools> {
+    let tools = Tools::tool_router()
         + Tools::drop_router()
         + Tools::ledger_router()
         + Tools::trace_router()
-        + Tools::status_router()
+        + Tools::status_router();
+    if monitors {
+        tools + Tools::monitor_router()
+    } else {
+        tools
+    }
 }
 
 /// Whether this server has recorded an agent on `/mcp` yet, for the setup
@@ -444,8 +452,10 @@ impl Tools {
         description = "The SQL tables (projects, issues, events, releases, issue_hourly, release_sessions, client_reports, user_feedback), what their columns mean, and how to search logs and spans. Read it before writing SQL or a span query."
     )]
     async fn schema(&self) -> Reply {
+        let monitors = self.tool_router.has_route("monitors");
         self.blocking(move |data| {
-            Ok(query::schema(&query::open(data)?)? + LOG_NOTES + trace_tools::SPAN_NOTES)
+            let notes = query::schema(&query::open(data)?)? + monitor_tools::schema_note(monitors);
+            Ok(notes + LOG_NOTES + trace_tools::SPAN_NOTES)
         })
         .await
     }
@@ -670,6 +680,9 @@ mod drop_tools;
 
 #[path = "mcp_ledger.rs"]
 mod ledger_rows;
+
+#[path = "mcp_monitors.rs"]
+mod monitor_tools;
 
 #[path = "mcp_status.rs"]
 mod status_tools;

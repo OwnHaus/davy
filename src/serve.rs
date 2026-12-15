@@ -107,7 +107,8 @@ pub struct Args {
     #[arg(long, value_name = "N", default_value_t = retention::DEFAULT_TRACE_DAYS)]
     pub trace_retention_days: u32,
     /// Runs the parts of uptime monitoring that are not finished, such as
-    /// certificate expiry warnings. Hidden until they are.
+    /// certificate expiry warnings and the `monitors` MCP tool. Hidden
+    /// until they are.
     #[arg(long, hide = true)]
     pub unstable_uptime: bool,
 }

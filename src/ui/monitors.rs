@@ -5,7 +5,7 @@ use super::{Refusal, issues::Query, issues::Reads, json};
 use crate::{
     event::Timestamp,
     issues::{HOURS, hours_from},
-    monitor::{State as Health, checkin_store::schedule_at},
+    monitor::{State as Health, checkin_store::schedule_at, shown::shown_url},
     time::{now_ms, rfc3339_ms},
 };
 use anyhow::Result;
@@ -199,16 +199,6 @@ fn stored(r: &Row<'_>) -> rusqlite::Result<Stored> {
         created_at: r.get(12)?,
         due_at: r.get(18)?,
     })
-}
-
-/// `url` without its login, query and fragment.
-pub fn shown_url(url: &str) -> Option<String> {
-    let mut u = url::Url::parse(url).ok()?;
-    u.set_username("").ok()?;
-    u.set_password(None).ok()?;
-    u.set_query(None);
-    u.set_fragment(None);
-    Some(u.into())
 }
 
 /// Every monitor by project and name, with its checks per hour.

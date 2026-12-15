@@ -530,7 +530,8 @@ pub enum Request {
 }
 
 impl Request {
-    fn of(id: i64, raw: &super::http_store::Raw) -> Self {
+    /// What monitor `id`'s columns `raw` send, or why they cannot be read.
+    pub(super) fn of(id: i64, raw: &super::http_store::Raw) -> Self {
         match raw.target(id) {
             Ok(t) => Self::Sends {
                 method: t.method().as_str(),

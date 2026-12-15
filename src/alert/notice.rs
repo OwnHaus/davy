@@ -125,11 +125,17 @@ pub enum What {
     Domain,
 }
 
+/// Whole days from `at` to `expires_at`, rounded down, so 0 in its last
+/// day and -1 in the first day after it, as a notice counts them.
+#[must_use]
+pub fn days_left(expires_at: Timestamp, at: Timestamp) -> i64 {
+    expires_at.saturating_sub(at).div_euclid(DAY_MS)
+}
+
 impl Expiring {
-    /// Whole days from `at` to the end, rounded down, so 0 in its last
-    /// day and -1 in the first day after it.
+    /// [`days_left`] of its end.
     fn days_left(&self, at: Timestamp) -> i64 {
-        (self.expires_at - at).div_euclid(DAY_MS)
+        days_left(self.expires_at, at)
     }
 
     /// `certificate for api.example.com expires in 13 days (2026-12-22)`,

@@ -74,7 +74,8 @@ pub struct Add {
     name: String,
     #[arg(long)]
     data: PathBuf,
-    /// The URL to GET. A status of 400 or more is down.
+    /// The URL to GET. A status of 400 or more is down. Its host and path show in lists, the
+    /// web UI and to agents: put a secret in a header, not in the URL.
     #[arg(long)]
     url: Option<String>,
     #[command(flatten)]
@@ -159,7 +160,7 @@ pub struct EditArgs {
     /// How often an HTTP check runs, or a heartbeat expects a ping.
     #[arg(long, value_parser = duration)]
     every: Option<Duration>,
-    /// The URL an HTTP check GETs.
+    /// The URL an HTTP check GETs. Its host and path show: put a secret in a header.
     #[arg(long)]
     url: Option<String>,
     #[command(flatten)]

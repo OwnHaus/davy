@@ -263,14 +263,16 @@ struct Json<'a> {
     note: Option<&'a str>,
 }
 
-#[derive(Serialize)]
-struct Span {
+/// A run of a window, as the JSON of a listing shows it.
+#[derive(Debug, Serialize)]
+pub struct Span {
     from: String,
     until: String,
 }
 
 impl Span {
-    fn of((from, until): (Timestamp, Timestamp)) -> Self {
+    #[must_use]
+    pub fn of((from, until): (Timestamp, Timestamp)) -> Self {
         Self {
             from: rfc3339_ms(from),
             until: rfc3339_ms(until),

@@ -15,12 +15,35 @@ const { tools } = await client.listTools()
 // savings view and the drop tools only show the command for a person to
 // run. drop_rule_live and status_publish are for an agent token a person
 // unlocked, see src/mcp_status_tests.rs. status.mjs calls the status tools.
-assert.deepEqual(tools.map(t => t.name).sort(), ['connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage'])
+assert.deepEqual(tools.map(t => t.name).sort(), ['connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage'])
 
 async function call(name, args) {
   const result = await client.callTool({ name, arguments: args })
   return { text: result.content[0].text, isError: result.isError === true }
 }
+
+// monitors needs --unstable-uptime, which run.sh gives davy serve. A
+// heartbeat shows its schedule and slug, never its ping URL, whose token
+// is its credential.
+const uptime = JSON.parse((await call('monitors', { project: 'checkins-10' })).text)
+const backup = uptime.monitors.find(m => m.slug === 'backup')
+assert.deepEqual([backup.kind, backup.target, backup.schedule, backup.last_check.ok], ['heartbeat', null, 'every 1d', true])
+assert.match(uptime.note, /^Read-only\./)
+assert.ok(Array.isArray(uptime.windows))
+const one = JSON.parse((await call('monitors', { monitor: backup.id, checks: 5 })).text)
+assert.deepEqual(one.monitors.map(m => [m.id, m.checks.length]), [[backup.id, 1]])
+const every = (await call('monitors', {})).text
+assert.ok(!every.includes('/api/heartbeat/'), every)
+assert.deepEqual(await call('monitors', { checks: 5 }), { text: 'checks needs monitor', isError: true })
+// One monitor a page: next names its id and after it reads the next one.
+assert.equal(JSON.parse(every).next, null)
+const first = JSON.parse((await call('monitors', { limit: 1 })).text)
+const rest = JSON.parse(every).monitors.slice(1).map(m => m.id)
+assert.equal(first.monitors.length, 1)
+assert.equal(first.next, rest.length ? first.monitors[0].id : null)
+const second = JSON.parse((await call('monitors', { after: first.monitors[0].id })).text)
+assert.deepEqual(second.monitors.map(m => m.id), rest)
+assert.deepEqual(await call('monitors', { limit: 0 }), { text: 'limit is 1 to 200', isError: true })
 
 const connected = JSON.parse((await call('connect_project', { slug: 'e2e-connect', sdk: 'node' })).text)
 assert.equal(connected.project.slug, 'e2e-connect')
@@ -180,4 +203,4 @@ assert.deepEqual(feedback.rows[0].slice(1), ['e2e tried', 'e2e happened', null])
 assert.ok(feedback.rows[0][0], 'the client name comes from _meta or User-Agent')
 
 await client.close()
-console.log(`mcp: verified 20 tools, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)
+console.log(`mcp: verified 24 tools, monitors with the heartbeat token left out, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)

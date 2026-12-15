@@ -41,6 +41,12 @@ assert.equal(names.includes('drop_rule_live'), false, names.join())
 const denied = await read.call('mark_fixed', { issue_id: 1 })
 assert.equal(denied.isError, true, denied.text)
 assert.match(denied.text, /^mark_fixed needs level triage, and the token "e2e-reader" holds read\./)
+// It reads the monitors and windows, which run.sh's --unstable-uptime
+// lists, and no tool changes one.
+assert.equal(names.includes('monitors'), true, names.join())
+const watched = await read.call('monitors', {})
+assert.equal(watched.isError, false, watched.text)
+assert.ok(JSON.parse(watched.text).monitors.length > 0, watched.text)
 
 // The unlocked full token makes a shadow rule live. The message matches no
 // line the rest of the run sends.
@@ -69,4 +75,4 @@ assert.deepEqual(await rows('e2e-ops'), [
 
 await read.client.close()
 await full.client.close()
-console.log('tokens: a read token is refused mark_fixed, an unlocked full token made a drop rule live, the ledger shows both')
+console.log('tokens: a read token reads monitors and is refused mark_fixed, an unlocked full token made a drop rule live, the ledger shows both')

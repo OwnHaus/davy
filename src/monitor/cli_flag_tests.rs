@@ -40,12 +40,17 @@ fn help_shows_no_request_flag_until_they_are_finished() {
     }
     assert!(
         add.contains(
-            "--url <URL>                The URL to GET. A status of 400 or more is down\n"
+            "--url <URL>                The URL to GET. A status of 400 or more is down. Its \
+             host and path show in lists, the web UI and to agents: put a secret in a header, \
+             not in the URL\n"
         ),
         "{add}"
     );
     assert!(
-        edit.contains("--url <URL>                The URL an HTTP check GETs\n"),
+        edit.contains(
+            "--url <URL>                The URL an HTTP check GETs. Its host and path show: put \
+             a secret in a header\n"
+        ),
         "{edit}"
     );
     assert!(
