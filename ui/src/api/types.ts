@@ -162,7 +162,92 @@ cut: ColdCut | null, };
 
 export type StatusChange = { issues: Array<number>, status: Status, release?: string, };
 
-export type MonitorKind = "http" | "heartbeat";
+export type Redirects = "all" | "same_origin" | "none";
+
+export type UptimeRequest = { method: string, headers: Array<string>, body_bytes: number | null, 
+/**
+ * The expected statuses, such as `200-299,301`. None counts every
+ * status below 400 as up.
+ */
+statuses: string | null, 
+/**
+ * Which redirects the check follows, as the checker picks its
+ * client: `all`, `same_origin` or `none`.
+ */
+redirects: Redirects, } | { unreadable: string, };
+
+export type UptimeCheck = { at: string, ok: boolean, status: number | null, ms: number | null, reason: string | null, };
+
+export type UptimeIncident = { id: number, started_at: string, reason: string | null, 
+/**
+ * The window that holds or held its alert.
+ */
+held_by: number | null, 
+/**
+ * When its held `monitor.down` goes out, `None` once the hold ended
+ * or was released and the alert went out.
+ */
+held_until: string | null, };
+
+export type UptimeCertificate = { 
+/**
+ * The `host:port` that served it.
+ */
+host: string | null, expires_at: string | null, days_left: number | null, 
+/**
+ * `None` while its warning is off.
+ */
+warns_at: string | null, 
+/**
+ * Its `notAfter` is 9999-12-31, past the last time Davy writes, so
+ * its dates are `None`.
+ */
+never_expires: boolean, };
+
+export type UptimeDomain = { name: string, 
+/**
+ * `pending`, `ok`, `no_data` or `failed`.
+ */
+state: "pending" | "ok" | "no_data" | "failed", expires_at: string | null, days_left: number | null, 
+/**
+ * `None` while its warning is off or its expiry is unknown.
+ */
+warns_at: string | null, 
+/**
+ * Davy's text for a failed lookup, or for a `404` under `no_data`.
+ */
+error: string | null, };
+
+export type UptimeMonitor = { id: number, project: string, 
+/**
+ * `None`, as each field a row holds, when its column cannot be read.
+ */
+name: string | null, 
+/**
+ * `http`, `heartbeat`, `tcp` or `dns`.
+ */
+kind: "http" | "heartbeat" | "tcp" | "dns" | null, state: State | null, 
+/**
+ * The URL of an HTTP monitor without login, query and fragment,
+ * `host:port` of a TCP monitor, `name TYPE` of a DNS monitor, and
+ * `None` for a heartbeat, whose ping URL is its credential, and for
+ * a row that cannot be read.
+ */
+target: string | null, every_s: number | null, timeout_s: number | null, last_check: UptimeCheck | null, incident: UptimeIncident | null, certificate: UptimeCertificate | null, domain: UptimeDomain | null, 
+/**
+ * The ids of the windows that cover it, which the answer lists.
+ */
+windows: Array<number>, 
+/**
+ * The newest checks, newest first, when the pick asked for them.
+ */
+checks?: Array<UptimeCheck>, } & (UptimeRequest | { schedule: string, 
+/**
+ * The slug its check-ins carry, `None` for a ping URL only.
+ */
+slug: string | null, } | { host: string, port: number, tls: boolean, } | { dns_name: string, type: string, expect: Array<string>, resolver: string | null, } | { unreadable: string, });
+
+export type MonitorKind = "http" | "heartbeat" | "tcp" | "dns";
 
 export type State = "pending" | "up" | "failing" | "down";
 
@@ -209,13 +294,26 @@ open_since: string | null,
 /**
  * Checks in each of the [`HOURS`] hours from `hours_from`.
  */
-hourly: Array<Hour>, };
+hourly: Array<Hour>, 
+/**
+ * With `--unstable-uptime`, the monitor as the MCP tool `monitors`
+ * shows it: its target and the fields of its kind, its open incident
+ * and whether a window holds it, its certificate and domain and the
+ * windows that cover it. Left out without the flag, and for a monitor
+ * of a project being removed.
+ */
+tool?: UptimeMonitor, };
 
 export type MonitorPage = { monitors: Array<MonitorRow>, 
 /**
  * The start of the first hour of every row's hourly chart.
  */
-hours_from: string, };
+hours_from: string, 
+/**
+ * `true` with `--unstable-uptime`, which routes the windows, and left
+ * out without it.
+ */
+uptime?: boolean, };
 
 export type Incident = { id: number, started: string, resolved: string | null, reason: string, };
 
@@ -242,6 +340,21 @@ incidents: Array<Incident>,
  * The [`NEWEST`] newest checks.
  */
 checks: Array<Check>, };
+
+export type MaintenanceSpan = { from: string, until: string, };
+
+export type MaintenanceWindow = { id: number, scope: "project" | "monitors", project: string | null, monitors: Array<number> | null, from: string | null, until: string | null, cron: string | null, zone: string | null, length_s: number | null, cut_at: string | null, active: boolean, next: MaintenanceSpan | null, holds: Array<number>, notice: number | null, notice_span: MaintenanceSpan | null, notice_published: boolean | null, note: string | null, };
+
+export type MaintenanceUnreadable = { id: number, unreadable: true, };
+
+export type MaintenanceListed = MaintenanceWindow | MaintenanceUnreadable;
+
+export type MaintenancePage = { 
+/**
+ * Every window, as `davy maintenance list --json` and the `monitors`
+ * tool list them.
+ */
+windows: Array<MaintenanceListed>, };
 
 export type Kind = "webhook" | "slack" | "email";
 

@@ -49,7 +49,8 @@ for (const name of loaded) {
   total += size;
 }
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
-console.log(`ui-pack: first visit loads ${kb(total)} of script with Brotli, the budget is ${kb(BUDGET)}`);
+// The bytes too, so a change can say how much it adds to the first visit.
+console.log(`ui-pack: first visit loads ${kb(total)} (${total} bytes) of script with Brotli, the budget is ${kb(BUDGET)}`);
 if (total > BUDGET) {
   console.error("ui-pack: over budget. Load the heavy part lazily or drop a dependency.");
   process.exit(1);

@@ -542,6 +542,10 @@ tr.more td { padding: 10px 14px; height: auto; border-bottom: 0; }
 table.iss td.ask { white-space: normal; padding-block: 6px; }
 table.iss th.lead, table.iss td.lead { padding-left: 14px; }
 .since { margin-left: 8px; font-size: 12px; }
+.mnt { margin: 22px 0; }
+.mnt > h3, .mnt > .none { padding-left: 14px; }
+.mnt table.iss { min-width: 760px; }
+.mnt table.iss th:first-child, .mnt table.iss td:first-child { padding-left: 14px; }
 .w-state { width: 132px; } .w-target { width: 260px; } .w-every { width: 64px; }
 .w-when { width: 172px; } .w-lasted { width: 104px; } .w-result { width: 96px; } .w-code { width: 64px; } .w-ms { width: 92px; }
 .w-token { width: 180px; } .w-levels { width: 220px; } .w-used { width: 140px; } .w-acts { width: 220px; } .w-actor { width: 240px; } .w-action { width: 140px; }
@@ -743,14 +747,14 @@ table.otable td, table.otable tbody th { height: auto; padding-top: 5px; padding
 }
 @media (max-width: 1080px) {
   .views { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  #vmons col:nth-child(3), #vmons tr > :nth-child(3) { display: none; }
+  #vmons .mons col:nth-child(3), #vmons .mons tr > :nth-child(3) { display: none; }
 }
 @media (max-width: 760px) {
-  #vmons col:nth-child(4), #vmons tr > :nth-child(4) { display: none; }
+  #vmons .mons col:nth-child(4), #vmons .mons tr > :nth-child(4) { display: none; }
   .page { padding: 14px 14px 32px; }
 }
 @media (max-width: 600px) {
-  #vmons col:nth-child(6), #vmons tr > :nth-child(6) { display: none; }
+  #vmons .mons col:nth-child(6), #vmons .mons tr > :nth-child(6) { display: none; }
 }
 /* The Status page. */
 .spage { padding-bottom: 22px; border-bottom: 1px solid var(--line); }

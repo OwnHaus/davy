@@ -511,9 +511,11 @@ pub struct Listed {
 /// What an HTTP monitor sends, as a listing shows it: the header names and
 /// the size of the body, never a value.
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UptimeRequest"))]
 #[serde(untagged)]
 pub enum Request {
     Sends {
+        #[cfg_attr(test, ts(type = "string"))]
         method: &'static str,
         headers: Vec<String>,
         body_bytes: Option<usize>,

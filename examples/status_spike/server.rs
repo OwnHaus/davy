@@ -80,6 +80,7 @@ pub async fn start(data: &Path) -> Result<Server> {
         davy::usage::Shared::default(),
         None,
         Arc::clone(&cache),
+        false,
     )?;
     let app = App {
         keys: Arc::new(Keys::new(store::open(data)?)),

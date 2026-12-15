@@ -8,6 +8,7 @@ import { useNow } from "../lib/live";
 import { shown } from "../lib/text";
 import { agoLong, every, lasted, stamp } from "../lib/time";
 import { Axis } from "../parts/HeatStrip";
+import { Facts, target, useWindows } from "../parts/Kinds";
 import { CheckMark, StateMark } from "../parts/Marks";
 import { ResponseStrip, ResponseTable, slowestWords } from "../parts/Uptime";
 import { Shell, type KeyHint } from "./Shell";
@@ -34,6 +35,9 @@ export function Monitor() {
     retry: (count, error) => !(error instanceof Refused && error.status === 404) && count < 3,
   });
   const m = view.data?.monitor;
+  const windows = useWindows(Boolean(m?.tool?.windows.length));
+  // An HTTP, TCP or DNS monitor checks a target; a heartbeat waits for pings.
+  const checked = m?.kind !== "heartbeat";
 
   useEffect(() => {
     document.title = `${m ? shown(m.name) : `Monitor ${id}`} - Davy`;
@@ -78,9 +82,9 @@ export function Monitor() {
                 </div>
                 <h1>{shown(m.name)}</h1>
                 <div className="sub">
-                  {m.kind === "http" ? (
+                  {checked ? (
                     <>
-                      <span className="fn">{m.url === null ? "no URL" : shown(m.url)}</span>
+                      <span className="fn">{shown(target(m) ?? "no target")}</span>
                       <span>
                         checked every {every(m.every_s)}
                         {view.data.timeout_s === null ? "" : `, timeout ${every(view.data.timeout_s)}`}
@@ -96,8 +100,9 @@ export function Monitor() {
               </div>
             </header>
             <Summary view={view.data} now={now} />
+            {m.tool ? <Facts t={m.tool} windows={windows.data?.windows ?? []} now={now} /> : null}
             <Incidents incidents={view.data.incidents} now={now} />
-            {m.kind === "http" ? <Checks checks={view.data.checks} /> : null}
+            {checked ? <Checks checks={view.data.checks} /> : null}
           </>
         )}
       </main>
@@ -109,6 +114,9 @@ function Summary({ view, now }: { view: MonitorDetail; now: number }) {
   const m = view.monitor;
   const slow = slowestWords(m.hourly, view.hours_from);
   const open = view.incidents.find((i) => i.resolved === null);
+  const i = m.tool?.incident;
+  // A hold that ended keeps naming its window, without a time.
+  const held = i?.held_by == null ? null : i.held_until ? `, held by maintenance ${i.held_by} until ${stamp(i.held_until)}` : `, was held by maintenance ${i.held_by}`;
   return (
     <div className="sumrow">
       <div className="panel">
@@ -130,7 +138,7 @@ function Summary({ view, now }: { view: MonitorDetail; now: number }) {
           <dd>
             <b>{pct(view.uptime_30d)}</b>
           </dd>
-          {m.kind === "http" ? (
+          {m.kind !== "heartbeat" ? (
             <>
               <dt>Last check</dt>
               <dd>{m.last_heard ? <When iso={m.last_heard} now={now} /> : "never"}</dd>
@@ -148,6 +156,7 @@ function Summary({ view, now }: { view: MonitorDetail; now: number }) {
             {open ? (
               <>
                 open since <span className="mono">{stamp(open.started)}</span>, <span className="problem">{lasted(now - Date.parse(open.started))} so far</span>
+                {held}
               </>
             ) : (
               "none open"

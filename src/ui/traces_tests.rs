@@ -30,7 +30,14 @@ fn traced_with(name: &str, end: i64, more: impl FnOnce(&Path)) -> (Ui, String) {
         traces: Days::new(30).unwrap(),
         ..Defaults::default()
     };
-    let s = build_on(&data, NO_HASH_WAIT, None, retention, status_cache(&data));
+    let s = build_on(
+        &data,
+        NO_HASH_WAIT,
+        None,
+        retention,
+        status_cache(&data),
+        false,
+    );
     let cookie = s.person("ann@example.com", time::now_ms());
     (s, cookie)
 }

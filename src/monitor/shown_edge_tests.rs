@@ -319,7 +319,7 @@ fn the_pick_pages_by_id_and_says_when_more_follow() {
 }
 
 #[test]
-fn a_project_being_removed_has_no_id_and_no_windows() {
+fn a_project_being_removed_has_no_id_and_no_windows_and_windows_reads_alike() {
     let data = fixture("shown-removed");
     let c = open(&data);
     crate::store::create_project(&c, "blog").unwrap();
@@ -336,7 +336,14 @@ fn a_project_being_removed_has_no_id_and_no_windows() {
         let mut c = open(&data);
         let tx = c.transaction().unwrap();
         let read = shown::read(&tx, Pick::default(), ms(NOW)).unwrap();
-        read.windows.iter().map(|l| l.id).collect()
+        let alone = shown::windows(&tx, ms(NOW)).unwrap();
+        let ids: Vec<i64> = read.windows.iter().map(|l| l.id).collect();
+        assert_eq!(alone.iter().map(|l| l.id).collect::<Vec<_>>(), ids);
+        assert_eq!(
+            serde_json::to_value(&alone).unwrap(),
+            serde_json::to_value(&read.windows).unwrap()
+        );
+        ids
     };
     assert_eq!(windows(), [blog, shop]);
     assert_eq!(shown::project(&c, "blog").unwrap(), Some(2));

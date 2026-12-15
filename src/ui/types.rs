@@ -16,6 +16,7 @@ use super::{
         StatusPublish, StatusPublished,
     },
     traces::{SpanPage, TracePage},
+    uptime::MaintenancePage,
 };
 use crate::{
     access::Level,
@@ -25,7 +26,16 @@ use crate::{
     issues::{EventItem, EventPage, IssuePage, IssueRow, Project, Sort, Status},
     ledger::{ActorKind, Outcome, Row},
     logs::{LogLevel, LogSource},
-    monitor::State,
+    monitor::{
+        State,
+        http::Redirects,
+        maintenance_list::{Json as MaintenanceWindow, ListedJson, Span, Unreadable},
+        shown::{
+            Certificate, Check as UptimeCheck, Domain, Incident as UptimeIncident,
+            Shown as UptimeMonitor,
+        },
+        store::Request as UptimeRequest,
+    },
     retention::{Change, Kept, Retention, ServerDefault, Setting},
     status::report::{DraftComponent, Report},
     store::{IssueDetail, ReleaseCount},
@@ -82,14 +92,8 @@ fn file() -> String {
         decl::<LogPage>(&c),
         decl::<LogHistogram>(&c),
         decl::<StatusChange>(&c),
-        decl::<MonitorKind>(&c),
-        decl::<State>(&c),
-        decl::<Hour>(&c),
-        decl::<MonitorRow>(&c),
-        decl::<MonitorPage>(&c),
-        decl::<Incident>(&c),
-        decl::<Check>(&c),
-        decl::<MonitorDetail>(&c),
+    ];
+    let after = [
         decl::<Kind>(&c),
         decl::<Listed>(&c),
         decl::<Delivery>(&c),
@@ -123,7 +127,39 @@ fn file() -> String {
         decl::<TracePage>(&c),
         decl::<SpanPage>(&c),
     ];
-    format!("{HEADER}{}{}", decls.concat(), status(&c).concat())
+    format!(
+        "{HEADER}{}{}{}{}",
+        decls.concat(),
+        uptime(&c).concat(),
+        after.concat(),
+        status(&c).concat()
+    )
+}
+
+/// The types of the Uptime page, after the Logs page's.
+fn uptime(c: &Config) -> [String; 20] {
+    [
+        decl::<Redirects>(c),
+        decl::<UptimeRequest>(c),
+        decl::<UptimeCheck>(c),
+        decl::<UptimeIncident>(c),
+        decl::<Certificate>(c),
+        decl::<Domain>(c),
+        decl::<UptimeMonitor>(c),
+        decl::<MonitorKind>(c),
+        decl::<State>(c),
+        decl::<Hour>(c),
+        decl::<MonitorRow>(c),
+        decl::<MonitorPage>(c),
+        decl::<Incident>(c),
+        decl::<Check>(c),
+        decl::<MonitorDetail>(c),
+        decl::<Span>(c),
+        decl::<MaintenanceWindow<'static>>(c),
+        decl::<Unreadable>(c),
+        decl::<ListedJson>(c),
+        decl::<MaintenancePage>(c),
+    ]
 }
 
 /// The types of the Status page, last in the file.

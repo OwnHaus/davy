@@ -82,7 +82,7 @@ fn ui_with(hash_wait: Duration) -> Ui {
 fn build(hash_wait: Duration, sso: Option<crate::oidc::Provider>) -> Ui {
     let data = crate::test_support::scratch("ui");
     let status = status_cache(&data);
-    build_on(&data, hash_wait, sso, Defaults::default(), status)
+    build_on(&data, hash_wait, sso, Defaults::default(), status, false)
 }
 
 /// The status pages' cache of `data`, as `davy serve` makes it.
@@ -91,14 +91,15 @@ fn status_cache(data: &std::path::Path) -> Arc<crate::status::cache::StatusCache
     crate::http::status::cache(data, &public).unwrap()
 }
 
-/// [`build`] on the data directory `data`, with the server's `retention`
-/// and its status pages' cache `status`.
+/// [`build`] on the data directory `data`, with the server's `retention`,
+/// its status pages' cache `status` and `--unstable-uptime` when `uptime`.
 fn build_on(
     data: &std::path::Path,
     hash_wait: Duration,
     sso: Option<crate::oidc::Provider>,
     retention: Defaults,
     status: Arc<crate::status::cache::StatusCache>,
+    uptime: bool,
 ) -> Ui {
     let db = store::open(data).unwrap();
     let writer = store::Writer::start(store::open(data).unwrap(), 1);
@@ -137,7 +138,7 @@ fn build_on(
         writer.ui.clone(),
         status,
     );
-    let reads = Arc::new(reads);
+    let reads = Arc::new(reads.with_uptime(uptime));
     let routes = super::router(
         Arc::clone(&local),
         Arc::clone(&reads),
@@ -667,6 +668,10 @@ mod logs;
 
 #[path = "uptime_tests.rs"]
 mod uptime;
+#[path = "uptime_kinds_tests.rs"]
+mod uptime_kinds;
+#[path = "uptime_reads_tests.rs"]
+mod uptime_reads;
 
 #[path = "agents_tests.rs"]
 mod agents;

@@ -227,11 +227,6 @@ pub fn line(l: &Listed) -> String {
 impl Serialize for Listed {
     fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         let Some(s) = &self.shown else {
-            #[derive(Serialize)]
-            struct Unreadable {
-                id: i64,
-                unreadable: bool,
-            }
             return Unreadable {
                 id: self.id,
                 unreadable: true,
@@ -242,9 +237,30 @@ impl Serialize for Listed {
     }
 }
 
+/// A row that cannot be read, as the JSON of a listing shows it.
 #[derive(Serialize)]
-struct Json<'a> {
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MaintenanceUnreadable"))]
+pub(crate) struct Unreadable {
     id: i64,
+    #[cfg_attr(test, ts(type = "true"))]
+    unreadable: bool,
+}
+
+/// What a [`Listed`] is in JSON, for the types of the web UI.
+#[cfg(test)]
+#[derive(ts_rs::TS)]
+#[ts(untagged, rename = "MaintenanceListed")]
+#[expect(dead_code, reason = "only its TypeScript type is used")]
+pub(crate) enum ListedJson {
+    Window(Box<Json<'static>>),
+    Unreadable(Unreadable),
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MaintenanceWindow"))]
+pub(crate) struct Json<'a> {
+    id: i64,
+    #[cfg_attr(test, ts(type = r#""project" | "monitors""#))]
     scope: &'static str,
     project: Option<&'a str>,
     monitors: Option<&'a [i64]>,
@@ -265,6 +281,7 @@ struct Json<'a> {
 
 /// A run of a window, as the JSON of a listing shows it.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MaintenanceSpan"))]
 pub struct Span {
     from: String,
     until: String,

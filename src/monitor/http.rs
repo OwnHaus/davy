@@ -398,6 +398,7 @@ impl fmt::Display for Statuses {
 
 /// Which redirects a check follows, as [`HttpTarget::follows`] decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Redirects {
     /// Up to 5, to any origin.

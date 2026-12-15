@@ -9,6 +9,7 @@ import { plural, shown } from "../lib/text";
 import { ago, every, stamp } from "../lib/time";
 import { Axis } from "../parts/HeatStrip";
 import { Brand } from "../parts/Icon";
+import { Maintenance, RowMarks, target } from "../parts/Kinds";
 import { StateMark } from "../parts/Marks";
 import { ResponseStrip, UptimeLegend } from "../parts/Uptime";
 import { RailButton, Shell, type KeyHint } from "./Shell";
@@ -155,6 +156,7 @@ export function Monitors() {
               ) : null}
             </tbody>
           </table>
+          <Maintenance on={list.data?.uptime === true} names={new Map(all.map((m) => [m.id, m.name]))} />
         </div>
       </main>
     </Shell>
@@ -191,6 +193,7 @@ type RowProps = {
 };
 
 function Row({ row, from, now, cur, onCursor, onOpen }: RowProps) {
+  const aim = target(row);
   return (
     <tr
       className={`row${cur ? " cur" : ""}`}
@@ -215,10 +218,11 @@ function Row({ row, from, now, cur, onCursor, onOpen }: RowProps) {
           <Link to="/monitors/$id" params={{ id: String(row.id) }}>
             {shown(row.name)}
           </Link>
+          <RowMarks t={row.tool} now={now} />
         </div>
       </td>
-      <td title={row.url ?? undefined}>
-        {row.url ? <span className="fn">{shown(row.url)}</span> : <span className="dim">{heartbeatTarget(row)}</span>}
+      <td title={aim ?? undefined}>
+        {aim ? <span className="fn">{shown(aim)}</span> : <span className="dim">{row.kind === "heartbeat" ? heartbeatTarget(row) : "no target"}</span>}
       </td>
       <td className="r">{row.every_s > 0 ? every(row.every_s) : "calendar"}</td>
       <td className="r rel" title={row.last_heard ? stamp(row.last_heard) : undefined}>

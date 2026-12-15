@@ -468,28 +468,20 @@ pub async fn serve(
     // it refuses now.
     let shared = crate::usage::Shared::with_gate(Arc::clone(usage.gate()));
     let status = super::status::cache(data, public_url)?;
-    let ui = crate::ui::serve(
-        data,
-        writer.ui.clone(),
-        app.budget.clone(),
-        public_url,
-        retention,
-        shared.clone(),
-        oidc,
-        status.clone(),
-    )?;
-    let admin = admin_routes(
+    let reached = reached(
         data,
         &app,
+        writer.ui.clone(),
         token,
+        oidc,
         public_url,
         retention,
         shared,
         status.clone(),
-        options.unstable_uptime,
+        &options,
     )?;
     let health = health(data, &writer, &log_writer, &trace_writer)?;
-    let routes = super::status::layer(router(app, admin.merge(ui).merge(health)), status.clone());
+    let routes = super::status::layer(router(app, reached.merge(health)), status.clone());
     let mailing = alert::confirm_task::Mailing {
         smtp,
         confirm: options.confirm_email_recipients,
@@ -531,6 +523,45 @@ pub async fn serve(
     shut_down(log_writer, trace_writer, &usage, writer).await?;
     result?;
     Ok(())
+}
+
+/// The routes a token or a session reaches: `/mcp`, the scrub settings,
+/// the source map upload and the web UI, each told of `--unstable-uptime`.
+#[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
+fn reached(
+    data: &std::path::Path,
+    app: &App,
+    ui_writes: store::Sender,
+    token: Option<Token>,
+    oidc: Option<crate::oidc::Provider>,
+    public_url: &url::Url,
+    retention: crate::retention::Defaults,
+    shared: crate::usage::Shared,
+    status: Arc<StatusCache>,
+    options: &Options,
+) -> anyhow::Result<Router> {
+    let ui = crate::ui::serve(
+        data,
+        ui_writes,
+        app.budget.clone(),
+        public_url,
+        retention,
+        shared.clone(),
+        oidc,
+        status.clone(),
+        options.unstable_uptime,
+    )?;
+    let admin = admin_routes(
+        data,
+        app,
+        token,
+        public_url,
+        retention,
+        shared,
+        status,
+        options.unstable_uptime,
+    )?;
+    Ok(admin.merge(ui))
 }
 
 /// The ingest routes' state. Spans go to `traces`.

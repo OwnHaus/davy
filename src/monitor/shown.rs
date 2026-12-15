@@ -18,6 +18,7 @@ use anyhow::Result;
 use rusqlite::types::FromSql;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// `url` without its login, query and fragment, as the web UI and the
@@ -76,6 +77,7 @@ pub struct Read {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UptimeMonitor"))]
 pub struct Shown {
     pub id: i64,
     pub project: String,
@@ -87,6 +89,7 @@ pub struct Shown {
     /// `None`, as each field a row holds, when its column cannot be read.
     pub name: Option<String>,
     /// `http`, `heartbeat`, `tcp` or `dns`.
+    #[cfg_attr(test, ts(type = r#""http" | "heartbeat" | "tcp" | "dns" | null"#))]
     pub kind: Option<&'static str>,
     pub state: Option<State>,
     /// The URL of an HTTP monitor without login, query and fragment,
@@ -106,12 +109,14 @@ pub struct Shown {
     pub windows: Vec<i64>,
     /// The newest checks, newest first, when the pick asked for them.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub checks: Option<Vec<Check>>,
 }
 
 /// The fields of a monitor's kind. No key is a key of [`Shown`], as the
 /// fields share one object.
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UptimeParts"))]
 #[serde(untagged)]
 pub enum Parts {
     /// What an HTTP monitor sends: header names and the body's size.
@@ -141,6 +146,7 @@ pub enum Parts {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UptimeCheck"))]
 pub struct Check {
     pub at: String,
     pub ok: bool,
@@ -150,17 +156,20 @@ pub struct Check {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UptimeIncident"))]
 pub struct Incident {
     pub id: i64,
     pub started_at: String,
     pub reason: Option<String>,
-    /// The window that held its alert.
+    /// The window that holds or held its alert.
     pub held_by: Option<i64>,
-    /// When its `monitor.down` goes out.
+    /// When its held `monitor.down` goes out, `None` once the hold ended
+    /// or was released and the alert went out.
     pub held_until: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UptimeCertificate"))]
 pub struct Certificate {
     /// The `host:port` that served it.
     pub host: Option<String>,
@@ -174,9 +183,11 @@ pub struct Certificate {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UptimeDomain"))]
 pub struct Domain {
     pub name: String,
     /// `pending`, `ok`, `no_data` or `failed`.
+    #[cfg_attr(test, ts(type = r#""pending" | "ok" | "no_data" | "failed""#))]
     pub state: &'static str,
     pub expires_at: Option<String>,
     pub days_left: Option<i64>,
@@ -190,21 +201,12 @@ pub struct Domain {
 /// in one read transaction so both are of one moment. A project being
 /// removed is left out with its windows.
 pub fn read(c: &Transaction<'_>, pick: Pick, now: Timestamp) -> Result<Read> {
-    let removed: Vec<i64> = c
-        .prepare("SELECT id FROM removed_projects")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut windows = maintenance_list::list(c, now)?;
-    windows.retain(|l| {
-        !l.shown
-            .as_ref()
-            .is_some_and(|s| matches!(s.window.scope, Scope::Project(p) if removed.contains(&p)))
-    });
+    let windows = windows(c, now)?;
+    let covers = Covers::of(&windows);
     let mut monitors = rows(c, pick, now)?;
     let more = monitors.len() > pick.limit;
     monitors.truncate(pick.limit);
     for m in &mut monitors {
-        m.last_check = checks(c, m.id, 1)?.pop();
         if let Some(n) = pick.checks {
             m.checks = Some(checks(c, m.id, n.min(MAX_CHECKS))?);
         }
@@ -225,13 +227,29 @@ pub fn read(c: &Transaction<'_>, pick: Pick, now: Timestamp) -> Result<Read> {
         if matches!(m.parts, Parts::Unreadable { .. }) {
             m.target = None;
         }
-        m.windows = covering(&windows, m);
+        m.windows = covers.of_monitor(&windows, m);
     }
     Ok(Read {
         monitors,
         more,
         windows,
     })
+}
+
+/// Every window at `now`, as [`read`] lists them: a window of a project
+/// being removed is left out.
+pub fn windows(c: &Transaction<'_>, now: Timestamp) -> Result<Vec<maintenance_list::Listed>> {
+    let removed: Vec<i64> = c
+        .prepare("SELECT id FROM removed_projects")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut windows = maintenance_list::list(c, now)?;
+    windows.retain(|l| {
+        !l.shown
+            .as_ref()
+            .is_some_and(|s| matches!(s.window.scope, Scope::Project(p) if removed.contains(&p)))
+    });
+    Ok(windows)
 }
 
 /// The id of the project `slug`, `None` when there is none or it is being
@@ -250,10 +268,12 @@ const COLUMNS: &str = "SELECT m.id,p.slug,p.id,m.name,m.kind,m.state,m.every_s,m
     m.url,m.method,m.headers,m.body,m.expect,m.keyword,m.statuses,m.redirects,m.timeout_s,
     m.domain,m.domain_expiry_s,d.state,d.expires_at,d.error,
     m.tls_expiry_s,m.tls_host,m.tls_valid_from,m.tls_not_after,
-    i.id,i.started_at,i.reason,i.held_by,i.held_until
+    i.id,i.started_at,i.reason,i.held_by,i.held_until,
+    k.at,k.ok,k.status,k.ms,k.reason
     FROM monitors m JOIN projects p ON p.id=m.project_id
     LEFT JOIN rdap_domains d ON d.name=m.domain
     LEFT JOIN incidents i ON i.id=(SELECT max(id) FROM incidents WHERE monitor_id=m.id AND resolved_at IS NULL)
+    LEFT JOIN checks k ON k.rowid=(SELECT rowid FROM checks WHERE monitor_id=m.id ORDER BY at DESC LIMIT 1)
     WHERE m.project_id NOT IN (SELECT id FROM removed_projects)
     AND (?1 IS NULL OR m.project_id=?1) AND (?2 IS NULL OR m.id=?2) AND (?3 IS NULL OR m.id>?3)
     ORDER BY m.id LIMIT ?4";
@@ -339,8 +359,8 @@ fn row(r: &Row<'_>, now: Timestamp) -> rusqlite::Result<Shown> {
         parts,
         every_s: cells.null(6, "every_s"),
         timeout_s: cells.null(7, "timeout_s"),
-        last_check: None,
-        incident: incident(&mut cells, 31),
+        last_check: last_check(r, 36)?,
+        incident: incident(&mut cells, 31, now),
         certificate: certificate(&mut cells, 27, now),
         domain: domain(&mut cells, 22, now),
         windows: Vec::new(),
@@ -450,9 +470,25 @@ fn checks(c: &Connection, id: i64, n: usize) -> Result<Vec<Check>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The newest check from column `at`: `at`, `ok`, `status`, `ms` and
+/// `reason`, `None` before the first. Read as strictly as [`checks`].
+fn last_check(r: &Row<'_>, at: usize) -> rusqlite::Result<Option<Check>> {
+    let Some(when) = r.get::<_, Option<Timestamp>>(at)? else {
+        return Ok(None);
+    };
+    Ok(Some(Check {
+        at: rfc3339_ms(when),
+        ok: r.get(at + 1)?,
+        status: r.get(at + 2)?,
+        ms: r.get(at + 3)?,
+        reason: r.get(at + 4)?,
+    }))
+}
+
 /// The open incident from column `at`: `id`, `started_at`, `reason`,
-/// `held_by` and `held_until`.
-fn incident(cells: &mut Cells<'_, '_>, at: usize) -> Option<Incident> {
+/// `held_by` and `held_until`. A hold that ended at `now` or before, or
+/// was released, has no `held_until` and keeps `held_by`.
+fn incident(cells: &mut Cells<'_, '_>, at: usize, now: Timestamp) -> Option<Incident> {
     let id = cells.null(at, "incidents.id")?;
     Some(Incident {
         id,
@@ -461,6 +497,7 @@ fn incident(cells: &mut Cells<'_, '_>, at: usize) -> Option<Incident> {
         held_by: cells.null(at + 3, "incidents.held_by"),
         held_until: cells
             .null::<Timestamp>(at + 4, "incidents.held_until")
+            .filter(|until| *until > now)
             .map(rfc3339_ms),
     })
 }
@@ -532,17 +569,47 @@ fn domain(cells: &mut Cells<'_, '_>, at: usize, now: Timestamp) -> Option<Domain
     })
 }
 
-/// The ids of the windows of `windows` that cover monitor `m`, through
-/// its project or by its id. A row that cannot be read covers nothing.
-fn covering(windows: &[maintenance_list::Listed], m: &Shown) -> Vec<i64> {
-    windows
-        .iter()
-        .filter(|l| {
-            l.shown.as_ref().is_some_and(|s| match &s.window.scope {
-                Scope::Project(p) => *p == m.project_id,
-                Scope::Monitors(ids) => ids.contains(&m.id),
-            })
-        })
-        .map(|l| l.id)
-        .collect()
+/// The windows of a read by the project and the monitors they cover,
+/// indexed once so each monitor finds its own without a pass over all.
+/// A window that cannot be read covers nothing.
+struct Covers {
+    projects: HashMap<i64, Vec<usize>>,
+    monitors: HashMap<i64, Vec<usize>>,
+}
+
+impl Covers {
+    fn of(windows: &[maintenance_list::Listed]) -> Self {
+        let mut covers = Self {
+            projects: HashMap::new(),
+            monitors: HashMap::new(),
+        };
+        for (at, l) in windows.iter().enumerate() {
+            match l.shown.as_ref().map(|s| &s.window.scope) {
+                Some(Scope::Project(p)) => covers.projects.entry(*p).or_default().push(at),
+                Some(Scope::Monitors(ids)) => {
+                    for id in ids {
+                        covers.monitors.entry(*id).or_default().push(at);
+                    }
+                }
+                None => {}
+            }
+        }
+        covers
+    }
+
+    /// The ids of the windows that cover monitor `m`, through its project
+    /// or by its id, in the order of `windows`. Each is there once, as a
+    /// window covers a project or lists each monitor once.
+    fn of_monitor(&self, windows: &[maintenance_list::Listed], m: &Shown) -> Vec<i64> {
+        let mut at: Vec<usize> = [self.projects.get(&m.project_id), self.monitors.get(&m.id)]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
+        at.sort_unstable();
+        at.into_iter()
+            .filter_map(|i| windows.get(i).map(|l| l.id))
+            .collect()
+    }
 }

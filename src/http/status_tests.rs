@@ -91,6 +91,7 @@ async fn site_at(main: &str) -> Site {
         crate::usage::Shared::default(),
         None,
         Arc::clone(&cache),
+        false,
     )
     .unwrap();
     let beat = crate::beat::Beat::default;

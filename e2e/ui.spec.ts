@@ -196,14 +196,29 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await scheme(page, "light");
   };
 
-  await test.step("Uptime lists the monitors and a heartbeat's page shows its ping", async () => {
+  await test.step("Uptime lists every kind, a heartbeat's ping and the maintenance windows", async () => {
     davy("monitor", "add", "logs", "login page", "--url", `${URL}/ui/login`);
+    const host = new globalThis.URL(URL).host;
+    const tcp = davy("monitor", "add", "logs", "database", "--tcp", host, "--unstable-uptime").trim().split("\t")[0]!;
+    const window = davy("maintenance", "add", "--monitor", tcp, "--for", "30m", "--note", "schema change", "--unstable-uptime").trim().split("\t")[0]!;
+    const later = new Date(Date.now() + 2 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
+    davy("maintenance", "add", "--monitor", tcp, "--from", later, "--for", "30m", "--unstable-uptime");
+    const ended = davy("maintenance", "add", "--project", "logs", "--for", "30m", "--unstable-uptime").trim().split("\t")[0]!;
+    davy("maintenance", "end", ended, "--unstable-uptime");
     const pingPath = davy("monitor", "add", "logs", "nightly", "--heartbeat").trim().split("\t")[1]!;
     expect((await page.request.post(`${URL}${pingPath}`)).status()).toBe(200);
     await views.getByRole("link", { name: "Uptime" }).click();
     await expect(page).toHaveURL(`${URL}/ui/monitors`);
     const logsRows = page.locator("tr.row").filter({ has: page.locator(".pj", { hasText: /^logs$/ }) });
-    await expect(logsRows).toHaveCount(2);
+    await expect(logsRows).toHaveCount(3);
+    await expect(logsRows.filter({ hasText: "database" })).toContainText(host);
+    const maintenance = page.getByRole("region", { name: "Maintenance" });
+    // Active first, then by the start of the next run, then the ended.
+    const windows = maintenance.locator("tbody tr");
+    await expect(windows).toHaveCount(3);
+    await expect(windows.nth(0)).toContainText(/database.*active.*schema change/);
+    await expect(windows.nth(1)).toContainText(/database.*scheduled/);
+    await expect(windows.nth(2)).toContainText(/project logs.*ended/);
     const checkIns = page.locator("tr.row", { hasText: "check-ins for nightly-report" });
     await expect(checkIns).toHaveCount(2);
     await expect(checkIns.first()).toContainText("cron 0 * * * *, Europe/Prague");
@@ -214,10 +229,23 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await nightly.getByRole("link", { name: "nightly" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("nightly");
     await expect(page.locator(".ihead .sub")).toHaveText("Heartbeat. A ping every 1h, late after 5m more");
-    await expect(page.locator(".kv")).toContainText("Last ping");
+    await expect(page.locator(".kv").first()).toContainText("Last ping");
+    await expect(page.getByRole("region", { name: "What it checks" })).toContainText(new RegExp(`Maintenance ${ended}\\s*ended`));
     await both("monitor");
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(`${URL}/ui/monitors`);
+    await logsRows.getByRole("link", { name: "database" }).click();
+    await expect(page.locator(".ihead .sub")).toContainText(host);
+    const facts = page.getByRole("region", { name: "What it checks" });
+    await expect(facts).toContainText(`Maintenance ${window}`);
+    await expect(facts).toContainText(/TLS\s*no/);
+    // The click leaves the pointer over this page's hour strip, whose
+    // readout would fade in while axe measures it.
+    await page.mouse.move(0, 0);
+    await expect(page.locator("#tip")).not.toHaveClass(/show/);
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    await both("monitor of another kind");
+    await page.keyboard.press("Escape");
   });
 
   await test.step("Alerts shows a channel and the test notice queued for it", async () => {

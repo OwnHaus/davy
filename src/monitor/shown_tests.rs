@@ -598,17 +598,23 @@ fn a_monitor_shows_the_windows_that_cover_it_through_its_project_or_its_id() {
         "2026-12-12T10:00:00Z",
         "2026-12-12T11:00:00Z",
     );
+    let tonight = once(
+        Scope::Project(1),
+        "2026-12-12T20:00:00Z",
+        "2026-12-12T21:00:00Z",
+    );
     let (shop, web) = (window(&c, &now), window(&c, &later));
+    let again = window(&c, &tonight);
     let shown = read(&data, Pick::default(), NOW);
-    assert_eq!(shown[0]["windows"], json!([shop]));
-    assert_eq!(shown[1]["windows"], json!([shop, web]));
+    assert_eq!(shown[0]["windows"], json!([shop, again]));
+    assert_eq!(shown[1]["windows"], json!([shop, web, again]));
     assert_eq!(shown[2]["windows"], json!([]));
     let mut c = open(&data);
     let tx = c.transaction().unwrap();
     let all = shown::read(&tx, Pick::default(), ms(NOW)).unwrap();
     assert_eq!(
         all.windows.iter().map(|w| w.id).collect::<Vec<_>>(),
-        [shop, web]
+        [shop, web, again]
     );
 }
 

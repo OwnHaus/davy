@@ -20,6 +20,7 @@ mod tests;
 mod traces;
 #[cfg(test)]
 mod types;
+mod uptime;
 mod usage;
 
 use crate::{
@@ -51,8 +52,9 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 /// The routes under `/ui` of the server on `data`. `writes` is the writer's
 /// UI queue, `budget` the memory budget of ingest, `usage` the last disk
 /// walk and the places for usage reads, shared with the MCP tool `usage`,
-/// `sso` the OpenID Connect provider people may sign in through, and
-/// `status` the status pages' cache.
+/// `sso` the OpenID Connect provider people may sign in through,
+/// `status` the status pages' cache, and `uptime` whether the server runs
+/// with `--unstable-uptime`.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub fn serve(
     data: &Path,
@@ -63,10 +65,12 @@ pub fn serve(
     usage: crate::usage::Shared,
     sso: Option<crate::oidc::Provider>,
     status: Arc<crate::status::cache::StatusCache>,
+    uptime: bool,
 ) -> anyhow::Result<Router> {
     let local = Local::new(store::open(data)?, writes.clone()).with_sso(sso)?;
-    let reads =
-        Reads::new(store::open(data)?, data.to_owned(), budget, writes, status).with_usage(usage);
+    let reads = Reads::new(store::open(data)?, data.to_owned(), budget, writes, status)
+        .with_usage(usage)
+        .with_uptime(uptime);
     Ok(router(
         Arc::new(local),
         Arc::new(reads),
@@ -141,6 +145,7 @@ pub(crate) const PROTECTED: &[(&str, &str)] = &[
     ("GET", "/ui/api/logs/histogram"),
     ("GET", "/ui/api/monitors"),
     ("GET", "/ui/api/monitors/1"),
+    ("GET", "/ui/api/maintenance"),
     ("GET", "/ui/api/channels"),
     ("GET", "/ui/api/notifications"),
     ("GET", "/ui/api/tokens"),

@@ -385,3 +385,129 @@ fn the_rdap_task_runs_only_under_the_flag_and_never_stops_the_server() {
     let fails = || -> anyhow::Result<&str> { anyhow::bail!("the addresses of this host") };
     assert_eq!(rdap_task(true, fails), None);
 }
+
+/// `davy serve` with `--unstable-uptime` or without it, past what this
+/// test needs.
+fn uptime_options(on: bool) -> Options {
+    Options {
+        self_report: false,
+        new_issues_per_hour: 100,
+        confirm_email_recipients: false,
+        trusted_proxies: super::super::client::TrustedProxies::default(),
+        reach: net::Reach::Any,
+        span_quota_default: None,
+        unstable_uptime: on,
+    }
+}
+
+/// A session of a person in `data`, as a `Cookie` value.
+fn session_cookie(c: &Connection) -> String {
+    use crate::accounts::{Email, Secret, hash_password, store as accounts};
+    let (invite, session) = (Secret::random().unwrap(), Secret::random().unwrap());
+    let now = crate::time::now_ms();
+    let email = Email::parse("ann@example.com").unwrap();
+    accounts::add(c, &email, &invite.hash(), now)
+        .unwrap()
+        .unwrap();
+    let welcome = accounts::Change::Welcome {
+        invite: invite.hash(),
+        password: hash_password("correct horse battery").unwrap(),
+        session: session.hash(),
+        at: now,
+    };
+    assert_eq!(accounts::apply(c, &welcome).unwrap(), Ok(()));
+    format!("{}={}", crate::ui::session::COOKIE, session.encode())
+}
+
+/// The status and JSON body of `req` sent to `routes`.
+async fn answer(
+    routes: &Router,
+    req: axum::http::Request<axum::body::Body>,
+) -> (u16, serde_json::Value) {
+    use tower::ServiceExt;
+    let reply = routes.clone().oneshot(req).await.unwrap();
+    let status = reply.status().as_u16();
+    let body = axum::body::to_bytes(reply.into_body(), 1 << 24)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+/// The flag reaches the web UI and `/mcp` through [`reached`], as `serve`
+/// builds them: without it the windows are no route, a monitor row has no
+/// `tool`, the list no `uptime` and `/mcp` no `monitors` tool.
+#[tokio::test]
+async fn the_uptime_flag_reaches_the_ui_and_mcp_as_serve_builds_them() {
+    use axum::{body::Body, http::Request};
+    for on in [false, true] {
+        let data = scratch(&format!("serve-uptime-{on}"));
+        let c = store::open(&data).unwrap();
+        let project = store::create_project(&c, "shop").unwrap();
+        let target = monitor::Target::Http(monitor::http::HttpTarget::get(
+            monitor::CheckUrl::parse("https://shop.example/health").unwrap(),
+            monitor::Expect::Status,
+            Duration::from_secs(10),
+        ));
+        let web = monitor::NewMonitor::new("web", target, None).unwrap();
+        monitor::store::add(&c, project.0, &web, 0).unwrap();
+        let cookie = session_cookie(&c);
+        let writer = store::Writer::start(store::open(&data).unwrap(), 8);
+        let (spans, _inbox) = trace_queue();
+        let app = App {
+            keys: Arc::new(Keys::new(store::open(&data).unwrap())),
+            sender: writer.sender.clone(),
+            logs: logs::store::LogQueue::bounded(1, 1 << 20).0,
+            sourcemaps: Arc::new(sourcemaps::Store::open(&data)),
+            budget: body::Budget::new(body::MEMORY),
+            usage: Counter::default(),
+            traces: super::super::Traces::new(spans),
+        };
+        let public = url::Url::parse("https://davy.example/").unwrap();
+        let routes = reached(
+            &data,
+            &app,
+            writer.ui.clone(),
+            Some(Token::new(MCP_TOKEN)),
+            None,
+            &public,
+            crate::retention::Defaults::default(),
+            crate::usage::Shared::default(),
+            crate::http::status::cache(&data, &public).unwrap(),
+            &uptime_options(on),
+        )
+        .unwrap();
+        let get = |path: &str| {
+            Request::get(path)
+                .header("host", "davy.example")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (windows, _) = answer(&routes, get("/ui/api/maintenance")).await;
+        assert_eq!(windows, if on { 200 } else { 404 }, "flag {on}");
+        let (status, list) = answer(&routes, get("/ui/api/monitors")).await;
+        assert_eq!(status, 200);
+        assert_eq!(list["monitors"][0]["tool"].is_object(), on, "{list}");
+        assert_eq!(
+            list.get("uptime"),
+            on.then_some(&serde_json::Value::Bool(true))
+        );
+        let tools = Request::post("/mcp")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("authorization", format!("Bearer {MCP_TOKEN}"))
+            .body(Body::from(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            ))
+            .unwrap();
+        let (status, tools) = answer(&routes, tools).await;
+        assert_eq!(status, 200);
+        let named = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "monitors");
+        assert_eq!(named, on);
+    }
+}

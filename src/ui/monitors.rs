@@ -1,11 +1,17 @@
 //! The Uptime page: every monitor with its last day of checks, and one
-//! monitor with its uptime, incidents and newest checks.
+//! monitor with its uptime, incidents and newest checks. With
+//! `--unstable-uptime` each monitor has the fields of the `monitors` tool
+//! too, and the windows have a route, as [`super::uptime`] reads them.
 
-use super::{Refusal, issues::Query, issues::Reads, json};
+use super::{Refusal, issues::Query, issues::Reads, json, uptime};
 use crate::{
     event::Timestamp,
     issues::{HOURS, hours_from},
-    monitor::{State as Health, checkin_store::schedule_at, shown::shown_url},
+    monitor::{
+        State as Health,
+        checkin_store::schedule_at,
+        shown::{Shown, shown_url},
+    },
     time::{now_ms, rfc3339_ms},
 };
 use anyhow::Result;
@@ -25,11 +31,19 @@ const DAY_MS: Timestamp = 24 * HOUR_MS;
 /// Incidents and checks on the page of one monitor.
 pub const NEWEST: u32 = 50;
 
+/// The monitor routes, and the windows' with `--unstable-uptime`. Without
+/// it `/ui/api/maintenance` is no route, as any unknown path.
 pub fn routes(reads: Arc<Reads>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/ui/api/monitors", get(list))
-        .route("/ui/api/monitors/{id}", get(detail))
-        .with_state(reads)
+        .route("/ui/api/monitors/{id}", get(detail));
+    if reads.uptime() {
+        routes
+            .route("/ui/api/maintenance", get(uptime::maintenance))
+            .with_state(reads)
+    } else {
+        routes.with_state(reads)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -38,6 +52,8 @@ pub fn routes(reads: Arc<Reads>) -> Router {
 pub enum MonitorKind {
     Http,
     Heartbeat,
+    Tcp,
+    Dns,
 }
 
 /// The checks of one hour.
@@ -79,6 +95,14 @@ pub struct MonitorRow {
     pub open_since: Option<String>,
     /// Checks in each of the [`HOURS`] hours from `hours_from`.
     pub hourly: Vec<Hour>,
+    /// With `--unstable-uptime`, the monitor as the MCP tool `monitors`
+    /// shows it: its target and the fields of its kind, its open incident
+    /// and whether a window holds it, its certificate and domain and the
+    /// windows that cover it. Left out without the flag, and for a monitor
+    /// of a project being removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub tool: Option<Shown>,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +111,11 @@ pub struct MonitorPage {
     pub monitors: Vec<MonitorRow>,
     /// The start of the first hour of every row's hourly chart.
     pub hours_from: String,
+    /// `true` with `--unstable-uptime`, which routes the windows, and left
+    /// out without it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub uptime: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -133,7 +162,8 @@ pub struct MonitorDetail {
 
 async fn list(State(reads): State<Arc<Reads>>, uri: Uri) -> Result<Response, Refusal> {
     Query::parse(&uri, &[])?;
-    json(&reads.run(|c| page(c, now_ms())).await?)
+    let on = reads.uptime();
+    json(&reads.run(move |c| page(c, now_ms(), on)).await?)
 }
 
 async fn detail(
@@ -144,8 +174,9 @@ async fn detail(
     Query::parse(&uri, &[])?;
     let not_found = || Refusal::new(StatusCode::NOT_FOUND, "no such monitor");
     let id: i64 = id.parse().map_err(|_not_a_number| not_found())?;
+    let on = reads.uptime();
     reads
-        .run(move |c| one(c, id, now_ms()))
+        .run(move |c| one(c, id, now_ms(), on))
         .await?
         .map_or_else(|| Err(not_found()), |d| json(&d))
 }
@@ -168,6 +199,8 @@ struct Stored {
 fn stored(r: &Row<'_>) -> rusqlite::Result<Stored> {
     let kind = match r.get_ref(3)?.as_str()? {
         "heartbeat" => MonitorKind::Heartbeat,
+        "tcp" => MonitorKind::Tcp,
+        "dns" => MonitorKind::Dns,
         _ => MonitorKind::Http,
     };
     let url: Option<String> = r.get(4)?;
@@ -181,17 +214,18 @@ fn stored(r: &Row<'_>) -> rusqlite::Result<Stored> {
             state: r.get(5)?,
             every_s: r.get(6)?,
             schedule: match kind {
-                MonitorKind::Http => None,
                 MonitorKind::Heartbeat => Some(schedule_at(r, 13)?.to_string()),
+                _ => None,
             },
             slug: r.get(17)?,
             last_heard: match kind {
-                MonitorKind::Http => r.get::<_, Option<Timestamp>>(7)?,
                 MonitorKind::Heartbeat => r.get::<_, Option<Timestamp>>(11)?,
+                _ => r.get::<_, Option<Timestamp>>(7)?,
             }
             .map(rfc3339_ms),
             open_since: r.get::<_, Option<Timestamp>>(8)?.map(rfc3339_ms),
             hourly: vec![Hour::default(); HOURS],
+            tool: None,
         },
         timeout_s: r.get(9)?,
         grace_s: r.get(10)?,
@@ -201,23 +235,32 @@ fn stored(r: &Row<'_>) -> rusqlite::Result<Stored> {
     })
 }
 
-/// Every monitor by project and name, with its checks per hour.
-pub fn page(c: &Connection, now: Timestamp) -> Result<MonitorPage> {
+/// Every monitor by project and name, with its checks per hour, and as
+/// the `monitors` tool shows it when `tool`, all in one read transaction.
+pub fn page(c: &Connection, now: Timestamp, tool: bool) -> Result<MonitorPage> {
+    let tx = c.unchecked_transaction()?;
     let from = hours_from(now);
-    let mut rows: Vec<MonitorRow> = c
+    let mut rows: Vec<MonitorRow> = tx
         .prepare(&format!("{COLUMNS} ORDER BY p.slug, m.name, m.id"))?
         .query_map([], stored)?
         .map(|s| s.map(|s| s.row))
         .collect::<rusqlite::Result<_>>()?;
-    let mut hourly = hourly(c, None, from, now)?;
+    let mut hourly = hourly(&tx, None, from, now)?;
+    let mut tools = if tool {
+        uptime::tools(&tx, None, now)
+    } else {
+        HashMap::new()
+    };
     for row in &mut rows {
         if let Some(cells) = hourly.remove(&row.id) {
             row.hourly = cells;
         }
+        row.tool = tools.remove(&row.id);
     }
     Ok(MonitorPage {
         monitors: rows,
         hours_from: rfc3339_ms(from),
+        uptime: tool,
     })
 }
 
@@ -307,9 +350,12 @@ fn place(cells: &mut [Hour], hour: Timestamp, from: Timestamp, cell: Hour) {
     }
 }
 
-/// Monitor `id` with its uptime, incidents and newest checks, or `None`
-/// when there is none.
-pub fn one(c: &Connection, id: i64, now: Timestamp) -> Result<Option<MonitorDetail>> {
+/// Monitor `id` with its uptime, incidents and newest checks, and as the
+/// `monitors` tool shows it when `tool`, or `None` when there is none, all
+/// in one read transaction.
+pub fn one(c: &Connection, id: i64, now: Timestamp, tool: bool) -> Result<Option<MonitorDetail>> {
+    let tx = c.unchecked_transaction()?;
+    let c: &Connection = &tx;
     let Some(mut s) = c
         .query_row(&format!("{COLUMNS} WHERE m.id=?1"), [id], stored)
         .optional()?
@@ -319,6 +365,9 @@ pub fn one(c: &Connection, id: i64, now: Timestamp) -> Result<Option<MonitorDeta
     let from = hours_from(now);
     if let Some(cells) = hourly(c, Some(id), from, now)?.remove(&id) {
         s.row.hourly = cells;
+    }
+    if tool {
+        s.row.tool = uptime::tools(&tx, Some(id), now).remove(&id);
     }
     let spans: Vec<(Timestamp, Option<Timestamp>)> = c
         .prepare(
