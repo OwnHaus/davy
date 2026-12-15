@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.8.0 (2026-12-15)
+
 ### Added
 
 - HTTP checks send what you tell them. `davy monitor add` and `edit` take `--method` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`), `--header 'Name: value'`, `--basic-auth USER:PASSWORD`, `--bearer TOKEN` and `--body` of up to 16 KiB, each also as `@FILE` or `@-`, so a secret stays out of `ps` and shell history. `--expect-status 200-299,301` names the statuses that are up, and `--no-redirects` judges the first answer. A `POST`, `PUT`, `PATCH` or `DELETE` never follows a redirect, and a check that sends `Authorization` or another header off a short safe list follows one only within its origin. Lists, the web UI, doctor and agents show the header names and the size of the body, never a value.

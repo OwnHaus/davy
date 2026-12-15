@@ -30,7 +30,7 @@
       "title": "More kinds of uptime checks",
       "what": "HTTP methods, headers, auth and status codes, warnings before a certificate or domain expires, TCP and DNS checks, and maintenance windows that hold alerts.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.8.0",
       "date": "2026-12-15"
     },
     {
