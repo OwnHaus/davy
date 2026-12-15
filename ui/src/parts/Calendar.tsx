@@ -2,7 +2,7 @@
 // each day a square in one of the five brass steps. The usage page's
 // Activity draws it, and says what a day counts and how to read it out.
 
-import type { KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import { day } from "../lib/time";
 
 const WEEKDAYS = ["Mon", "", "Wed", "", "Fri", "", ""];
@@ -45,6 +45,12 @@ type Props = {
 };
 
 export function Calendar({ days, steps, label, at, onPick }: Props) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const svg = useRef<SVGSVGElement>(null);
+  // A screen narrower than the grid scrolls it, and opens on today.
+  useLayoutEffect(() => {
+    if (wrap.current) wrap.current.scrollLeft = wrap.current.scrollWidth;
+  }, [days.length]);
   const first = days[0] ? weekday(days[0]) : 0;
   const col = (i: number) => Math.floor((i + first) / 7);
   const cols = col(days.length - 1) + 1;
@@ -55,13 +61,20 @@ export function Calendar({ days, steps, label, at, onPick }: Props) {
     const to = { ArrowLeft: from - 7, ArrowRight: from + 7, ArrowUp: from - 1, ArrowDown: from + 1, Home: 0, End: days.length - 1 }[e.key];
     if (to === undefined) return;
     e.preventDefault();
-    onPick(Math.max(0, Math.min(days.length - 1, to)));
+    // A step past either end keeps the day, so a week step keeps its row.
+    if (to < 0 || to >= days.length) return;
+    svg.current?.querySelectorAll("rect.sq")[to]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    onPick(to);
   };
-  // A month is named above the first column it starts in.
-  const months = days.flatMap((d, i) => (i === 0 || d.slice(5, 7) !== days[i - 1]?.slice(5, 7) ? [i] : []));
+  // A month is named above the first column it starts in. The first day's
+  // month is named too, unless another starts in the same column.
+  const starts = days.flatMap((d, i) => (i > 0 && d.slice(5, 7) !== days[i - 1]?.slice(5, 7) ? [i] : []));
+  const shared = starts[0] !== undefined && col(starts[0]) === 0;
+  const months = days.length === 0 || shared ? starts : [0, ...starts];
   return (
-    <div className="act">
+    <div className="act" ref={wrap}>
       <svg
+        ref={svg}
         width={LEFT + cols * (SIZE + GAP) - GAP}
         height={TOP + 7 * (SIZE + GAP) - GAP}
         role="group"

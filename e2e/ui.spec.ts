@@ -307,9 +307,32 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
 
     // The calendar reads the last 13 weeks, today the last of them.
     const activity = page.getByRole("region", { name: /^Activity/ });
-    await activity.getByRole("group", { name: /^Records accepted per day, / }).focus();
+    const calendar = activity.getByRole("group", { name: /^Records accepted per day, / });
+    await calendar.focus();
     await page.keyboard.press("End");
-    await expect(activity.locator(".aread")).toContainText(/^[A-Z][a-z]{2} \d{1,2} UTC, today so far: \d+ records? accepted/);
+    const aread = activity.locator(".aread");
+    await expect(aread).toContainText(/^[A-Z][a-z]{2} \d{1,2} UTC, today so far: \d+ records? accepted/);
+    // A week step past the first day keeps the day, so the next step down
+    // reads the third day, not the second.
+    for (const key of ["Home", "ArrowDown", "ArrowDown"]) await page.keyboard.press(key);
+    const third = (await aread.textContent()) ?? "";
+    for (const key of ["Home", "ArrowDown", "ArrowLeft", "ArrowDown"]) await page.keyboard.press(key);
+    await expect(aread).toHaveText(third);
+    // No two months are named above one column. Only a window whose first
+    // week holds the 1st of a month can break this, so most days it passes
+    // either way.
+    const months = await calendar.locator("text[y='10']").evaluateAll((ts) => ts.map((t) => t.getAttribute("x")));
+    expect(months.length).toBeGreaterThan(1);
+    expect(new Set(months).size).toBe(months.length);
+    // A screen narrower than the grid scrolls it and opens on today.
+    const narrow = await page.context().newPage();
+    await narrow.setViewportSize({ width: 360, height: 740 });
+    await narrow.goto(`${URL}/ui/usage?project=logs`);
+    const grid = narrow.getByRole("region", { name: /^Activity/ }).locator(".act");
+    await expect(grid.locator("rect.sq").first()).toBeAttached();
+    await expect.poll(() => grid.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+    await expect.poll(() => grid.evaluate((el) => el.scrollWidth - el.clientWidth - el.scrollLeft)).toBeLessThanOrEqual(1);
+    await narrow.close();
 
     const rows = page.locator("#uprojects tbody tr");
     await expect(rows).toHaveCount(1);
