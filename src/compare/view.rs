@@ -234,8 +234,9 @@ impl Spans {
 
 /// `100 * part / total` floored to two decimals, over integers, so an exact
 /// share such as 102 of 125, 81.6, is never floored to 81.59 as a floor
-/// over `f64` can be. None when `total` is 0.
-fn percent_floor(part: u64, total: u64) -> Option<f64> {
+/// over `f64` can be. None when `total` is 0. `release_health` floors its
+/// shares with it too, so the two agree.
+pub fn percent_floor(part: u64, total: u64) -> Option<f64> {
     (total > 0).then(|| fraction(u128::from(part) * 10_000 / u128::from(total), 100))
 }
 

@@ -102,3 +102,45 @@ fn releases_without_users_have_no_crash_free_users() {
         (Some(99.9), 0, None)
     );
 }
+
+#[test]
+fn crash_free_sessions_and_users_are_floored_over_integers() {
+    let c = memory();
+    let cases = [
+        ("a", 125, 23, Some(81.6)),
+        ("b", 3, 1, Some(66.66)),
+        ("c", 1_000_000, 1, Some(99.99)),
+        ("d", 7, 0, Some(100.0)),
+        ("e", 7, 7, Some(0.0)),
+        ("f", 7, 9, Some(0.0)),
+        ("g", 0, 0, None),
+    ];
+    for (release, started, crashed, _) in cases {
+        c.execute(
+            "INSERT INTO release_sessions VALUES (1, ?1, ?2, 'production', ?3, ?4, ?4, 0)",
+            params![HOUR, release, started, crashed],
+        )
+        .unwrap();
+    }
+    for user in 0..125 {
+        c.execute(
+            "INSERT INTO release_users VALUES (?1, 1, 'a', 'production', ?2, ?3)",
+            params![
+                HOUR - HOUR % 86_400_000,
+                user,
+                if user < 23 { CRASHED } else { 0 }
+            ],
+        )
+        .unwrap();
+    }
+    let got = releases(&c, Some(1), HOUR).unwrap();
+    for (release, started, crashed, expected) in cases {
+        let r = got.iter().find(|r| r.release == release).unwrap();
+        assert_eq!(
+            r.crash_free_sessions, expected,
+            "{crashed} crashed of {started}"
+        );
+    }
+    let a = got.iter().find(|r| r.release == "a").unwrap();
+    assert_eq!((a.users, a.crash_free_users), (125, Some(81.6)));
+}

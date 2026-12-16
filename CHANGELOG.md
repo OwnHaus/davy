@@ -13,6 +13,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 - Error retention deletes each batch of expired events with one statement, and the writer keeps SQLite's temporary files in memory, so the per-day counts of the 14 weeks cost it little: expired events go about as fast as they did without those counts. Keeping those files in memory also makes a bulk load of error events, 1,000 to a transaction, about a fifth faster, and storing events at the 1 to 64 a transaction the server commits about as fast as before.
 
+### Fixed
+
+- `release_health` floors `crash_free_sessions` and `crash_free_users` over integers, so an exact share is no longer shown a hundredth low: 23 crashed of 125 sessions answers 81.6, where it answered 81.59.
+
 ## 0.8.0 (2026-12-15)
 
 ### Added

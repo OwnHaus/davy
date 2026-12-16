@@ -1,7 +1,7 @@
 //! What `release_health` returns: per release and environment, how many
 //! sessions and users there were and how many of them crashed.
 
-use crate::event::Timestamp;
+use crate::{compare::view::percent_floor, event::Timestamp};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -83,15 +83,12 @@ pub fn releases(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "counts stay far below 2^52, where f64 is exact"
-)]
+/// Percent of `total` that did not crash, floored to two decimals over
+/// integers as a comparison floors it, so 23 crashed of 125 is 81.6.
 fn crash_free(crashed: i64, total: i64) -> Option<f64> {
-    (total > 0).then(|| {
-        let percent = 100.0 * (total - crashed.min(total)) as f64 / total as f64;
-        (percent * 100.0).floor() / 100.0
-    })
+    let total = u64::try_from(total).ok()?;
+    let crashed = u64::try_from(crashed).unwrap_or(0);
+    percent_floor(total.saturating_sub(crashed), total)
 }
 
 #[cfg(test)]

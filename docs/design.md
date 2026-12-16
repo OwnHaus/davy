@@ -1140,7 +1140,7 @@ session_seen(project_id INTEGER, sid BLOB, flags INTEGER, started INTEGER,
 
 - **Each session counts once.** One session arrives as several updates, each with the whole state so far. `session_seen` keeps the flags already counted for each session id (started, errored, crashed, abnormal), and an update adds only the new ones. A session first seen in a later update still counts as started, so a lost first update costs nothing. The row keeps the start the first update named, and later updates cannot change it, so they can neither move the session to another hour nor keep its row alive. The row goes when that start is more than 5 days old, the same moment the session stops being accepted, so a replay after that is refused instead of counted again.
 - **The hour is when the session started**, not when the update came, so a crash an hour into a session lands in the session's hour. A session that started more than 5 days ago or over an hour ahead is refused and counted in `client_reports` as `davy_out_of_window`.
-- **`errored` includes `crashed`**, as the SDKs count them. Crash-free sessions are `100 * (started - crashed) / started`, floored to two decimals.
+- **`errored` includes `crashed`**, as the SDKs count them. Crash-free sessions are `100 * (started - crashed) / started`, floored to two decimals over integers, so 23 crashed of 125 is 81.6 and never 81.59.
 - **Users** come only from `did`. Davy stores the first 8 bytes of BLAKE3 over the project id and the id, so the table holds no e-mail or user name and the same person in two projects is two values. A user counts once per release however many days they come back. `flags` remembers whether any of their sessions errored or crashed that day.
 - **Retention** is 90 days for `release_sessions` and `release_users`. The sweep deletes older rows.
 
@@ -4211,7 +4211,7 @@ Every cohort answers the same blocks, each left out when its dimension does not 
 - `started`, `errored`, `crashed`, `abnormal`. Each session counts once and in the hour it started, and `errored` includes `crashed` ("What else the SDKs send").
 - `crash_free`: `100 * (started - crashed) / started`, floored to two decimals, so a cohort is never shown crash-free that is not. Left out without sessions.
 - `errored_share`: `100 * errored / started`, floored to two decimals, the share of sessions an error touched. Left out without sessions.
-- Each number is rounded over integers, never over `f64`: 23 crashed of 125 started is 81.6, where a floor of `100 * 102 / 125` in `f64` gives 81.59. `release_health` floors in `f64` today and answers 81.59 there. Step 3 switches it to the same integer floor, so the two agree, with a CHANGELOG line: 23 crashed of 125 now answers 81.6, where it answered 81.59.
+- Each number is rounded over integers, never over `f64`: 23 crashed of 125 started is 81.6, where a floor of `100 * 102 / 125` in `f64` gives 81.59. `release_health` floors its crash-free sessions and users with the same integer floor, `compare::view::percent_floor`, so the two agree.
 
 **Users.** From `release_users`, over `users_days`:
 
