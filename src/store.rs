@@ -119,6 +119,19 @@ pub fn open(data: &Path) -> Result<Connection> {
     init(&mut c)?;
     Ok(c)
 }
+/// Keeps the temporary files of `c` in memory, as the writer thread's
+/// connection needs: [`Writer::start_with`] calls it. Inserting or deleting
+/// an event fires the triggers on `events`, so SQLite keeps a statement
+/// journal, a copy of each page the statement changes, and with the default
+/// `temp_store` one that outgrows 64 KiB goes to a temporary file, which
+/// every later statement of the transaction then writes too. Every
+/// statement the writer runs is bounded by its batch, so what it keeps in
+/// memory is bounded too. Migrations run on a connection of their own, and
+/// read connections keep the default, so a large sort of the `sql` tool or
+/// the web UI spills to disk. Timings under "Errors" in docs/design.md.
+pub fn temp_in_memory(c: &Connection) -> rusqlite::Result<()> {
+    c.pragma_update(None, "temp_store", "MEMORY")
+}
 /// Opens the database in `data` for a command that changes a few rows,
 /// such as `davy drop live`: it creates neither the directory nor the
 /// database and runs no migration. A missing store, or one an older or a

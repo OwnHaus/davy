@@ -138,7 +138,7 @@ async fn the_notifier_sends_a_channel_s_rows_in_order_and_marks_them_sent() {
     store::add(&c, Some(1), &Destination::Webhook(url), false, 0).unwrap();
     store::notify(&c, 1, &Notice::Test, 0).unwrap();
     store::notify(&c, 1, &Notice::Test, 0).unwrap();
-    let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8);
+    let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8).unwrap();
     let notifier = tokio::spawn(run(
         crate::store::open(&dir).unwrap(),
         Transports::new(Reach::Any, None).unwrap(),

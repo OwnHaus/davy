@@ -46,7 +46,7 @@ impl Rig {
         crate::store::create_project(&c, "shop").unwrap();
         let slack = Destination::Slack(CheckUrl::parse("https://hooks.example/x").unwrap());
         crate::alert::store::add(&c, Some(1), &slack, false, 0).unwrap();
-        let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8);
+        let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8).unwrap();
         let root = root("RDAP Root");
         let leaf = leaf(&root, HOST, "2029-01-01T00:00:00", "2031-01-01T00:00:00");
         let registry = Registry::start(&[&leaf, &root]).await;

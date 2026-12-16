@@ -37,7 +37,7 @@ struct Server {
 fn server(name: &str) -> Server {
     let end = time::now_ns() - HOUR_NS;
     let data = fixture::data(name, end);
-    let writer = store::Writer::start(store::open(&data).unwrap(), 64);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 64).unwrap();
     let defaults = Defaults {
         traces: Days::new(30).unwrap(),
         ..Defaults::default()

@@ -74,7 +74,7 @@ async fn site() -> Site {
 async fn site_at(main: &str) -> Site {
     let data = crate::test_support::scratch("status");
     let db = store::open(&data).unwrap();
-    let writer = store::Writer::start(store::open(&data).unwrap(), 1);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 1).unwrap();
     let budget = Budget::new(32 << 20);
     let public = url::Url::parse(&format!("https://{main}/")).unwrap();
     let (pages, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());

@@ -32,7 +32,7 @@ async fn counts_are_stored_while_a_writer_stops(name: &str, logs: bool) {
     let data = scratch(name);
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
-    let writer = store::Writer::start(store::open(&data).unwrap(), 16);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 16).unwrap();
     let log_writer = LogWriter::start(logs::dir(&data), 30, logs::store::no_overrides()).unwrap();
     let trace_writer = TraceWriter::start_on(
         crate::traces::store::dir(&data),
@@ -274,7 +274,7 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
     crash::write(&crash::dir(&data), &report).unwrap();
     let early = Early::install(&data);
     let (spans, _inbox) = trace_queue();
-    let writer = store::Writer::start(store::open(&data).unwrap(), 64);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 64).unwrap();
     let log_writer = LogWriter::start(logs::dir(&data), 30, logs::store::no_overrides()).unwrap();
     let app = App {
         keys: Arc::new(Keys::new(store::open(&data).unwrap())),
@@ -392,7 +392,7 @@ async fn the_rdap_task_runs_and_builds_its_client_once_a_monitor_names_a_domain(
         .with_domain(Some((domain, None)))
         .unwrap();
     monitor::store::add(&c, project.0, &web, 0).unwrap();
-    let writer = store::Writer::start(store::open(&data).unwrap(), 8);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 8).unwrap();
     let (built, building) = tokio::sync::oneshot::channel();
     let task = rdap(&data, &writer.sender, move || {
         built.send(()).unwrap();
@@ -454,7 +454,7 @@ async fn the_uptime_parts_reach_the_ui_and_mcp_as_serve_builds_them() {
     let web = monitor::NewMonitor::new("web", target, None).unwrap();
     monitor::store::add(&c, project.0, &web, 0).unwrap();
     let cookie = session_cookie(&c);
-    let writer = store::Writer::start(store::open(&data).unwrap(), 8);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 8).unwrap();
     let (spans, _inbox) = trace_queue();
     let app = App {
         keys: Arc::new(Keys::new(store::open(&data).unwrap())),

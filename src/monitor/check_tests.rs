@@ -253,7 +253,7 @@ async fn the_scheduler_checks_a_new_monitor_and_stores_the_result() {
     ));
     let m = NewMonitor::new("API", target, None).unwrap();
     let id = store::add(&c, 1, &m, 0).unwrap().id;
-    let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8);
+    let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8).unwrap();
     let scheduler = tokio::spawn(run(
         crate::store::open(&dir).unwrap(),
         readers(&dir).unwrap(),
@@ -304,7 +304,7 @@ impl Checker {
         let dir = crate::test_support::scratch(name);
         let c = crate::store::open(&dir).unwrap();
         crate::store::create_project(&c, "shop").unwrap();
-        let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8);
+        let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8).unwrap();
         let readers = Arc::new(readers(&dir).unwrap());
         Self {
             dir,

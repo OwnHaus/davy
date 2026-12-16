@@ -67,17 +67,18 @@ const BATCH: i64 = 200;
 /// row with every field at its limit is about 26 KB, so 50 rows are about
 /// 320 pages, which stays within the work of one batch of events.
 const UNLINK: i64 = 50;
-/// The work one batch of events may do, in units of about one event
-/// deleted, about 6 µs. An event costs 1, and 1 more per 4 KiB of payload,
-/// user id, release and environment, which SQLite frees page by page. Each
-/// of the last three is capped at ingest, but a row stored before its cap
-/// keeps its size. The first event of an issue in a batch
-/// costs [`ISSUE_WORK`] more, for the statements that keep the issue's
-/// counts and tags. So a batch stops after about 10 ms of work, and a sweep
-/// ends at most that much past its budget, however its events spread over
-/// issues. The feedback of a deleted issue is unlinked in batches of its
-/// own, see [`UNLINK`]. The costs come from the measurements in
-/// `docs/design.md`.
+/// The work one batch of events may do, in units of about 6 µs. An event
+/// costs 1, and 1 more per 4 KiB of payload, user id, release and
+/// environment, which SQLite frees page by page. Each of the last three is
+/// capped at ingest, but a row stored before its cap keeps its size. The
+/// first event of an issue in a batch costs [`ISSUE_WORK`] more, for the
+/// statements that keep the issue's counts and tags. So a batch stops after
+/// about 10 ms of work, and a sweep ends at most that much past its budget,
+/// however its events spread over issues. One statement deletes the batch,
+/// in which an event takes about 3 µs, less than its unit: the units bound
+/// how far a sweep runs past its budget, not how many events it deletes.
+/// The feedback of a deleted issue is unlinked in batches of its own, see
+/// [`UNLINK`]. The costs come from the measurements in `docs/design.md`.
 const WORK: i64 = 1_600;
 /// About 0.3 ms of page reads, what an issue a batch touches costs when its
 /// pages are not cached.
@@ -158,13 +159,16 @@ struct Taken {
 /// whether more may wait.
 fn events(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<bool> {
     let (ids, more) = pick(c, at, days, removed)?;
-    let mut delete = c.prepare_cached(
-        "DELETE FROM events WHERE id=?1
-         RETURNING project_id, issue_id, timestamp, received_at, environment, release",
-    )?;
-    let mut gone = Vec::with_capacity(ids.len());
-    for id in ids {
-        gone.push(delete.query_row([id], |r| {
+    // One statement for the batch, not one per event: a delete that fires
+    // the triggers on events keeps a statement journal, a copy of every
+    // page it changes, so a statement per event copied the same pages once
+    // per event. See "Errors" in docs/design.md.
+    let gone: Vec<Gone> = c
+        .prepare_cached(
+            "DELETE FROM events WHERE id IN (SELECT value FROM json_each(?1))
+             RETURNING project_id, issue_id, timestamp, received_at, environment, release",
+        )?
+        .query_map([serde_json::to_string(&ids)?], |r| {
             Ok(Gone {
                 project: r.get(0)?,
                 issue: r.get(1)?,
@@ -173,8 +177,8 @@ fn events(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<boo
                 environment: r.get(4)?,
                 release: r.get(5)?,
             })
-        })?);
-    }
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let mut issues: BTreeMap<i64, Taken> = BTreeMap::new();
     let mut tags: BTreeMap<(&str, &str, i64), (i64, i64)> = BTreeMap::new();
     for g in &gone {

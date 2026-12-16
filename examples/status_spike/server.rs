@@ -60,7 +60,7 @@ pub struct Server {
 /// built before it answers.
 pub async fn start(data: &Path) -> Result<Server> {
     let public = url::Url::parse(&format!("http://{}/", super::seed::MAIN))?;
-    let writer = store::Writer::start(store::open(data)?, 1024);
+    let writer = store::Writer::start(store::open(data)?, 1024)?;
     let logs = LogWriter::start(davy::logs::dir(data), 30, no_overrides())?;
     let steps = Arc::new(AtomicU64::new(0));
     let cache = StatusCache::new(

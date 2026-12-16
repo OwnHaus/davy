@@ -23,7 +23,7 @@ pub struct Server {
 impl Server {
     pub fn new(name: &str) -> Self {
         let root = crate::test_support::scratch(name);
-        let writer = Writer::start(store::open(&root).unwrap(), 8);
+        let writer = Writer::start(store::open(&root).unwrap(), 8).unwrap();
         let c = store::open(&root).unwrap();
         for slug in ["shop", "api"] {
             store::create_project(&c, slug).unwrap();

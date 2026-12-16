@@ -115,17 +115,21 @@ pub struct Writer {
     /// Held while a batch that changes `traces_days` is written, taken
     /// only when it is free.
     pub traces: TraceLock,
-    pub thread: thread::JoinHandle<()>,
+    /// Ends when every sender is dropped and gives the connection back.
+    pub thread: thread::JoinHandle<Connection>,
     /// Whether the thread is alive, not stuck in a batch and its writes
     /// reach the disk, for `/healthz`.
     pub beat: Beat,
 }
 impl Writer {
     /// A writer with the default cap on new issues.
-    pub fn start(c: Connection, capacity: usize) -> Self {
+    pub fn start(c: Connection, capacity: usize) -> Result<Self> {
         Self::start_with(c, capacity, NewIssues::default())
     }
-    pub fn start_with(mut c: Connection, capacity: usize, mut issues: NewIssues) -> Self {
+    /// A writer on `c`, with `issues` counting the new issues. It keeps the
+    /// temporary files of `c` in memory, see [`super::temp_in_memory`].
+    pub fn start_with(mut c: Connection, capacity: usize, mut issues: NewIssues) -> Result<Self> {
+        super::temp_in_memory(&c)?;
         let (sender, ingest) = crossbeam_channel::bounded::<Write>(capacity);
         let (ui, people) = crossbeam_channel::bounded::<Write>(UI_QUEUE);
         let retention = crate::retention::Lock::default();
@@ -162,15 +166,16 @@ impl Writer {
                 let _cut = cuts.hold();
                 runner.run(&mut c, deferred, &mut issues);
             }
+            c
         });
-        Self {
+        Ok(Self {
             sender,
             ui,
             retention,
             traces,
             thread,
             beat,
-        }
+        })
     }
 }
 

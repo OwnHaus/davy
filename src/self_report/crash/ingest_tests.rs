@@ -43,7 +43,7 @@ impl Store {
         let data = scratch(name);
         let mut c = store::open(&data).unwrap();
         let (own, _) = own::find_or_create(&mut c).unwrap();
-        let writer = store::Writer::start(c, 16);
+        let writer = store::Writer::start(c, 16).unwrap();
         Self {
             db: Mutex::new(store::open(&data).unwrap()),
             data,

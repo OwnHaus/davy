@@ -78,7 +78,7 @@ fn a_retention_change_waits_while_the_log_writer_deletes() {
     let root = crate::test_support::scratch("store-retention-lock");
     let c = open(&root).unwrap();
     let (api, _) = create_project(&c, "api").unwrap();
-    let writer = Writer::start(open(&root).unwrap(), 8);
+    let writer = Writer::start(open(&root).unwrap(), 8).unwrap();
     let deleting = writer.retention.hold();
     let change = Change {
         project: "api".into(),
@@ -120,7 +120,7 @@ fn errors_are_stored_while_a_trace_cut_holds_up_a_trace_retention_change() {
     let root = crate::test_support::scratch("store-trace-lock");
     let c = open(&root).unwrap();
     let (api, _) = create_project(&c, "api").unwrap();
-    let writer = Writer::start(open(&root).unwrap(), 8);
+    let writer = Writer::start(open(&root).unwrap(), 8).unwrap();
     let cutting = writer.traces.hold();
     let days = |logs: Option<u32>, traces: Option<u32>| Change {
         project: "api".into(),
@@ -363,7 +363,7 @@ async fn the_cap_counts_across_batches() {
     let root = crate::test_support::scratch("store-cap-batches");
     let c = open(&root).unwrap();
     create_project(&c, "api").unwrap();
-    let writer = Writer::start_with(open(&root).unwrap(), 8, NewIssues::new(2));
+    let writer = Writer::start_with(open(&root).unwrap(), 8, NewIssues::new(2)).unwrap();
     // Each job is its own batch: the next goes once the last is stored.
     for (n, message) in [(1, "first"), (2, "second"), (3, "third")] {
         let (job, outcome) = ingest(1, n, message, HOUR + i64::from(n));
@@ -385,7 +385,7 @@ async fn a_restart_keeps_the_counts_of_the_hour() {
     let c = open(&root).unwrap();
     create_project(&c, "api").unwrap();
     for (n, message) in [(1, "first"), (2, "second")] {
-        let writer = Writer::start_with(open(&root).unwrap(), 8, NewIssues::new(1));
+        let writer = Writer::start_with(open(&root).unwrap(), 8, NewIssues::new(1)).unwrap();
         let (job, outcome) = ingest(1, n, message, HOUR + i64::from(n));
         writer.sender.send(job).unwrap();
         assert_eq!(outcome.await.unwrap(), Ok(()));
@@ -413,7 +413,7 @@ fn writes_that_fail_on_the_disk_fail_the_writer_and_a_refused_job_does_not() {
     assert_eq!(beat.state(), State::Idle);
     // A read-only database stands for a disk that takes no writes.
     c.pragma_update(None, "query_only", true).unwrap();
-    let writer = Writer::start(c, 8);
+    let writer = Writer::start(c, 8).unwrap();
     for n in 1..=FAILED_WRITES {
         let (w, done) = job(n.into());
         writer.sender.send(w).unwrap();

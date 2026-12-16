@@ -8,6 +8,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 - The issue page shows the issue's last 14 weeks, a square per UTC day shaded by its events, with the day's count and the release with the most events of that day under the pointer or the arrow keys, and which days fall outside the project's error retention. `GET /ui/api/issues/{id}` gives them as `days`, `days_from` and `kept_from`. The upgrade to schema version 41 counts the stored events per day once, about 4 seconds per million events.
 
+### Changed
+
+- Error retention deletes each batch of expired events with one statement, and the writer keeps SQLite's temporary files in memory, so the per-day counts of the 14 weeks cost it little: expired events go about as fast as they did without those counts. Keeping those files in memory also makes a bulk load of error events, 1,000 to a transaction, about a fifth faster, and storing events at the 1 to 64 a transaction the server commits about as fast as before.
+
 ## 0.8.0 (2026-12-15)
 
 ### Added

@@ -539,7 +539,7 @@ async fn the_checker_sends_what_the_row_holds_when_the_check_starts() {
         ..Edit::default()
     };
     edit(&c, id, &moved, 0).unwrap();
-    let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8);
+    let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8).unwrap();
     let readers = Arc::new(readers(&dir).unwrap());
     check_and_store(
         any(),

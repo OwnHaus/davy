@@ -101,7 +101,7 @@ fn build_on(
     status: Arc<crate::status::cache::StatusCache>,
 ) -> Ui {
     let db = store::open(data).unwrap();
-    let writer = store::Writer::start(store::open(data).unwrap(), 1);
+    let writer = store::Writer::start(store::open(data).unwrap(), 1).unwrap();
     let ingest = Budget::new(32 << 20);
     let clock = Clock(Arc::new(Mutex::new(Instant::now())));
     let mut local = Local::new(store::open(data).unwrap(), writer.ui.clone())

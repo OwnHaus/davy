@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn only_the_writer_keeps_its_temporary_files_in_memory() {
+    let root = crate::test_support::scratch("store-temp");
+    let temp =
+        |c: &Connection| -> i64 { c.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap() };
+    let writer = Writer::start(open(&root).unwrap(), 1).unwrap();
+    assert_eq!(temp(&open(&root).unwrap()), 0);
+    drop((writer.sender, writer.ui));
+    assert_eq!(temp(&writer.thread.join().unwrap()), 2);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_store_that_a_newer_davy_migrated_is_refused_unchanged() {
     let root = crate::test_support::scratch("store-newer");
     let newer = i64::try_from(MIGRATIONS.len()).unwrap() + 1;

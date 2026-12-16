@@ -573,7 +573,7 @@ fn a_new_data_directory_is_readable_by_its_owner_only() {
 #[test]
 fn the_writer_keeps_the_payload_of_the_newest_event_of_each_batch() {
     let root = crate::test_support::scratch("writer-newest");
-    let writer = store::Writer::start(store::open(&root).unwrap(), 8);
+    let writer = store::Writer::start(store::open(&root).unwrap(), 8).unwrap();
     let c = store::open(&root).unwrap();
     store::create_project(&c, "shop").unwrap();
     let ingest = |messages: std::ops::Range<i64>| {

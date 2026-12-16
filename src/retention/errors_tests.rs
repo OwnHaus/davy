@@ -35,7 +35,7 @@ struct Server {
 impl Server {
     fn new(name: &str, projects: &[&str]) -> Self {
         let root = crate::test_support::scratch(name);
-        let writer = Writer::start(store::open(&root).unwrap(), 8);
+        let writer = Writer::start(store::open(&root).unwrap(), 8).unwrap();
         let c = store::open(&root).unwrap();
         for p in projects {
             store::create_project(&c, p).unwrap();

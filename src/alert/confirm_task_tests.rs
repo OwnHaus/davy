@@ -14,7 +14,7 @@ fn stored() -> (Connection, crate::store::Writer, i64) {
     let data = crate::test_support::scratch("confirm-task");
     let c = crate::store::open(&data).unwrap();
     let id = add(&c);
-    let writer = crate::store::Writer::start(crate::store::open(&data).unwrap(), 64);
+    let writer = crate::store::Writer::start(crate::store::open(&data).unwrap(), 64).unwrap();
     (c, writer, id)
 }
 

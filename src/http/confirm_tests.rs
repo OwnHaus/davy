@@ -30,7 +30,7 @@ struct Server {
 /// went out a minute ago, and a real writer.
 fn server() -> Server {
     let data = store_with_link();
-    let writer = store::Writer::start(store::open(&data).unwrap(), 64);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 64).unwrap();
     let sender = writer.sender.clone();
     serve(data, sender, Box::new(writer))
 }

@@ -44,7 +44,7 @@ fn log_writer(
 }
 
 /// Waits for each thread to end, and names the first that panicked.
-fn join<const N: usize>(threads: [(&str, std::thread::JoinHandle<()>); N]) -> anyhow::Result<()> {
+fn join<T, const N: usize>(threads: [(&str, std::thread::JoinHandle<T>); N]) -> anyhow::Result<()> {
     for (name, thread) in threads {
         thread.join().map_err(|panic| {
             let why = panic
@@ -424,7 +424,7 @@ pub async fn serve(
     // Before the writer starts, so this write is alone; status and the
     // doctor read it in their own processes.
     crate::quota::settings::record_span_default(&store::open(data)?, options.span_quota_default)?;
-    let writer = store::Writer::start_with(store::open(data)?, 1024, issues);
+    let writer = store::Writer::start_with(store::open(data)?, 1024, issues)?;
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let trace_writer = trace_writer(data, retention, writer.traces.clone())?;

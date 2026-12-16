@@ -29,7 +29,7 @@ fn api() -> Api {
     let data = crate::test_support::scratch("scrub-policy");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "a").unwrap();
-    let writer = Writer::start(c, 8);
+    let writer = Writer::start(c, 8).unwrap();
     let policies = Arc::new(settings::Cache::default());
     let router = settings::router(
         store::open(&data).unwrap(),

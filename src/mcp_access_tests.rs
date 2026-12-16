@@ -70,7 +70,7 @@ pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
-    let writer = store::Writer::start(store::open(&data).unwrap(), 64);
+    let writer = store::Writer::start(store::open(&data).unwrap(), 64).unwrap();
     let public = url::Url::parse("https://davy.example/").unwrap();
     let (db, notices) = (store::open(&data).unwrap(), store::open(&data).unwrap());
     let status = StatusCache::new(db, notices, public.clone(), Box::new(time::now_ms));

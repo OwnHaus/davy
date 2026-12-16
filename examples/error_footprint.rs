@@ -279,7 +279,7 @@ impl Real {
         let c = store::open(data)?;
         let (project, _) = store::create_project(&c, "bench")?;
         Ok(Self {
-            writer: store::Writer::start(store::open(data)?, 1024),
+            writer: store::Writer::start(store::open(data)?, 1024)?,
             c,
             project,
             budget: Budget::new(1 << 20),
