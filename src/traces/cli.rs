@@ -322,7 +322,7 @@ fn notes(err: &mut impl Write, read: &Read, left_out: u64) -> Result<()> {
         )?;
     }
     if let Some(cold) = &read.cold {
-        writeln!(err, "{}", cold.line())?;
+        writeln!(err, "{}", cold.line_of("spans"))?;
     }
     Ok(())
 }

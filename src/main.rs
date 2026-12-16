@@ -1,6 +1,6 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use davy::{
-    alert, context, feedback, install, issues, ledger,
+    alert, compare, context, feedback, install, issues, ledger,
     logs::{
         self, LogLevel,
         store::{
@@ -125,6 +125,10 @@ enum Command {
     Trace(traces::cli::Trace),
     /// Searches spans, or counts them per group.
     Traces(traces::cli::Traces),
+    /// Compares 2 to 6 cohorts over one window: errors, sessions, users and
+    /// spans. Not finished, so hidden and off.
+    #[command(hide = true)]
+    Compare(compare::cli::Args),
     /// Prints what each project stores, how fast it grows and when the disk
     /// fills. Opens the database read-only, so it runs next to `davy serve`.
     Usage(davy::usage::Args),
@@ -366,6 +370,7 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::Logs(args) => logs(&mut out.lock(), args)?,
         Command::Trace(a) => traces::cli::trace(&mut out.lock(), &mut std::io::stderr(), &a)?,
         Command::Traces(a) => traces::cli::traces(&mut out.lock(), &mut std::io::stderr(), &a)?,
+        Command::Compare(a) => compare::cli::run(&mut out.lock(), &mut std::io::stderr(), &a)?,
         Command::Crash { data } => davy::self_report::crash::test_panic(&data),
         Command::Usage(args) => davy::usage::run(&mut out.lock(), &args)?,
         Command::Backup(args) => davy::backup::cli::backup(&mut out.lock(), args)?,

@@ -481,6 +481,17 @@ PY
 STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$URL/mcp")
 [ "$STATUS" = 401 ] || { echo "MCP without token gave $STATUS"; exit 1; }
 node "$ROOT/e2e/mcp.mjs" "$URL" "$TOKEN" "$NOISY"
+# davy compare through main, next to the server, as mcp.mjs asked the tool.
+"$BIN" compare release e2e@2 e2e@1 --project health --since 1d --data "$SCRATCH/data" --unstable-compare --json > "$SCRATCH/compare.json"
+python3 - "$SCRATCH/compare.json" <<'PY'
+import json,sys
+a=json.load(open(sys.argv[1]))
+assert a['dimension']=='release' and [c['value'] for c in a['cohorts']]==['e2e@2','e2e@1'],a
+print('compare CLI: verified the answer of two releases')
+PY
+CODE=0
+"$BIN" compare release e2e@2 e2e@1 --project health --data "$SCRATCH/data" >"$SCRATCH/compare-off.out" 2>"$SCRATCH/compare-off.err" || CODE=$?
+[ "$CODE" = 1 ] && [ ! -s "$SCRATCH/compare-off.out" ] && grep -q 'davy compare is not finished, so it is off in this release' "$SCRATCH/compare-off.err" || { echo "compare without --unstable-compare exited $CODE"; cat "$SCRATCH/compare-off.err"; exit 1; }
 # The command the view printed for -x works as printed, slug and all.
 sh "$SCRATCH/retention-x.sh" > "$SCRATCH/retention-x.json"
 "$BIN" usage --data "$SCRATCH/data" --project=-x --view savings --json > "$SCRATCH/fit.json"

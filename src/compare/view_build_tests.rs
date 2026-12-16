@@ -481,6 +481,13 @@ fn errors_and_sessions_start_where_their_retention_does() {
     assert_eq!(sql_counts(&v), [(0, 0.0, 0, None); 2]);
     assert!(v.cohorts.iter().all(|c| c.seen.is_none()), "{v:?}");
     assert_eq!(v.unscanned_to, None);
+    // Spans kept 30 days keep none of it either, so the values are not
+    // blamed for matching nothing.
+    assert_eq!(to_json(&v.from)["spans"], json!(WINDOW.1));
+    assert_eq!(
+        v.notes.last().unwrap(),
+        "no source keeps any of the window, so nothing matched \"1.5.0\", \"1.4.0\": retention deleted what is older, and a later since reads what is kept."
+    );
 }
 
 #[test]

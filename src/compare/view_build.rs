@@ -203,6 +203,9 @@ fn assemble(
         .distribution
         .then(|| bins::of(&spans.cohorts.iter().map(|s| &s.hist).collect::<Vec<_>>()))
         .flatten();
+    // Every source read keeps none of the window, so nothing was read.
+    let none_kept = counts.as_ref().is_none_or(|c| c.read.is_none())
+        && spans.from.as_deref() == Some(time::rfc3339(w.until()).as_str());
     let from = from(w, counts.as_ref(), spans.from);
     let users_days = counts.as_ref().and_then(|c| c.read).map(|r| {
         let (first, last) = r.users_days();
@@ -256,7 +259,15 @@ fn assemble(
         until: time::rfc3339(w.until()),
         hours: w.hours(),
         users_days,
-        notes: notes(resolved, &cohorts, users_cut, cut || users_cut),
+        notes: notes(
+            resolved,
+            &cohorts,
+            users_cut,
+            Coverage {
+                cut: cut || users_cut,
+                none_kept,
+            },
+        ),
         cohorts,
         edges_ms: shared.map(|b| b.edges_ms),
         from,
@@ -266,11 +277,21 @@ fn assemble(
     }
 }
 
+/// How much of the window the reads covered.
+#[derive(Clone, Copy)]
+struct Coverage {
+    /// A budget cut a source.
+    cut: bool,
+    /// Every source read keeps none of the window, so none was read.
+    none_kept: bool,
+}
+
 /// What the numbers alone do not say: the releases picked, how far to
 /// trust a percentile, why one is left out, the users left out and the
-/// values that matched nothing, in what was read when a budget `cut` a
-/// source.
-fn notes(resolved: &Resolved, cohorts: &[Cohort], users_cut: bool, cut: bool) -> Vec<String> {
+/// values that matched nothing, in what was read when a budget cut a
+/// source, and not blaming the values when no source keeps any of the
+/// window.
+fn notes(resolved: &Resolved, cohorts: &[Cohort], users_cut: bool, read: Coverage) -> Vec<String> {
     let mut notes = Vec::new();
     if resolved.picked
         && let (Some((_, slug)), [newer, older, ..]) = (&resolved.project, cohorts)
@@ -300,8 +321,13 @@ fn notes(resolved: &Resolved, cohorts: &[Cohort], users_cut: bool, cut: bool) ->
         .filter(|c| nothing(c))
         .map(|c| format!("{:?}", c.value))
         .collect();
-    if !empty.is_empty() {
-        let read = if cut {
+    if read.none_kept {
+        notes.push(format!(
+            "no source keeps any of the window, so nothing matched {}: retention deleted what is older, and a later since reads what is kept.",
+            empty.join(", ")
+        ));
+    } else if !empty.is_empty() {
+        let read = if read.cut {
             " in what was read before a budget ran out"
         } else {
             ""

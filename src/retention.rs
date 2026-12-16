@@ -10,6 +10,7 @@
 
 pub mod errors;
 mod lock;
+pub mod recorded;
 
 pub use errors::ErrorDays;
 pub use lock::{CLI_WAIT, Held, Lock, SERVER_WAIT};

@@ -106,7 +106,7 @@ fn dimension_refuses_a_path_a_span_query_cannot_name() {
         );
     }
     assert_eq!(Dimension::parse("attributes.a\\b"), Err(refusal('\\')));
-    for path in ["http.route", "k8s.pod-name", "a/b@c#d", "região", "a\tb"] {
+    for path in ["http.route", "k8s.pod-name", "a/b@c#d", "região"] {
         assert_eq!(
             Dimension::parse(&format!("attributes.{path}")),
             Ok(Dimension::Attribute(path.to_owned())),
@@ -128,6 +128,26 @@ fn field_of(query: &str) -> Option<String> {
 }
 
 #[test]
+fn dimension_refuses_a_control_character_and_names_it_escaped() {
+    for c in ['\t', '\n', '\x1b', '\x7f', '\u{85}'] {
+        let refused = Dimension::parse(&format!("attributes.a{c}cb")).unwrap_err();
+        assert_eq!(
+            refused,
+            format!(
+                "cannot compare by an attribute path holding {c:?}: a path holds no control character"
+            )
+        );
+        assert!(!refused.contains(c), "{refused:?}");
+    }
+    // Every refusal that names the dimension gets it from a parsed one.
+    let refused = Question::parse("attributes.a\x1bcb", None, None).unwrap_err();
+    assert!(
+        refused.ends_with("a path holds no control character"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn dimension_takes_a_path_exactly_when_a_span_query_takes_it_as_a_field() {
     let mut chars: Vec<char> = (0..128_u8).map(char::from).collect();
     chars.extend(['é', '日', '\u{a0}', '\u{2028}', '\u{3000}', '\u{feff}']);
@@ -135,8 +155,9 @@ fn dimension_takes_a_path_exactly_when_a_span_query_takes_it_as_a_field() {
         let field = format!("attributes.a{c}b");
         let queried = field_of(&format!("{field}:\"x\"")).as_deref() == Some(field.as_str());
         // The grammar keeps a backslash before a letter, but before `:` it
-        // escapes it, so a path that ends in one could not be written.
-        let taken = queried && c != '\\';
+        // escapes it, so a path that ends in one could not be written. A
+        // control character is refused though the grammar takes some.
+        let taken = queried && c != '\\' && !c.is_control();
         assert_eq!(Dimension::parse(&field).is_ok(), taken, "{c:?}");
     }
 }

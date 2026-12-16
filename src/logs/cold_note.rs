@@ -1,5 +1,6 @@
 //! What a search or count read of the cold tier, as `search_logs`,
-//! `count_logs` and `davy logs` report it.
+//! `count_logs` and `davy logs` report it, and the span tools and
+//! commands of the cold spans.
 
 use super::ColdScan;
 use crate::time::rfc3339;
@@ -16,8 +17,9 @@ pub struct ColdNote {
     pub scan_ms: u64,
     /// Rows decompressed and checked.
     pub rows_read: u64,
-    /// When the time budget ran out: logs from the window's start to here
-    /// may be missing. Absent when every cold day was read.
+    /// When the time budget ran out or the store stopped the read: what
+    /// was read, logs or spans, from the window's start to here may be
+    /// missing. Absent when every cold day was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unscanned_to: Option<String>,
     /// Files, blocks and rows left out because a check failed.
@@ -58,10 +60,15 @@ impl From<&ColdScan> for ColdNote {
 }
 
 impl ColdNote {
-    /// One line for a person.
+    /// One line for a person, of a read of logs.
     pub fn line(&self) -> String {
+        self.line_of("logs")
+    }
+
+    /// [`ColdNote::line`] of a read of `what`, such as `spans`.
+    pub fn line_of(&self, what: &str) -> String {
         let mut parts = vec![format!(
-            "cold logs from {} to {}: {} rows read in {} ms",
+            "cold {what} from {} to {}: {} rows read in {} ms",
             self.cold_from, self.cold_to, self.rows_read, self.scan_ms
         )];
         if let Some(to) = &self.unscanned_to {
@@ -70,7 +77,7 @@ impl ColdNote {
             } else {
                 "the time budget ran out"
             };
-            parts.push(format!("{why}, so logs up to {to} may be missing"));
+            parts.push(format!("{why}, so {what} up to {to} may be missing"));
         }
         if self.corrupt_blocks + self.corrupt_files > 0 {
             parts.push(format!(

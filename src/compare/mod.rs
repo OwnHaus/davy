@@ -4,6 +4,7 @@
 //! docs/design.md.
 
 pub mod bins;
+pub mod cli;
 pub mod errors;
 pub mod rollup;
 pub mod sessions;
@@ -50,7 +51,9 @@ impl Dimension {
     /// `attributes.<path>`, the path as span stats take it: at most
     /// [`MAX_PATH_PARTS`] parts and [`MAX_PATH_BYTES`]. A path holds no
     /// character of [`PATH_REFUSED`], so a cohort can be asked of
-    /// `search_spans` as `attributes.<path>:"value"`.
+    /// `search_spans` as `attributes.<path>:"value"`, and no control
+    /// character, so a refusal or a table that names the dimension prints
+    /// it as given.
     pub fn parse(s: &str) -> Result<Self, String> {
         Ok(match s {
             "release" => Self::Release,
@@ -64,6 +67,11 @@ impl Dimension {
                         return Err(format!(
                             "cannot compare by an attribute path of {parts} parts and {} bytes: a path has at most {MAX_PATH_PARTS} parts and {MAX_PATH_BYTES} bytes",
                             path.len()
+                        ));
+                    }
+                    if let Some(c) = path.chars().find(|c| c.is_control()) {
+                        return Err(format!(
+                            "cannot compare by an attribute path holding {c:?}: a path holds no control character"
                         ));
                     }
                     if let Some(c) = path.chars().find(|c| PATH_REFUSED.contains(c)) {

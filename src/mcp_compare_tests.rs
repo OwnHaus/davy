@@ -454,3 +454,63 @@ async fn no_payload_user_or_value_not_asked_for_shows_in_any_answer() {
         }
     }
 }
+
+/// `davy compare --json` with `args`, over the data of `s`.
+fn cli_json(s: &Server, args: &[&str]) -> String {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        compare: crate::compare::cli::Args,
+    }
+    let data = s.data.to_str().unwrap();
+    let fixed = ["davy", "--unstable-compare", "--json", "--data", data];
+    let cli = <Cli as clap::Parser>::try_parse_from(fixed.iter().chain(args)).unwrap();
+    let hour = std::time::Duration::from_secs(3_600);
+    let budget = crate::compare::view::Budget {
+        sqlite: hour,
+        spans: hour,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    crate::compare::cli::show(&mut out, &mut err, &cli.compare, time::now_ns(), budget).unwrap();
+    assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+    String::from_utf8(out).unwrap()
+}
+
+#[tokio::test]
+async fn davy_compare_json_prints_the_answer_byte_for_byte() {
+    let s = server(Some(ADMIN));
+    let h = hour();
+    seed(&s, h);
+    let (since, until) = window(h);
+    let window = ["--since", &since, "--until", &until];
+    let calls: [(Value, &[&str]); 3] = [
+        (
+            json!({"dimension": "release", "project": "api", "distribution": true}),
+            &["release", "--project", "api", "--distribution"],
+        ),
+        (
+            json!({"dimension": "service", "project": "api",
+                   "values": ["api", "MARK-service-6"], "segment": false}),
+            &[
+                "service",
+                "api",
+                "MARK-service-6",
+                "--project",
+                "api",
+                "--all-spans",
+            ],
+        ),
+        (
+            json!({"dimension": "release", "project": "api", "values": ["2.0", "9.9"]}),
+            &["release", "2.0", "9.9", "--project", "api"],
+        ),
+    ];
+    for (mut args, flags) in calls {
+        args["since"] = json!(since);
+        args["until"] = json!(until);
+        let (text, error) = s.call(ADMIN, "compare_cohorts", args).await;
+        assert!(!error, "{text}");
+        let printed = cli_json(&s, &[flags, &window[..]].concat());
+        assert_eq!(printed, format!("{text}\n"));
+    }
+}

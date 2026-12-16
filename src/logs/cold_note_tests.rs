@@ -50,3 +50,29 @@ fn a_note_gives_times_in_rfc_3339_and_failures_only_when_some() {
         "; the cold store did not answer, so logs up to 2026-11-18T22:13:20Z may be missing"
     ));
 }
+
+#[test]
+fn a_note_of_spans_names_spans_in_every_part() {
+    let short = ColdNote {
+        cold_from: "2026-11-18T00:00:00Z".to_owned(),
+        cold_to: "2026-11-18T23:59:59.999999999Z".to_owned(),
+        scan_ms: 7,
+        rows_read: 35,
+        unscanned_to: Some("2026-11-18T12:00:00Z".to_owned()),
+        corrupt_files: 0,
+        corrupt_blocks: 0,
+        corrupt_rows: 0,
+        store_failed: false,
+    };
+    assert_eq!(
+        short.line_of("spans"),
+        "cold spans from 2026-11-18T00:00:00Z to 2026-11-18T23:59:59.999999999Z: 35 rows read in 7 ms; the time budget ran out, so spans up to 2026-11-18T12:00:00Z may be missing"
+    );
+    let stopped = ColdNote {
+        store_failed: true,
+        ..short
+    };
+    assert!(stopped.line_of("spans").ends_with(
+        "; the cold store did not answer, so spans up to 2026-11-18T12:00:00Z may be missing"
+    ));
+}
