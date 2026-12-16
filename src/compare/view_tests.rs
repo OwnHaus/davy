@@ -276,6 +276,7 @@ fn the_example_of_the_design_is_what_a_view_prints() {
             "Percentiles are within 1% and counts are of the spans stored, never scaled."
                 .to_owned(),
         ],
+        read: Read::default(),
     };
     assert_eq!(
         serde_json::to_value(&view).unwrap(),
@@ -332,6 +333,11 @@ fn a_view_names_edges_bins_and_sources_and_leaves_out_what_it_has_not() {
         cold: None,
         sample_rate: None,
         notes: Vec::new(),
+        // The web UI's fields, never in the answer of the tool or the CLI.
+        read: Read {
+            users_cut: true,
+            none_kept: true,
+        },
     };
     assert_eq!(
         serde_json::to_value(&projects).unwrap(),

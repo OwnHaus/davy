@@ -850,3 +850,157 @@ url: string | null, };
 export type StatusConflict = { error: string, newer: StatusNewer | null, preview: StatusDraft | null, };
 
 export type StatusNewer = { id: number, state: string, words: string, body: string, published: string | null, };
+
+export type CompareValue = { value: string, 
+/**
+ * When a release was first seen, in RFC 3339: when its first error
+ * event was received or the start of the hour of its first session,
+ * whichever is earlier, so at or up to an hour before its first
+ * event or session.
+ */
+seen?: string, };
+
+export type CompareValues = { values: Array<CompareValue>, cold?: ColdNote, 
+/**
+ * When a budget ran out or the store failed: spans that end up to
+ * here may be missing, RFC 3339.
+ */
+unscanned_to?: string, };
+
+export type ColdNote = { 
+/**
+ * The part of the window that lies in cold days read.
+ */
+cold_from: string, cold_to: string, 
+/**
+ * How long reading cold files took.
+ */
+scan_ms: number, 
+/**
+ * Rows decompressed and checked.
+ */
+rows_read: number, 
+/**
+ * When the time budget ran out or the store stopped the read: what
+ * was read, logs or spans, from the window's start to here may be
+ * missing. Absent when every cold day was read.
+ */
+unscanned_to?: string, 
+/**
+ * Files, blocks and rows left out because a check failed.
+ */
+corrupt_files?: number, corrupt_blocks?: number, corrupt_rows?: number, 
+/**
+ * True when the object store failed or could not be reached and
+ * stopped the read at `unscanned_to`, not the time budget.
+ */
+store_failed?: boolean, };
+
+export type SampleRate = { low: number, high: number, };
+
+export type CompareDays = { from: string, to: string, };
+
+export type PerSource = { errors?: string, sessions?: string, spans?: string, };
+
+export type CohortSeen = { from: string, to: string, };
+
+export type TopIssue = { id: number, title: string, events: number, 
+/**
+ * No other cohort of the call has an event of it in the window. Left
+ * out when the budget cut the errors, as another cohort's events of
+ * it may be in the days left unread, and for projects, which never
+ * share an issue.
+ */
+only_here?: boolean, };
+
+export type CohortErrors = { events: number, 
+/**
+ * Those of level `fatal` or `error`.
+ */
+errors: number, per_hour: number, 
+/**
+ * Left out without sessions.
+ */
+per_1k_sessions?: number, issues: number, top_issues: Array<TopIssue>, };
+
+export type CohortSessions = { started: number, 
+/**
+ * With an error, crashed ones too.
+ */
+errored: number, crashed: number, abnormal: number, 
+/**
+ * Percent, left out without sessions.
+ */
+crash_free?: number, 
+/**
+ * Percent, left out without sessions.
+ */
+errored_share?: number, };
+
+export type CohortUsers = { users: number, errored_users: number, crashed_users: number, 
+/**
+ * Percent.
+ */
+crash_free_users: number, };
+
+export type CohortSpans = { count: number, errors: number, 
+/**
+ * Failed spans over spans, 0 to 1.
+ */
+error_rate: number, 
+/**
+ * Left out without spans.
+ */
+p50_ms?: number, 
+/**
+ * Left out under [`MIN_SPANS_P95`] spans.
+ */
+p95_ms?: number, 
+/**
+ * Left out under [`MIN_SPANS_P99`] spans.
+ */
+p99_ms?: number, max_ms?: number, };
+
+export type Cohort = { value: string, 
+/**
+ * The first and last hour that holds an event or a session of it.
+ */
+seen?: CohortSeen, errors?: CohortErrors, sessions?: CohortSessions, 
+/**
+ * Left out when the cohort has no user, or the users read was cut.
+ */
+users?: CohortUsers, spans?: CohortSpans, 
+/**
+ * Spans per bin between `edges_ms`, with `distribution` only.
+ */
+bins?: Array<number>, };
+
+export type ComparePage = { 
+/**
+ * Users are left out of every cohort, as their read ran out of time.
+ */
+users_cut: boolean, 
+/**
+ * No source read keeps any of the window, so nothing could match.
+ */
+none_kept: boolean, dimension: string, project?: string, since: string, until: string, hours: number, 
+/**
+ * The days users are counted over, for a dimension with sessions.
+ */
+users_days?: CompareDays, 
+/**
+ * In the order of the values, or the newest release first.
+ */
+cohorts: Array<Cohort>, 
+/**
+ * The edges every cohort's `bins` share, with `distribution` only.
+ */
+edges_ms?: Array<number>, 
+/**
+ * Where a source starts later than `since`, as it keeps no older data.
+ */
+from?: PerSource, 
+/**
+ * Where a budget cut a source: what ends before it may be missing.
+ */
+unscanned_to?: PerSource, cold?: ColdNote, sample_rate?: SampleRate, notes: Array<string>, };

@@ -4315,11 +4315,11 @@ A new tool and not an extension of `release_health`: that tool lists every relea
 
 ### Web UI
 
-**Route.** `/compare?project&dimension&value&value&since&until&all` (each `value` once per cohort, `all` for every span). The URL holds the whole comparison, so a link shows what its sender saw. The page is lazy-loaded, as the usage page is: it holds a chart part no other page uses, and `scripts/ui` prints the first visit's script with and without it in the UI step.
+**Route.** `/compare?project&dimension&value&value&since&until&all` (each `value` once per cohort, `all` for every span). The URL holds the whole comparison, so a link shows what its sender saw. The page is lazy-loaded, as the usage page is: it holds a chart part no other page uses. What it adds to the first visit is measured with `scripts/ui <dir>`, which prints the first visit's script, once with the route and once without it.
 
 **API.**
 
-- `GET /ui/api/compare?project&dimension&value...&since&until&segment` answers `ComparePage`: what `compare_cohorts` answers with `distribution` always on. A refusal of the tool is `400` with its text. An unknown project or one being removed is `404`.
+- `GET /ui/api/compare?project&dimension&value...&since&until&segment` answers `ComparePage`: what `compare_cohorts` answers with `distribution` always on, and `users_cut` and `none_kept`, the states two of its notes put in words, as booleans, so the page never reads the words. The tool and the CLI answer without them. A refusal of the tool is `400` with its text. An unknown project or one being removed is `404`.
 - `GET /ui/api/compare/values?project&dimension&since&until` answers `{values: [{value, seen?}], cold?, unscanned_to?}`, at most 50, for the builder. `release`: the project's releases first seen before `until`, newest first, by the same statement as the default releases, so `seen` is when the release was first seen, at or up to an hour before its first event or session. `environment`: the environments in `issue_tags` of the project's issues, whatever their time, and in `release_sessions` of the window, the most recently seen first, so 50 names of junk seen once long ago cannot push out the one in use. The tags are read through the project's issues and the index `issue_tags_issue`, forced with `INDEXED BY`, so the read never scans `issue_tags` of other projects. `service`: `span_stats` by service over the window's segments, the most spans first, without the empty service. `project`: the projects the person sees. `attributes.<path>`: none, as listing an attribute's values reads stored documents, so the builder takes typed values there. Releases, environments and services are read within 1 s, the SQLite lists under the progress handler's interrupt. A list cut by the budget says so as a stats answer does: `unscanned_to` names the last instant it did not read, the window's last nanosecond for a SQLite list, which comes back empty, and `cold` names the cold spans a service list left out.
 - Both are `GET` behind the session cookie, hold one of the 8 places of the log search, and enter the route list `PROTECTED` in `src/ui/mod.rs` and the trust boundaries table of `docs/architecture.md`.
 
@@ -4339,7 +4339,7 @@ A new tool and not an extension of `release_health`: that tool lists every relea
 
 - No comparison yet: the builder and one sentence, "Pick a dimension and 2 to 6 values to compare them side by side."
 - A dimension without errors or sessions says once above the cards: "Services and span attributes are compared by their spans only. Errors and sessions are counted per release, environment and project."
-- A cohort that matched nothing: its card says "Nothing in this window" and suggests checking the spelling, with a link to the values list.
+- A cohort that matched nothing: its card says "Nothing in this window" and suggests checking the spelling, with a link to the values seen in the window of the comparison shown. When a budget cut a read it says "Nothing in what was read of this window" and that a shorter window reads it all. When no source keeps any of the window it says so and blames no value.
 - No spans in the window: the latency block says so and links to the setup page.
 - A cut: a note above the cards for each source with `unscanned_to` ("Spans that end before 12 Dec 14:00 were not all read: a shorter window reads them all"), and one when users were left out. Cut numbers are never shown as whole.
 - A `400` shows the tool's text under the builder. A `429` shows "Too many comparisons at once" with a Try again button.

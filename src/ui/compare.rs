@@ -12,7 +12,7 @@ use crate::{
     compare::{
         Dimension, Question, Refused, Window,
         values::{self, Ask},
-        view::{self, Budget, Call},
+        view::{self, Budget, Call, CompareView},
     },
     http::internal,
     retention::Defaults,
@@ -26,7 +26,33 @@ use axum::{
     response::Response,
     routing::get,
 };
+use serde::Serialize;
 use std::sync::Arc;
+
+/// A comparison as `compare_cohorts` answers it, and the states its notes
+/// put in words as fields, so the page never reads the words.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ComparePage {
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    pub view: CompareView,
+    /// Users are left out of every cohort, as their read ran out of time.
+    pub users_cut: bool,
+    /// No source read keeps any of the window, so nothing could match.
+    pub none_kept: bool,
+}
+
+impl From<CompareView> for ComparePage {
+    fn from(view: CompareView) -> Self {
+        let read = view.read;
+        Self {
+            view,
+            users_cut: read.users_cut,
+            none_kept: read.none_kept,
+        }
+    }
+}
 
 /// The compare routes, none when `reads` has them off, so both answer
 /// `404` as an unknown route does. Projects without a retention of their
@@ -73,7 +99,7 @@ async fn compare(State(c): State<Arc<Compare>>, uri: Uri) -> Result<Response, Re
             view::build(data, &call, defaults, now, Budget::SERVED)
         })
         .await?;
-    json(&page)
+    json(&ComparePage::from(page))
 }
 
 async fn values(State(c): State<Arc<Compare>>, uri: Uri) -> Result<Response, Refusal> {

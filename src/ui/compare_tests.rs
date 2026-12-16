@@ -14,6 +14,7 @@ use crate::{
     retention::{Days, Defaults},
     store, time,
     traces::{AttrValue, SAMPLE_RATE, Span, SpanKind, SpanSource, SpanStatus, view::fixture},
+    ui::compare::ComparePage,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -165,7 +166,7 @@ fn built(
         distribution: true,
     };
     let view = view::build(data, &call, retention(), time::now_ns(), Budget::SERVED).unwrap();
-    serde_json::to_value(view).unwrap()
+    serde_json::to_value(ComparePage::from(view)).unwrap()
 }
 
 /// A comparison asked: the dimension, the project, the values and

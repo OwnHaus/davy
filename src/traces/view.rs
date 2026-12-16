@@ -399,12 +399,15 @@ pub fn kind(k: SpanKind) -> &'static str {
 
 /// The cold note and the cut of a read, as the log tools give them.
 #[derive(Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Read {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub cold: Option<ColdNote>,
     /// When a budget ran out or the store failed: spans that end up to
     /// here may be missing, RFC 3339.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub unscanned_to: Option<String>,
 }
 

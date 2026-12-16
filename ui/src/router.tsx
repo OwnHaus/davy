@@ -18,6 +18,7 @@ import { NotFound, setupOpen, setupQuery } from "./pages/Shell";
 import { Welcome } from "./pages/Welcome";
 import {
   alertsSearch,
+  compareSearch,
   issueSearch,
   issuesSearch,
   ledgerSearch,
@@ -62,6 +63,14 @@ const routes = [
     path: "/usage",
     validateSearch: usageSearch,
     component: lazyRouteComponent(() => import("./pages/Usage"), "Usage"),
+  }),
+  // Comparing cohorts, lazy as usage is, as no other page draws its cards.
+  // No link leads here until comparing is on in every server.
+  createRoute({
+    getParentRoute: () => root,
+    path: "/compare",
+    validateSearch: compareSearch,
+    component: lazyRouteComponent(() => import("./pages/Compare"), "Compare"),
   }),
   // In the main bundle, not loaded when opened as Usage is: a second lazy
   // page splits the code both share into one more chunk the first visit

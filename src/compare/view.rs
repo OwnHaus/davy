@@ -20,36 +20,59 @@ pub const TOP_ISSUES: usize = 5;
 /// A comparison. Times are RFC 3339, durations milliseconds with three
 /// decimals.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CompareView {
     pub dimension: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub project: Option<String>,
     pub since: String,
     pub until: String,
     pub hours: u64,
     /// The days users are counted over, for a dimension with sessions.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub users_days: Option<Days>,
     /// In the order of the values, or the newest release first.
     pub cohorts: Vec<Cohort>,
     /// The edges every cohort's `bins` share, with `distribution` only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub edges_ms: Option<Vec<f64>>,
     /// Where a source starts later than `since`, as it keeps no older data.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub from: Option<PerSource>,
     /// Where a budget cut a source: what ends before it may be missing.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub unscanned_to: Option<PerSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub cold: Option<ColdNote>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub sample_rate: Option<SampleRate>,
     pub notes: Vec<String>,
+    /// What `notes` says of the reads, for the web UI to read as fields.
+    /// Not in the answer of the tool or the CLI, which say it in words.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub read: Read,
+}
+
+/// The states of the reads that `notes` puts in words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Read {
+    /// The users read ran out of its budget, so every cohort leaves them out.
+    pub users_cut: bool,
+    /// Every source read keeps none of the window, so none was read.
+    pub none_kept: bool,
 }
 
 /// UTC days, both included, as `2026-12-08`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CompareDays"))]
 pub struct Days {
     pub from: String,
     pub to: String,
@@ -57,38 +80,50 @@ pub struct Days {
 
 /// An RFC 3339 time per source, each left out where it has none.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PerSource {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub errors: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub sessions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub spans: Option<String>,
 }
 
 /// One cohort: the records of one value.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Cohort {
     pub value: String,
     /// The first and last hour that holds an event or a session of it.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub seen: Option<Seen>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub errors: Option<Errors>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub sessions: Option<Sessions>,
     /// Left out when the cohort has no user, or the users read was cut.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub users: Option<Users>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub spans: Option<Spans>,
     /// Spans per bin between `edges_ms`, with `distribution` only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub bins: Option<Vec<u64>>,
 }
 
 /// The start of the first and of the last hour, RFC 3339.
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CohortSeen"))]
 pub struct Seen {
     pub from: String,
     pub to: String,
@@ -96,6 +131,7 @@ pub struct Seen {
 
 /// Error events of a cohort, of any level.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CohortErrors"))]
 pub struct Errors {
     pub events: u64,
     /// Those of level `fatal` or `error`.
@@ -103,6 +139,7 @@ pub struct Errors {
     pub per_hour: f64,
     /// Left out without sessions.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub per_1k_sessions: Option<f64>,
     pub issues: u64,
     pub top_issues: Vec<TopIssue>,
@@ -110,6 +147,7 @@ pub struct Errors {
 
 /// One of the cohort's issues with the most events.
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TopIssue {
     pub id: i64,
     pub title: String,
@@ -119,11 +157,13 @@ pub struct TopIssue {
     /// it may be in the days left unread, and for projects, which never
     /// share an issue.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub only_here: Option<bool>,
 }
 
 /// Sessions of a cohort, each counted in the hour it started.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CohortSessions"))]
 pub struct Sessions {
     pub started: u64,
     /// With an error, crashed ones too.
@@ -132,14 +172,17 @@ pub struct Sessions {
     pub abnormal: u64,
     /// Percent, left out without sessions.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub crash_free: Option<f64>,
     /// Percent, left out without sessions.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub errored_share: Option<f64>,
 }
 
 /// Users of a cohort over the days of the window.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CohortUsers"))]
 pub struct Users {
     pub users: u64,
     pub errored_users: u64,
@@ -150,6 +193,7 @@ pub struct Users {
 
 /// Spans of a cohort. Percentiles are within 1%.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CohortSpans"))]
 pub struct Spans {
     pub count: u64,
     pub errors: u64,
@@ -157,14 +201,18 @@ pub struct Spans {
     pub error_rate: f64,
     /// Left out without spans.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub p50_ms: Option<f64>,
     /// Left out under [`MIN_SPANS_P95`] spans.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub p95_ms: Option<f64>,
     /// Left out under [`MIN_SPANS_P99`] spans.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub p99_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub max_ms: Option<f64>,
 }
 

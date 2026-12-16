@@ -3,7 +3,7 @@
 //! docs/design.md.
 
 use super::{
-    Cohort, CompareView, Days, MIN_SPANS_P95, MIN_SPANS_P99, PerSource, Spans as SpanNumbers,
+    Cohort, CompareView, Days, MIN_SPANS_P95, MIN_SPANS_P99, PerSource, Read, Spans as SpanNumbers,
 };
 use crate::{
     compare::{
@@ -253,10 +253,9 @@ fn assemble(
         .zip(spans.cohorts)
         .enumerate()
         .map(|(i, (((_, value), sql), span))| {
-            let (seen, errors, sessions, users) = match sql {
-                Some(s) => (s.seen, Some(s.errors), Some(s.sessions), s.users),
-                None => (None, None, None, None),
-            };
+            let (seen, errors, sessions, users) = sql.map_or((None, None, None, None), |s| {
+                (s.seen, Some(s.errors), Some(s.sessions), s.users)
+            });
             Cohort {
                 value: value.clone(),
                 seen,
@@ -291,6 +290,10 @@ fn assemble(
         unscanned_to: cut.then_some(unscanned_to),
         cold: spans.cold,
         sample_rate: spans.sample_rate,
+        read: Read {
+            users_cut,
+            none_kept,
+        },
     }
 }
 

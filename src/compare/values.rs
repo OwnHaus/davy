@@ -35,6 +35,7 @@ pub const SERVED: Duration = if cfg!(test) {
 /// The values to pick, at most [`MAX_VALUES`], and where the budget cut
 /// the read, as `span_stats` says it.
 #[derive(Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CompareValues"))]
 pub struct Values {
     pub values: Vec<Value>,
     /// What the services read of cold days, and when the budget ran out
@@ -48,6 +49,7 @@ pub struct Values {
 
 /// One value to pick.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CompareValue"))]
 pub struct Value {
     pub value: String,
     /// When a release was first seen, in RFC 3339: when its first error
@@ -55,6 +57,7 @@ pub struct Value {
     /// whichever is earlier, so at or up to an hour before its first
     /// event or session.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub seen: Option<String>,
 }
 

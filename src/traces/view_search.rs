@@ -39,6 +39,7 @@ pub struct StatsView {
 /// The rates the spans counted were kept at: the SDK's sample rate times
 /// Davy's keep rate, each 1 when there was none. Seven significant digits.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SampleRate {
     pub low: f64,
     pub high: f64,

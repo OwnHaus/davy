@@ -487,7 +487,8 @@ fn errors_and_sessions_start_where_their_retention_does() {
     assert_eq!(
         v.notes.last().unwrap(),
         "no source keeps any of the window, so nothing matched \"1.5.0\", \"1.4.0\": retention deleted what is older, and a later since reads what is kept."
-    );
+    ); // The web UI reads the state as a field, not from the words.
+    assert!(v.read.none_kept && !v.read.users_cut);
 }
 
 #[test]
@@ -607,6 +608,13 @@ fn users_cut_alone_says_nothing_matched_only_in_what_was_read() {
     };
     let v = assemble(&call, &resolved, Some(counts), read);
     assert_eq!(v.unscanned_to, None);
+    assert_eq!(
+        v.read,
+        Read {
+            users_cut: true,
+            none_kept: false
+        }
+    );
     assert_eq!(
         v.notes[2..],
         [

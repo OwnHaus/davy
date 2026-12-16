@@ -9,6 +9,7 @@ use serde::Serialize;
 /// [`ColdScan`] for an agent or a person: times in RFC 3339, the
 /// failures only when there are some.
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ColdNote {
     /// The part of the window that lies in cold days read.
     pub cold_from: String,
@@ -21,17 +22,22 @@ pub struct ColdNote {
     /// was read, logs or spans, from the window's start to here may be
     /// missing. Absent when every cold day was read.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub unscanned_to: Option<String>,
     /// Files, blocks and rows left out because a check failed.
     #[serde(skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u64>", optional))]
     pub corrupt_files: u64,
     #[serde(skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u64>", optional))]
     pub corrupt_blocks: u64,
     #[serde(skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u64>", optional))]
     pub corrupt_rows: u64,
     /// True when the object store failed or could not be reached and
     /// stopped the read at `unscanned_to`, not the time budget.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub store_failed: bool,
 }
 

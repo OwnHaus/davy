@@ -6,6 +6,7 @@ use super::{
     account::{LoggedIn, Login, Me, NewPassword, Welcome, Welcomed},
     agents::{LedgerPage, TokenChange},
     alerts::{Delivery, Notification, NotificationPage},
+    compare::ComparePage,
     connect::{Endpoints, ProjectKey, Setup, Step},
     issues::{IssueView, LogLine, Logs, StatusChange},
     logs::{ColdCut, LogHistogram, LogPage},
@@ -21,11 +22,18 @@ use super::{
 use crate::{
     access::Level,
     alert::{Kind, store::Listed},
+    compare::{
+        values::{Value as CompareValue, Values as CompareValues},
+        view::{
+            Cohort, Days, Errors as CohortErrors, PerSource, Seen, Sessions, Spans as CohortSpans,
+            TopIssue, Users,
+        },
+    },
     event_view::{Breadcrumb, Context, Cut, EventView, ExceptionView, FrameView, Pair, Request},
     firsts::First,
     issues::{EventItem, EventPage, IssuePage, IssueRow, Project, Sort, Status, days::IssueDay},
     ledger::{ActorKind, Outcome, Row},
-    logs::{LogLevel, LogSource},
+    logs::{LogLevel, LogSource, store::cold::ColdNote},
     monitor::{
         State,
         http::Redirects,
@@ -40,7 +48,7 @@ use crate::{
     status::report::{DraftComponent, Report},
     store::{IssueDetail, ReleaseCount},
     tokens,
-    traces::view::{Error as TraceError, Shown, Truncated},
+    traces::view::{Error as TraceError, SampleRate, Shown, Truncated},
     usage::days::{Counts, OtherDays, ProjectDays, ProjectStored, UsageDays},
 };
 use ts_rs::{Config, TS};
@@ -129,11 +137,12 @@ fn file() -> String {
         decl::<SpanPage>(&c),
     ];
     format!(
-        "{HEADER}{}{}{}{}",
+        "{HEADER}{}{}{}{}{}",
         decls.concat(),
         uptime(&c).concat(),
         after.concat(),
-        status(&c).concat()
+        status(&c).concat(),
+        compare(&c).concat()
     )
 }
 
@@ -176,6 +185,26 @@ fn status(c: &Config) -> [String; 10] {
         decl::<StatusPublished>(c),
         decl::<StatusConflict<'static>>(c),
         decl::<StatusNewer<'static>>(c),
+    ]
+}
+
+/// The types of the Compare page, after the Status page's.
+fn compare(c: &Config) -> [String; 14] {
+    [
+        decl::<CompareValue>(c),
+        decl::<CompareValues>(c),
+        decl::<ColdNote>(c),
+        decl::<SampleRate>(c),
+        decl::<Days>(c),
+        decl::<PerSource>(c),
+        decl::<Seen>(c),
+        decl::<TopIssue>(c),
+        decl::<CohortErrors>(c),
+        decl::<Sessions>(c),
+        decl::<Users>(c),
+        decl::<CohortSpans>(c),
+        decl::<Cohort>(c),
+        decl::<ComparePage>(c),
     ]
 }
 
