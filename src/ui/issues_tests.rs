@@ -391,3 +391,16 @@ fn status_rows(db: &rusqlite::Connection) -> Vec<Value> {
         })
         .collect()
 }
+
+/// A query string decodes as a form: `+` is a space, `%2B` a plus, percent
+/// escapes of UTF-8 are their text, and a repeated key keeps its order.
+#[test]
+fn a_repeated_query_key_decodes_as_a_form_in_its_order() {
+    use crate::ui::issues::Query;
+    let uri: axum::http::Uri = "/ui/api/compare?dimension=release&value=1.0+rc&value=2%2B3&value=caf%C3%A9&value=&value=1.0+rc"
+        .parse()
+        .unwrap();
+    let (q, values) = Query::parse_many(&uri, &["dimension", "value"], "value").unwrap();
+    assert_eq!(q.get("dimension"), Some("release"));
+    assert_eq!(values, ["1.0 rc", "2+3", "café", "", "1.0 rc"]);
+}

@@ -406,7 +406,8 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
-    /// Whether `/mcp` lists `compare_cohorts`, see `--unstable-compare`.
+    /// Whether `/mcp` lists `compare_cohorts` and the web UI answers its
+    /// compare routes, see `--unstable-compare`.
     pub unstable_compare: bool,
 }
 
@@ -528,6 +529,7 @@ fn reached(
         shared.clone(),
         oidc,
         status.clone(),
+        compare,
     )?;
     let admin = admin_routes(
         data,

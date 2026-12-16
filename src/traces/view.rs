@@ -409,7 +409,7 @@ pub struct Read {
 }
 
 impl Read {
-    fn of(cold: Option<&query::ColdScan>, unscanned_to: Option<i64>) -> Self {
+    pub(crate) fn of(cold: Option<&query::ColdScan>, unscanned_to: Option<i64>) -> Self {
         Self {
             cold: cold.map(ColdNote::from),
             unscanned_to: unscanned_to.map(time::rfc3339),

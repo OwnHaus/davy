@@ -5,7 +5,7 @@
 use super::{Reply, Tools, json};
 use crate::{
     compare::{
-        Question, Window, spans, sqlite,
+        Question, Window,
         view::{self, Budget, Call},
     },
     time,
@@ -60,7 +60,7 @@ impl Tools {
                 segment: req.segment.unwrap_or(true),
                 distribution: req.distribution.unwrap_or(false),
             };
-            json(&view::build(data, &call, defaults, now, budget())?)
+            json(&view::build(data, &call, defaults, now, Budget::SERVED)?)
         })
         .await
     }
@@ -84,18 +84,6 @@ pub(super) fn schema_note(tools: &ToolRouter<Tools>) -> &'static str {
     } else {
         ""
     }
-}
-
-/// The budgets of the reads. In tests each has an hour, so a loaded
-/// machine cuts no read of a fixture short.
-fn budget() -> Budget {
-    let hour = std::time::Duration::from_secs(3_600);
-    let (sqlite, spans) = if cfg!(test) {
-        (hour, hour)
-    } else {
-        (sqlite::BUDGET, spans::BUDGET)
-    };
-    Budget { sqlite, spans }
 }
 
 #[cfg(test)]

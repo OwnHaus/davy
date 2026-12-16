@@ -10,6 +10,7 @@ pub mod rollup;
 pub mod sessions;
 pub mod spans;
 pub mod sqlite;
+pub mod values;
 pub mod view;
 pub mod window;
 
@@ -33,6 +34,20 @@ pub const MAX_COHORTS: usize = 6;
 pub const PATH_REFUSED: &[char] = &[
     '+', '^', '`', ':', '{', '}', '"', '\'', '[', ']', '(', ')', '!', '\\', '*', ' ',
 ];
+
+/// A comparison refused for what its caller asked, such as releases to
+/// pick when the project has fewer than two: the caller's mistake and not
+/// a fault of the server, so the web UI answers it with `400`.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// What the cohorts of a comparison differ by.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +103,21 @@ impl Dimension {
                 }
             },
         })
+    }
+
+    /// Refuses a project for the dimension `project`, whose values are the
+    /// slugs, and its absence for every other dimension.
+    pub fn takes_project(&self, given: bool) -> Result<(), String> {
+        match (self, given) {
+            (Self::Project, true) => Err(
+                "the dimension project takes the projects as values, so leave project out"
+                    .to_owned(),
+            ),
+            (Self::Project, false) | (_, true) => Ok(()),
+            (_, false) => Err(format!(
+                "project is required for the dimension {self}: give the project's slug, or compare projects with dimension project"
+            )),
+        }
     }
 
     /// Whether the cohorts are also counted in errors, sessions and users,
@@ -180,20 +210,7 @@ impl Question {
         values: Option<Vec<String>>,
     ) -> Result<Self, String> {
         let dimension = Dimension::parse(dimension)?;
-        match (&dimension, &project) {
-            (Dimension::Project, Some(_)) => {
-                return Err(
-                    "the dimension project takes the projects as values, so leave project out"
-                        .to_owned(),
-                );
-            }
-            (Dimension::Project, None) | (_, Some(_)) => {}
-            (_, None) => {
-                return Err(format!(
-                    "project is required for the dimension {dimension}: give the project's slug, or compare projects with dimension project"
-                ));
-            }
-        }
+        dimension.takes_project(project.is_some())?;
         let cohorts = match values {
             Some(values) => Some(Cohorts::parse(&dimension, values)?),
             None if dimension == Dimension::Release => None,

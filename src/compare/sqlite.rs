@@ -169,6 +169,24 @@ pub fn read(
     read
 }
 
+/// `f` on `c` until `passed` says the budget is spent, as [`deadline`]
+/// does: `Ok(None)` when it was spent before `f` began or SQLite's
+/// progress handler stopped a statement of `f` at it. The handler is set
+/// for `f` and cleared after it.
+pub fn within<T>(
+    c: &mut Connection,
+    passed: impl Fn() -> bool + Send + 'static,
+    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<Option<T>> {
+    if passed() {
+        return Ok(None);
+    }
+    c.progress_handler(STEPS, Some(passed))?;
+    let done = stopped(f(c));
+    c.progress_handler(0, None::<fn() -> bool>)?;
+    Ok(done?)
+}
+
 /// [`read`] in one read transaction. `armed` turns the progress handler
 /// off for the titles, a lookup by id each, which are read however late.
 fn snapshot(
@@ -279,10 +297,16 @@ fn seen(errors: Option<(i64, i64)>, sessions: Option<(i64, i64)>) -> Option<Seen
 /// `Ok(None)` when the progress handler stopped the statement at the
 /// deadline.
 fn interrupted<T>(r: rusqlite::Result<T>) -> Result<Option<T>> {
+    stopped(r).or_else(|e| bail!("reading the counts of a comparison: {e}"))
+}
+
+/// `Ok(None)` when the progress handler stopped the statement, the
+/// error as it is otherwise.
+fn stopped<T>(r: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(e) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => Ok(None),
-        Err(e) => bail!("reading the counts of a comparison: {e}"),
+        Err(e) => Err(e),
     }
 }
 

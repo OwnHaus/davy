@@ -45,6 +45,23 @@ pub struct Budget {
     pub spans: Duration,
 }
 
+impl Budget {
+    /// The budgets of a server's reads, [`sqlite::BUDGET`] and
+    /// [`spans::BUDGET`]. In tests each has an hour, so a loaded machine
+    /// cuts no read of a fixture short.
+    pub const SERVED: Self = if cfg!(test) {
+        Self {
+            sqlite: Duration::from_secs(3_600),
+            spans: Duration::from_secs(3_600),
+        }
+    } else {
+        Self {
+            sqlite: sqlite::BUDGET,
+            spans: spans::BUDGET,
+        }
+    };
+}
+
 /// What the SQLite half of a comparison read and counted.
 struct Counts {
     /// The window read: the call's from where errors and sessions start,

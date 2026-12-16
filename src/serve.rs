@@ -106,8 +106,9 @@ pub struct Args {
     /// to 36,500.
     #[arg(long, value_name = "N", default_value_t = retention::DEFAULT_TRACE_DAYS)]
     pub trace_retention_days: u32,
-    /// Adds `compare_cohorts` to `/mcp`, while comparing cohorts is built:
-    /// see "Comparing cohorts" in docs/design.md. Hidden until it opens.
+    /// Adds `compare_cohorts` to `/mcp` and the compare routes to the web
+    /// UI, while comparing cohorts is built: see "Comparing cohorts" in
+    /// docs/design.md. Hidden until it opens.
     #[arg(long, hide = true)]
     pub unstable_compare: bool,
 }

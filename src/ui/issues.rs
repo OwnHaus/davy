@@ -57,6 +57,8 @@ pub struct Reads {
     writes: store::Sender,
     usage: crate::usage::Shared,
     status: Arc<crate::status::cache::StatusCache>,
+    /// Whether the compare routes answer, see `--unstable-compare`.
+    compare: bool,
 }
 
 impl Reads {
@@ -77,6 +79,7 @@ impl Reads {
             writes,
             usage: crate::usage::Shared::default(),
             status,
+            compare: false,
         }
     }
 
@@ -94,6 +97,20 @@ impl Reads {
     #[must_use]
     pub fn with_usage(self, usage: crate::usage::Shared) -> Self {
         Self { usage, ..self }
+    }
+
+    /// The same, with the compare routes on when `on`.
+    #[must_use]
+    pub fn with_compare(self, on: bool) -> Self {
+        Self {
+            compare: on,
+            ..self
+        }
+    }
+
+    /// Whether the compare routes answer.
+    pub(super) fn compare(&self) -> bool {
+        self.compare
     }
 
     /// The status pages' cache.
@@ -182,19 +199,33 @@ pub(super) struct Query(Vec<(String, String)>);
 
 impl Query {
     pub(super) fn parse(uri: &Uri, known: &[&str]) -> Result<Self, Refusal> {
-        let mut pairs: Vec<(String, String)> = Vec::new();
+        Self::parse_many(uri, known, "").map(|(q, _)| q)
+    }
+
+    /// The same, but the key `many` may be given again and again: its
+    /// values, empty ones too, in the order given.
+    pub(super) fn parse_many(
+        uri: &Uri,
+        known: &[&str],
+        many: &str,
+    ) -> Result<(Self, Vec<String>), Refusal> {
+        let (mut pairs, mut repeated) = (Vec::<(String, String)>::new(), Vec::new());
         let query = uri.query().unwrap_or_default();
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
             if !known.contains(&key.as_ref()) {
                 let known = known.join(", ");
                 return Err(Refusal::bad(format!("this route takes only {known}")));
             }
+            if !many.is_empty() && key == many {
+                repeated.push(value.into_owned());
+                continue;
+            }
             if pairs.iter().any(|(k, _)| *k == key) {
                 return Err(Refusal::bad(format!("{key} is given twice")));
             }
             pairs.push((key.into_owned(), value.into_owned()));
         }
-        Ok(Self(pairs))
+        Ok((Self(pairs), repeated))
     }
 
     pub(super) fn get(&self, key: &str) -> Option<&str> {
