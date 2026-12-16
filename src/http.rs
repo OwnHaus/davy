@@ -57,8 +57,8 @@ const MAX_ITEM: usize = 1024 * 1024;
 /// Log records one request may send. Memory is paid for already, so this
 /// keeps one client from taking the whole log queue at once.
 const MAX_RECORDS: usize = 10_000;
-/// Client reports and feedback read from one envelope. An SDK sends one per
-/// envelope, and the rest of a crafted one is skipped.
+/// Client reports, feedback and session items read from one envelope. An
+/// SDK sends one per envelope, and the rest of a crafted one is skipped.
 const MAX_SDK_ITEMS: usize = 10;
 /// What Davy never stores, so SDKs keep it for a day: replays and
 /// profiles. Transactions and spans are stored ("Traces" in
