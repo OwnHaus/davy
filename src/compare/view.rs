@@ -114,8 +114,12 @@ pub struct TopIssue {
     pub id: i64,
     pub title: String,
     pub events: u64,
-    /// No other cohort of the call has an event of it in the window.
-    pub only_here: bool,
+    /// No other cohort of the call has an event of it in the window. Left
+    /// out when the budget cut the errors, as another cohort's events of
+    /// it may be in the days left unread, and for projects, which never
+    /// share an issue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_here: Option<bool>,
 }
 
 /// Sessions of a cohort, each counted in the hour it started.
@@ -165,10 +169,10 @@ pub struct Spans {
 }
 
 impl Errors {
-    /// `per_hour` over the `hours` of the window, and `per_1k_sessions`
-    /// over the cohort's `started` sessions when the dimension has
-    /// sessions, each to two decimals, the half up. None and 0
-    /// started both leave the rate out.
+    /// `per_hour` over the `hours` read, those of the window unless the
+    /// budget cut the errors, and `per_1k_sessions` over the cohort's
+    /// `started` sessions when the dimension has sessions, each to two
+    /// decimals, the half up. None and 0 started both leave the rate out.
     pub fn of(
         events: u64,
         errors: u64,

@@ -3,7 +3,10 @@
 //! the question as a caller asks it, checked. See "Comparing cohorts" in
 //! docs/design.md.
 
+pub mod errors;
 pub mod rollup;
+pub mod sessions;
+pub mod sqlite;
 pub mod view;
 pub mod window;
 
