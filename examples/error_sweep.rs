@@ -9,8 +9,8 @@
 //! cargo run --release --example error_sweep -- WORK ISSUES [bare]
 //!
 //! WORK is an empty directory for the database. With `bare` the delete
-//! trigger of `issue_days` is dropped before the sweeps, to time the sweep
-//! without it.
+//! triggers of `issue_days` and `event_hourly` are dropped before the
+//! sweeps, to time the sweep without them.
 
 use anyhow::{Result, bail};
 use davy::{
@@ -103,7 +103,7 @@ fn main() -> Result<()> {
     drop(c);
     let c = writer(&data)?;
     if bare {
-        c.execute_batch("DROP TRIGGER events_days_delete")?;
+        c.execute_batch("DROP TRIGGER events_days_delete; DROP TRIGGER events_hourly_delete")?;
     }
     let days = ErrorDays::from(Days::new(KEEP).map_err(anyhow::Error::msg)?);
     let expired = EVENTS - EVENTS * i64::from(KEEP) / SPAN;

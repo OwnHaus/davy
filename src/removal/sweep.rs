@@ -48,8 +48,10 @@ const fn owned(table: &'static str, lead: Lead, key: &'static str) -> Owned {
 /// table with a `project_id` column, which a test checks. A row of
 /// `log_days` goes once retention cut its logs, so it stays while logs
 /// ingest counted for the project are on the disk, and a row of
-/// `trace_days` once retention cut its spans.
-pub(crate) const OWNED: [Owned; 19] = [
+/// `trace_days` once retention cut its spans. The triggers on `events`
+/// empty `event_hourly` as the error sweep deletes the events, so its
+/// batches find nothing unless a row was left behind.
+pub(crate) const OWNED: [Owned; 20] = [
     owned("releases", Lead::Project, "rowid"),
     owned(
         "client_reports",
@@ -60,6 +62,11 @@ pub(crate) const OWNED: [Owned; 19] = [
         "release_sessions",
         Lead::Project,
         "project_id, hour, release, environment",
+    ),
+    owned(
+        "event_hourly",
+        Lead::Project,
+        "project_id, hour, release, environment, issue_id",
     ),
     owned(
         "release_users",

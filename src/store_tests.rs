@@ -127,7 +127,7 @@ fn an_upgrade_to_traces_makes_a_removal_in_progress_wait_for_its_spans() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 41);
+    assert_eq!(version, 42);
     let cut: (i64, i64) = c
         .query_row(
             "SELECT logs_cut, traces_cut FROM removed_projects WHERE id=2",
@@ -249,7 +249,7 @@ fn the_upgrade_to_status_pages_keeps_each_interval_and_unlocks_no_token() {
     let root = crate::test_support::scratch("store-status");
     drop(at_traces(&root));
     let c = open(&root).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 41);
+    assert_eq!(count(&c, "PRAGMA user_version"), 42);
     let every: Vec<(i64, i64, i64)> = c
         .prepare("SELECT monitor_id, since, every_s FROM monitor_every ORDER BY monitor_id")
         .unwrap()
@@ -381,7 +381,7 @@ fn the_upgrade_to_http_requests_keeps_each_http_monitor_a_plain_get() {
     .unwrap();
     drop(c);
     let c = open(&root).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 41);
+    assert_eq!(count(&c, "PRAGMA user_version"), 42);
     assert_eq!(
         count(
             &c,
@@ -429,7 +429,7 @@ fn the_upgrade_to_certificates_turns_the_expiry_warning_on_for_each_http_monitor
     .unwrap();
     drop(c);
     let c = open(&root).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 41);
+    assert_eq!(count(&c, "PRAGMA user_version"), 42);
     let rows: Vec<(i64, Option<i64>)> = c
         .prepare("SELECT id,tls_expiry_s FROM monitors ORDER BY id")
         .unwrap()
@@ -479,7 +479,7 @@ fn the_upgrade_to_tcp_checks_leaves_each_monitor_as_it_was() {
     .unwrap();
     drop(c);
     let c = open(&root).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 41);
+    assert_eq!(count(&c, "PRAGMA user_version"), 42);
     assert_eq!(
         count(
             &c,

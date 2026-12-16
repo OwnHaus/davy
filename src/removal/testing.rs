@@ -300,6 +300,8 @@ pub fn seeded() -> BTreeMap<String, i64> {
         ("events", 2),
         ("issues", 2),
         ("releases", 2),
+        // A row per issue the triggers on `events` keep, and the seeded one.
+        ("event_hourly", 3),
         ("issue_hourly", 2),
         ("issue_days", 2),
         ("issue_tags", 4),

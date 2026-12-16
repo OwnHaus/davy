@@ -264,8 +264,11 @@ fn the_migration_counts_the_events_stored_before_it() {
     s.add(TODAY, Some(""));
     let before = s.rows();
     let mut c = s.c;
-    c.execute_batch(&format!("{UNDO} PRAGMA user_version=40;"))
-        .unwrap();
+    c.execute_batch(&format!(
+        "{} {UNDO} PRAGMA user_version=40;",
+        crate::compare::rollup::UNDO
+    ))
+    .unwrap();
     // Events before 1970 still fall in the day they are in.
     c.execute(
         "INSERT INTO events(project_id, issue_id, event_id, timestamp, received_at, level) VALUES (1, 1, 'old', -1, -1, 'error')",

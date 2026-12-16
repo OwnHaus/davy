@@ -94,9 +94,9 @@ fn a_removal_is_one_ledger_row_and_a_rerun_shows_what_is_left() {
     assert_eq!(shown["state"], "removing");
     assert_eq!(
         shown["left"]["rows"],
-        json!({"events": 1, "issue_caps": 1, "issues": 1, "releases": 1})
+        json!({"event_hourly": 1, "events": 1, "issue_caps": 1, "issues": 1, "releases": 1})
     );
-    assert!(summary.starts_with("project \"shop\" (id 1) is being removed, and still holds:\n  events: 1\n  issue_caps: 1\n  issues: 1\n  releases: 1\n"), "{summary}");
+    assert!(summary.starts_with("project \"shop\" (id 1) is being removed, and still holds:\n  event_hourly: 1\n  events: 1\n  issue_caps: 1\n  issues: 1\n  releases: 1\n"), "{summary}");
     let row: (String, String, String, String, String, String) = s
         .c
         .query_row(
@@ -244,10 +244,12 @@ fn every_table_of_a_project_is_swept() {
         swept,
         "a table with a project_id column needs its place in OWNED"
     );
-    // What points at an issue, which the issue step deletes or unlinks.
+    // What points at an issue, which the issue step deletes or unlinks,
+    // but `event_hourly`, which is swept by project.
     assert_eq!(
         keyed(&c, "issue_id"),
         [
+            "event_hourly",
             "events",
             "issue_days",
             "issue_hourly",

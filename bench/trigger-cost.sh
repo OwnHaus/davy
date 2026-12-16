@@ -5,7 +5,7 @@
 # writer's temp_store and SQLite's default (bench/trigger-cost.py), with
 # per-transaction events to a transaction, 1,000 by default. Run it
 # at normal priority: under `taskpolicy -b` it measures the scheduler. See
-# "Errors" in docs/design.md.
+# "Errors" and "Comparing cohorts" in docs/design.md.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

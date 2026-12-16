@@ -456,12 +456,13 @@ fn removing_a_project_deletes_its_windows_and_its_monitors_rows() {
 #[test]
 fn migration_40_adds_the_windows_and_the_hold_of_an_incident() {
     let c = memory();
-    assert_eq!(number(&c, "PRAGMA user_version"), 41);
+    assert_eq!(number(&c, "PRAGMA user_version"), 42);
     let mut again = Connection::open_in_memory().unwrap();
     crate::store::init(&mut again).unwrap();
     again
         .execute_batch(&format!(
-            "{} {} PRAGMA user_version=39;",
+            "{} {} {} PRAGMA user_version=39;",
+            crate::compare::rollup::UNDO,
             crate::issues::days::UNDO,
             windows::UNDO
         ))
@@ -474,7 +475,7 @@ fn migration_40_adds_the_windows_and_the_hold_of_an_incident() {
         Vec::<String>::new()
     );
     crate::store::init(&mut again).unwrap();
-    assert_eq!(number(&again, "PRAGMA user_version"), 41);
+    assert_eq!(number(&again, "PRAGMA user_version"), 42);
     assert_eq!(
         rows(
             &c,

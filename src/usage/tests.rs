@@ -213,10 +213,11 @@ fn the_migration_goes_down_and_up_again() {
     // confirmations, 30, the issue caps, 31, removed projects, 32,
     // traces, 33, status pages, 34, HTTP requests, 35, certificates, 36,
     // TCP checks, 37, DNS checks, 38, domains, 39, maintenance windows,
-    // 40, and the days of an issue, 41.
-    let before = store::SCHEMA_VERSION - 24;
+    // 40, the days of an issue, 41, and the hourly events of a comparison,
+    // 42.
+    let before = store::SCHEMA_VERSION - 25;
     c.execute_batch(&format!(
-        "{days} {maintenance} {domain} {dns} {tcp} {cert} {http} {status} {traces} {removal} {cap} {confirm} {} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
+        "{hourly} {days} {maintenance} {domain} {dns} {tcp} {cert} {http} {status} {traces} {removal} {cap} {confirm} {} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
         crate::accounts::sso::UNDO,
         crate::ledger::UNDO,
         crate::tokens::UNDO,
@@ -228,6 +229,7 @@ fn the_migration_goes_down_and_up_again() {
         crate::vercel::UNDO,
         tcp = crate::monitor::tcp_store::UNDO,
         dns = crate::monitor::dns_store::UNDO,
+        hourly = crate::compare::rollup::UNDO,
         days = crate::issues::days::UNDO,
         maintenance = crate::monitor::maintenance_store::UNDO,
         domain = crate::monitor::domain_store::UNDO,

@@ -7,6 +7,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Added
 
 - The issue page shows the issue's last 14 weeks, a square per UTC day shaded by its events, with the day's count and the release with the most events of that day under the pointer or the arrow keys, and which days fall outside the project's error retention. `GET /ui/api/issues/{id}` gives them as `days`, `days_from` and `kept_from`. The upgrade to schema version 41 counts the stored events per day once, about 4 seconds per million events.
+- Schema version 42 adds `event_hourly`, the error events of each project per hour, release, environment and issue, which comparing releases will read. Triggers keep it as events are stored, deleted by retention or removed with a project, and the `sql` tool can read it. They make error retention delete the expired events of one busy issue about a fifth slower, about 2,600 a second instead of 3,300, so a large backlog after a shorter retention takes a little longer to go. The upgrade counts the stored events once, 1 to 4 seconds per million events, and it grew a store of 10,000,000 synthetic events by 97 MB. A slow or cold disk takes longer, so before upgrading a large store under systemd raise the start timeout as [Updating](docs/install.md#updating) says.
 
 ### Changed
 

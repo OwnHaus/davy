@@ -19,7 +19,10 @@ pub const DAYS: usize = 98;
 
 /// The table, filled from the events stored so far, and its triggers. A
 /// release of none counts as `''`, as the key may not be null, so an empty
-/// release counts as none too.
+/// release counts as none too. The triggers see plain `INSERT`, `DELETE`
+/// and `UPDATE` only: an `INSERT OR REPLACE` into `events` deletes the row
+/// it replaces without firing the delete trigger, as `recursive_triggers`
+/// is off, so a writer of `events` uses plain statements.
 pub const MIGRATION: &str = "CREATE TABLE issue_days(issue_id INTEGER NOT NULL REFERENCES issues(id), day INTEGER NOT NULL, release TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(issue_id, day, release)) WITHOUT ROWID;
 INSERT INTO issue_days SELECT issue_id, timestamp - ((timestamp % 86400000) + 86400000) % 86400000, coalesce(release, ''), count(*) FROM events GROUP BY 1, 2, 3;
 CREATE TRIGGER events_days_insert AFTER INSERT ON events BEGIN

@@ -1,8 +1,9 @@
 """What the triggers on events cost an insert and a delete. Copies a fresh
 store, made by bench/trigger-cost.sh, into memory or into a file, and times
 a loop of inserts, then deletes by id, one statement each, PER to a
-transaction, with every trigger and without migration 41's (issue_days).
-An insert also bumps issue_hourly, as the store does. See "Errors" in
+transaction, with every trigger, without migration 42's (event_hourly) and
+without migration 41's and 42's (issue_days too). An insert also bumps
+issue_hourly, as the store does. See "Errors" and "Comparing cohorts" in
 docs/design.md.
 
 python3 -I bench/trigger-cost.py STORE RUNS [EVENTS] [PER]
@@ -34,7 +35,11 @@ NOW = 1_765_800_000_000
 ISSUES = 100
 WITHOUT = {
     "all triggers": [],
-    "without 41": ["events_days_insert", "events_days_delete", "events_days_update"],
+    "without 42": ["events_hourly_insert", "events_hourly_delete", "events_hourly_update"],
+    "without 41, 42": [
+        "events_hourly_insert", "events_hourly_delete", "events_hourly_update",
+        "events_days_insert", "events_days_delete", "events_days_update",
+    ],
 }
 # Where the copy goes, and its temp_store.
 PLACES = {"memory": None, "writer": "MEMORY", "file": "DEFAULT"}

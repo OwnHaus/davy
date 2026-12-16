@@ -2,8 +2,8 @@
 # Usage: bench/error-sweep.sh [runs]
 # Times the error sweep on 300,000 events received over 100 days, kept 10
 # days, with the events in one issue and spread round robin over 1,000,
-# each with the delete trigger of issue_days and without it
-# (examples/error_sweep.rs), RUNS times each. Run it at normal
+# each with the delete triggers of issue_days and event_hourly and without
+# them (examples/error_sweep.rs), RUNS times each. Run it at normal
 # priority: under `taskpolicy -b` it measures the scheduler. See "Errors"
 # in docs/design.md.
 set -euo pipefail

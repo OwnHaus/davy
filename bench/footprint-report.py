@@ -35,6 +35,7 @@ ISSUE_TABLES = ("issues", "issues_text", "issues_text_data", "issues_text_idx",
                 "issues_text_docsize", "issues_text_config", "issues_text_content")
 HOURLY_TABLES = ("issue_hourly",)
 DAY_TABLES = ("issue_days",)
+ROLLUP_TABLES = ("event_hourly",)
 TAG_TABLES = ("issue_tags",)
 # The payload sampling of src/store/latest.rs: an issue keeps the payload of
 # its first 50 events, of every 100th after, and of its newest. Each error
@@ -149,6 +150,9 @@ def errors_row(r):
         # Runs from before issue_days have no count of its rows.
         "day_rows": r.get("day_rows", 0),
         "bytes_per_day_row": round(size(r, DAY_TABLES) / max(1, r.get("day_rows", 0)), 1),
+        # Runs from before event_hourly have no count of its rows.
+        "rollup_rows": r.get("rollup_rows", 0),
+        "bytes_per_rollup_row": round(size(r, ROLLUP_TABLES) / max(1, r.get("rollup_rows", 0)), 1),
         "tag_rows": r["tag_rows"],
         "tag_bytes_per_issue": round(size(r, TAG_TABLES) / issues, 1),
         "tag_bytes_per_row": round(size(r, TAG_TABLES) / max(1, r["tag_rows"]), 1),
@@ -240,6 +244,7 @@ def coefficients(logs, errors):
             },
             "bytes_per_hourly_row": spread([e["bytes_per_hourly_row"] for e in done]),
             "bytes_per_day_row": spread([e["bytes_per_day_row"] for e in done if e["day_rows"]]),
+            "bytes_per_rollup_row": spread([e["bytes_per_rollup_row"] for e in done if e["rollup_rows"]]),
             "bytes_per_tag_row": spread([e["tag_bytes_per_row"] for e in many]),
             "issue_bytes_per_issue": spread([e["issue_bytes_per_issue"] for e in many]),
             "payload_sampling": {"first": FIRST_PAYLOADS, "then_every": PAYLOAD_EVERY, "plus_newest": True},

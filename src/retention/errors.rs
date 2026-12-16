@@ -75,7 +75,7 @@ const UNLINK: i64 = 50;
 /// statements that keep the issue's counts and tags. So a batch stops after
 /// about 10 ms of work, and a sweep ends at most that much past its budget,
 /// however its events spread over issues. One statement deletes the batch,
-/// in which an event takes about 3 µs, less than its unit: the units bound
+/// in which an event takes 3 to 4 µs, less than its unit: the units bound
 /// how far a sweep runs past its budget, not how many events it deletes.
 /// The feedback of a deleted issue is unlinked in batches of its own, see
 /// [`UNLINK`]. The costs come from the measurements in `docs/design.md`.
