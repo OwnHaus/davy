@@ -1,5 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+# bash reads a script as it runs it, so a syntax error far down would stop
+# the run only on reaching it: refuse the whole file first.
+bash -n "$0"
+# The last line sets DONE. macOS's bash 3.2 runs the EXIT trap with status
+# 0 when a syntax error ends the script under errexit, so cleanup fails the
+# run itself when it stops before that line with status 0.
+DONE=''
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # Cargo builds into CARGO_TARGET_DIR when it is set, so the binaries are
@@ -45,10 +52,16 @@ PID=''
 FAKE=''
 PROVIDER=''
 cleanup() {
+  s=$?
   if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
   if [ -n "$FAKE" ]; then kill "$FAKE" 2>/dev/null || true; wait "$FAKE" 2>/dev/null || true; fi
   if [ -n "$PROVIDER" ]; then kill "$PROVIDER" 2>/dev/null || true; wait "$PROVIDER" 2>/dev/null || true; fi
   rm -rf "$SCRATCH"
+  if [ -z "$DONE" ] && [ "$s" = 0 ]; then
+    echo 'e2e: stopped before the end' >&2
+    exit 1
+  fi
+  exit "$s"
 }
 trap cleanup EXIT
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
@@ -923,4 +936,4 @@ OPEN=$(find "$SCRATCH/data" "$COLD" "$SPANS" \( -perm -004 -o -perm -040 \) -pri
 [ -z "$OPEN" ] || { echo "readable by other users: $OPEN"; exit 1; }
 echo 'data directories: no file is readable by other users'
 echo 'PASS: all end-to-end assertions passed'
-
+DONE=1
