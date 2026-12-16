@@ -193,11 +193,11 @@ fn cohorts_keep_2_to_6_values_in_the_order_given() {
 #[test]
 fn cohorts_refuse_fewer_than_2_or_more_than_6_values() {
     let cases: [(&[&str], &str); 3] = [
-        (&[], "compare_cohorts takes 2 to 6 values and got 0"),
-        (&["1.5.0"], "compare_cohorts takes 2 to 6 values and got 1"),
+        (&[], "a comparison takes 2 to 6 values and got 0"),
+        (&["1.5.0"], "a comparison takes 2 to 6 values and got 1"),
         (
             &["a", "b", "c", "d", "e", "f", "g"],
-            "compare_cohorts takes 2 to 6 values and got 7",
+            "a comparison takes 2 to 6 values and got 7",
         ),
     ];
     for (values, refusal) in cases {
@@ -307,23 +307,23 @@ fn question_refuses_a_missing_or_extra_project_and_missing_values() {
     let cases = [
         (
             Question::parse("release", None, two()),
-            "project is required for the dimension release: give the project's slug, or compare projects with dimension project",
+            "a project is required for the dimension release: give its slug, or compare projects with the dimension project",
         ),
         (
             Question::parse("attributes.resource.cloud.region", None, two()),
-            "project is required for the dimension attributes.resource.cloud.region: give the project's slug, or compare projects with dimension project",
+            "a project is required for the dimension attributes.resource.cloud.region: give its slug, or compare projects with the dimension project",
         ),
         (
             Question::parse("project", shop(), two()),
-            "the dimension project takes the projects as values, so leave project out",
+            "the dimension project takes the projects as values, so leave the project out",
         ),
         (
             Question::parse("environment", shop(), None),
-            "compare_cohorts takes 2 to 6 values for the dimension environment: only release may leave them out, and release_health and span_stats list the values to compare",
+            "a comparison takes 2 to 6 values for the dimension environment: only release may leave them out",
         ),
         (
             Question::parse("project", None, None),
-            "compare_cohorts takes 2 to 6 values for the dimension project: only release may leave them out, and release_health and span_stats list the values to compare",
+            "a comparison takes 2 to 6 values for the dimension project: only release may leave them out",
         ),
         (
             Question::parse("region", shop(), two()),
@@ -331,7 +331,7 @@ fn question_refuses_a_missing_or_extra_project_and_missing_values() {
         ),
         (
             Question::parse("service", shop(), Some(strings(&["api"]))),
-            "compare_cohorts takes 2 to 6 values and got 1",
+            "a comparison takes 2 to 6 values and got 1",
         ),
     ];
     for (got, refusal) in cases {

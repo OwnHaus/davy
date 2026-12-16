@@ -137,7 +137,7 @@ fn build_on(
         writer.ui.clone(),
         status,
     );
-    let reads = Arc::new(reads.with_compare(true));
+    let reads = Arc::new(reads);
     let routes = super::router(
         Arc::clone(&local),
         Arc::clone(&reads),

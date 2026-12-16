@@ -82,9 +82,7 @@ log_patterns lists the shapes of the lines with the most bytes; pass a row's id 
 /// Projects without a retention of their own keep what `retention` says,
 /// and `usage` holds the last disk walk and the places for usage reads,
 /// shared with the web UI. The status page tools refresh `status`, the
-/// pages' cache, after each write. `compare` adds `compare_cohorts`,
-/// hidden behind `--unstable-compare` until comparing opens.
-#[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
+/// pages' cache, after each write.
 pub fn router(
     data: PathBuf,
     writes: store::Sender,
@@ -93,7 +91,6 @@ pub fn router(
     retention: Defaults,
     usage: usage::Shared,
     status: Arc<StatusCache>,
-    compare: bool,
 ) -> anyhow::Result<Router> {
     let public_origin = crate::http::public_origin(public_url);
     let gate = Arc::new(access::Gate {
@@ -107,7 +104,7 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: tool_router(compare),
+        tool_router: tool_router(),
         status,
     };
     let config = StreamableHttpServerConfig::default()
@@ -132,15 +129,15 @@ pub fn router(
         .layer(middleware::from_fn_with_state(gate, access::require)))
 }
 
-/// Every tool, `compare_cohorts` only with `compare`.
-fn tool_router(compare: bool) -> ToolRouter<Tools> {
-    let tools = Tools::tool_router()
+/// Every tool.
+fn tool_router() -> ToolRouter<Tools> {
+    Tools::tool_router()
         + Tools::drop_router()
         + Tools::ledger_router()
         + Tools::trace_router()
         + Tools::status_router()
-        + Tools::monitor_router();
-    compare_tools::added(tools, compare)
+        + Tools::monitor_router()
+        + Tools::compare_router()
 }
 
 /// Whether this server has recorded an agent on `/mcp` yet, for the setup
@@ -449,10 +446,9 @@ impl Tools {
         description = "The SQL tables (projects, issues, events, releases, issue_hourly, event_hourly, release_sessions, client_reports, user_feedback), what their columns mean, and how to search logs and spans. Read it before writing SQL or a span query."
     )]
     async fn schema(&self) -> Reply {
-        let compare_note = compare_tools::schema_note(&self.tool_router);
         self.blocking(move |data| {
             let notes = query::schema(&query::open(data)?)? + monitor_tools::SCHEMA_NOTE;
-            Ok(notes + LOG_NOTES + trace_tools::SPAN_NOTES + compare_note)
+            Ok(notes + LOG_NOTES + trace_tools::SPAN_NOTES + compare_tools::SCHEMA_NOTE)
         })
         .await
     }

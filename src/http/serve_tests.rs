@@ -168,7 +168,6 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         status,
-        false,
     )
     .unwrap();
     let early = mcp_tool(
@@ -299,7 +298,6 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         status,
-        false,
     )
     .unwrap();
     let found = mcp_tool(
@@ -456,7 +454,7 @@ async fn the_uptime_parts_reach_the_ui_and_mcp_as_serve_builds_them() {
     let web = monitor::NewMonitor::new("web", target, None).unwrap();
     monitor::store::add(&c, project.0, &web, 0).unwrap();
     let cookie = session_cookie(&c);
-    let (routes, _writer) = reached_on(&data, false);
+    let (routes, _writer) = reached_on(&data);
     let get = |path: &str| {
         Request::get(path)
             .header("host", "davy.example")
@@ -488,9 +486,8 @@ async fn the_uptime_parts_reach_the_ui_and_mcp_as_serve_builds_them() {
     assert!(named);
 }
 
-/// The routes `serve` builds over `data`, with the compare routes when
-/// `compare`, and the writer they send to.
-fn reached_on(data: &std::path::Path, compare: bool) -> (Router, store::Writer) {
+/// The routes `serve` builds over `data`, and the writer they send to.
+fn reached_on(data: &std::path::Path) -> (Router, store::Writer) {
     let writer = store::Writer::start(store::open(data).unwrap(), 8).unwrap();
     let (spans, _inbox) = trace_queue();
     let app = App {
@@ -513,16 +510,15 @@ fn reached_on(data: &std::path::Path, compare: bool) -> (Router, store::Writer) 
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
         crate::http::status::cache(data, &public).unwrap(),
-        compare,
     )
     .unwrap();
     (routes, writer)
 }
 
-/// `--unstable-compare` reaches the web UI through [`reached`]: the compare
-/// values route answers with it and is no route without it.
+/// The compare routes reach the web UI through [`reached`], on every
+/// server.
 #[tokio::test]
-async fn the_compare_flag_reaches_the_ui_as_serve_builds_it() {
+async fn the_compare_routes_reach_the_ui_as_serve_builds_it() {
     use axum::{body::Body, http::Request};
     let data = scratch("serve-compare");
     let c = store::open(&data).unwrap();
@@ -535,14 +531,8 @@ async fn the_compare_flag_reaches_the_ui_as_serve_builds_it() {
             .body(Body::empty())
             .unwrap()
     };
-    let (off, _writer) = reached_on(&data, false);
-    let (status, body) = answer(&off, get()).await;
-    assert_eq!(
-        (status, body),
-        (404, serde_json::json!({"error": "no such route"}))
-    );
-    let (on, _writer) = reached_on(&data, true);
-    let (status, body) = answer(&on, get()).await;
+    let (routes, _writer) = reached_on(&data);
+    let (status, body) = answer(&routes, get()).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["values"][0]["value"], "shop", "{body}");
 }

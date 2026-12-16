@@ -1,7 +1,6 @@
 //! The reads of the compare page: a comparison as `compare_cohorts`
 //! answers it, with its distribution, and the values the builder offers.
-//! Both answer only with `--unstable-compare`. See "Comparing cohorts" in
-//! docs/design.md.
+//! See "Comparing cohorts" in docs/design.md.
 
 use super::{
     Refusal,
@@ -54,13 +53,9 @@ impl From<CompareView> for ComparePage {
     }
 }
 
-/// The compare routes, none when `reads` has them off, so both answer
-/// `404` as an unknown route does. Projects without a retention of their
-/// own keep what `defaults` says.
+/// The compare routes. Projects without a retention of their own keep
+/// what `defaults` says.
 pub fn routes(reads: Arc<Reads>, defaults: Defaults) -> Router {
-    if !reads.compare() {
-        return Router::new();
-    }
     Router::new()
         .route("/ui/api/compare", get(compare))
         .route("/ui/api/compare/values", get(values))

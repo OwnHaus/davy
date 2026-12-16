@@ -58,8 +58,8 @@ fn join<T, const N: usize>(threads: [(&str, std::thread::JoinHandle<T>); N]) -> 
     Ok(())
 }
 
-/// `/mcp`, with `compare_cohorts` when `compare`, and behind the admin
-/// token the scrub settings and the source map upload.
+/// `/mcp`, and behind the admin token the scrub settings and the source
+/// map upload.
 fn admin_routes(
     data: &std::path::Path,
     app: &App,
@@ -67,7 +67,6 @@ fn admin_routes(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
     (shared, status): (crate::usage::Shared, Arc<StatusCache>),
-    compare: bool,
 ) -> anyhow::Result<Router> {
     // `/mcp` answers agent tokens without an admin token too; the scrub
     // settings and the upload answer the admin token only.
@@ -79,7 +78,6 @@ fn admin_routes(
         retention,
         shared,
         status,
-        compare,
     )?;
     let admin = match token {
         Some(token) => mcp
@@ -406,9 +404,6 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
-    /// Whether `/mcp` lists `compare_cohorts` and the web UI answers its
-    /// compare routes, see `--unstable-compare`.
-    pub unstable_compare: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -458,7 +453,6 @@ pub async fn serve(
         retention,
         shared,
         status.clone(),
-        options.unstable_compare,
     )?;
     let health = health(data, &writer, &log_writer, &trace_writer)?;
     let routes = super::status::layer(router(app, reached.merge(health)), status.clone());
@@ -518,7 +512,6 @@ fn reached(
     retention: crate::retention::Defaults,
     shared: crate::usage::Shared,
     status: Arc<StatusCache>,
-    compare: bool,
 ) -> anyhow::Result<Router> {
     let ui = crate::ui::serve(
         data,
@@ -529,17 +522,8 @@ fn reached(
         shared.clone(),
         oidc,
         status.clone(),
-        compare,
     )?;
-    let admin = admin_routes(
-        data,
-        app,
-        token,
-        public_url,
-        retention,
-        (shared, status),
-        compare,
-    )?;
+    let admin = admin_routes(data, app, token, public_url, retention, (shared, status))?;
     Ok(admin.merge(ui))
 }
 

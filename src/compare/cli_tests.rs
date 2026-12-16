@@ -136,15 +136,10 @@ fn ample() -> Budget {
     }
 }
 
-/// What `davy compare --unstable-compare --data DATA` with `args` prints
-/// to stdout and stderr, at [`NOW`] with `budget`.
+/// What `davy compare --data DATA` with `args` prints to stdout and
+/// stderr, at [`NOW`] with `budget`.
 fn run_with(data: &Path, args: &[&str], budget: Budget) -> Result<(String, String)> {
-    let fixed = [
-        "davy",
-        "--unstable-compare",
-        "--data",
-        data.to_str().unwrap(),
-    ];
+    let fixed = ["davy", "--data", data.to_str().unwrap()];
     let cli = Cli::try_parse_from(fixed.iter().chain(args)).unwrap();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     show(&mut out, &mut err, &cli.compare, NOW, budget)?;
@@ -321,21 +316,7 @@ fn json_prints_the_answer_alone() {
 }
 
 #[test]
-fn without_the_flag_it_refuses() {
-    let data = data("compare-cli-off", true);
-    let fixed = ["davy", "--data", data.to_str().unwrap(), "release", "1.5.0"];
-    let cli = Cli::try_parse_from(fixed.iter().chain(&WINDOW)).unwrap();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let refused = show(&mut out, &mut err, &cli.compare, NOW, ample()).unwrap_err();
-    assert_eq!(
-        refused.to_string(),
-        "davy compare is not finished, so it is off in this release"
-    );
-    assert!(out.is_empty() && err.is_empty());
-}
-
-#[test]
-fn help_names_every_flag_but_the_unstable_one() {
+fn help_names_every_flag() {
     let help = Cli::command().render_long_help().to_string();
     for flag in [
         "<DIMENSION>",
@@ -353,7 +334,6 @@ fn help_names_every_flag_but_the_unstable_one() {
     ] {
         assert!(help.contains(flag), "{flag} in {help}");
     }
-    assert!(!help.contains("unstable"), "{help}");
 }
 
 /// The error of `davy compare` with `args` over the window.
@@ -502,11 +482,11 @@ fn a_refusal_of_the_question_or_a_flag_says_what_to_give() {
     let data = data("compare-cli-refusals", true);
     assert_eq!(
         refusal(&data, &["release", "1.5.0", "--project", "shop"]),
-        "compare_cohorts takes 2 to 6 values and got 1"
+        "a comparison takes 2 to 6 values and got 1"
     );
     assert_eq!(
         refusal(&data, &["service", "a", "b"]),
-        "project is required for the dimension service: give the project's slug, or compare projects with dimension project"
+        "a project is required for the dimension service: give its slug, or compare projects with the dimension project"
     );
     let flags = ["release", "1.5.0", "1.4.0", "--project", "shop"];
     for flag in ["--error-retention-days", "--trace-retention-days"] {

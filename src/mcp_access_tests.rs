@@ -65,15 +65,9 @@ pub(in crate::mcp) struct Server {
     pub(in crate::mcp) status: Arc<StatusCache>,
 }
 
-/// A store with project `api` and a writer, `/mcp` with the admin token
-/// `admin` and `compare_cohorts`.
+/// A store with project `api` and a writer, and `/mcp` with the admin
+/// token `admin`.
 pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
-    server_with(admin, true)
-}
-
-/// [`server`], with `compare_cohorts` only when `compare`, as
-/// `--unstable-compare` adds it.
-pub(in crate::mcp) fn server_with(admin: Option<&str>, compare: bool) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -89,7 +83,6 @@ pub(in crate::mcp) fn server_with(admin: Option<&str>, compare: bool) -> Server 
         Defaults::default(),
         usage::Shared::default(),
         status.clone(),
-        compare,
     )
     .unwrap();
     Server {

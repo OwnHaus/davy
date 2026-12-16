@@ -115,6 +115,26 @@ async fn projects_list_their_newest_releases() {
     );
 }
 
+/// The releases of an issue, newest last event first and the name that sorts
+/// last first on the same millisecond, the empty release kept as sent.
+#[tokio::test]
+async fn an_issue_lists_its_releases_newest_first_in_a_fixed_order() {
+    let (s, cookie) = shop();
+    let at = |release: &str, timestamp: f64| json!({ "message": "boom", "release": release, "timestamp": timestamp });
+    add(&s, at("z", 1_700_000_000.0));
+    for release in ["a", "", "b"] {
+        add(&s, at(release, 1_700_000_001.0));
+    }
+    let r = read(&s, &cookie, "/ui/api/issues/1").await;
+    let releases: Vec<&str> = r.body["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["release"].as_str().unwrap())
+        .collect();
+    assert_eq!(releases, ["b", "a", "", "z"]);
+}
+
 #[tokio::test]
 async fn an_issue_shows_its_events_its_latest_event_and_the_logs_around_it() {
     let (s, cookie) = shop();

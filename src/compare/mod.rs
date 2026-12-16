@@ -110,12 +110,12 @@ impl Dimension {
     pub fn takes_project(&self, given: bool) -> Result<(), String> {
         match (self, given) {
             (Self::Project, true) => Err(
-                "the dimension project takes the projects as values, so leave project out"
+                "the dimension project takes the projects as values, so leave the project out"
                     .to_owned(),
             ),
             (Self::Project, false) | (_, true) => Ok(()),
             (_, false) => Err(format!(
-                "project is required for the dimension {self}: give the project's slug, or compare projects with dimension project"
+                "a project is required for the dimension {self}: give its slug, or compare projects with the dimension project"
             )),
         }
     }
@@ -164,7 +164,7 @@ impl Cohorts {
     pub fn parse(dimension: &Dimension, values: Vec<String>) -> Result<Self, String> {
         if !(MIN_COHORTS..=MAX_COHORTS).contains(&values.len()) {
             return Err(format!(
-                "compare_cohorts takes {MIN_COHORTS} to {MAX_COHORTS} values and got {}",
+                "a comparison takes {MIN_COHORTS} to {MAX_COHORTS} values and got {}",
                 values.len()
             ));
         }
@@ -216,7 +216,7 @@ impl Question {
             None if dimension == Dimension::Release => None,
             None => {
                 return Err(format!(
-                    "compare_cohorts takes {MIN_COHORTS} to {MAX_COHORTS} values for the dimension {dimension}: only release may leave them out, and release_health and span_stats list the values to compare"
+                    "a comparison takes {MIN_COHORTS} to {MAX_COHORTS} values for the dimension {dimension}: only release may leave them out"
                 ));
             }
         };

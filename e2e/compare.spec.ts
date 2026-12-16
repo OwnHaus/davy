@@ -4,16 +4,16 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // The compare page, on what e2e/send-cohorts.mjs sent: shop@1.4.2 and
 // shop@1.5.0 with events, sessions and entry spans of two services in two
-// regions and two environments, and the project billing.
+// regions and two environments, the project billing, and kiosk's issue of a
+// release and the empty release.
 //
-// The budgets of a real server are fixed, so a cut, a 429 and a server
-// without the flag are answers changed in the browser; every other answer
-// is the server's own.
+// The budgets of a real server are fixed, so a cut and a 429 are answers
+// changed in the browser; every other answer is the server's own.
 
 const BIN = need("DAVY_BIN");
 const URL = need("DAVY_URL");
 const DATA = need("DAVY_DATA");
-/** Where to keep a light and a dark screenshot of the page, when set. */
+/** Where to keep screenshots of the page, the navigation and the issue page's link, when set. */
 const SHOTS = process.env.DAVY_SHOTS;
 const EMAIL = "compare@example.com";
 const PASSWORD = "correct horse battery staple";
@@ -111,9 +111,12 @@ test("the compare page compares each dimension, a cohort that matched nothing, a
   await page.click("button[type=submit]");
   await expect(page).toHaveURL(`${URL}/ui/issues`);
 
-  await test.step("no comparison yet: the builder and one sentence, and no link leads here", async () => {
-    await expect(page.getByRole("link", { name: "Compare", exact: true })).toHaveCount(0);
-    await page.goto(`${URL}/ui/compare`);
+  await test.step("the navigation leads to the page, with no comparison yet: the builder and one sentence", async () => {
+    const views = page.getByRole("navigation", { name: "Views" });
+    if (SHOTS) await views.screenshot({ path: `${SHOTS}/compare-nav.png` });
+    await views.getByRole("link", { name: "Compare", exact: true }).click();
+    await expect(page).toHaveURL(`${URL}/ui/compare`);
+    await expect(views.getByRole("link", { name: "Compare", exact: true })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Compare");
     await expect(page).toHaveTitle("Compare - Davy");
     await expect(page.getByText("Pick a dimension and 2 to 6 values to compare them side by side.")).toBeVisible();
@@ -360,12 +363,25 @@ test("the compare page compares each dimension, a cohort that matched nothing, a
     await page.unroute(/\/ui\/api\/compare\?/);
   });
 
-  await test.step("a server without the flag says comparing is off", async () => {
-    await page.route(/\/ui\/api\/compare/, (route) => route.fulfill({ status: 404, json: { error: "no such route" } }));
-    await page.goto(`${URL}/ui/compare?project=shop&dimension=environment&value=production&value=staging`);
-    await expect(page.getByText("Comparing is not on in this server.")).toBeVisible();
-    await expect(page.getByRole("form", { name: "Comparison" })).toHaveCount(0);
-    await page.unroute(/\/ui\/api\/compare/);
+  await test.step("an issue in both releases links them, the newer first, and one of a single release has no link", async () => {
+    await page.goto(`${URL}/ui/compare?project=shop&dimension=release&value=${encodeURIComponent(OLD)}&value=${encodeURIComponent(NEW)}&since=7d`);
+    await cards(page).nth(0).locator(".cmp-issues a", { hasText: "cart is undefined" }).click();
+    await expect(page).toHaveURL(/\/ui\/issues\/\d+$/);
+    const link = page.getByRole("link", { name: "Compare these releases" });
+    await expect(link).toBeVisible();
+    if (SHOTS) await page.locator(".kv").first().screenshot({ path: `${SHOTS}/compare-issue-link.png` });
+    await link.click();
+    await expect(page).toHaveURL(`${URL}/ui/compare?project=shop&dimension=release&value=${encodeURIComponent(NEW)}&value=${encodeURIComponent(OLD)}&since=7d`);
+    await expect(cards(page).getByRole("heading", { level: 2 })).toHaveText([NEW, OLD]);
+    // An issue of one release has nothing to compare it with.
+    await cards(page).nth(0).locator(".cmp-issues a", { hasText: "total out of range" }).click();
+    await expect(page.getByRole("heading", { name: /RangeError/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Compare these releases" })).toHaveCount(0);
+    // Nor has one of a release and the empty release, which counts with events of none.
+    await page.goto(`${URL}/ui/compare?dimension=project&value=kiosk&value=shop&since=7d`);
+    await cards(page).nth(0).locator(".cmp-issues a", { hasText: "screen went dark" }).click();
+    await expect(row(page.locator(".kv").first(), "Releases").locator("div.mono")).toHaveText(["1", "kiosk@1.0.0 2"]);
+    await expect(page.getByRole("link", { name: "Compare these releases" })).toHaveCount(0);
   });
 
   expect(problems).toEqual([]);

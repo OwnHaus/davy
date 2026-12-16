@@ -311,6 +311,9 @@ td.cul .pdot { vertical-align: 1px; }
 .kv dt { color: var(--muted); padding: 2px 0; }
 .kv dd { margin: 0; padding: 2px 0; overflow-wrap: anywhere; min-width: 0; }
 .kv dd.mono, .kv dd .mono { font-size: 12px; }
+.kv .cmp-link { margin-top: 4px; }
+.kv .cmp-link a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.kv .cmp-link a:hover { color: var(--ink); }
 .kv.tonal dt, .kv.tonal dd { padding: 3px 8px; }
 .kv.tonal dt:nth-of-type(odd), .kv.tonal dd:nth-of-type(odd) { background: var(--panel); }
 .cnt2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }

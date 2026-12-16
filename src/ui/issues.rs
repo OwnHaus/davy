@@ -57,8 +57,6 @@ pub struct Reads {
     writes: store::Sender,
     usage: crate::usage::Shared,
     status: Arc<crate::status::cache::StatusCache>,
-    /// Whether the compare routes answer, see `--unstable-compare`.
-    compare: bool,
 }
 
 impl Reads {
@@ -79,7 +77,6 @@ impl Reads {
             writes,
             usage: crate::usage::Shared::default(),
             status,
-            compare: false,
         }
     }
 
@@ -97,20 +94,6 @@ impl Reads {
     #[must_use]
     pub fn with_usage(self, usage: crate::usage::Shared) -> Self {
         Self { usage, ..self }
-    }
-
-    /// The same, with the compare routes on when `on`.
-    #[must_use]
-    pub fn with_compare(self, on: bool) -> Self {
-        Self {
-            compare: on,
-            ..self
-        }
-    }
-
-    /// Whether the compare routes answer.
-    pub(super) fn compare(&self) -> bool {
-        self.compare
     }
 
     /// The status pages' cache.

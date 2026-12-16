@@ -126,8 +126,7 @@ enum Command {
     /// Searches spans, or counts them per group.
     Traces(traces::cli::Traces),
     /// Compares 2 to 6 cohorts over one window: errors, sessions, users and
-    /// spans. Not finished, so hidden and off.
-    #[command(hide = true)]
+    /// spans. Opens the database read-only, so it runs next to `davy serve`.
     Compare(compare::cli::Args),
     /// Prints what each project stores, how fast it grows and when the disk
     /// fills. Opens the database read-only, so it runs next to `davy serve`.

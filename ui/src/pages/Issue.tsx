@@ -1,6 +1,6 @@
 import * as Popover from "@radix-ui/react-popover";
 import { useInfiniteQuery, useQuery, type InfiniteData } from "@tanstack/react-query";
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { Link, getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Refused, get, query } from "../api/client";
 import { useStatusChange } from "../api/status";
@@ -240,6 +240,7 @@ function Summary({ view }: { view: IssueView }) {
                 {shown(r.release)} <span className="dim">{r.events.toLocaleString("en-US")}</span>
               </div>
             ))}
+            <CompareReleases issue={issue} releases={view.releases} now={now} />
           </dd>
           {issue.status === "resolved" ? (
             <>
@@ -250,6 +251,27 @@ function Summary({ view }: { view: IssueView }) {
         </dl>
       </div>
       <IssueDays view={view} />
+    </div>
+  );
+}
+
+/**
+ * The issue's two newest releases on the compare page, the newer first, over 7, 30 or 90 days, the
+ * first window that reaches back to the older one's last event here. Newest is by the last event of
+ * the issue in each. An empty release counts with the events of none, and no link is shown when the
+ * older one's last event here is 90 days old or more, as no window of the page would hold it.
+ */
+function CompareReleases({ issue, releases, now }: { issue: IssueDetail; releases: IssueView["releases"]; now: number }) {
+  const [newer, older] = releases.filter((r) => r.release !== "");
+  if (newer === undefined || older === undefined) return null;
+  const days = (now - Date.parse(older.last_seen)) / 86_400_000;
+  if (days >= 90) return null;
+  const since = days < 7 ? "7d" : days < 30 ? "30d" : "90d";
+  return (
+    <div className="cmp-link">
+      <Link to="/compare" search={{ project: issue.project, dimension: "release", value: [newer.release, older.release], since }}>
+        Compare these releases
+      </Link>
     </div>
   );
 }

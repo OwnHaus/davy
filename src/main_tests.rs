@@ -668,30 +668,31 @@ fn davy_context_takes_the_trace_retention() {
 }
 
 #[test]
-fn maintenance_is_in_the_help_and_parses() {
+fn maintenance_and_compare_are_in_the_help() {
     let help = cli().render_long_help().to_string();
-    assert!(
-        help.contains("\n  monitor ") && help.contains("\n  maintenance "),
-        "{help}"
-    );
-    let line = ["davy", "maintenance", "list", "--data", "d"];
-    let parsed = Cli::try_parse_from(line).unwrap();
+    for command in ["monitor", "maintenance", "compare"] {
+        assert!(help.contains(&format!("\n  {command} ")), "{help}");
+    }
+    let parsed = Cli::try_parse_from(["davy", "maintenance", "list", "--data", "d"]).unwrap();
     assert!(matches!(parsed.command, Command::Maintenance(_)));
 }
 
 #[test]
-fn the_old_uptime_flag_is_refused_by_every_command_that_took_it() {
+fn the_old_unstable_flags_are_refused_by_every_command_that_took_them() {
     use clap::error::ErrorKind::UnknownArgument;
-    let lines: [&[&str]; 5] = [
-        &["serve", "--data", "d", "--listen", "127.0.0.1:0"],
-        &["monitor", "list", "--data", "d"],
-        &["maintenance", "list", "--data", "d"],
-        &["doctor", "--data", "d"],
-        &["monitor", "add", "shop", "x", "--data", "d", "--heartbeat"],
+    let (u, c) = ("--unstable-uptime", "--unstable-compare");
+    let lines = [
+        ("serve --data d", u),
+        ("monitor list --data d", u),
+        ("maintenance list --data d", u),
+        ("doctor --data d", u),
+        ("monitor add s x --data d --heartbeat", u),
+        ("serve --data d", c),
+        ("compare release 1 2 --project s --data d", c),
     ];
-    for line in lines {
-        let ok = [["davy"].as_slice(), line].concat();
-        let old = [ok.as_slice(), &["--unstable-uptime"]].concat();
+    for (line, flag) in lines {
+        let ok: Vec<&str> = std::iter::once("davy").chain(line.split(' ')).collect();
+        let old = [ok.as_slice(), &[flag]].concat();
         let kind = |args: &[&str]| Cli::try_parse_from(args).err().map(|e| e.kind());
         assert_ne!(kind(&ok), Some(UnknownArgument), "{ok:?}");
         assert_eq!(kind(&old), Some(UnknownArgument), "{old:?}");

@@ -53,6 +53,9 @@ export function Shell({ crumb, keys, note, rail, inspector, children }: ShellPro
           <Link to="/logs" data-text="Logs">
             Logs
           </Link>
+          <Link to="/compare" data-text="Compare">
+            Compare
+          </Link>
           <Link to="/monitors" data-text="Uptime">
             Uptime
           </Link>

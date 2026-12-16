@@ -39,9 +39,10 @@ Davy replaces Sentry and Better Stack for a team that wants to run its own. It i
 - **Traces.** Takes the spans the Sentry SDKs send with a sample rate and what OpenTelemetry trace exporters send, links them to the errors and logs of the same request, and shows each trace as a waterfall. An agent sees which call threw and which one was slow.
 - **Uptime.** HTTP checks with any method, headers, body, expected statuses and keyword, TCP checks with or without TLS, DNS checks, and heartbeats for cron jobs, which also take the cron check-ins of the Sentry SDKs (`Sentry.withMonitor`) with their crontab schedule and time zone. A warning before a certificate or a domain expires. Maintenance windows hold the alerts of a planned restart and send the ones that outlast it.
 - **Alerts.** A notice when an issue is new or regressed, when a monitor goes down or comes back and before a certificate or domain expires, never on every event. To webhooks (signed), Slack and e-mail.
+- **Comparing.** Two to six releases, environments, projects, services or span attribute values side by side over one window: error events per hour and per 1,000 sessions, the issues only one of them has, crash-free sessions and users, and the median, p95 and p99 of the entry spans with their spread. An agent asks whether a release made things worse, a person opens Compare in the web UI or from the releases of an issue, and `davy compare` prints the same numbers.
 - **Status pages.** A public page over chosen monitors with 90 days of history, incidents and maintenance, JSON and an Atom feed, on a host of its own if you like. Agents draft notices; a person publishes them.
-- **Agents.** An MCP server with twenty-six tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `issue_context`, `mark_fixed`, `monitors`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live`, `ledger`, `status_pages`, `status_draft`, `status_publish` and `status_discard`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
-- **Web UI.** Triage issues from the keyboard, read stack traces and breadcrumbs, follow a trace, search logs. Light and dark.
+- **Agents.** An MCP server with twenty-seven tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `compare_cohorts`, `issue_context`, `mark_fixed`, `monitors`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live`, `ledger`, `status_pages`, `status_draft`, `status_publish` and `status_discard`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
+- **Web UI.** Triage issues from the keyboard, read stack traces and breadcrumbs, follow a trace, search logs, compare releases side by side. Light and dark.
 
 ## Quick start
 
@@ -139,6 +140,7 @@ Log search takes the same query as `davy logs`. Drag across the histogram to zoo
 - `set_retention`: how many days a project keeps its logs, errors and spans. Errors are kept 100 years, logs and spans 30 days unless a project or `davy serve` says otherwise.
 - `usage`: what each project stores, how fast the logs and spans grow and when the disk fills, with a what-if for another retention or log volume. `davy usage` prints the same in a terminal.
 - `release_health`: crash-free sessions and users per release, from the sessions the SDKs send, to tell whether a new release crashes more than the one before.
+- `compare_cohorts`: two to six releases, environments, projects, services or span attribute values side by side, as [Comparing releases](#comparing-releases) shows.
 - `mark_fixed`: resolves an issue in a release. It reopens only if the error comes back in that release or a newer one, not from older ones still running.
 - `submit_feedback`: tells whoever runs Davy that a tool was missing or wrong. Davy sends it nowhere else.
 - `ledger`: what agents and people changed through Davy, newest first, with who asked and how it ended.
@@ -186,9 +188,25 @@ davy project traces my-app --data ./data --keep 0.1
 
 Spans are kept 30 days unless `davy serve --trace-retention-days` or `davy project retention --traces` says otherwise, and a project stores at most 5,000,000 a UTC day unless `--span-quota-default` or `davy project quota --spans` says otherwise. They have their own writer, memory and disk floor, so a flood of spans never costs an error or a log line. While the data volume has less free space than 5% of its size, at least 1 GiB and at most 10 GiB, the server refuses new spans with `429` until 1% more, at most 2 GiB, is free; errors and logs go on, and `davy doctor` warns. `davy usage` shows what they take and adds them to the forecast of when the disk fills.
 
+## Comparing releases
+
+Did the release make things worse, and is one region slower than another? `compare_cohorts` answers both in one call. It takes a dimension, `release`, `environment`, `project`, `service` or a span attribute such as `attributes.resource.cloud.region`, and 2 to 6 of its values, each one cohort, over one window of whole hours, 7 days unless `since` and `until` say otherwise. Leave the values out of `release` to compare the project's two newest releases.
+
+Each cohort gets its error events per hour and per 1,000 sessions, its issues with those seen only in it, its crash-free sessions and users, and the median, p95 and p99 of its entry spans, with the spans per latency bin on request. `service` and span attributes read spans only, as errors and sessions carry neither. Counts are of what Davy stores, never scaled, percentiles are within 1%, and the answer says where retention or a time budget left part of the window out.
+
+The same is in the CLI, as a table or with `--json` the tool's answer:
+
+```sh
+davy compare release --project my-app --data ./data
+davy compare environment production staging --project my-app --since 24h --data ./data
+davy compare attributes.resource.cloud.region eu-central-1 us-east-1 --project my-app --data ./data
+```
+
+In the web UI, Compare puts a card per cohort side by side, each with the change of every number against the first and a small histogram of its durations. An issue seen in more than one release links "Compare these releases" with its two newest.
+
 ## What it does not do yet
 
-One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No profiling, session replay or dashboards, and traces have a waterfall per trace but no service map or span search page. Uptime has no regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Status pages have no e-mail subscribers, and their drafts are written in the CLI or by agents, not the UI. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
+One team per server, no roles. Sign-in through an OpenID Connect provider, but no SAML or SCIM. No profiling, session replay or dashboards, and traces have a waterfall per trace but no service map or span search page. Uptime checks from one place, with no regions, and has no on-call or escalation. Status pages have no e-mail subscribers, and their drafts are written in the CLI or by agents, not the UI. Monitors, channels and projects are created from the CLI, not the UI. The scope of each part is in [docs/design.md](docs/design.md).
 
 ## Security
 

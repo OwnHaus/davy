@@ -125,7 +125,7 @@ pub struct ReleaseCount {
 }
 /// The releases an issue's events came from, most recent first.
 pub fn issue_releases(c: &Connection, issue: i64) -> Result<Vec<ReleaseCount>> {
-    let mut q = c.prepare("SELECT release,count(*),max(timestamp) FROM events WHERE issue_id=?1 AND release IS NOT NULL GROUP BY release ORDER BY max(timestamp) DESC LIMIT 20")?;
+    let mut q = c.prepare("SELECT release,count(*),max(timestamp) FROM events WHERE issue_id=?1 AND release IS NOT NULL GROUP BY release ORDER BY max(timestamp) DESC, release DESC LIMIT 20")?;
     Ok(q.query_map([issue], |r| {
         Ok(ReleaseCount {
             release: r.get(0)?,

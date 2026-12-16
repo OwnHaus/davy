@@ -34,7 +34,6 @@ async fn server(token: Option<&str>) -> Url {
             retention::Defaults::default(),
             usage::Shared::default(),
             status,
-            false,
         );
         app = app.merge(mcp.unwrap());
     }

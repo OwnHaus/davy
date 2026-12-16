@@ -1,5 +1,5 @@
-//! `compare_cohorts` on `/mcp`, behind `--unstable-compare` until the
-//! feature opens: it answers what [`crate::compare::view::build`] builds.
+//! `compare_cohorts` on `/mcp`: it answers what
+//! [`crate::compare::view::build`] builds.
 //! See "Comparing cohorts" in docs/design.md.
 
 use super::{Reply, Tools, json};
@@ -10,14 +10,10 @@ use crate::{
     },
     time,
 };
-use rmcp::{
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    schemars::JsonSchema,
-    tool, tool_router,
-};
+use rmcp::{handler::server::wrapper::Parameters, schemars::JsonSchema, tool, tool_router};
 use serde::Deserialize;
 
-/// What `schema` says of the comparison, with the flag only.
+/// What `schema` says of the comparison.
 pub(super) const SCHEMA_NOTE: &str = "
 compare_cohorts counts errors from event_hourly, sessions from release_sessions, users from release_users and latency from the spans. Its answer: dimension, project, since, until, hours, users_days {from, to}; cohorts, each with value, seen {from, to}, errors {events, errors, per_hour, per_1k_sessions, issues, top_issues [{id, title, events, only_here}]}, sessions {started, errored, crashed, abnormal, crash_free, errored_share}, users {users, errored_users, crashed_users, crash_free_users}, spans {count, errors, error_rate, p50_ms, p95_ms, p99_ms, max_ms} and bins; edges_ms; from and unscanned_to {errors, sessions, spans}; cold; sample_rate {low, high}; notes. A block left out was not measured; a zero was measured. only_here is left out for the dimension project and when a budget cut the errors, so its absence is not false.";
 
@@ -63,26 +59,6 @@ impl Tools {
             json(&view::build(data, &call, defaults, now, Budget::SERVED)?)
         })
         .await
-    }
-}
-
-/// `tools` with `compare_cohorts` when `on`, as `--unstable-compare`
-/// asks.
-pub(super) fn added(tools: ToolRouter<Tools>, on: bool) -> ToolRouter<Tools> {
-    if on {
-        tools + Tools::compare_router()
-    } else {
-        tools
-    }
-}
-
-/// What `schema` adds of the comparison: [`SCHEMA_NOTE`] on a server
-/// whose `tools` hold `compare_cohorts`, else nothing.
-pub(super) fn schema_note(tools: &ToolRouter<Tools>) -> &'static str {
-    if tools.has_route("compare_cohorts") {
-        SCHEMA_NOTE
-    } else {
-        ""
     }
 }
 

@@ -15,8 +15,6 @@ const { tools } = await client.listTools()
 // savings view and the drop tools only show the command for a person to
 // run. drop_rule_live and status_publish are for an agent token a person
 // unlocked, see src/mcp_status_tests.rs. status.mjs calls the status tools.
-// compare_cohorts is listed as run.sh starts the server with
-// --unstable-compare.
 assert.deepEqual(tools.map(t => t.name).sort(), ['compare_cohorts', 'connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage'])
 
 async function call(name, args) {

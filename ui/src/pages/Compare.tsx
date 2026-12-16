@@ -35,8 +35,6 @@ function asked(s: CompareSearch): string {
   return `/compare?${q.toString()}`;
 }
 
-const off = (e: unknown) => e instanceof Refused && e.status === 404 && e.message === "no such route";
-
 /** `Dec 14 09:00 UTC` of an RFC 3339 time. */
 const at = (iso: string) => `${day(Date.parse(iso))} ${iso.slice(11, 16)} UTC`;
 
@@ -133,7 +131,6 @@ export function Compare() {
     setDraft(d);
   };
   const compare = () => void navigate({ to: "/compare", search: searchOf(draft, search) });
-  const isOff = off(page.error) || off(values.error);
   const listed = values.data?.values ?? [];
   const busy = (e: unknown) => e instanceof Refused && e.status === 429;
 
@@ -142,29 +139,23 @@ export function Compare() {
       <main className="page" aria-label="Compare" aria-busy={page.isFetching}>
         <div className="col cmp">
           <h1 className="ph">Compare</h1>
-          {isOff ? (
-            <p className="lede">Comparing is not on in this server.</p>
-          ) : (
-            <>
-              <div ref={go}>
-                <CompareBuilder
-                  draft={draft}
-                  projects={slugs}
-                  known={listed.map((v) => v.value)}
-                  knownCut={values.data?.unscanned_to !== undefined}
-                  knownBusy={busy(values.error)}
-                  onDraft={change}
-                  onCompare={compare}
-                />
-              </div>
-              <Answer
-                search={search}
-                page={page}
-                seen={{ list: seen.data?.values.map((v) => v.value) ?? [], busy: busy(seen.error), retry: () => void seen.refetch() }}
-                head={head}
-              />
-            </>
-          )}
+          <div ref={go}>
+            <CompareBuilder
+              draft={draft}
+              projects={slugs}
+              known={listed.map((v) => v.value)}
+              knownCut={values.data?.unscanned_to !== undefined}
+              knownBusy={busy(values.error)}
+              onDraft={change}
+              onCompare={compare}
+            />
+          </div>
+          <Answer
+            search={search}
+            page={page}
+            seen={{ list: seen.data?.values.map((v) => v.value) ?? [], busy: busy(seen.error), retry: () => void seen.refetch() }}
+            head={head}
+          />
         </div>
       </main>
     </Shell>

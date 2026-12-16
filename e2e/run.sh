@@ -67,8 +67,7 @@ trap cleanup EXIT
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 URL="http://127.0.0.1:$PORT"
 TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-# --unstable-compare lists compare_cohorts, which mcp.mjs calls.
-DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-compare >"$SCRATCH/server.log" 2>&1 &
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" >"$SCRATCH/server.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi
@@ -495,16 +494,20 @@ STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/js
 [ "$STATUS" = 401 ] || { echo "MCP without token gave $STATUS"; exit 1; }
 node "$ROOT/e2e/mcp.mjs" "$URL" "$TOKEN" "$NOISY"
 # davy compare through main, next to the server, as mcp.mjs asked the tool.
-"$BIN" compare release e2e@2 e2e@1 --project health --since 1d --data "$SCRATCH/data" --unstable-compare --json > "$SCRATCH/compare.json"
+"$BIN" compare release e2e@2 e2e@1 --project health --since 1d --data "$SCRATCH/data" --json > "$SCRATCH/compare.json"
 python3 - "$SCRATCH/compare.json" <<'PY'
 import json,sys
 a=json.load(open(sys.argv[1]))
 assert a['dimension']=='release' and [c['value'] for c in a['cohorts']]==['e2e@2','e2e@1'],a
 print('compare CLI: verified the answer of two releases')
 PY
-CODE=0
-"$BIN" compare release e2e@2 e2e@1 --project health --data "$SCRATCH/data" >"$SCRATCH/compare-off.out" 2>"$SCRATCH/compare-off.err" || CODE=$?
-[ "$CODE" = 1 ] && [ ! -s "$SCRATCH/compare-off.out" ] && grep -q 'davy compare is not finished, so it is off in this release' "$SCRATCH/compare-off.err" || { echo "compare without --unstable-compare exited $CODE"; cat "$SCRATCH/compare-off.err"; exit 1; }
+# The flag that gated comparing is gone: each command it was on refuses it
+# as clap refuses any unknown argument.
+for LINE in "serve --listen 127.0.0.1:1" "compare release e2e@2 e2e@1 --project health"; do
+  CODE=0
+  "$BIN" $LINE --data "$SCRATCH/data" --unstable-compare >"$SCRATCH/compare-off.out" 2>"$SCRATCH/compare-off.err" || CODE=$?
+  [ "$CODE" = 2 ] && [ ! -s "$SCRATCH/compare-off.out" ] && grep -q "unexpected argument '--unstable-compare' found" "$SCRATCH/compare-off.err" || { echo "davy $LINE --unstable-compare exited $CODE"; cat "$SCRATCH/compare-off.err"; exit 1; }
+done
 # The command the view printed for -x works as printed, slug and all.
 sh "$SCRATCH/retention-x.sh" > "$SCRATCH/retention-x.json"
 "$BIN" usage --data "$SCRATCH/data" --project=-x --view savings --json > "$SCRATCH/fit.json"
@@ -744,46 +747,51 @@ done
 (cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$TR" DAVY_TRACE="$TRACE" DAVY_WIDE="$WIDE" pnpm exec playwright test traces.spec.ts --reporter=line --output "$SCRATCH/playwright-traces") || { cat "$SCRATCH/traces.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
 echo 'traces: verified the waterfall of 10 spans over two projects, the error marked in words, the span panel and its attributes, j, k and Esc, the links to and from the error and the logs with their range, a span that was never sent, the 500 cap of a 505 span trace, the sheet on a phone, and axe in both schemes'
-# The compare page: two releases of a shop and a second project, compared
-# in a browser by each dimension, on a server with --unstable-compare.
+# Comparing cohorts: compare.mjs sends two releases of a shop and a second
+# project through the SDK routes, then checks that compare_cohorts, davy
+# compare and the page agree on every number. The page is then compared in
+# a browser by each dimension.
 CP="$SCRATCH/compare"
 "$BIN" setup --data "$CP" --public-url "$URL" --listen "127.0.0.1:$PORT" >/dev/null
 SHOP_DSN=$("$BIN" project create shop --data "$CP" --public-url "$URL")
 BILLING_DSN=$("$BIN" project create billing --data "$CP" --public-url "$URL")
-"$BIN" serve --data "$CP" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-compare >"$SCRATCH/compare.log" 2>&1 &
+KIOSK_DSN=$("$BIN" project create kiosk --data "$CP" --public-url "$URL")
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$CP" --listen "127.0.0.1:$PORT" --public-url "$URL" >"$SCRATCH/compare.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi
   sleep 0.1
 done
-node "$ROOT/e2e/send-cohorts.mjs" "$SHOP_DSN" "$BILLING_DSN" >/dev/null
+node "$ROOT/e2e/compare.mjs" send "$SHOP_DSN" "$BILLING_DSN" "$KIOSK_DSN"
 # Events, sessions and spans are each written on their writer's next
 # commit, and the page reads once: wait until davy compare counts them all.
 ready() {
-  "$BIN" compare release shop@1.4.2 shop@1.5.0 --project shop --data "$CP" --unstable-compare --json >"$SCRATCH/cohorts.json" 2>"$SCRATCH/cohorts.err" &&
-    "$BIN" compare project shop billing --data "$CP" --unstable-compare --json >"$SCRATCH/projects.json" 2>"$SCRATCH/cohorts.err" &&
+  "$BIN" compare release shop@1.4.2 shop@1.5.0 --project shop --data "$CP" --json >"$SCRATCH/cohorts.json" 2>"$SCRATCH/cohorts.err" &&
+    "$BIN" compare project shop billing kiosk --data "$CP" --json >"$SCRATCH/projects.json" 2>"$SCRATCH/cohorts.err" &&
     python3 - "$SCRATCH/cohorts.json" "$SCRATCH/projects.json" <<'PY'
 import json,sys
 r,p=(json.load(open(f))['cohorts'] for f in sys.argv[1:])
 n=lambda c,s,k: (c.get(s) or {}).get(k,0)
 ok=([n(c,'errors','events') for c in r]==[8,9] and [n(c,'sessions','started') for c in r]==[30,20]
     and [n(c,'spans','count') for c in r]==[150,70]
-    and [n(c,'errors','events') for c in p]==[17,3] and [n(c,'spans','count') for c in p]==[220,25])
+    and [n(c,'errors','events') for c in p]==[17,3,3] and [n(c,'sessions','started') for c in p]==[50,10,0]
+    and [n(c,'spans','count') for c in p]==[220,25,0])
 sys.exit(0 if ok else 1)
 PY
 }
 for i in {1..100}; do
   ready && break
   if [ "$i" = 100 ]; then
-    echo "compare: the server did not store the events, sessions and spans of send-cohorts.mjs in 20 s" >&2
+    echo "compare: the server did not store the events, sessions and spans of compare.mjs in 20 s" >&2
     cat "$SCRATCH/cohorts.err" "$SCRATCH/cohorts.json" "$SCRATCH/projects.json" "$SCRATCH/compare.log" >&2 || true
     exit 1
   fi
   sleep 0.2
 done
+node "$ROOT/e2e/compare.mjs" check "$BIN" "$CP" "$URL" "$TOKEN" || { cat "$SCRATCH/compare.log"; exit 1; }
 (cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$CP" pnpm exec playwright test compare.spec.ts --reporter=line --output "$SCRATCH/playwright-compare") || { cat "$SCRATCH/compare.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
-echo 'compare: verified two releases side by side with their changes against the baseline, the two newest picked, environments, projects, services and a span attribute, a value given twice, a cohort that matched nothing, a refusal, a cut, a 429 and a server without the flag, and axe in both schemes'
+echo 'compare: verified two releases side by side with their changes against the baseline, the two newest picked, environments, projects, services and a span attribute, a value given twice, a cohort that matched nothing, a refusal, a cut and a 429, the navigation link and the link from an issue to its two newest releases, and axe in both schemes'
 # Traces end to end: an app with the Sentry SDK serves a request that
 # fails in its database span, with a log line inside, and an OTLP exporter
 # sends a trace two days old. traces.mjs reads them over MCP, the CLI and

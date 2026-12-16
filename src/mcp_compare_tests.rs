@@ -1,9 +1,9 @@
 //! `compare_cohorts` on `/mcp`, against a real store writer: its answer
-//! field by field, its refusals, that it is absent without
-//! `--unstable-compare`, that a read token calls it without a ledger row,
+//! field by field, its refusals, that every server lists it and `schema`
+//! describes it, that a read token calls it without a ledger row,
 //! and the marker test on what it never shows.
 
-use super::super::access::tests::{ADMIN, Server, server, server_with};
+use super::super::access::tests::{ADMIN, Server, server};
 use super::SCHEMA_NOTE;
 use crate::{
     access::Level,
@@ -318,11 +318,11 @@ async fn each_refusal_says_what_is_wrong() {
         ),
         (
             json!({"dimension": "release", "project": "api", "values": ["1.0"]}),
-            "compare_cohorts takes 2 to 6 values and got 1",
+            "a comparison takes 2 to 6 values and got 1",
         ),
         (
             json!({"dimension": "release", "project": "api", "values": seven}),
-            "compare_cohorts takes 2 to 6 values and got 7",
+            "a comparison takes 2 to 6 values and got 7",
         ),
         (
             json!({"dimension": "release", "project": "api", "values": ["1.0", "1.0"]}),
@@ -330,15 +330,15 @@ async fn each_refusal_says_what_is_wrong() {
         ),
         (
             json!({"dimension": "release", "values": pair}),
-            "project is required for the dimension release: give the project's slug, or compare projects with dimension project",
+            "a project is required for the dimension release: give its slug, or compare projects with the dimension project",
         ),
         (
             json!({"dimension": "project", "project": "api", "values": ["api", "web"]}),
-            "the dimension project takes the projects as values, so leave project out",
+            "the dimension project takes the projects as values, so leave the project out",
         ),
         (
             json!({"dimension": "service", "project": "api"}),
-            "compare_cohorts takes 2 to 6 values for the dimension service: only release may leave them out, and release_health and span_stats list the values to compare",
+            "a comparison takes 2 to 6 values for the dimension service: only release may leave them out",
         ),
         (
             json!({"dimension": "release", "project": "nope", "values": pair}),
@@ -386,26 +386,11 @@ async fn each_refusal_says_what_is_wrong() {
 }
 
 #[tokio::test]
-async fn without_the_flag_the_tool_is_absent_and_schema_says_nothing_of_it() {
-    let s = server_with(Some(ADMIN), false);
-    assert!(!s.tools(ADMIN).await.contains(&"compare_cohorts".to_owned()));
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                      "params": {"name": "compare_cohorts",
-                                 "arguments": {"dimension": "release", "project": "api"}}});
-    let (status, body) = s.post(Some(ADMIN), call).await;
-    assert_eq!(status, 200);
-    assert_eq!(body["error"]["message"], "tool not found");
+async fn every_server_lists_the_tool_and_schema_describes_it() {
+    let s = server(Some(ADMIN));
+    assert!(s.tools(ADMIN).await.contains(&"compare_cohorts".to_owned()));
     let (schema, error) = s.call(ADMIN, "schema", json!({})).await;
-    assert!(!error && !schema.contains("compare_cohorts"), "{schema}");
-    assert!(schema.contains("event_hourly"));
-    let on = server(Some(ADMIN));
-    assert!(
-        on.tools(ADMIN)
-            .await
-            .contains(&"compare_cohorts".to_owned())
-    );
-    let (schema, _) = on.call(ADMIN, "schema", json!({})).await;
-    assert!(schema.contains(SCHEMA_NOTE.trim()), "{schema}");
+    assert!(!error && schema.contains(SCHEMA_NOTE.trim()), "{schema}");
 }
 
 #[tokio::test]
@@ -463,7 +448,7 @@ fn cli_json(s: &Server, args: &[&str]) -> String {
         compare: crate::compare::cli::Args,
     }
     let data = s.data.to_str().unwrap();
-    let fixed = ["davy", "--unstable-compare", "--json", "--data", data];
+    let fixed = ["davy", "--json", "--data", data];
     let cli = <Cli as clap::Parser>::try_parse_from(fixed.iter().chain(args)).unwrap();
     let hour = std::time::Duration::from_secs(3_600);
     let budget = crate::compare::view::Budget {

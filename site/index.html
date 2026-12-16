@@ -240,7 +240,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
         <div class="code-plate small"><pre><code><span class="dir">→</span> mark_fixed {"issue_id": 1, "release": "pantry-api@2.4.2"}
 <span class="dir">←</span> issue 1 resolved in release pantry-api@2.4.2</code></pre></div>
       </div>
-      <figcaption><span class="fig">Fig. 5.</span> Two of the twenty-six tools. The replies are cut short here; <code>mark_fixed</code> answers in exactly these words.</figcaption>
+      <figcaption><span class="fig">Fig. 5.</span> Two of the twenty-seven tools. The replies are cut short here; <code>mark_fixed</code> answers in exactly these words.</figcaption>
     </figure>
 
     <figure class="beat b4">
@@ -398,7 +398,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
     <p class="agents-alt">or <code>--client codex</code>, <code>--client cursor</code></p>
   </div>
   <h2 id="agents-h" class="say">Your coding agent reads the same flame.</h2>
-  <p class="intro wide">An MCP server with twenty-six tools. The agent searches logs and spans, reads an issue with its stack trace and the trace of its request, runs read-only SQL, marks the issue fixed and drafts the notice for the status page. Every operator step is also a CLI command with <code>--json</code>.</p>
+  <p class="intro wide">An MCP server with twenty-seven tools. The agent searches logs and spans, reads an issue with its stack trace and the trace of its request, runs read-only SQL, marks the issue fixed and drafts the notice for the status page. Every operator step is also a CLI command with <code>--json</code>.</p>
 
   <dl class="tools">
     <div><dt><code>issue_context</code></dt><dd>The stack with source lines, breadcrumbs, releases, the logs around the error, the trace of its request and what users wrote about it, in one call.</dd></div>
@@ -410,6 +410,7 @@ frame  src/routes/recipes.ts  scaleHandler</code></pre></div>
     <div><dt><code>sql</code> and <code>schema</code></dt><dd>One read-only SQLite query, and the tables to write it against.</dd></div>
     <div><dt><code>mark_fixed</code></dt><dd>Resolves an issue in a release. It reopens if the error comes back in that release or in one Davy first sees after the fix.</dd></div>
     <div><dt><code>release_health</code></dt><dd>Crash-free sessions and users per release, to tell whether a new release crashes more.</dd></div>
+    <div><dt><code>compare_cohorts</code></dt><dd>Two to six releases, environments, projects, services or regions side by side: errors, crash-free sessions and users, and latency, to tell whether a release made things worse.</dd></div>
     <div><dt><code>connect_project</code></dt><dd>An existing project's DSN, SDK setup and a test-event command. <code>project_status</code> then confirms the events arrive.</dd></div>
     <div><dt><code>usage</code></dt><dd>What each project sent and the day the disk fills at the current rate. The savings view names what could take less, with the command that frees it.</dd></div>
     <div><dt><code>drop_rule_shadow</code></dt><dd>Stages a rule that drops log lines nobody reads. It only counts what it would drop until a person makes it live.</dd></div>
@@ -562,10 +563,10 @@ Follow docs/install.md in https://github.com/OwnHaus/davy from top to bottom.</c
     <ul>
       <li>One team per server, no roles. Sign-in through OpenID Connect, but no SAML or SCIM.</li>
       <li>No profiling, session replay or dashboards. Traces have a waterfall each but no service map or span search page.</li>
-      <li>Uptime has no regions, TCP, DNS or TLS expiry checks, and no on-call or escalation. Status pages have no e-mail subscribers.</li>
+      <li>Uptime checks from one place, with no regions, and has no on-call or escalation. Status pages have no e-mail subscribers.</li>
       <li>Monitors, channels and projects are created from the CLI, not the UI.</li>
     </ul>
-    <!--roadmap-now:start--><p class="open-next">Being built: comparing cohorts. <a href="roadmap.html">The roadmap</a> has the rest, with dates.</p><!--roadmap-now:end-->
+    <!--roadmap-now:start--><p class="open-next"><a href="roadmap.html">The roadmap</a> has the rest, with dates.</p><!--roadmap-now:end-->
   </div>
 </section>
 

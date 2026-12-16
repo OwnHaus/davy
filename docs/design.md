@@ -2304,7 +2304,7 @@ The admin token holds `full` and is never unlocked. It sits in every agent confi
 | `status_discard` | triage | discards a draft by a token; nothing published is touched |
 | `status_publish` | full unlocked for publishing | published text reaches feeds and caches and cannot be taken back; see [Status pages](#mcp-tools-1) |
 | `monitors` | read | reads monitors and maintenance windows, the URL's host and path, never a header value, a body, a login, a query string or a heartbeat token; no tool adds, changes, starts or ends one; see [More kinds of uptime checks](#mcp-tools-2) |
-| `compare_cohorts` | read | reads counts of errors, sessions, users and spans per cohort, the values the caller named or the two newest releases, and the ids and titles of up to 5 issues per cohort; never a payload, a user id, a log line or an attribute value not named; listed only on a server started with `--unstable-compare` until comparing opens; see [Comparing cohorts](#mcp-tools-3) |
+| `compare_cohorts` | read | reads counts of errors, sessions, users and spans per cohort, the values the caller named or the two newest releases, and the ids and titles of up to 5 issues per cohort; never a payload, a user id, a log line or an attribute value not named; see [Comparing cohorts](#mcp-tools-3) |
 
 `set_retention` needs `full` with destructive changes unlocked when the change would delete data or lose a floor a person set: a setting below the days in effect, or `"default"` where the project keeps its own days. The server asks the stored settings before the call. Arguments the tool would refuse anyway keep the plain need, so the tool says what is wrong with them. The writer checks the same again when it applies the change, so two calls at once cannot slip past, and a cut that does not carry the unlock is refused there too.
 
@@ -4303,7 +4303,7 @@ A new tool and not an extension of `release_health`: that tool lists every relea
 ```
 
 - Outputs are compact JSON in the style of the span tools: durations in milliseconds with three decimals, times in RFC 3339, no null fields.
-- Refusals name the rule and the way out, in the words of the other tools: `compare_cohorts takes 2 to 6 values and got 1`, `the value "1.5.0" is given twice`, `a release has at most 200 characters, and this one has 214`, `the window is 2881 hours, and a comparison covers at most 2161: 90 days and the hour they start in`, `project is required for the dimension release: give the project's slug, or compare projects with dimension project`, `shop has no release first seen before until, so give values`, and for a bad dimension the refusal of `span_stats` for a bad `by`, naming the five forms. An attribute path follows the rules of `span_stats` (at most `MAX_PATH_PARTS` parts and `MAX_PATH_BYTES`) and holds no character a span query takes in a field name only escaped and no control character ("Security").
+- Refusals name the rule and the way out, in words that fit the tool, `davy compare` and the page alike, so none names a parameter of one of them: `a comparison takes 2 to 6 values and got 1`, `the value "1.5.0" is given twice`, `a release has at most 200 characters, and this one has 214`, `the window is 2881 hours, and a comparison covers at most 2161: 90 days and the hour they start in`, `a project is required for the dimension release: give its slug, or compare projects with the dimension project`, `shop has no release first seen before until, so give values`, and for a bad dimension the refusal of `span_stats` for a bad `by`, naming the five forms. An attribute path follows the rules of `span_stats` (at most `MAX_PATH_PARTS` parts and `MAX_PATH_BYTES`) and holds no character a span query takes in a field name only escaped and no control character ("Security").
 - `schema` gains `event_hourly` and the fields of the answer. The tool's description says what each dimension reads, that a missing block is "not measured", and that `release_health` and `span_stats` list the values to compare.
 
 ### CLI
@@ -4346,7 +4346,7 @@ A new tool and not an extension of `release_health`: that tool lists every relea
 
 **Access.** Each card is a `section` named by its heading, and its numbers are a `dl`, so a screen reader hears the name with each number. The builder uses native `select`, `input` and `button` elements with visible labels. Focus moves to the first card's heading after a comparison loads, and the order of the cards is the order of the values. The page passes the axe check of the end-to-end suite in both schemes.
 
-**Links.** The issue page's list of releases an issue appeared in links "Compare these releases" with its two newest. The navigation gains Compare. Both come with the step that opens the feature.
+**Links.** The issue page's list of releases an issue appeared in links "Compare these releases" with its two newest, the newer first, over the first of 7, 30 or 90 days that reaches back to the older one's last event in the issue. Newest means by the last event of the issue in each release, and on the same millisecond the release whose name sorts last comes first. The empty release counts with events of none, as on the compare page, so an issue of one release, with or without events of no release, has no link. Nor has an issue whose older release had its last event here 90 days ago or more: no window of the page reaches back to it, and a comparison that showed the older one empty would mislead. The navigation gains Compare, after Logs. Both came with the step that opened the feature.
 
 ### Security
 
@@ -4368,9 +4368,9 @@ A new tool and not an extension of `release_health`: that tool lists every relea
 
 ### Implementation plan
 
-Each step is one commit and ends in a check that passes. The hidden flag `--unstable-compare`, on `davy serve` and `davy compare`, gates every reader until step 9 removes it. Without it the tool is not in the router, `/ui/api/compare` and `/ui/api/compare/values` answer `404` as an unknown route does, and `davy compare` refuses. Only tests, `examples/` and `e2e/` set it, so no release between the steps ships half a comparison. The page has no link before step 9, and opened by its URL without the flag it says comparing is not on in this server.
+Each step is one commit and ends in a check that passes. The hidden flag `--unstable-compare`, on `davy serve` and `davy compare`, gated every reader until step 9 removed it. Without it the tool was not in the router, `/ui/api/compare` and `/ui/api/compare/values` answered `404` as an unknown route does, and `davy compare` refused. Only tests, `examples/` and `e2e/` set it, so no release between the steps shipped half a comparison. The page had no link before step 9, and opened by its URL without the flag it said comparing was not on in this server. Since step 9 every server lists the tool and routes the page, and every command refuses `--unstable-compare` with clap's error for an unknown argument, as `--unstable-uptime` does since step 17 of the uptime plan: an error at the upgrade names the flag to drop, where a silent no-op would break a stale script only at a later release. `src/main_tests.rs` asserts it, and `e2e/run.sh` for `davy serve` and `davy compare`.
 
-The rollup is not gated. It must count from the upgrade on, so that a comparison opened in step 9 has the weeks before it, and nothing reads it without the flag but the `sql` tool. It changes no answer of an existing tool. Migration 42 lands in step 2 with its writes and deletes, and no later step changes it, as a migration that shipped in a release never changes and `main` stays releasable between the steps.
+The rollup is not gated. It must count from the upgrade on, so that a comparison opened in step 9 has the weeks before it, and before step 9 nothing but the `sql` tool read it. It changes no answer of an existing tool. Migration 42 lands in step 2 with its writes and deletes, and no later step changes it, as a migration that shipped in a release never changes and `main` stays releasable between the steps.
 
 No test sleeps or waits on wall time: the clock is a parameter of the window and the view, the SQLite read takes its deadline as a closure that tests answer, and the other budgets are parameters that tests set to `Duration::ZERO`. The code goes in `src/compare/{mod,window,rollup,errors,sessions,sqlite,spans,bins,view,values,cli}.rs`, `src/mcp_compare.rs` with its router added to `tool_router` in `src/mcp.rs`, `src/ui/compare.rs`, `ui/src/pages/Compare.tsx` and `ui/src/parts/Distribution.tsx`, each with its own test file. The roadmap item is `in progress` from step 1.
 
@@ -4396,7 +4396,7 @@ No test sleeps or waits on wall time: the clock is a parameter of the window and
 - SQLite gets 1 s and spans 5 s. Each source cut says `unscanned_to`, and the users count, which cannot be cut by day, is left out whole when it runs out.
 - A cohort filter is a quoted term to find candidates and an exact match to count them, so `1.5` never counts `1.5.0`.
 - A new tool, `compare_cohorts`, at level `read`. `release_health` keeps its fields, and from step 3 floors its shares over integers as the comparison does, so 23 crashed of 125 answers 81.6, not 81.59.
-- The readers are gated by `--unstable-compare` until the last step. The rollup is not, so the data is there when the gate goes.
+- The readers were gated by `--unstable-compare` until the last step, which removed it. The rollup was not, so the data was there when the gate went.
 
 ## Release and environment as span fast fields
 

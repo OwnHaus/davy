@@ -45,7 +45,8 @@ async fn listed_tools(app: &Router) -> Vec<Value> {
 }
 
 /// Every tool the test server lists, sorted.
-const TOOLS: [&str; 24] = [
+const TOOLS: [&str; 25] = [
+    "compare_cohorts",
     "connect_project",
     "count_logs",
     "drop_rule_remove",

@@ -1,8 +1,8 @@
 //! The contract of the compare page's routes: each answer is what
 //! `compare::view` builds with its distribution, the tool's refusals are
-//! `400`, a project unknown or being removed `404`, both routes are
-//! unknown without `--unstable-compare`, a ninth read waits, and the
-//! values the builder offers per dimension.
+//! `400`, a project unknown or being removed `404`, both routes need a
+//! session, a ninth read waits, and the values the builder offers per
+//! dimension.
 
 use super::{NO_HASH_WAIT, Ui, build_on, status_cache};
 use crate::{
@@ -259,7 +259,7 @@ async fn a_refusal_of_the_tool_is_a_400_with_its_text() {
     let cases = [
         (
             compare("dimension=release&project=api&value=2.0"),
-            "compare_cohorts takes 2 to 6 values and got 1".to_owned(),
+            "a comparison takes 2 to 6 values and got 1".to_owned(),
         ),
         (
             compare("dimension=release&project=api&value=2.0&value=2.0"),
@@ -267,11 +267,11 @@ async fn a_refusal_of_the_tool_is_a_400_with_its_text() {
         ),
         (
             compare("dimension=release&value=2.0&value=1.0"),
-            "project is required for the dimension release: give the project's slug, or compare projects with dimension project".to_owned(),
+            "a project is required for the dimension release: give its slug, or compare projects with the dimension project".to_owned(),
         ),
         (
             compare("dimension=project&project=api&value=api&value=web"),
-            "the dimension project takes the projects as values, so leave project out"
+            "the dimension project takes the projects as values, so leave the project out"
                 .to_owned(),
         ),
         (compare("dimension=nope&project=api"), bad.clone()),
@@ -298,12 +298,12 @@ async fn a_refusal_of_the_tool_is_a_400_with_its_text() {
         ),
         (
             "/ui/api/compare/values?dimension=project&project=api".to_owned(),
-            "the dimension project takes the projects as values, so leave project out"
+            "the dimension project takes the projects as values, so leave the project out"
                 .to_owned(),
         ),
         (
             "/ui/api/compare/values?dimension=service".to_owned(),
-            "project is required for the dimension service: give the project's slug, or compare projects with dimension project".to_owned(),
+            "a project is required for the dimension service: give its slug, or compare projects with the dimension project".to_owned(),
         ),
         ("/ui/api/compare/values?dimension=nope&project=api".to_owned(), bad),
         ("/ui/api/compare/values?project=api".to_owned(), required.to_owned()),
@@ -363,42 +363,10 @@ async fn an_unknown_project_or_one_being_removed_is_a_404() {
 }
 
 #[tokio::test]
-async fn without_the_flag_both_routes_are_unknown() {
-    let (s, data, h, cookie) = seeded("ui-compare-off");
-    let reads = super::super::issues::Reads::new(
-        store::open(&data).unwrap(),
-        data.clone(),
-        s.ingest.clone(),
-        s.writer.ui.clone(),
-        status_cache(&data),
-    );
-    let public_url = url::Url::parse("https://davy.example/").unwrap();
-    let app = super::super::router(
-        Arc::clone(&s.local),
-        Arc::new(reads),
-        &public_url,
-        retention(),
-    );
-    let off = Ui { app, ..s };
-    let pairs = [
-        ("dimension", "release"),
-        ("project", "api"),
-        ("value", "2.0"),
-        ("value", "1.0"),
-    ];
+async fn both_routes_need_a_session() {
+    let (s, _data, _h, _cookie) = seeded("ui-compare-session");
     for route in ["/ui/api/compare", "/ui/api/compare/values"] {
-        let asked = if route.ends_with("values") {
-            uri(route, h, &pairs[..2])
-        } else {
-            uri(route, h, &pairs)
-        };
-        let r = off.get(&asked, &[("cookie", &cookie)]).await;
-        assert_eq!(
-            (r.status, &r.body),
-            (404, &json!({"error": "no such route"})),
-            "{route}"
-        );
-        let r = off.get(route, &[]).await;
+        let r = s.get(route, &[]).await;
         assert_eq!(r.status, 401, "{route} without a session");
     }
 }

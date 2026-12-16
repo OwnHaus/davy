@@ -16,10 +16,6 @@ use anyhow::{Result, anyhow};
 use std::{borrow::Cow, collections::HashSet, fmt::Write as _, io::Write, path::PathBuf};
 
 #[derive(clap::Args)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent command-line switches"
-)]
 pub struct Args {
     /// release, environment, project, service or attributes.<path>, such
     /// as attributes.resource.cloud.region.
@@ -65,9 +61,6 @@ pub struct Args {
     /// to the `--trace-retention-days` the last `davy serve` started with.
     #[arg(long, value_name = "N")]
     pub trace_retention_days: Option<u32>,
-    /// Turns on `davy compare`, which is not finished.
-    #[arg(long, hide = true)]
-    pub unstable_compare: bool,
 }
 
 /// One labelled row of the table, a cell per cohort.
@@ -94,10 +87,6 @@ pub(crate) fn show(
     now: i64,
     budget: Budget,
 ) -> Result<()> {
-    anyhow::ensure!(
-        args.unstable_compare,
-        "davy compare is not finished, so it is off in this release"
-    );
     let values = (!args.values.is_empty()).then(|| args.values.clone());
     let question = Question::parse(&args.dimension, args.project.clone(), values)
         .map_err(anyhow::Error::msg)?;

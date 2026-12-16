@@ -7,7 +7,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Added
 
 - The issue page shows the issue's last 14 weeks, a square per UTC day shaded by its events, with the day's count and the release with the most events of that day under the pointer or the arrow keys, and which days fall outside the project's error retention. `GET /ui/api/issues/{id}` gives them as `days`, `days_from` and `kept_from`. The upgrade to schema version 41 counts the stored events per day once, about 4 seconds per million events.
-- Schema version 42 adds `event_hourly`, the error events of each project per hour, release, environment and issue, which comparing releases will read. Triggers keep it as events are stored, deleted by retention or removed with a project, and the `sql` tool can read it. They make error retention delete the expired events of one busy issue about a fifth slower, about 2,600 a second instead of 3,300, so a large backlog after a shorter retention takes a little longer to go. The upgrade counts the stored events once, 1 to 4 seconds per million events, and it grew a store of 10,000,000 synthetic events by 97 MB. A slow or cold disk takes longer, so before upgrading a large store under systemd raise the start timeout as [Updating](docs/install.md#updating) says.
+- Schema version 42 adds `event_hourly`, the error events of each project per hour, release, environment and issue, which comparing cohorts reads. Triggers keep it as events are stored, deleted by retention or removed with a project, and the `sql` tool can read it. They make error retention delete the expired events of one busy issue about a fifth slower, about 2,600 a second instead of 3,300, so a large backlog after a shorter retention takes a little longer to go. The upgrade fills it from the stored events once, as the upgrade notes say.
+- Comparing cohorts. The MCP tool `compare_cohorts`, of level read, puts 2 to 6 releases, environments, projects, services or values of a span attribute, such as `attributes.resource.cloud.region`, side by side over one window of whole hours: for each, error events per hour and per 1,000 sessions with the issues seen only in it, crash-free sessions and users, and the count, error rate, median, p95 and p99 of its entry spans, with the spans per latency bin on request. Leave the values out of `release` to compare the project's two newest releases. It reads counts and issue titles only, never a payload, a user id or a log line, and says where retention or a time budget left part of the window out.
+- `davy compare DIMENSION VALUES --project SLUG --data DATA` prints the same as a table, or with `--json` what the tool answers. It opens the database read-only, so it runs next to `davy serve`.
+- The Compare page of the web UI: pick the project, the dimension and the values, and each cohort gets a card side by side, with the change of every number against the first card and a histogram of its span durations. The navigation links it, and the issue page links "Compare these releases" with the two newest releases of an issue seen in more than one.
 
 ### Changed
 
@@ -16,6 +19,11 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Fixed
 
 - `release_health` floors `crash_free_sessions` and `crash_free_users` over integers, so an exact share is no longer shown a hundredth low: 23 crashed of 125 sessions answers 81.6, where it answered 81.59.
+
+### Upgrade notes
+
+- The upgrade to schema version 42 fills `event_hourly` from every stored error event, in the one transaction of the upgrade, about 1 to 4 seconds per million events. On a store of 10,000,000 synthetic events it took 40 s with a cold disk cache and 11 to 12 s with a warm one, and the database file grew by 97 MB, about 38 bytes per row of the table, which holds a row per project, hour, release, environment and issue that has events. A slow or cold disk takes longer, so before upgrading a large store under systemd raise the start timeout as [Updating](docs/install.md#updating) says, and leave room on the data volume for the file to grow. An upgrade from 0.8.0 runs schema versions 41 and 42 in one start, about 5 to 8 seconds per million stored events together, so size the timeout for both: 50 to 80 s for 10,000,000 events with a warm disk cache, more with a cold one or a slow disk.
+- `davy serve` and `davy compare` refuse the hidden flag `--unstable-compare`, as every server compares cohorts now. A command line or script that still passes it stops with an error, so drop the flag before the upgrade.
 
 ## 0.8.0 (2026-12-15)
 

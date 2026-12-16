@@ -43,7 +43,7 @@ async fn no_tool_discards_an_issue() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 24, "{names:?}");
+    assert_eq!(names.len(), 25, "{names:?}");
     let issue_discard = |n: &&str| n.contains("discard") && *n != "status_discard";
     assert!(!names.iter().any(issue_discard), "{names:?}");
     let write = json!({"query": "UPDATE issues SET discarded_at=1 WHERE id=1"});
