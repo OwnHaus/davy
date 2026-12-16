@@ -153,17 +153,17 @@ fn a_group_that_comes_back_after_it_was_dropped_is_partial() {
     let mut t = Tally::new(2);
     let text = |s| Some(KeyRef::Text(s));
     for _ in 0..3 {
-        t.add(text("a"), 10 * MS, false);
+        t.add(text("a"), 10 * MS, false, None);
     }
-    t.add(text("b"), 20 * MS, true);
-    t.add(text("b"), 20 * MS, true);
+    t.add(text("b"), 20 * MS, true, None);
+    t.add(text("b"), 20 * MS, true, None);
     // A third group: the half with the fewest spans goes, b and c, so the
     // floor is b's 2.
-    assert_eq!(t.add(text("c"), 30 * MS, false), None);
+    assert_eq!(t.add(text("c"), 30 * MS, false, None), None);
     assert_eq!(t.generation, 1);
-    let slot = t.add(text("b"), 40 * MS, false);
+    let slot = t.add(text("b"), 40 * MS, false, None);
     assert_eq!(slot, Some(1));
-    t.add(None, 50 * MS, false);
+    t.add(None, 50 * MS, false, None);
     let q = query(None, By::Name, Sort::Count, 10);
     let s = answer(t, &q, None, None);
     assert_eq!(
@@ -188,13 +188,13 @@ fn a_tally_keeps_at_most_its_cap_and_a_reader_may_keep_its_slots_meanwhile() {
     let mut t = Tally::new(1_000);
     for i in 0..1_000u64 {
         assert_eq!(
-            t.add(Some(KeyRef::Num(i)), MS, false),
+            t.add(Some(KeyRef::Num(i)), MS, false, None),
             Some(usize::try_from(i).unwrap())
         );
     }
-    t.add_at(7, 2 * MS, true);
+    t.add_at(7, 2 * MS, true, None);
     assert_eq!(t.generation, 0);
-    t.add(Some(KeyRef::Num(5_000)), MS, false);
+    t.add(Some(KeyRef::Num(5_000)), MS, false, None);
     assert_eq!(t.generation, 1);
     let (groups, distinct) = t.into_groups();
     // Group 7 had 2 spans, every other 1: the cut at the median keeps 7.

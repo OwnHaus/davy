@@ -87,8 +87,8 @@ impl Tally {
     }
 
     /// Notes the rate a span counted was kept at, `None` when the store
-    /// does not hold it. Each span counted is noted once.
-    pub(super) fn rate(&mut self, rate: Option<f64>) {
+    /// does not hold it.
+    fn rate(&mut self, rate: Option<f64>) {
         if let Some(r) = rate {
             self.rated += 1;
             self.low = self.low.min(r);
@@ -104,20 +104,22 @@ impl Tally {
     }
 
     /// Counts a span of `duration` with `key`, `None` for no value, that
-    /// failed when `error`. Text is cut to [`MAX_VALUE_CHARS`]. Returns the
+    /// failed when `error` and was kept at `rate`, `None` when the store
+    /// does not hold it. Text is cut to [`MAX_VALUE_CHARS`]. Returns the
     /// group's slot while it is kept.
     pub(super) fn add(
         &mut self,
         key: Option<KeyRef<'_>>,
         duration: u64,
         error: bool,
+        rate: Option<f64>,
     ) -> Option<usize> {
         let Some(key) = key else {
-            self.add_missing();
+            self.add_missing(rate);
             return None;
         };
         if let Some(slot) = self.slot_of(key) {
-            self.add_at(slot, duration, error);
+            self.add_at(slot, duration, error, rate);
             return Some(slot);
         }
         let slot = self.slots.len();
@@ -133,7 +135,7 @@ impl Tally {
             }
         };
         self.slots.push((owned, Entry::new(self.floor)));
-        self.add_at(slot, duration, error);
+        self.add_at(slot, duration, error, rate);
         if self.shrink() {
             return self.slot_of(key);
         }
@@ -149,17 +151,19 @@ impl Tally {
         .copied()
     }
 
-    /// Counts a span without a value.
-    pub(super) fn add_missing(&mut self) {
+    /// Counts a span without a value, kept at `rate`.
+    pub(super) fn add_missing(&mut self, rate: Option<f64>) {
+        self.rate(rate);
         self.total += 1;
         self.missing += 1;
     }
 
-    /// Counts a span of `duration` in the group of `slot`, which [`add`]
+    /// Counts a span as [`add`] does in the group of `slot`, which [`add`]
     /// gave in this generation.
     ///
     /// [`add`]: Self::add
-    pub(super) fn add_at(&mut self, slot: usize, duration: u64, error: bool) {
+    pub(super) fn add_at(&mut self, slot: usize, duration: u64, error: bool, rate: Option<f64>) {
+        self.rate(rate);
         let e = &mut self.slots[slot].1;
         e.seen += 1;
         e.errors += u64::from(error);

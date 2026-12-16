@@ -189,12 +189,9 @@ fn a_segment_without_rates_in_a_day_that_has_the_field_leaves_them_out() {
 fn a_tally_gives_rates_only_when_it_has_one_for_every_span() {
     let mut t = Tally::new(10);
     assert_eq!(t.rates(), None, "no span");
-    t.add(Some(KeyRef::Text("a")), 1, false);
-    t.rate(Some(0.5));
-    t.add(None, 1, false);
-    t.rate(Some(0.01));
+    t.add(Some(KeyRef::Text("a")), 1, false, Some(0.5));
+    t.add(None, 1, false, Some(0.01));
     assert_eq!(t.rates(), Some((0.01, 0.5)));
-    t.add(Some(KeyRef::Num(3)), 1, true);
-    t.rate(None);
+    t.add(Some(KeyRef::Num(3)), 1, true, None);
     assert_eq!(t.rates(), None, "a span without its rate");
 }

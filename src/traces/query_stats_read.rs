@@ -135,19 +135,19 @@ fn texts(
     let mut text = String::new();
     each(seg, weight, deadline, |doc| {
         let (d, error) = timing(&dur, &status, doc);
-        tally.rate(rates.as_ref().and_then(|r| r.first(doc)));
+        let rate = rates.as_ref().and_then(|r| r.first(doc));
         let Some((c, ord)) = (column.as_ref()).and_then(|c| Some((c, c.term_ords(doc).next()?)))
         else {
-            tally.add(None, d, error);
+            tally.add(None, d, error, rate);
             return Ok(());
         };
         if let Some(slot) = slots.get(ord, tally.generation) {
-            tally.add_at(slot, d, error);
+            tally.add_at(slot, d, error, rate);
             return Ok(());
         }
         text.clear();
         c.ord_to_str(ord, &mut text)?;
-        if let Some(slot) = tally.add(Some(KeyRef::Text(&text)), d, error) {
+        if let Some(slot) = tally.add(Some(KeyRef::Text(&text)), d, error, rate) {
             slots.set(ord, tally.generation, slot);
         }
         Ok(())
@@ -167,8 +167,8 @@ fn projects(
     let rates = rates(seg)?;
     each(seg, weight, deadline, |doc| {
         let (d, error) = timing(&dur, &status, doc);
-        tally.rate(rates.as_ref().and_then(|r| r.first(doc)));
-        tally.add(project.first(doc).map(KeyRef::Num), d, error);
+        let rate = rates.as_ref().and_then(|r| r.first(doc));
+        tally.add(project.first(doc).map(KeyRef::Num), d, error, rate);
         Ok(())
     })
 }
@@ -184,18 +184,16 @@ fn attributes(
     let f = schema().1;
     each(seg, weight, deadline, |doc| {
         let s = stored(searcher, &f, DocAddress::new(ord, doc))?;
-        tally.rate(Some(s.kept_at()));
-        let error = s.status == SpanStatus::Error;
+        let span = (s.duration, s.status == SpanStatus::Error, s.kept_at());
         let attributes = Value::Object(s.attributes);
-        add_attribute(tally, &attributes, path, (s.duration, error));
+        add_attribute(tally, &attributes, path, span);
         Ok(())
     })
 }
 
 /// Counts `s` in `tally`, grouped by `by`.
 fn add_span(tally: &mut Tally, by: &By, mut s: StoredSpan) {
-    tally.rate(Some(s.kept_at()));
-    let error = s.status == SpanStatus::Error;
+    let (error, rate) = (s.status == SpanStatus::Error, s.kept_at());
     let attributes;
     let value = match by {
         By::Name => Some(s.name.as_str()),
@@ -203,20 +201,23 @@ fn add_span(tally: &mut Tally, by: &By, mut s: StoredSpan) {
         By::Op => s.op.as_deref(),
         By::Project => {
             let key = KeyRef::Num(s.project_id.cast_unsigned());
-            tally.add(Some(key), s.duration, error);
+            tally.add(Some(key), s.duration, error, Some(rate));
             return;
         }
         By::Attribute(path) => {
             attributes = Value::Object(std::mem::take(&mut s.attributes));
-            return add_attribute(tally, &attributes, path, (s.duration, error));
+            return add_attribute(tally, &attributes, path, (s.duration, error, rate));
         }
     };
-    tally.add(value.map(KeyRef::Text), s.duration, error);
+    tally.add(value.map(KeyRef::Text), s.duration, error, Some(rate));
 }
 
-fn add_attribute(tally: &mut Tally, attributes: &Value, path: &str, (d, error): (u64, bool)) {
+/// Counts a span of a duration, whether it failed and its rate, grouped
+/// by the attribute at `path`.
+fn add_attribute(tally: &mut Tally, attributes: &Value, path: &str, span: (u64, bool, f64)) {
+    let (d, error, rate) = span;
     let value = attribute(attributes, path);
-    tally.add(value.as_deref().map(KeyRef::Text), d, error);
+    tally.add(value.as_deref().map(KeyRef::Text), d, error, Some(rate));
 }
 
 /// A group a cold block's columns frame holds.
@@ -302,7 +303,7 @@ fn add_columns(
             Column::Project => Some(KeyRef::Num(project)),
         };
         let error = cols.status(i) == SpanStatus::Error;
-        tally.rate(cols.rates.as_ref().map(|r| r[i]));
-        tally.add(key, cols.durations[i], error);
+        let rate = cols.rates.as_ref().map(|r| r[i]);
+        tally.add(key, cols.durations[i], error, rate);
     }
 }
