@@ -117,6 +117,25 @@ pub struct Read {
     pub users_cut: bool,
 }
 
+impl Read {
+    /// What `n` cohorts count where retention keeps none of the window,
+    /// so nothing is read: zeros, and no user.
+    pub fn nothing(n: usize) -> Self {
+        let none = || Counted {
+            seen: None,
+            errors: Errors::of(0, 0, 0, Vec::new(), 0, Some(0)),
+            sessions: Sessions::of(0, 0, 0, 0),
+            users: None,
+        };
+        Self {
+            cohorts: (0..n).map(|_| none()).collect(),
+            hours: 0,
+            unscanned_to: PerSource::default(),
+            users_cut: false,
+        }
+    }
+}
+
 /// Whether `budget` from now has passed, for [`read`]. A budget too
 /// large to add is a day.
 pub fn deadline(budget: Duration) -> impl Fn() -> bool + Send + Sync + 'static {

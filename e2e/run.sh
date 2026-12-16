@@ -54,7 +54,8 @@ trap cleanup EXIT
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 URL="http://127.0.0.1:$PORT"
 TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" >"$SCRATCH/server.log" 2>&1 &
+# --unstable-compare lists compare_cohorts, which mcp.mjs calls.
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-compare >"$SCRATCH/server.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi

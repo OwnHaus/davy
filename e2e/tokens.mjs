@@ -41,6 +41,8 @@ assert.equal(names.includes('drop_rule_live'), false, names.join())
 const denied = await read.call('mark_fixed', { issue_id: 1 })
 assert.equal(denied.isError, true, denied.text)
 assert.match(denied.text, /^mark_fixed needs level triage, and the token "e2e-reader" holds read\./)
+// It compares cohorts, as the server runs with --unstable-compare.
+assert.equal(names.includes('compare_cohorts'), true, names.join())
 // It reads the monitors and windows, and no tool changes one.
 assert.equal(names.includes('monitors'), true, names.join())
 const watched = await read.call('monitors', {})

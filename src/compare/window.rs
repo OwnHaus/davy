@@ -79,6 +79,24 @@ impl Window {
         (self.until / HOUR_NS - self.since / HOUR_NS).unsigned_abs()
     }
 
+    /// The window from `at`, unix nanoseconds, raised to the start of the
+    /// next hour unless it starts one, when that is later than `since`, so
+    /// a source that keeps nothing older reads whole hours it keeps. None
+    /// when that is `until` or later, as the source keeps none of the
+    /// window.
+    pub fn starting(&self, at: i64) -> Option<Self> {
+        let next = i64::from(at.rem_euclid(HOUR_NS) != 0);
+        let raised = at
+            .div_euclid(HOUR_NS)
+            .saturating_add(next)
+            .saturating_mul(HOUR_NS);
+        let since = self.since.max(raised);
+        (since < self.until).then_some(Self {
+            since,
+            until: self.until,
+        })
+    }
+
     /// The UTC days the window touches, first and last, over which users
     /// are counted, as they are stored per day.
     pub fn users_days(&self) -> (Date, Date) {

@@ -261,6 +261,11 @@ fn fraction(units: u128, scale: u128) -> f64 {
     units as f64 / scale as f64
 }
 
+#[path = "view_build.rs"]
+mod build;
+
+pub use build::{Budget, Call, build};
+
 #[cfg(test)]
 #[path = "view_tests.rs"]
 mod tests;

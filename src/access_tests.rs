@@ -65,6 +65,7 @@ fn every_tool_has_the_need_of_the_design_table() {
         "span_stats",
         "status_pages",
         "monitors",
+        "compare_cohorts",
     ];
     for tool in read {
         assert_eq!(need(tool), Some(READ), "{tool}");

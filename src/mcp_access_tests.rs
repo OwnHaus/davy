@@ -22,7 +22,8 @@ use tower::ServiceExt;
 
 pub(in crate::mcp) const ADMIN: &str = "a-test-token-that-is-long-enough!";
 
-pub(in crate::mcp) const READ_TOOLS: [&str; 16] = [
+pub(in crate::mcp) const READ_TOOLS: [&str; 17] = [
+    "compare_cohorts",
     "connect_project",
     "count_logs",
     "drop_rules",
@@ -65,8 +66,14 @@ pub(in crate::mcp) struct Server {
 }
 
 /// A store with project `api` and a writer, `/mcp` with the admin token
-/// `admin`.
+/// `admin` and `compare_cohorts`.
 pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
+    server_with(admin, true)
+}
+
+/// [`server`], with `compare_cohorts` only when `compare`, as
+/// `--unstable-compare` adds it.
+pub(in crate::mcp) fn server_with(admin: Option<&str>, compare: bool) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -82,6 +89,7 @@ pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
         Defaults::default(),
         usage::Shared::default(),
         status.clone(),
+        compare,
     )
     .unwrap();
     Server {
@@ -185,7 +193,8 @@ fn the_table_classifies_every_tool_and_no_other_name() {
         + Tools::ledger_router()
         + Tools::trace_router()
         + Tools::status_router()
-        + Tools::monitor_router())
+        + Tools::monitor_router()
+        + Tools::compare_router())
     .list_all()
     .into_iter()
     .map(|t| t.name.to_string())

@@ -15,7 +15,9 @@ const { tools } = await client.listTools()
 // savings view and the drop tools only show the command for a person to
 // run. drop_rule_live and status_publish are for an agent token a person
 // unlocked, see src/mcp_status_tests.rs. status.mjs calls the status tools.
-assert.deepEqual(tools.map(t => t.name).sort(), ['connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage'])
+// compare_cohorts is listed as run.sh starts the server with
+// --unstable-compare.
+assert.deepEqual(tools.map(t => t.name).sort(), ['compare_cohorts', 'connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage'])
 
 async function call(name, args) {
   const result = await client.callTool({ name, arguments: args })
@@ -186,6 +188,28 @@ console.log(`PASS discard mark and retention try: issue ${noisy} discarded_at ${
 const health = JSON.parse((await call('release_health', { project: 'health', since: '1d' })).text)
 assert.deepEqual(health.map(r => [r.release, r.sessions, r.crashed, r.crash_free_sessions, r.users, r.crash_free_users]), [['e2e@2', 6, 1, 83.33, 2, 50]])
 
+// The same sessions and users as a cohort, beside a release that matched
+// nothing, which notes names.
+const compared = JSON.parse((await call('compare_cohorts', { dimension: 'release', project: 'health', values: ['e2e@2', 'e2e@1'], since: '1d' })).text)
+// The read runs under the real 1 s budget, so a loaded machine may cut
+// the days or leave the users out: counts are compared only where no cut
+// is reported, and the note may say it is of what was read.
+const [two, none] = compared.cohorts
+assert.deepEqual([two.value, none.value, none.users], ['e2e@2', 'e2e@1', undefined])
+const daysCut = compared.unscanned_to?.sessions != null
+const usersCut = compared.notes.some(n => n.startsWith('users are left out of every cohort: '))
+if (!daysCut) {
+  assert.deepEqual([two.sessions.started, two.sessions.crashed, two.sessions.crash_free, none.sessions.started], [6, 1, 83.33, 0])
+}
+if (!usersCut) {
+  assert.deepEqual([two.users.users, two.users.crashed_users, two.users.crash_free_users], [2, 1, 50])
+}
+if (compared.unscanned_to?.spans == null) {
+  assert.equal(none.spans.count, 0)
+}
+const read = usersCut || compared.unscanned_to != null ? ' in what was read before a budget ran out' : ''
+assert.ok(compared.notes.includes(`nothing in any source matched "e2e@1"${read}: a value matches byte for byte, case included, and release_health and span_stats list the values to compare.`), compared.notes.join('\n'))
+
 const fixed = await call('mark_fixed', { issue_id: issue, release: 'e2e@2' })
 assert.deepEqual(fixed, { text: `issue ${issue} resolved in release e2e@2`, isError: false })
 const status = JSON.parse((await call('sql', { query: `SELECT status, resolved_in_release FROM issues WHERE id = ${issue}` })).text)
@@ -202,4 +226,4 @@ assert.deepEqual(feedback.rows[0].slice(1), ['e2e tried', 'e2e happened', null])
 assert.ok(feedback.rows[0][0], 'the client name comes from _meta or User-Agent')
 
 await client.close()
-console.log(`mcp: verified 24 tools, monitors with the heartbeat token left out, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)
+console.log(`mcp: verified 25 tools, monitors with the heartbeat token left out, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, compare_cohorts, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)

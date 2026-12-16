@@ -306,3 +306,34 @@ fn window_refuses_more_than_2161_hours_an_until_before_since_and_out_of_range() 
         );
     }
 }
+
+#[test]
+fn window_starting_later_keeps_its_end_in_whole_hours() {
+    let now = at("2026-12-15T10:37:12.5Z");
+    let w = Window::parse(
+        Some("2026-12-14T00:00:00Z"),
+        Some("2026-12-15T00:00:00Z"),
+        now,
+    )
+    .unwrap();
+    let from = |s: &str| w.starting(at(s)).map(shown);
+    // Before since, the window as it is.
+    assert_eq!(from("2026-12-13T05:00:00Z"), Some(shown(w)));
+    assert_eq!(w.starting(i64::MIN), Some(w));
+    // Inside an hour, from the next.
+    assert_eq!(
+        from("2026-12-14T05:00:00.001Z"),
+        Some(expected(
+            "2026-12-14T06:00:00Z",
+            "2026-12-15T00:00:00Z",
+            18,
+            "2026-12-14",
+            "2026-12-14"
+        ))
+    );
+    assert_eq!(from("2026-12-14T23:00:00Z").map(|s| s.2), Some(1));
+    // Within the last hour or later, nothing.
+    assert_eq!(from("2026-12-14T23:00:00.001Z"), None);
+    assert_eq!(from("2026-12-15T00:00:00Z"), None);
+    assert_eq!(w.starting(i64::MAX), None);
+}
