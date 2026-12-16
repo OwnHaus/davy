@@ -79,6 +79,13 @@ impl Matcher {
     /// filters of a call costs it no group of its own and it cannot close
     /// one.
     pub(super) fn all<S: AsRef<str>>(parts: &[S]) -> Result<Self> {
+        Self::with(parts, None)
+    }
+
+    /// As [`all`](Self::all), and `tree` too when given: a query built as
+    /// tantivy's tree rather than read from text, so no character of a
+    /// value in it is syntax. It is held to no limit of a typed query.
+    pub(super) fn with<S: AsRef<str>>(parts: &[S], tree: Option<UserInputAst>) -> Result<Self> {
         let (day, fields) = schema();
         let unstored = unstored(&day)?;
         let parts: Vec<&str> = parts
@@ -86,7 +93,7 @@ impl Matcher {
             .map(AsRef::as_ref)
             .filter(|t| !t.trim().is_empty())
             .collect();
-        if parts.is_empty() {
+        if parts.is_empty() && tree.is_none() {
             return Ok(Self {
                 query: None,
                 hints: Hints::default(),
@@ -97,12 +104,20 @@ impl Matcher {
             });
         }
         let mut asts = parts.iter().map(|t| read(t)).collect::<Result<Vec<_>>>()?;
+        let mut text = parts.join(" AND ");
+        if let Some(tree) = tree {
+            asts.push(rewrite(tree).map_err(|e| anyhow!("invalid cohorts: {e}"))?);
+            text.push_str(if parts.is_empty() {
+                "cohorts"
+            } else {
+                " AND cohorts"
+            });
+        }
         let ast = if asts.len() == 1 {
             asts.remove(0)
         } else {
             UserInputAst::Clause(asts.into_iter().map(|a| (Some(Occur::Must), a)).collect())
         };
-        let text = parts.join(" AND ");
         let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
         let (hints, whole) = hints(&ast);
         let index = Index::create_in_ram(day);

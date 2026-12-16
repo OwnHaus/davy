@@ -35,6 +35,9 @@ use tantivy::{
 /// The most entries of a segment's slot cache.
 const SLOTS: usize = 4_096;
 
+/// The slot cached for a term whose spans the tally leaves out.
+const SKIP: usize = usize::MAX;
+
 /// The status code of a failed span, as the day index stores it.
 const ERROR: u64 = SpanStatus::Error as u64;
 
@@ -120,7 +123,8 @@ fn rates(seg: &SegmentReader) -> Result<Option<Fast<f64>>> {
 }
 
 /// Groups by the text fast field `field`, until the deadline. A term's
-/// slot is looked up once and cached in [`Slots`]. Whether it read all.
+/// slot is looked up once and cached in [`Slots`], as is a term the tally
+/// leaves out. Whether it read all.
 fn texts(
     seg: &SegmentReader,
     (weight, deadline): (&dyn Weight, Deadline),
@@ -142,11 +146,17 @@ fn texts(
             return Ok(());
         };
         if let Some(slot) = slots.get(ord, tally.generation) {
-            tally.add_at(slot, d, error, rate);
+            if slot != SKIP {
+                tally.add_at(slot, d, error, rate);
+            }
             return Ok(());
         }
         text.clear();
         c.ord_to_str(ord, &mut text)?;
+        if !tally.keeps(Some(KeyRef::Text(&text))) {
+            slots.set(ord, tally.generation, SKIP);
+            return Ok(());
+        }
         if let Some(slot) = tally.add(Some(KeyRef::Text(&text)), d, error, rate) {
             slots.set(ord, tally.generation, slot);
         }

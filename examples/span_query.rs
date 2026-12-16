@@ -11,14 +11,16 @@
 //! week cold, then after the cold files moved to the test object store,
 //! in this process on a loopback port, whose answers wait LATENCY_MS (30
 //! by default): trace lookups by id with a time near the trace and
-//! without one, found and not there, and span searches and span stats
-//! over yesterday or the week and over all eight days. Each line says
+//! without one, found and not there, span searches, span stats and the
+//! spans of two release cohorts as a comparison reads them, over
+//! yesterday or the week and over all eight days. Each line says
 //! when a call took longer than its budget. DATA, which must not exist,
 //! gets a few GB; remove it after.
 
 use anyhow::{Result, bail};
 use davy::{
     cold_store::fake::Fake,
+    logs::store::aggregate::Key,
     logs::store::cold::{Kind, remote::Remote},
     retention::TraceLock,
     time::{DAY_NS, day_of, midnight, now_ns},
@@ -58,6 +60,15 @@ const NOWHERE: u64 = 99;
 /// GET of the store at most.
 const CUT_SLACK: Duration = Duration::from_millis(250);
 const ROOTS: [&str; 3] = ["GET /cart", "POST /checkout", "GET /products/:id"];
+/// The releases of the segments, by trace: two of one minor version, a
+/// third, and a full commit hash, which holds no word the index keeps,
+/// so its cohort reads every segment.
+const RELEASES: [&str; 4] = [
+    "shop@4.2.0",
+    "shop@4.2.1",
+    "shop@4.3.0",
+    "4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39",
+];
 const CHILDREN: [(&str, &str); 4] = [
     ("SELECT carts", "db"),
     ("UPDATE orders", "db"),
@@ -170,6 +181,7 @@ fn measure(root: &Path, days: &Days, tier: Tier, fake: Option<&Fake>, latency: u
     for (window, name) in [(own, own_name), (all, "eight days")] {
         searches(root, window, &format!("{label}, {name}"), fake)?;
         span_stats(root, window, &format!("{label}, {name}"), fake)?;
+        cohorts(root, window, &format!("{label}, {name}"), fake)?;
     }
     Ok(())
 }
@@ -220,6 +232,11 @@ fn trace_id(no: u64, t: u64) -> [u8; 16] {
     id
 }
 
+/// The release of trace `t`, spread over both projects.
+fn release(t: u64) -> &'static str {
+    RELEASES[usize::try_from(t / 2 % 4).expect("below 4")]
+}
+
 /// The project of trace `t`.
 fn project(t: u64) -> i64 {
     1 + i64::try_from(t % 2).expect("below 2")
@@ -245,7 +262,7 @@ fn span(no: u64, day: Date, i: u64, n: u64) -> Span {
     if segment {
         attributes.extend([
             ("http.response.status_code".into(), AttrValue::Int(200)),
-            ("sentry.release".into(), AttrValue::Str("shop@4.2.0".into())),
+            ("sentry.release".into(), AttrValue::Str(release(t).into())),
             (
                 "sentry.environment".into(),
                 AttrValue::Str("production".into()),
@@ -507,6 +524,7 @@ fn span_stats(
             by: by.clone(),
             sort,
             top: 10,
+            values: Vec::new(),
             kept: Kept::default(),
         };
         let what = format!(
@@ -529,6 +547,43 @@ fn span_stats(
                         if g.partial { " partial" } else { "" }
                     ))
                 ),
+                unscanned_to: s.unscanned_to,
+                cold: s.cold,
+            })
+        })?;
+    }
+    Ok(())
+}
+
+/// The segments of project 1 in two release cohorts over `window`, by
+/// the span stats read a comparison makes (`compare::spans`): two
+/// releases the index finds by their words, then one it finds and the
+/// commit hash, which makes the read take every segment.
+fn cohorts(
+    root: &Path,
+    (since, until): (i64, i64),
+    label: &str,
+    fake: Option<&Fake>,
+) -> Result<()> {
+    for values in [&RELEASES[..2], &RELEASES[2..]] {
+        let q = StatsQuery {
+            project: Some(1),
+            since,
+            until,
+            text: vec!["segment:true".into()],
+            by: By::Attribute("sentry.release".into()),
+            sort: Sort::Count,
+            top: values.len(),
+            values: values.iter().map(|v| Key::Text((*v).into())).collect(),
+            kept: Kept::default(),
+        };
+        timed(&format!("{label}: cohorts {values:?}"), fake, || {
+            let s = stats(root, &q)?;
+            let counts: Vec<String> = (s.groups.iter())
+                .map(|g| format!("{} p95 {}", g.count, g.p95))
+                .collect();
+            Ok(Answer {
+                found: format!("{} spans: {}", s.total, counts.join(", ")),
                 unscanned_to: s.unscanned_to,
                 cold: s.cold,
             })

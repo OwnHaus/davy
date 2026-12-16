@@ -45,7 +45,8 @@ pub struct SampleRate {
 }
 
 impl SampleRate {
-    pub(super) fn of((low, high): (f64, f64)) -> Self {
+    #[must_use]
+    pub fn of((low, high): (f64, f64)) -> Self {
         Self {
             low: digits(low),
             high: digits(high),
@@ -151,6 +152,7 @@ impl Reader {
                 Sort::Total => query::Sort::Total,
             },
             top,
+            values: Vec::new(),
             kept: self.kept.clone(),
         };
         let stats = query::stats_for(&self.root(), &q, self.budget(query::BUDGET))?;

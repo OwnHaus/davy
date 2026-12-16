@@ -9,7 +9,7 @@
 
 use super::hist::Histogram;
 use crate::logs::store::aggregate::{Key, MAX_VALUE_CHARS};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What a group holds since it last came in.
 #[derive(Clone, Debug)]
@@ -65,6 +65,9 @@ pub(super) struct Tally {
     rated: u64,
     low: f64,
     high: f64,
+    /// The values it keeps groups for, numbers and texts, none for every
+    /// value.
+    keep: Option<(HashSet<u64>, HashSet<Box<str>>)>,
 }
 
 impl Tally {
@@ -83,6 +86,35 @@ impl Tally {
             rated: 0,
             low: f64::INFINITY,
             high: f64::NEG_INFINITY,
+            keep: None,
+        }
+    }
+
+    /// The same, counting only the spans of one of `values`, text cut as
+    /// [`add`](Self::add) cuts it, when there are any: a span of another
+    /// value or of none counts nowhere, not even in the total.
+    pub(super) fn keeping(mut self, values: &[Key]) -> Self {
+        if values.is_empty() {
+            return self;
+        }
+        let (mut nums, mut texts) = (HashSet::new(), HashSet::new());
+        for v in values {
+            match v {
+                Key::Num(n) => nums.insert(*n),
+                Key::Text(t) => texts.insert(cut(t).into()),
+            };
+        }
+        self.keep = Some((nums, texts));
+        self
+    }
+
+    /// Whether a span of `key` counts.
+    pub(super) fn keeps(&self, key: Option<KeyRef<'_>>) -> bool {
+        match (&self.keep, key) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some((nums, _)), Some(KeyRef::Num(v))) => nums.contains(&v),
+            (Some((_, texts)), Some(KeyRef::Text(v))) => texts.contains(cut(v)),
         }
     }
 
@@ -106,7 +138,8 @@ impl Tally {
     /// Counts a span of `duration` with `key`, `None` for no value, that
     /// failed when `error` and was kept at `rate`, `None` when the store
     /// does not hold it. Text is cut to [`MAX_VALUE_CHARS`]. Returns the
-    /// group's slot while it is kept.
+    /// group's slot while it is kept, none for a span it does not
+    /// [`keep`](Self::keeps), which it leaves out.
     pub(super) fn add(
         &mut self,
         key: Option<KeyRef<'_>>,
@@ -114,6 +147,9 @@ impl Tally {
         error: bool,
         rate: Option<f64>,
     ) -> Option<usize> {
+        if !self.keeps(key) {
+            return None;
+        }
         let Some(key) = key else {
             self.add_missing(rate);
             return None;

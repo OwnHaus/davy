@@ -43,6 +43,7 @@ fn answered(root: &Path, kept: &Kept) -> (Vec<i64>, Vec<String>, Vec<i64>) {
         by: By::Project,
         sort: Sort::Count,
         top: 10,
+        values: Vec::new(),
         kept: kept.clone(),
     };
     let groups = stats_for(root, &q, HOUR).unwrap().groups;

@@ -6,9 +6,10 @@
 //! store fails. See "Span stats" under "Traces" in docs/design.md.
 
 use super::{
-    BUDGET, ColdScan, Kept, Only, bounds,
+    BUDGET, ColdScan, Kept, Only, bounds, cohort,
     cold::Pass,
     deadline::Deadline,
+    hist::Histogram,
     search::{part, window_days},
     stats_read as read,
     stats_tally::{Entry, Tally},
@@ -97,6 +98,12 @@ pub struct StatsQuery {
     pub sort: Sort,
     /// How many groups to list, 1 to [`MAX_TOP`].
     pub top: usize,
+    /// The values to keep groups for, at most [`MAX_TOP`], none for every
+    /// value. A span of another value, or of none, counts nowhere, so
+    /// `other` and `missing` are 0. An attribute's values become a query
+    /// of a quoted term each, which the index answers before the tally
+    /// compares the values whole; projects become a project filter.
+    pub values: Vec<Key>,
     /// What retention keeps: the call counts nothing else.
     pub kept: Kept,
 }
@@ -118,6 +125,8 @@ pub struct Group {
     /// Whether the group came back after it was dropped, so every number
     /// but `up_to` is of the spans seen since.
     pub partial: bool,
+    /// The durations the other numbers come from.
+    pub hist: Histogram,
 }
 
 /// What span stats found.
@@ -171,7 +180,12 @@ pub(super) fn capped_at(
         "top is 1 to {MAX_TOP}, not {}",
         q.top
     );
-    let m = Matcher::all(&q.text)?;
+    ensure!(
+        q.values.len() <= MAX_TOP,
+        "values are at most {MAX_TOP}, not {}",
+        q.values.len()
+    );
+    let m = Matcher::with(&q.text, cohort::tree(&q.by, &q.values))?;
     let began = Instant::now();
     retrying(|| once(root, q, &m, (began, budget), cap))
 }
@@ -185,14 +199,15 @@ fn once(
 ) -> Result<Stats> {
     let mut pass = Pass::new("span stats", began, budget, q.until);
     let deadline = Deadline::new(began, budget);
-    let mut tally = Tally::new(cap);
+    let mut tally = Tally::new(cap).keeping(&q.values);
+    let among = cohort::projects(&q.by, &q.values);
     let mut cut = None;
     for day in window_days(root, q.since, q.until)?.into_iter().rev() {
         if pass.unscanned_to().is_some() {
             break;
         }
         let parts = Parts::of(root, day)?;
-        let only = Only::of(q.project, &q.kept, day);
+        let only = Only::of(q.project, &q.kept, day).among(&among);
         let window = (&only, part(day, q.since, q.until));
         if parts.hot && !read::hot(root, day, window, (m, &q.by), &mut tally, deadline)? {
             // Documents are read in no order of time, and the day's cold
@@ -217,7 +232,7 @@ fn answer(
     let (total, missing, capped) = (tally.total, tally.missing, tally.capped());
     let sample_rate = tally.rates();
     let (kept, distinct) = tally.into_groups();
-    let mut groups: Vec<Group> = kept.into_iter().map(|(key, e)| group(key, &e)).collect();
+    let mut groups: Vec<Group> = kept.into_iter().map(|(key, e)| group(key, e)).collect();
     groups.sort_unstable_by(|a, b| rank(q.sort, a, b).then_with(|| a.key.cmp(&b.key)));
     groups.truncate(q.top);
     let listed: u64 = groups.iter().map(|g| g.count).sum();
@@ -234,7 +249,7 @@ fn answer(
     }
 }
 
-fn group(key: Key, e: &Entry) -> Group {
+fn group(key: Key, e: Entry) -> Group {
     Group {
         key,
         count: e.seen,
@@ -246,6 +261,7 @@ fn group(key: Key, e: &Entry) -> Group {
         max: e.hist.max(),
         total: e.total,
         partial: e.before > 0,
+        hist: e.hist,
     }
 }
 
@@ -270,3 +286,7 @@ mod tests;
 #[cfg(test)]
 #[path = "query_stats_rate_tests.rs"]
 mod rate_tests;
+
+#[cfg(test)]
+#[path = "query_stats_values_tests.rs"]
+mod values_tests;

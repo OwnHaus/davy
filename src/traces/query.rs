@@ -19,10 +19,12 @@ use std::{
 };
 use tantivy::{
     Index, IndexReader, ReloadPolicy, Searcher, Term,
-    query::{Occur, Query, TermQuery},
+    query::{Occur, Query, TermQuery, TermSetQuery},
     schema::IndexRecordOption,
 };
 
+#[path = "query_cohort.rs"]
+mod cohort;
 #[path = "query_cold.rs"]
 mod cold;
 #[path = "query_deadline.rs"]
@@ -44,6 +46,7 @@ mod text;
 
 #[path = "query_trace.rs"]
 mod trace;
+pub use hist::{BUCKETS, Histogram, bottom};
 pub use search::{MAX_LIMIT, Order, SpanQuery, Spans, search, search_for};
 pub use stats::{By, Group, MAX_GROUPS, Sort, Stats, StatsQuery, stats, stats_for};
 pub use text::check;
@@ -106,10 +109,11 @@ impl Kept {
 }
 
 /// The spans of one day a read answers: those of `project` when given,
-/// and none that `cut` takes.
+/// of one of `among` when it holds any, and none that `cut` takes.
 #[derive(Clone, Debug, Default)]
 struct Only {
     project: Option<u64>,
+    among: Vec<u64>,
     cut: Option<Cut>,
 }
 
@@ -117,13 +121,22 @@ impl Only {
     fn of(project: Option<i64>, kept: &Kept, day: Date) -> Self {
         Self {
             project: project.map(i64::cast_unsigned),
+            among: Vec::new(),
             cut: kept.cut(day),
         }
     }
 
+    /// The same, of the projects of `among` only, when it holds any.
+    fn among(mut self, among: &[u64]) -> Self {
+        self.among = among.to_vec();
+        self
+    }
+
     /// Whether the read answers the spans of project `p`.
     fn answers(&self, p: u64) -> bool {
-        self.project.is_none_or(|want| want == p) && !self.cut.as_ref().is_some_and(|c| c.takes(p))
+        self.project.is_none_or(|want| want == p)
+            && (self.among.is_empty() || self.among.contains(&p))
+            && !self.cut.as_ref().is_some_and(|c| c.takes(p))
     }
 
     /// What a query of the day's index adds for it, beside a clause that
@@ -137,6 +150,13 @@ impl Only {
                 Occur::Must,
                 Box::new(TermQuery::new(term, IndexRecordOption::Basic)),
             ));
+        }
+        if !self.among.is_empty() {
+            let terms = self
+                .among
+                .iter()
+                .map(|p| Term::from_field_u64(f.project, *p));
+            clauses.push((Occur::Must, Box::new(TermSetQuery::new(terms))));
         }
         if let Some(cut) = &self.cut {
             clauses.push((Occur::MustNot, cut.query(f.project)));

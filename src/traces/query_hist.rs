@@ -8,7 +8,7 @@
 use std::sync::LazyLock;
 
 /// Buckets of a histogram.
-pub(super) const BUCKETS: usize = 1_373;
+pub const BUCKETS: usize = 1_373;
 
 /// The lowest duration of the log-scale buckets: 1 µs.
 const LOW: u64 = 1_000;
@@ -59,6 +59,14 @@ pub(super) fn bucket(duration: u64) -> usize {
         i += 1;
     }
     i + 1
+}
+
+/// The bottom edge of bucket `i`, in nanoseconds: 0 for bucket 0, which
+/// holds what is under 1 µs.
+#[must_use]
+pub fn bottom(i: usize) -> u64 {
+    i.checked_sub(1)
+        .map_or(0, |i| EDGES[i.min(EDGES.len() - 1)])
 }
 
 /// Buckets a histogram keeps in a short list before it takes them all.
@@ -116,14 +124,21 @@ impl Eq for Counts {}
 /// The durations of one group: counts per bucket and the least and the
 /// most seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Histogram {
+pub struct Histogram {
     counts: Counts,
     min: u64,
     max: u64,
 }
 
+impl Default for Histogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Histogram {
-    pub(super) fn new() -> Self {
+    #[must_use]
+    pub fn new() -> Self {
         Self {
             counts: Counts::Few(Vec::new()),
             min: u64::MAX,
@@ -132,19 +147,32 @@ impl Histogram {
     }
 
     /// Counts a span of `duration`.
-    pub(super) fn add(&mut self, duration: u64) {
+    pub fn add(&mut self, duration: u64) {
         self.counts.add(bucket(duration));
         self.min = self.min.min(duration);
         self.max = self.max.max(duration);
     }
 
     /// The spans counted.
-    pub(super) fn len(&self) -> u64 {
+    #[must_use]
+    pub fn len(&self) -> u64 {
         self.counts.each().map(|(_, c)| u64::from(c)).sum()
     }
 
+    /// Whether no span was counted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.counts.each().next().is_none()
+    }
+
+    /// Each bucket that counts a span and its count, shortest first.
+    pub fn buckets(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
+        self.counts.each().map(|(b, c)| (b, u64::from(c)))
+    }
+
     /// The longest span counted, 0 for none.
-    pub(super) fn max(&self) -> u64 {
+    #[must_use]
+    pub fn max(&self) -> u64 {
         self.max
     }
 
@@ -154,7 +182,8 @@ impl Histogram {
     /// middle of its edges, at most 1% from any duration in it, held
     /// within the least and the most seen; the last bucket's is the most
     /// seen. 0 for no span.
-    pub(super) fn percentile(&self, p: u64) -> u64 {
+    #[must_use]
+    pub fn percentile(&self, p: u64) -> u64 {
         let n = self.len();
         if n == 0 {
             return 0;

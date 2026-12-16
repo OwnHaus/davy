@@ -31,6 +31,7 @@ fn query(text: Option<&str>, by: By) -> StatsQuery {
         by,
         sort: Sort::Count,
         top: 10,
+        values: Vec::new(),
         kept: Kept::default(),
     }
 }

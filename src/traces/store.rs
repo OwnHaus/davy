@@ -526,6 +526,23 @@ fn stored(searcher: &Searcher, f: &Fields, at: DocAddress) -> Result<StoredSpan>
     })
 }
 
+/// Stores `spans`, all of `day`, under the trace directory `root` and
+/// turns the day cold at once, with no writer to wait on and a retention
+/// of a century, so a fixed day of a test is never past it. For tests
+/// outside the store.
+#[cfg(test)]
+pub(crate) fn write_cold(root: &Path, spans: Vec<Span>, day: Date) {
+    let mut state = State::new(root.to_owned());
+    state.add(spans).unwrap();
+    state.commit().unwrap();
+    std::fs::create_dir_all(lock_dir(root)).unwrap();
+    let lock = crate::retention::TraceLock::default().with_dir(&lock_dir(root));
+    let mut r = Retention::new(36_525, || Ok(HashMap::new()), lock);
+    state.turn_cold(day, &mut r).unwrap();
+    assert!(!root.join(day.to_string()).exists());
+    state.close_all().unwrap();
+}
+
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;

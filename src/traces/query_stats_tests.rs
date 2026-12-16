@@ -29,6 +29,7 @@ fn query(text: Option<&str>, by: By, sort: Sort, top: usize) -> StatsQuery {
         by,
         sort,
         top,
+        values: Vec::new(),
         kept: Kept::default(),
     }
 }
