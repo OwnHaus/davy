@@ -265,7 +265,8 @@ fn the_migration_counts_the_events_stored_before_it() {
     let before = s.rows();
     let mut c = s.c;
     c.execute_batch(&format!(
-        "{} {UNDO} PRAGMA user_version=40;",
+        "{} {} {UNDO} PRAGMA user_version=40;",
+        crate::rules::store::UNDO,
         crate::compare::rollup::UNDO
     ))
     .unwrap();

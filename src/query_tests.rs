@@ -293,6 +293,11 @@ fn schema_lists_tables_and_notes() {
     assert!(s.contains("issue_days.day is the start of its day in unix milliseconds."));
     assert!(s.contains("Read it rather than counting events by release or environment."));
     assert!(!s.contains("last_seen stays"));
+    assert!(s.contains("CREATE TABLE rules("));
+    assert!(s.contains("CREATE TABLE rule_firings("));
+    assert!(s.contains("rule_targets names the channels each rule tells."));
+    assert!(s.contains("channels.issues is all for a channel"));
+    assert!(s.contains("notifications.firing_id is the firing a notice is of."));
 }
 
 /// The notes name each column the uptime checks added, so an agent's SQL

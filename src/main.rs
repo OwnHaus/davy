@@ -92,6 +92,9 @@ enum Command {
     /// Public status pages: components over monitors, incidents and
     /// maintenance, each published by a person.
     Status(davy::status::cli::Status),
+    /// Alert rules: what tells a project's channels. Not finished.
+    #[command(hide = true)]
+    Rule(davy::rules::cli::Args),
     /// Drop rules: lines a project's logs drop before they are stored.
     Drop {
         #[command(subcommand)]
@@ -309,7 +312,9 @@ fn main() -> anyhow::Result<()> {
     // Every file Davy creates holds events, logs, sessions or keys.
     #[cfg(unix)]
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
-    let parsed = Cli::from_arg_matches(&cli().get_matches()).unwrap_or_else(|e| e.exit());
+    let rules = std::env::args_os().any(|a| a == "--unstable-rules");
+    let matches = davy::rules::cli::help_unless(cli(), rules).get_matches();
+    let parsed = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     // Before the runtime starts its threads, as taking the socket clears
     // its variables from the environment.
     #[cfg(unix)]
@@ -346,6 +351,7 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::Token { command } => davy::tokens::cli::run(&mut out.lock(), command)?,
         Command::Issue { command } => davy::discard::run(&mut out.lock(), command)?,
         Command::Status(args) => davy::status::cli::main(&mut out.lock(), args)?,
+        Command::Rule(args) => davy::rules::cli::main(&mut out.lock(), args)?,
         Command::Drop { command } => {
             let stdin = std::io::stdin();
             let mut terminal = std::io::IsTerminal::is_terminal(&stdin).then(|| stdin.lock());

@@ -255,6 +255,7 @@ fn every_table_of_a_project_is_swept() {
             "issue_hourly",
             "issue_tags",
             "latest_payloads",
+            "rule_firings",
             "user_feedback"
         ]
     );

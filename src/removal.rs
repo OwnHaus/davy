@@ -59,7 +59,14 @@ pub const LATE_MS: i64 = 300_000;
 
 /// The tables [`left`] counts before [`OWNED`], each through an index that
 /// starts with `project_id`.
-const FIRST: [&str; 5] = ["events", "issues", "user_feedback", "monitors", "channels"];
+const FIRST: [&str; 6] = [
+    "events",
+    "issues",
+    "user_feedback",
+    "monitors",
+    "channels",
+    "rules",
+];
 
 /// `davy project remove`.
 #[derive(clap::Args, Debug)]

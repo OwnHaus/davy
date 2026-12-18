@@ -44,7 +44,7 @@ const fn owned(table: &'static str, lead: Lead, key: &'static str) -> Owned {
 
 /// The tables [`sweep`] empties of a project. The error sweep deletes
 /// `events` and `user_feedback`, and [`sweep`] deletes `issues`,
-/// `monitors` and `channels` on their own, so with those this is every
+/// `monitors`, `channels` and `rules` on their own, so with those this is every
 /// table with a `project_id` column, which a test checks. A row of
 /// `log_days` goes once retention cut its logs, so it stays while logs
 /// ingest counted for the project are on the disk, and a row of
@@ -115,7 +115,14 @@ const RETRY_MS: i64 = 3_600_000;
 
 /// The tables with a `project_id` column that [`sweep`] does not batch,
 /// each with an index that starts with it.
-const OTHERS: [&str; 5] = ["events", "issues", "user_feedback", "monitors", "channels"];
+const OTHERS: [&str; 6] = [
+    "events",
+    "issues",
+    "user_feedback",
+    "monitors",
+    "channels",
+    "rules",
+];
 
 /// The projects being removed that have no event and no user feedback
 /// left, which the error sweep deletes first, and that did not get stuck
@@ -137,10 +144,20 @@ const MONITOR_ROWS: [&str; 3] = [
 ];
 /// A batch of the notifications of channel ?1.
 const CHANNEL_ROWS: &str = "DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE channel_id=?1 LIMIT ?2)";
+/// The first alert rule of project ?1, a batch of its firings, and what
+/// goes once none is left: its targets, then the rule.
+const RULE: &str = "SELECT id FROM rules WHERE project_id=?1 LIMIT 1";
+const RULE_ROWS: &str =
+    "DELETE FROM rule_firings WHERE id IN (SELECT id FROM rule_firings WHERE rule_id=?1 LIMIT ?2)";
+const RULE_GONE: [&str; 2] = [
+    "DELETE FROM rule_targets WHERE rule_id=?1",
+    "DELETE FROM rules WHERE id=?1",
+];
 const ISSUES: &str = "SELECT id FROM issues WHERE project_id=?1 LIMIT ?2";
 /// What goes with issue ?1 before the issue: [`issues`] runs these in turn.
-const ISSUE_ROWS: [&str; 5] = [
+const ISSUE_ROWS: [&str; 6] = [
     "UPDATE user_feedback SET issue_id=NULL WHERE issue_id=?1",
+    "DELETE FROM rule_firings WHERE issue_id=?1",
     "DELETE FROM issue_hourly WHERE issue_id=?1",
     "DELETE FROM issue_days WHERE issue_id=?1",
     "DELETE FROM issue_tags WHERE issue_id=?1",
@@ -207,21 +224,30 @@ fn exists_other(t: &str) -> String {
 /// [`forget`] runs alone.
 #[cfg(test)]
 pub(super) fn statements() -> Vec<String> {
-    let mut all: Vec<String> = [READY, MONITOR, CHANNEL, CHANNEL_ROWS, ISSUES]
-        .into_iter()
-        .chain(MONITOR_ROWS)
-        .chain(ISSUE_ROWS)
-        .chain([
-            ISSUE,
-            FLOOR,
-            GONE,
-            UNSTUCK,
-            STUCK,
-            MARK_STUCK,
-            super::UNSENT,
-        ])
-        .map(str::to_owned)
-        .collect();
+    let mut all: Vec<String> = [
+        READY,
+        MONITOR,
+        CHANNEL,
+        CHANNEL_ROWS,
+        RULE,
+        RULE_ROWS,
+        ISSUES,
+    ]
+    .into_iter()
+    .chain(MONITOR_ROWS)
+    .chain(RULE_GONE)
+    .chain(ISSUE_ROWS)
+    .chain([
+        ISSUE,
+        FLOOR,
+        GONE,
+        UNSTUCK,
+        STUCK,
+        MARK_STUCK,
+        super::UNSENT,
+    ])
+    .map(str::to_owned)
+    .collect();
     for o in &OWNED {
         all.extend([batch_sql(o), exists_sql(o), rows(o, "count(*)", "")]);
     }
@@ -268,12 +294,13 @@ fn batches(c: &Connection, at: i64) -> Result<()> {
 /// Deletes batches of project `id` for `budget`.
 fn finish(c: &Connection, id: i64, budget: Duration, at: i64) -> Result<()> {
     let mut stuck = None;
-    crate::retention::turns(OWNED.len() + 3, budget, |class| {
+    crate::retention::turns(OWNED.len() + 4, budget, |class| {
         Ok(
             match (OWNED.get(class), class.saturating_sub(OWNED.len())) {
                 (Some(o), _) => batch(c, o, id)?,
                 (None, 0) => monitor(c, id)?,
                 (None, 1) => channel(c, id)?,
+                (None, 2) => rule(c, id)?,
                 (None, _) => issues(c, id, &mut stuck)?,
             },
         )
@@ -390,6 +417,25 @@ fn channel(c: &Connection, id: i64) -> Result<bool> {
             .execute(params![ch, BATCH])?,
     ) {
         alert::store::remove(c, ch)?;
+    }
+    Ok(true)
+}
+
+/// Deletes a batch of the firings of one alert rule of project `id`, and
+/// the rule with its targets once none is left. Whether there was a rule.
+/// It runs before the issues: a firing points at its issue.
+fn rule(c: &Connection, id: i64) -> Result<bool> {
+    let Some(rule) = c
+        .prepare_cached(RULE)?
+        .query_row([id], |r| r.get::<_, i64>(0))
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if !full(c.prepare_cached(RULE_ROWS)?.execute(params![rule, BATCH])?) {
+        for sql in RULE_GONE {
+            c.prepare_cached(sql)?.execute([rule])?;
+        }
     }
     Ok(true)
 }

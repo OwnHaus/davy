@@ -508,6 +508,23 @@ for LINE in "serve --listen 127.0.0.1:1" "compare release e2e@2 e2e@1 --project 
   "$BIN" $LINE --data "$SCRATCH/data" --unstable-compare >"$SCRATCH/compare-off.out" 2>"$SCRATCH/compare-off.err" || CODE=$?
   [ "$CODE" = 2 ] && [ ! -s "$SCRATCH/compare-off.out" ] && grep -q "unexpected argument '--unstable-compare' found" "$SCRATCH/compare-off.err" || { echo "davy $LINE --unstable-compare exited $CODE"; cat "$SCRATCH/compare-off.err"; exit 1; }
 done
+# davy rule is off without its hidden flag. With it a draft goes in,
+# shows in the list and comes out again.
+CODE=0
+"$BIN" rule list --data "$SCRATCH/data" >"$SCRATCH/rule-off.out" 2>"$SCRATCH/rule-off.err" || CODE=$?
+[ "$CODE" = 1 ] && [ ! -s "$SCRATCH/rule-off.out" ] && grep -q "davy rule is not finished, so it is off in this release" "$SCRATCH/rule-off.err" || { echo "davy rule list exited $CODE"; cat "$SCRATCH/rule-off.err"; exit 1; }
+RULE=$("$BIN" rule add --unstable-rules --project health --name e2e --when issue.new --draft --data "$SCRATCH/data" | cut -f1)
+"$BIN" rule list --unstable-rules --project health --json --data "$SCRATCH/data" > "$SCRATCH/rules.json"
+"$BIN" rule remove --unstable-rules "$RULE" --data "$SCRATCH/data" > /dev/null
+"$BIN" rule list --unstable-rules --project health --data "$SCRATCH/data" > "$SCRATCH/rules-after.out"
+python3 - "$SCRATCH" "$RULE" <<'PY'
+import json,pathlib,sys
+p=pathlib.Path(sys.argv[1])
+rules=json.loads((p/'rules.json').read_text())
+assert [(r['id'],r['name'],r['state']) for r in rules]==[(int(sys.argv[2]),'e2e','draft')],rules
+assert (p/'rules-after.out').read_text()=='no alert rules\n',(p/'rules-after.out').read_text()
+print('rule CLI: off without its flag; a draft added, listed and removed')
+PY
 # The command the view printed for -x works as printed, slug and all.
 sh "$SCRATCH/retention-x.sh" > "$SCRATCH/retention-x.json"
 "$BIN" usage --data "$SCRATCH/data" --project=-x --view savings --json > "$SCRATCH/fit.json"

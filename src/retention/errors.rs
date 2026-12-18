@@ -321,10 +321,7 @@ pub(crate) fn forget(c: &Connection, issue: i64) -> Result<()> {
         )?
         .query_row([issue], |r| r.get(0))?;
     let kept = linked
-        || match c
-            .prepare_cached("DELETE FROM issues WHERE id=?1")?
-            .execute([issue])
-        {
+        || match deleted(c, issue) {
             Ok(_) => {
                 c.prepare_cached(
                     "INSERT INTO id_floor(name, id) VALUES ('issues', ?1)
@@ -345,6 +342,26 @@ pub(crate) fn forget(c: &Connection, issue: i64) -> Result<()> {
             .execute([issue])?;
     }
     Ok(())
+}
+
+/// Deletes issue `issue` with the firings of alert rules about it, in a
+/// savepoint, so an issue another row keeps keeps its firings too.
+fn deleted(c: &Connection, issue: i64) -> rusqlite::Result<usize> {
+    c.execute_batch("SAVEPOINT forget")?;
+    let result = c
+        .prepare_cached("DELETE FROM rule_firings WHERE issue_id=?1")
+        .and_then(|mut q| q.execute([issue]))
+        .and_then(|_| {
+            c.prepare_cached("DELETE FROM issues WHERE id=?1")?
+                .execute([issue])
+        });
+    let end = if result.is_ok() {
+        "RELEASE forget"
+    } else {
+        "ROLLBACK TO forget; RELEASE forget"
+    };
+    c.execute_batch(end)?;
+    result
 }
 
 /// Unlinks up to [`UNLINK`] user feedback from issues with no event left,

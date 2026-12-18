@@ -3,7 +3,10 @@
 //! integrations" in docs/design.md. This module holds a rule as a person
 //! or an agent gives it, checked, with the limits every rule keeps.
 
+pub mod cli;
 pub mod condition;
+pub mod read;
+pub mod store;
 pub mod view;
 pub mod words;
 
@@ -185,6 +188,20 @@ pub enum State {
 }
 
 impl State {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        Ok(match s {
+            "draft" => Self::Draft,
+            "live" => Self::Live,
+            "paused" => Self::Paused,
+            _ => {
+                return Err(format!(
+                    "a state is draft, live or paused, and got {}",
+                    words::quoted(s)
+                ));
+            }
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Draft => "draft",
@@ -224,6 +241,15 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// As `davy rule show` says it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Draft => "would have sent",
+            Self::Suppressed => "held by the cap",
+        }
+    }
+
     pub fn parse(s: &str) -> Result<Self, String> {
         Ok(match s {
             "sent" => Self::Sent,

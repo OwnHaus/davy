@@ -123,7 +123,8 @@ fn error(message: &str) -> ErrorEvent {
 
 /// Gives project `id` a row in each table of [`OWNED`], logs of a day
 /// retention has not cut yet, a trace day it cut, user feedback, a discarded issue, and a
-/// monitor and a channel with a check and a notification that went out:
+/// monitor and a channel with a check and a notification that went out,
+/// and an alert rule that tells the channel with a firing of an issue:
 /// data in every store but its events.
 pub fn seed(c: &Connection, id: i64) {
     let now = time::now_ms();
@@ -159,7 +160,14 @@ pub fn seed(c: &Connection, id: i64) {
          INSERT INTO checks(monitor_id, at, ok) VALUES (last_insert_rowid(), 1, 1);
          INSERT INTO channels(project_id, kind, url, created_at) VALUES ({id}, 'webhook', 'https://example.com', 1);
          INSERT INTO notifications(channel_id, type, payload, created_at, next_at, sent_at, project_id)
-           VALUES (last_insert_rowid(), 'issue', '{{}}', 1, 1, 1, {id});"
+           VALUES (last_insert_rowid(), 'issue', '{{}}', 1, 1, 1, {id});
+         INSERT INTO rules(project_id, name, state, kind, condition, severity, max_per_hour, created_at, created_by)
+           VALUES ({id}, 'new issues', 'live', 'issue.new', '{{}}', 'error', 20, 1, 'cli');
+         INSERT INTO rule_targets(rule_id, channel_id)
+           VALUES (last_insert_rowid(), (SELECT max(id) FROM channels WHERE project_id={id}));
+         INSERT INTO rule_firings(rule_id, issue_id, opened_at, value, outcome)
+           VALUES ((SELECT max(id) FROM rules WHERE project_id={id}),
+             (SELECT min(id) FROM issues WHERE project_id={id}), 1, 1, 'sent');"
     ))
     .unwrap();
 }
@@ -235,7 +243,7 @@ pub fn seed_row(c: &Connection, table: &str, id: i64) {
 
 /// The rows of project `id` in each table with a `project_id` column, the
 /// tables with none left out, and the rows that point at its monitors,
-/// channels and issues.
+/// channels, issues and rules.
 pub fn held(c: &Connection, id: i64) -> BTreeMap<String, i64> {
     let mut held = BTreeMap::new();
     let mut count = |name: String, sql: String| {
@@ -257,6 +265,8 @@ pub fn held(c: &Connection, id: i64) -> BTreeMap<String, i64> {
         ("issue_days", "issue_id", "issues"),
         ("issue_tags", "issue_id", "issues"),
         ("latest_payloads", "issue_id", "issues"),
+        ("rule_targets", "rule_id", "rules"),
+        ("rule_firings", "rule_id", "rules"),
     ] {
         let from = table.split(' ').next().unwrap();
         count(
@@ -294,6 +304,9 @@ pub fn seeded() -> BTreeMap<String, i64> {
         "channels",
         "notifications of channels",
         "latest_payloads",
+        "rules",
+        "rule_targets",
+        "rule_firings",
     ];
     all.extend(pointing.map(one));
     let more = [

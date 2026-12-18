@@ -4558,20 +4558,24 @@ Migration 43 comes with step 2 and migration 44 with step 6, the next free numbe
 
 ```sql
 -- 43
-rules(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL,
-      state TEXT NOT NULL, kind TEXT NOT NULL, condition TEXT NOT NULL, severity TEXT NOT NULL,
+rules(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('draft', 'live', 'paused')), kind TEXT NOT NULL, condition TEXT NOT NULL, severity TEXT NOT NULL,
       max_per_hour INTEGER NOT NULL, created_at INTEGER NOT NULL, created_by TEXT NOT NULL,
       token_id INTEGER, expires_at INTEGER, evaluated_at INTEGER, cut_at INTEGER, capped_at INTEGER)
 CREATE INDEX rules_project ON rules(project_id, kind)
 rule_targets(rule_id INTEGER NOT NULL REFERENCES rules(id), channel_id INTEGER NOT NULL REFERENCES channels(id),
       PRIMARY KEY(rule_id, channel_id)) WITHOUT ROWID
-rule_firings(id INTEGER PRIMARY KEY, rule_id INTEGER NOT NULL REFERENCES rules(id), issue_id INTEGER REFERENCES issues(id),
-      opened_at INTEGER NOT NULL, closed_at INTEGER, under_since INTEGER, value INTEGER NOT NULL, outcome TEXT NOT NULL)
+CREATE INDEX rule_targets_channel ON rule_targets(channel_id)
+rule_firings(id INTEGER PRIMARY KEY AUTOINCREMENT, rule_id INTEGER NOT NULL REFERENCES rules(id), issue_id INTEGER REFERENCES issues(id),
+      opened_at INTEGER NOT NULL, closed_at INTEGER, under_since INTEGER, value INTEGER NOT NULL,
+      outcome TEXT NOT NULL CHECK(outcome IN ('sent', 'draft', 'suppressed')))
 CREATE UNIQUE INDEX rule_firings_open ON rule_firings(rule_id, coalesce(issue_id, 0)) WHERE closed_at IS NULL
 CREATE INDEX rule_firings_rule ON rule_firings(rule_id, id DESC)
 CREATE INDEX rule_firings_issue ON rule_firings(issue_id) WHERE issue_id IS NOT NULL
+CREATE INDEX rule_firings_closed ON rule_firings(closed_at) WHERE closed_at IS NOT NULL
 ALTER TABLE notifications ADD COLUMN firing_id INTEGER
-ALTER TABLE channels ADD COLUMN issues TEXT NOT NULL DEFAULT 'all'
+CREATE INDEX notifications_firing ON notifications(firing_id) WHERE firing_id IS NOT NULL
+ALTER TABLE channels ADD COLUMN issues TEXT NOT NULL DEFAULT 'all' CHECK(issues IN ('all', 'rules'))
 -- 44
 ALTER TABLE channels ADD COLUMN config TEXT
 issue_links(issue_id INTEGER NOT NULL REFERENCES issues(id), channel_id INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -4582,11 +4586,13 @@ issue_links(issue_id INTEGER NOT NULL REFERENCES issues(id), channel_id INTEGER 
 - `condition` is JSON of the kind's parameters, the same that `rules` shows and `rule_draft` takes, such as `{"threshold": 100, "window": "10m", "level": "error"}`. It is written and read only through `rules::Condition` and `rules::Params`, so SQL never parses it and one format serves the store, the tools and the CLI.
 - `cut_at` and `capped_at` are the times of the latest pass that cut the rule's read or capped its issues. They clear apart: a pass that is not cut clears `cut_at`, and one that is not capped clears `capped_at`, so each of `cut` and `capped` shows only while the rule is behind in that way. `evaluated_at` is set by every pass the writer applies to the rule, a capped one included, and a cut one applies nothing.
 - `notifications.firing_id` joins a delivery to its firing, which is how `rules` shows what became of each.
+- `rules.id` and `rule_firings.id` are `AUTOINCREMENT`, so the id of a removed rule never names another rule in a ledger row or in a command a person copied, and the id of a deleted firing, which a delivery and an incident key name, never names another firing. `rule_targets_channel` finds a channel's rules when the channel goes, `rule_firings_closed` the firings the sweeper deletes, and `notifications_firing` a firing's deliveries. The `CHECK`s keep a state, an outcome or a setting no code reads out of the store.
+- `davy channel issues ID rules` only stores the setting until the writer of step 3 reads it.
 - `channels.config` is JSON that holds no secret: the Linear team's UUID and the GitHub labels.
 - `issue_links.channel_id` names no foreign key, so a link outlives the channel that opened it. `kind` is kept for that day.
 - Both migrations add empty tables and nullable or defaulted columns, so they cost no time on a large store and change no answer of a server without rules.
-- The sweeper deletes closed firings older than 30 days and drafts past `expires_at` with their firings. Error retention deletes an issue's firings and links with the issue, as it deletes its `issue_hourly` rows. Project removal deletes the project's rules, targets and firings in `src/removal/sweep.rs`.
-- `davy channel remove` takes the channel out of every rule and says which. A live rule left without a target is paused and named.
+- The sweeper deletes closed firings older than 30 days, 1000 a pass, and then the firings of drafts past `expires_at`, 1000 a pass across them; a draft goes only in the pass that finds none of its firings left. Error retention deletes an issue's firings and links with the issue, as it deletes its `issue_hourly` rows; an issue that retention discards but keeps keeps its firings. Project removal deletes the project's rules, targets and firings in `src/removal/sweep.rs`, in batches after the removal commits, and until then no command, tool or pass shows or evaluates a rule of a project being removed.
+- `davy channel remove` takes the channel out of every rule and says which, in the transaction that deletes the channel. A live rule left without a target is paused and named, and its pause leaves a `rule_pause` row in the ledger. A rule that keeps another channel leaves no row. Only a rule the commands show is paused, named and given a row: an expired draft and a rule of a project being removed lose the target and nothing else. The cleanup is not behind the flag: before step 9 no rule exists without it, and a store with rules must never keep a target that names a deleted channel.
 - The `sql` tool reads the four tables, and `schema` describes them.
 
 ### Secrets
@@ -4647,8 +4653,12 @@ Four new tools take the server from 27 to 31. Two are `read` and two `triage` in
 
 - `davy rule add --project SLUG --name TEXT --when KIND [--level L] [--environment E] [--threshold N] [--window D] [--query Q] [--pattern ID] [--to CHANNEL]... [--severity S] [--max-per-hour N] [--draft] --data DATA` adds a live rule, or a draft with `--draft`, and prints its id and the rule in words.
 - `davy rule list [--project SLUG] [--json]`, `davy rule show ID [--json]` with its firings and deliveries, and `davy rule test (ID | the flags of add) [--json]`, which prints what `rule_test` answers.
-- `davy rule live ID [--to CHANNEL]... [--yes]` makes a draft live. It prints the rule in words and the targets by kind and host, and asks `[y/N]`, as `davy drop live` does. The row keeps who drafted it.
-- `davy rule pause ID`, `davy rule resume ID` and `davy rule remove ID`.
+- `davy rule live ID [--to CHANNEL]... [--yes]` makes a draft or a paused rule live. It prints the rule in words and the targets by kind and host, and asks `[y/N]`, as `davy drop live` does. Without a terminal to ask on it refuses unless `--yes` is given. `--to` replaces the channels the rule tells. The row keeps who drafted it, and a draft made live no longer expires. A draft added by the CLI has no expiry: only a draft made over MCP expires.
+- A target is a confirmed channel of the rule's project or of every project. An e-mail channel whose recipient has not confirmed it is refused with `davy channel confirm ID`, since it sends nothing until then.
+- `davy rule pause ID`, `davy rule resume ID` and `davy rule remove ID`. Pausing closes the rule's open firings. Removing pauses the rule in a first transaction, deletes its firings 1000 a transaction, and then its targets and the rule with the ledger row, which is marked destructive. A removal that stops halfway leaves the rule paused, and running it again goes on; a draft left so still expires.
+- Every change and every refusal of the store leaves a ledger row of the CLI with the target `alert rule ID` and the project's slug. A refusal names the rule when it exists. A refusal of `live` the store finds before the `[y/N]` leaves its row too, as with `--yes`. A flag the CLI refuses before it reads the store, such as a live rule with no `--to`, and a `[y/N]` answered no, leave none, as no change was asked of the store.
+- `davy rule list` counts every firing of the last 24 hours in `fired 24 h`, a draft's and a capped one's included, and says how many were held by the cap.
+- `--unstable-rules` is on `davy rule` and on `davy channel issues`. Without it, their help says only that the command is not finished and off in this release. `davy channel remove` does not take it.
 - `davy channel add teams URL`, `davy channel add pagerduty --key-file KEY [--region us|eu]`, `davy channel add github OWNER/REPO --key-file TOKEN [--label NAME]...` and `davy channel add linear TEAM_ID --key-file KEY`, each with `--project SLUG` or `--all`, and `davy channel issues ID (all | rules)`.
 - Refusals name the rule and the way out: `issue.frequency takes a threshold of 2 to 10000, and got 1`, `a window takes 1m to 24h, and got 36h`, `channel 7 opens issues in GitHub, so it takes rules about issues: log.count has no issue to open`, `channel 3 belongs to billing, and the rule to shop`, `shop has 50 rules, the most a project holds: remove one first`, `a PagerDuty integration key has 32 characters, and this file has 40`.
 - The commands write on their own connection, as `davy channel` and `davy drop` do. The server reads the rules at each pass and at each new issue, so a change is in force within a minute and needs no restart.
@@ -4719,7 +4729,7 @@ Each step is one commit and ends in a check that passes. The hidden flag `--unst
 
 The migrations are not gated. Migration 43 lands in step 2 and 44 in step 6, each adds empty tables and defaulted columns, and neither changes after it lands, as `main` stays releasable between the steps.
 
-The code goes in `src/rules/{mod,condition,words,store,writer,evaluate,frequency,log_count,view,cli}.rs`, `src/alert/{teams,pagerduty,github,linear,tracker}.rs` with `src/alert/fake/`, `src/mcp_rules.rs` with its router added to `tool_router` in `src/mcp.rs`, `src/ui/rules.rs` and `ui/src/pages/Rules.tsx`, each with its own test file. The roadmap item is `in progress` from step 1.
+The code goes in `src/rules/{mod,condition,words,store,read,writer,evaluate,frequency,log_count,view,cli}.rs`, `src/alert/{teams,pagerduty,github,linear,tracker}.rs` with `src/alert/fake/`, `src/mcp_rules.rs` with its router added to `tool_router` in `src/mcp.rs`, `src/ui/rules.rs` and `ui/src/pages/Rules.tsx`, each with its own test file. The roadmap item is `in progress` from step 1.
 
 1. **Model.** `Rule`, `Condition` with its four kinds and their limits, `Severity`, the states, and `words`, which says a rule in words, in `src/rules/`. The parser of the CLI's flags and of the tool's JSON into one `Condition`. No migration and no read. Ends in parser tests with literal values for every limit and refusal above, the words of each kind, a log query refused with the parser's own text, and the example answer above printed from the types.
 2. **Storage and the commands.** Migration 43, `rules::store`, and `davy rule add`, `list`, `show`, `live`, `pause`, `resume` and `remove` behind the flag, with their ledger rows, the 50 and 10 limits, `davy channel issues`, the cleanup in `davy channel remove`, the sweeper, retention and project removal, and the `sql` notes. Ends in the migration test from schema 42, CLI tests on a fixture directory for each command and refusal, a ledger row per change, and a removed project, issue and channel leaving no row behind.

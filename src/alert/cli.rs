@@ -45,6 +45,21 @@ pub enum Channel {
         #[arg(long)]
         data: PathBuf,
     },
+    /// Sets whether a channel gets issue notices, all, or hears of issues
+    /// through alert rules only, rules. Not finished.
+    #[command(hide = true)]
+    Issues {
+        /// The ID that `davy channel list` prints.
+        id: i64,
+        /// all, for the notices of new and regressed issues, or rules, to
+        /// hear of issues through alert rules only.
+        setting: IssuesSetting,
+        #[arg(long)]
+        data: PathBuf,
+        /// Turns on `davy channel issues`, which is not finished.
+        #[arg(long, hide = true)]
+        unstable_rules: bool,
+    },
     /// Confirms an e-mail channel without its recipient, for an address the
     /// operator vouches for. With --all, confirms every waiting channel and
     /// forgets that the server asked recipients, so a server started
@@ -81,6 +96,15 @@ pub struct ChannelAdd {
     data: PathBuf,
 }
 
+/// What `davy channel issues` sets.
+#[derive(Clone, Copy, ValueEnum)]
+pub enum IssuesSetting {
+    /// The channel gets the notices of new and regressed issues.
+    All,
+    /// It hears of issues through alert rules only.
+    Rules,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum ChannelKind {
     Webhook,
@@ -92,9 +116,21 @@ pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
     match command {
         Channel::Add(args) => add(out, &args)?,
         Channel::List { data, json } => list(out, &data, json)?,
-        Channel::Remove { id, data } => {
+        Channel::Remove { id, data } => remove(out, &data, id, time::now_ms())?,
+        Channel::Issues {
+            id,
+            setting,
+            data,
+            unstable_rules,
+        } => {
             anyhow::ensure!(
-                store::remove(&crate::store::open(&data)?, id)?,
+                unstable_rules,
+                "davy channel issues is not finished, so it is off in this release"
+            );
+            let rules_only = matches!(setting, IssuesSetting::Rules);
+            let c = crate::store::open_current(&data)?;
+            anyhow::ensure!(
+                crate::rules::store::set_issues(&c, id, rules_only)?,
                 "no channel {id}"
             );
         }
@@ -117,6 +153,53 @@ pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
             let confirmed = confirm::vouch(&tx, id, time::now_ms())?.map_err(anyhow::Error::msg)?;
             tx.commit()?;
             writeln!(out, "{confirmed} confirmed")?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes channel `id` at `now` with its place in every alert rule, in
+/// one transaction, and prints each rule it took the channel from. A live
+/// rule left without a channel is paused, and that leaves a row in the
+/// ledger, as `davy rule pause` does.
+pub fn remove(
+    out: &mut impl Write,
+    data: &std::path::Path,
+    id: i64,
+    now: i64,
+) -> anyhow::Result<()> {
+    let mut c = crate::store::open(data)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let untold = crate::rules::store::without_channel(&tx, id, now)?;
+    anyhow::ensure!(store::remove(&tx, id)?, "no channel {id}");
+    for rule in untold.iter().filter(|r| r.paused) {
+        let mut row = crate::ledger::Entry::of(
+            crate::ledger::Who::Cli,
+            "rule_pause",
+            crate::ledger::describe::What {
+                project: Some(rule.slug.clone()),
+                target: Some(format!("alert rule {}", rule.id)),
+                summary: format!(
+                    "paused {}: channel {id}, the last it told, was removed",
+                    crate::rules::words::quoted(&rule.name)
+                ),
+                ..Default::default()
+            },
+        );
+        row.at = now;
+        crate::ledger::add(&tx, &row)?;
+    }
+    tx.commit()?;
+    for rule in untold {
+        let name = crate::rules::words::quoted(&rule.name);
+        if rule.paused {
+            writeln!(
+                out,
+                "rule {} {name} is paused: channel {id} was the last it told; davy rule live {} --to CHANNEL makes it live again",
+                rule.id, rule.id
+            )?;
+        } else {
+            writeln!(out, "rule {} {name} no longer tells channel {id}", rule.id)?;
         }
     }
     Ok(())

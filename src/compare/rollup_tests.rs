@@ -154,8 +154,11 @@ fn the_migration_counts_the_events_stored_before_it() {
     let s = Store::new();
     seed(&s);
     let mut c = s.c;
-    c.execute_batch(&format!("{UNDO} PRAGMA user_version=41;"))
-        .unwrap();
+    c.execute_batch(&format!(
+        "{} {UNDO} PRAGMA user_version=41;",
+        crate::rules::store::UNDO
+    ))
+    .unwrap();
     // An empty release and environment written as such, and an event
     // before 1970, which still falls in the hour it is in.
     c.execute_batch(&format!(
@@ -170,7 +173,7 @@ fn the_migration_counts_the_events_stored_before_it() {
         c,
         ids: Cell::new(9),
     };
-    assert_eq!(s.number("PRAGMA user_version"), 42);
+    assert_eq!(s.number("PRAGMA user_version"), 43);
     let mut rows = seeded();
     rows[0] = counts(row(1, HOUR, "", "", 1), 3, 2);
     rows.insert(0, counts(row(1, -H, "", "", 1), 1, 1));

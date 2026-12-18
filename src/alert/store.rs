@@ -115,13 +115,8 @@ pub fn list(c: &Connection) -> Result<Vec<Listed>> {
     rows.map(|row| {
         let (id, project, kind, url, feedback, [unsent, failed, dropped, sdk_dropped], confirmed) =
             row?;
-        let to = match kind {
-            Kind::Email => url.strip_prefix("mailto:").map(str::to_owned),
-            Kind::Webhook | Kind::Slack => Url::parse(&url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned)),
-        }
-        .with_context(|| format!("channel {id} has no host or address in its URL"))?;
+        let to = to(kind, &url)
+            .with_context(|| format!("channel {id} has no host or address in its URL"))?;
         Ok(Listed {
             id,
             project,
@@ -138,9 +133,37 @@ pub fn list(c: &Connection) -> Result<Vec<Listed>> {
     .collect()
 }
 
-/// Deletes a channel with its notifications. False when there is none.
+/// Where a channel of `kind` with `url` sends: the host of a webhook or a
+/// Slack URL, the address of an e-mail channel.
+pub fn to(kind: Kind, url: &str) -> Option<String> {
+    match kind {
+        Kind::Email => url.strip_prefix("mailto:").map(str::to_owned),
+        Kind::Webhook | Kind::Slack => Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned)),
+    }
+}
+
+/// The kind of channel `id` and where it sends, see [`to`], or `None` when
+/// there is no such channel.
+pub fn kind_and_to(c: &Connection, id: i64) -> Result<Option<(Kind, String)>> {
+    let row: Option<(Kind, String)> = c
+        .prepare_cached("SELECT kind, url FROM channels WHERE id=?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(row.map(|(kind, url)| {
+        let to = to(kind, &url).unwrap_or_else(|| "?".to_owned());
+        (kind, to)
+    }))
+}
+
+/// Deletes a channel with its notifications and its place in every rule.
+/// False when there is none. A live rule this leaves without a channel is
+/// paused first by [`crate::rules::store::without_channel`], which callers
+/// that report on rules run before this.
 pub fn remove(c: &Connection, id: i64) -> Result<bool> {
     super::confirm::detach(c, id)?;
+    c.execute("DELETE FROM rule_targets WHERE channel_id=?1", [id])?;
     Ok(c.execute("DELETE FROM channels WHERE id=?1", [id])? == 1)
 }
 

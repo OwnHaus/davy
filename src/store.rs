@@ -465,6 +465,7 @@ fn sweep(c: &Connection, at: Timestamp, error_days: crate::retention::ErrorDays)
     crate::usage::savings::searches::prune(c, at)?;
     crate::usage::stored::sweep(c, at)?;
     crate::drops::counts::prune(c, at)?;
+    crate::rules::store::sweep(c, at)?;
     crate::tokens::prune(c, at)?;
     crate::ledger::prune(c, at)?;
     Ok(())

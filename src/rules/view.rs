@@ -135,6 +135,17 @@ pub enum Delivered {
     Failed,
 }
 
+impl Delivered {
+    /// As `davy rule show` says it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "view_tests.rs"]
 mod tests;
