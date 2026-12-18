@@ -730,6 +730,7 @@ The docs URL is the repository's raw `docs/` on the release tag until Davy has i
 - The agent asks the person only for what it cannot know: the public URL and whether TLS is already in front of it, and optionally an SMTP server for e-mail alerts.
 - `docs/connect/` has one page per client: Node, the browser with source maps through `sentry-cli`, Python, Go, Logtail and pino, OpenTelemetry, and Vercel Log Drains. Each uses the official SDK or integration and changes only the DSN or token.
 - `llms.txt` at the root of the repository lists these pages with one line each.
+- A running server serves `GET /llms.txt`, plain text and with no credential, for an agent that is given only the server's address. It says what the server is, gives the `/mcp` URL and the bearer header, lists every tool under the level it needs with the first sentence of its description, marks the tools that need a person's unlock, and links the docs of the running version. The list is read from the tool registry and the classification table in `access::need` when the server starts, so a tool added later appears in it and the page cannot name one that does not exist. A test compares it with the table.
 - Every command in a fenced `sh` block of these pages runs in e2e (Done means), so a page cannot fall behind the binary.
 
 ### Commands for agents

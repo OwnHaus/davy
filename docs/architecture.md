@@ -64,7 +64,7 @@ reader ──HTTP /status──> http/status.rs ──memory only──> status:
 
 ## Trust boundaries
 
-Ten kinds of caller reach the server. Each route belongs to exactly one.
+Eleven kinds of caller reach the server. Each route belongs to exactly one.
 
 | Caller | Credential | Routes | May do |
 |---|---|---|---|
@@ -78,12 +78,13 @@ Ten kinds of caller reach the server. Each route belongs to exactly one.
 | Person in a browser | Session cookie `__Host-davy_session`, secret, from a login, a welcome link or a sign-in through the OpenID Connect provider | `/ui/api/*` but login, logout, welcome, `sign-in` and `oidc/*` | Read everything, change the status of issues, set how long a project keeps its logs and errors, change their own password, end their own sessions, change the level of an agent token, unlock or lock its destructive changes or its publishing, revoke it, read the ledger, and publish or discard status page drafts. It also compares cohorts through `/ui/api/compare` and `/ui/api/compare/values`, each read holding one of the 8 places of the log search, so a ninth at once answers `429` |
 | Reader of a public status page | None | `/status/{slug}` with its `status.json`, `feed.atom` and `incidents/{id}` on any host but a page's own, and on a page's host `/`, `/status.json`, `/feed.atom` and `/incidents/{id}`, where every other path answers `404` | Read what a page shows the public, the same bytes for every reader: its components' states and its published notices, never a monitor's name, URL or reason, nor a draft. The path and the host are the only input; no cookie, `Authorization` header or body is read, and a credential sent changes nothing |
 | Supervisor, load balancer or Docker | None | `/healthz` | Learn whether the server serves, its database answers and its writers turn: `200` or `503` with `ok` or `fail` per check, an answer at most 1 s old, nothing more |
+| Agent or person that was pointed at the server | None | `/llms.txt` | Read a plain-text index: what the server is, the `/mcp` URL, every MCP tool with the level it needs and links to the docs. It holds the public URL and the tool names the source already publishes, nothing stored, and is built once at start from the tool registry |
 
 The pages under `/ui/` and the login, logout, welcome, `sign-in` and `oidc/*` routes need no credential. The admin token opens nothing under `/ui/`, and the session cookie opens nothing outside it. The status routes are answered from memory by a layer around the whole router (`src/http/status.rs`), before the web UI, MCP, ingest and `/healthz`, none of which a page's host reaches. A UI write also needs `Content-Type: application/json` and the exact `Origin` of the public URL.
 
 No route trusts a header for the caller's address. The client's address, which sign-in log lines name, is the peer of the TCP connection, or, from a peer named with `--trusted-proxy`, the rightmost `X-Forwarded-For` address that is not a trusted proxy; `client_addr` in `src/http/client.rs` is the one place it is worked out.
 
-The CLI is an eleventh caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
+The CLI is a twelfth caller. `davy user add` prints the welcome link a person sets their password with, and `davy token add` the secret of an agent token, once. It runs on the host with file access to the data directory and needs no credential. The cloud service adds tenants above projects. A cloud feature must not let one tenant's key or token reach another tenant's data, so every query the cloud runs carries the tenant in its type, not in a string filter.
 
 ## Invariants
 

@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- `GET /llms.txt` answers without a credential with a plain-text index for an agent: what the server is, its `/mcp` URL, every MCP tool under the level it needs and links to the docs. The tool list is read from the tool registry, so it names every tool the server has.
+
 ### Fixed
 
 - Every project has its own dot colour in the issue list, and the same colour in the stored-per-day chart of the Usage page. Two projects no longer share a dot while there are 8 or fewer. The dots were picked from the project name, so two could match.

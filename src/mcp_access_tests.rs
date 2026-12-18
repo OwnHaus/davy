@@ -133,6 +133,22 @@ impl Server {
         (status, body)
     }
 
+    /// A `GET` of `path` without a credential: status, content type, body.
+    pub(in crate::mcp) async fn get(&self, path: &str) -> (u16, Option<String>, String) {
+        let req = axum::http::Request::get(path)
+            .header(header::HOST, "localhost")
+            .body(Body::empty())
+            .unwrap();
+        let r = self.app.clone().oneshot(req).await.unwrap();
+        let status = r.status().as_u16();
+        let kind = r
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let body = to_bytes(r.into_body(), 1_000_000).await.unwrap();
+        (status, kind, String::from_utf8(body.to_vec()).unwrap())
+    }
+
     pub(in crate::mcp) async fn tools(&self, token: &str) -> Vec<String> {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let (status, body) = self.post(Some(token), list).await;

@@ -126,7 +126,8 @@ pub fn router(
     Ok(Router::new()
         .nest_service("/mcp", service)
         .layer(middleware::from_fn_with_state(seen, first_agent))
-        .layer(middleware::from_fn_with_state(gate, access::require)))
+        .layer(middleware::from_fn_with_state(gate, access::require))
+        .merge(llms::routes(public_url)))
 }
 
 /// Every tool.
@@ -676,6 +677,9 @@ mod drop_tools;
 
 #[path = "mcp_ledger.rs"]
 mod ledger_rows;
+
+#[path = "mcp_llms.rs"]
+mod llms;
 
 #[path = "mcp_monitors.rs"]
 mod monitor_tools;
