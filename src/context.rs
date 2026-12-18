@@ -83,7 +83,7 @@ pub struct Args {
 /// issue.
 pub fn cli(out: &mut impl Write, args: &Args) -> Result<()> {
     let (id, data) = (args.issue_id, args.data.as_path());
-    let days = args.traces.days()?;
+    let days = args.traces.days_of(data)?;
     let c = store::open(data)?;
     let spans = spans(data, days);
     let context =

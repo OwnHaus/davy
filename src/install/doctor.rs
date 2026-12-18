@@ -32,9 +32,9 @@ pub struct Args {
     /// for projects without a retention of their own.
     #[arg(long, default_value_t = retention::DEFAULT_LOG_DAYS)]
     pub log_retention_days: u32,
-    /// The server's `--max-error-retention-days`, which doctor cannot read
-    /// from a running server. A project's own error retention above it
-    /// counts as that maximum.
+    /// The server's `--max-error-retention-days`. A project's own error
+    /// retention above it counts as that maximum. Defaults to the one the
+    /// last `davy serve` on this data started with.
     #[arg(long)]
     pub max_error_retention_days: Option<retention::Days>,
     /// The server's `--hot-days`, for the days the forecast takes as cold.
@@ -99,15 +99,18 @@ fn not_ok(
 }
 
 impl Args {
-    /// The server's retention as the flags give it.
+    /// The server's retention: what the last `davy serve` on the data
+    /// recorded, with the flags given in its place. A store that cannot be
+    /// read gives the built-in defaults, so doctor still runs its checks,
+    /// and the check of the store says what is wrong with it.
     fn defaults(&self) -> anyhow::Result<retention::Defaults> {
-        Ok(retention::Defaults {
-            logs: retention::Days::new(self.log_retention_days).map_err(anyhow::Error::msg)?,
+        crate::traces::flags::Server {
+            logs: self.log_retention_days,
             max_errors: self.max_error_retention_days,
             hot_days: self.hot_days,
-            traces: self.traces.days()?,
-            ..retention::Defaults::default()
-        })
+            traces: self.traces,
+        }
+        .defaults(retention::recorded::of(&self.data).unwrap_or_default())
     }
 }
 

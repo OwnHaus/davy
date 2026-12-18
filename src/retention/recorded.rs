@@ -5,6 +5,7 @@
 use super::{Days, Defaults};
 use anyhow::Result;
 use rusqlite::{Connection, params};
+use std::path::Path;
 
 /// The rows of `server_defaults` that hold the error retention, the
 /// error retention cap and the trace retention defaults, in days.
@@ -47,6 +48,17 @@ pub fn read(c: &Connection, fallback: Defaults) -> Result<Defaults> {
         }
     }
     Ok(d)
+}
+
+/// What the last `davy serve` on `data` recorded over the built-in
+/// defaults. A directory without a database gives the built-in defaults,
+/// as no server started there. A database this build cannot read is an
+/// error that says what is wrong with it.
+pub fn of(data: &Path) -> Result<Defaults> {
+    if !data.join(crate::store::DB_FILE).exists() {
+        return Ok(Defaults::default());
+    }
+    read(&crate::query::open(data)?, Defaults::default())
 }
 
 #[cfg(test)]

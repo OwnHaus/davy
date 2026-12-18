@@ -102,7 +102,7 @@ pub struct Traces {
 
 /// The reader of `davy trace` and `davy traces`.
 fn reader(data: &std::path::Path, flags: Flags) -> Result<Reader> {
-    Reader::open(data, flags.days()?, time::now_ns())
+    Reader::open(data, flags.days_of(data)?, time::now_ns())
 }
 
 /// `davy trace`: the tree, or one span with `--span`.

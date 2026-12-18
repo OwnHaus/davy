@@ -664,7 +664,7 @@ fn davy_context_takes_the_trace_retention() {
     let Command::Context(a) = Command::from_arg_matches(&m).unwrap() else {
         panic!("not context");
     };
-    assert_eq!((a.issue_id, a.traces.trace_retention_days), (7, 14));
+    assert_eq!((a.issue_id, a.traces.trace_retention_days), (7, Some(14)));
 }
 
 #[test]

@@ -7,7 +7,7 @@ use super::{
     report,
     savings::{self, View},
 };
-use crate::{query, retention, time};
+use crate::{query, retention, time, traces::flags::Server};
 use anyhow::Result;
 use clap::builder::TypedValueParser;
 use std::{io::Write, path::PathBuf};
@@ -36,8 +36,9 @@ pub struct Args {
     /// this command cannot read from a running server.
     #[arg(long, default_value_t = retention::DEFAULT_LOG_DAYS)]
     pub log_retention_days: u32,
-    /// The server's `--max-error-retention-days`, which this command cannot read from a running server. A
-    /// project's own error retention above it counts as that maximum.
+    /// The server's `--max-error-retention-days`. A project's own error
+    /// retention above it counts as that maximum. Defaults to the one the
+    /// last `davy serve` on this data started with.
     #[arg(long)]
     pub max_error_retention_days: Option<retention::Days>,
     /// The server's `--hot-days`, which the forecast needs for the days
@@ -64,6 +65,7 @@ pub struct Args {
 
 pub fn run(out: &mut impl Write, args: &Args) -> Result<()> {
     let c = query::open(&args.data)?;
+    let recorded = retention::recorded::read(&c, retention::Defaults::default())?;
     let request = Request {
         project: args.project.clone(),
         since: Some(args.since.clone()),
@@ -72,13 +74,13 @@ pub fn run(out: &mut impl Write, args: &Args) -> Result<()> {
             logs_days: args.logs_days,
             logs_bytes_per_day: args.logs_bytes_per_day,
         },
-        defaults: retention::Defaults {
-            logs: retention::Days::new(args.log_retention_days).map_err(anyhow::Error::msg)?,
+        defaults: Server {
+            logs: args.log_retention_days,
             max_errors: args.max_error_retention_days,
             hot_days: args.hot_days,
-            traces: args.traces.days()?,
-            ..retention::Defaults::default()
-        },
+            traces: args.traces,
+        }
+        .defaults(recorded)?,
     };
     let now = time::now_ns();
     let report = report(&c, &args.data, &request, now)?;
