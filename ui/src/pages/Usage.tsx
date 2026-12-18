@@ -9,6 +9,7 @@ import { useEffect, type ReactNode } from "react";
 import { get, query } from "../api/client";
 import type { UsageDays } from "../api/types";
 import type { Count, Limits, QuotaUse, Savings as SavingsData, SignalName, UsageProject, UsageReport } from "../api/usage";
+import { silent } from "../lib/silent";
 import { bytes, plural, shown } from "../lib/text";
 import { Activity } from "../parts/Activity";
 import { Forecast } from "../parts/Forecast";
@@ -109,7 +110,7 @@ export function Usage() {
           </Part>
           <Part id="u-projects" title="Projects" sub={report.data ? `since ${dayLabel(report.data.window.since)}, ${report.data.window.days} days` : null}>
             <Loaded q={report} what="the projects">
-              {(r) => <Projects projects={r.projects} names={days.data?.names ?? []} />}
+              {(r) => <Projects projects={r.projects} names={days.data?.names ?? []} quiet={activity.data ? silent(activity.data) : new Map()} />}
             </Loaded>
           </Part>
           <Part id="u-savings" title="Savings" sub={savings.data ? `since ${dayLabel(savings.data.window.since)}` : null}>
@@ -289,7 +290,7 @@ function QuotaCell({ limits }: { limits: Limits }) {
   );
 }
 
-function Projects({ projects, names }: { projects: UsageProject[]; names: string[] }) {
+function Projects({ projects, names, quiet }: { projects: UsageProject[]; names: string[]; quiet: Map<string, number> }) {
   if (projects.length === 0) return <p className="none">No projects yet.</p>;
   const quotas = projects.some((p) => p.limits.logs || p.limits.errors);
   return (
@@ -325,6 +326,7 @@ function Projects({ projects, names }: { projects: UsageProject[]; names: string
             <tr key={p.project}>
               <th scope="row" className="lead">
                 {shown(p.project)}
+                {quiet.has(p.project) ? <span className="usub silent">Silent for {quiet.get(p.project)} days</span> : null}
               </th>
               {SIGNAL_COLUMNS.map(([key]) => (
                 <Cell key={key} c={p.signals[key]} />

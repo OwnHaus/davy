@@ -323,7 +323,7 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Usage of logs");
 
     // Four figures with a bar per day for 14 days; what the e2e projects sent
-    // today is in the first.
+    // today is in the first. Nothing sent today is silent.
     const tiles = page.getByRole("region", { name: /^Last 7 days/ });
     await expect(tiles.locator(".tile")).toHaveCount(4);
     await expect(tiles.locator(".tile").first().locator(".tlabel")).toHaveText("Accepted");
@@ -332,6 +332,7 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
       await expect(bars).toHaveAttribute("aria-label", /per day, [A-Z][a-z]{2} \d{1,2} to today: /);
       await expect(bars.locator(".tbar")).toHaveCount(14);
     }
+    await expect(page.locator("#uprojects .silent")).toHaveCount(0);
 
     // The disk's sizes and its day depend on the runner, so only the shape.
     const disk = page.getByRole("region", { name: /^Disk/ });

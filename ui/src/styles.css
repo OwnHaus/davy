@@ -608,6 +608,7 @@ table.iss th.lead, table.iss td.lead { padding-left: 14px; }
 .ph .of { font-weight: 400; color: var(--muted); }
 .ukv { grid-template-columns: 116px minmax(0, 1fr); }
 .usub { color: var(--muted); }
+.utable .usub.silent { color: var(--lv-warning); font-weight: 550; }
 .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
 .tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: 12px 14px 12px; border-radius: var(--r-card); background: var(--panel); }
 .tlabel { font-size: 12px; color: var(--muted); }
