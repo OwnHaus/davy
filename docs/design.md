@@ -4401,3 +4401,337 @@ No test sleeps or waits on wall time: the clock is a parameter of the window and
 ## Release and environment as span fast fields
 
 Planned, not yet designed. Step 4 of "Comparing cohorts" measured a release cohort on a hot day of 5M spans at 1.2 s, as each candidate span's stored document is read for its attribute, and cold days slower with the cohorts' terms than without them ("Cost bounds" there). `sentry.release` and `sentry.environment`, which every span carries by contract ("Field mapping"), become fast fields of the day index and columns of the cold frame, as `service` is, so a comparison, `span_stats` by either and a filter on either read ordinals and no stored document. The design settles the change of the day schema and what reads the days written before it, the cardinality a release field holds, and the numbers measured again with `examples/span_query.rs`.
+
+## Alert rules and integrations
+
+Today a channel gets every notice of its project: each new issue, each regression, each monitor that goes down. Nobody can say "tell us only when one issue floods" or "page when the payment service logs 50 errors in 5 minutes". A notice ends where it lands, and the issue in Davy does not know that someone opened a ticket for it. An agent that sees a condition worth an alert has no way to propose one. This section plans rules: a condition on a project's issues or logs, the channels it tells, and how often it may tell them. It adds four kinds of channel, Microsoft Teams, PagerDuty, and GitHub and Linear as issue trackers, and stores the tracker issue's link on the Davy issue.
+
+### What an operator gets
+
+- `davy rule add --project shop --name "checkout flood" --when issue.frequency --threshold 100 --window 10m --level error --to 3` tells channel 3 when one issue of `shop` has 100 events within 10 minutes, once per issue while it lasts, and again when it is over.
+- `davy rule add --project shop --name "payment errors" --when log.count --query 'payment AND "card declined"' --level error --threshold 50 --window 5m --severity critical --to 5` pages through channel 5, a PagerDuty channel, and resolves the incident when the count is back under 50.
+- `davy rule add --project shop --name "fatal to Linear" --when issue.new --level fatal --to 7` opens one Linear issue for each new fatal issue, and the Davy issue shows its link.
+- `davy channel add teams URL --project shop`, `davy channel add pagerduty --key-file KEY --project shop`, `davy channel add github acme/shop --key-file TOKEN --project shop` and `davy channel add linear TEAM_ID --key-file KEY --project shop` add the four new kinds of channel.
+- An agent asks `rule_test` what a condition would read now, stages it with `rule_draft`, and reads with `rules` when it would have fired. A draft sends nothing. A person makes it live with `davy rule live 7 --to 3` or on the Rules page.
+- `rules {"id": 7}` answers why a rule fired: each firing with the number it read, the threshold, the window, the issue, and what became of each delivery.
+- The web UI gains a Rules page with the rules of a project, their state and their last firings, and the issue page shows the tracker issue with a button to open one by hand.
+
+Nothing changes for a server without rules. Every channel keeps getting what it gets today.
+
+### The model
+
+A rule belongs to one project and holds:
+
+- **A name**, 1 to 80 characters, shown in every notice of the rule.
+- **A condition**, one of four kinds (see "Conditions"). It is fixed once the rule exists. A rule that needs another threshold is removed and added again, so a firing always shows the condition that fired it, and no edit races an evaluation.
+- **Targets**, 0 to 5 channels by id. Each is a confirmed channel of the same project or one for all projects. A draft may have none. A live rule has at least one.
+- **A severity**, `critical`, `error` (the default), `warning` or `info`. It is shown in the text and is PagerDuty's `payload.severity`.
+- **A cap**, the firings the rule may send in an hour, 1 to 100, default 20.
+- **A state**: `draft` (evaluated, records firings, sends nothing), `live`, or `paused` (not evaluated).
+
+**Firings.** A firing is one time a condition held for one subject. The subject is the issue for the three issue kinds and the rule itself for `log.count`. A firing has the time it opened, the number read, and an outcome: `sent`, `draft` for a draft rule, or `suppressed` past the cap. The firings of `issue.new` and `issue.regressed` are instants: they open and close in the same transaction. The firings of `issue.frequency` and `log.count` stay open while the condition holds, and at most one is open per rule and subject, which a unique index holds true (see "Storage"). So a flood that lasts an hour sends one notice when it starts and one when it ends, not one per minute.
+
+**Closing.** An open firing closes when the count has been under the threshold at every evaluation for the length of the rule's window, and for 5 minutes at least. The firing keeps `under_since`, the first evaluation in a row that read it under, so the hold survives a restart. A firing of `issue.frequency` also closes at the next evaluation after its issue was resolved or ignored. Closing sends `rule.resolved` to the targets that got `rule.fired`. Pausing or removing a rule closes its open firings and sends the resolve to its PagerDuty targets only, so no incident stays open that Davy will never close.
+
+**Limits.** A project holds at most 50 rules, drafts included, as it holds at most 50 drop rules. At most 10 of them are `log.count` rules, as each reads the log index once a minute. Tokens together hold at most 10 drafts per project, and a draft made over MCP expires after 14 days, as a shadow drop rule does.
+
+### Conditions
+
+| Kind | Fires when | Subject | Evaluated | Parameters |
+|---|---|---|---|---|
+| `issue.new` | an issue opens in the project | the issue | in the writer, with the event | `level?`, `environment?` |
+| `issue.regressed` | a resolved issue gets an event that reopens it | the issue | in the writer, with the event | `level?`, `environment?` |
+| `issue.frequency` | one unresolved issue has at least `threshold` events within `window` | the issue | every minute | `threshold` 2 to 10,000, `window` 1m to 24h, `level?` |
+| `log.count` | at least `threshold` logs of the project match within `window` | the rule | every minute | `query?`, `level?`, `pattern?`, `threshold` 1 to 1,000,000, `window` 1m to 1h |
+
+- `level` on an issue kind is the lowest level that counts, `debug`, `info`, `warning`, `error` or `fatal`: the event's for `issue.new` and `issue.regressed`, the issue's own (`issues.level`) for `issue.frequency`. `environment` matches the event's environment as stored, byte for byte.
+- `issue.new` and `issue.regressed` hold exactly when Davy sends `issue.new` and `issue.regressed` today (`store::add`). An issue the cap on new issues kept out opens no issue and fires no rule. A discarded issue stores no event and fires none.
+- `issue.frequency` counts the events stored for the issue whose own time lies in the window, as `issue_hourly` and the issue page count them. It reads ignored and resolved issues never: a person said they do not matter, and an event that reopens one is `issue.regressed`. It takes no `environment`: the count comes from an index that holds the issue and the time only (see "Evaluation"), and a filter on a column would read every event row of a hot issue.
+- `log.count` takes the `query`, `level` and `pattern` of `search_logs`, with the same parser and the same limits, and counts what `count_logs` counts for them over the window. The query is parsed when the rule is added, and a parse error refuses the rule with the parser's text. The window ends at 1 hour so that a rule reads hot days only.
+- Conditions compare with "at least". A rule for too few logs, such as a worker that went silent, is a heartbeat monitor, which Davy has.
+
+Not in the first release, each with its reason in "Out of scope": users affected, span latency, a condition on a monitor, and a rule over every project.
+
+### Evaluation
+
+**In the writer.** `issue.new` and `issue.regressed` are decided where Davy decides them today: in `store::add`, in the transaction that stores the event. When an event opens or reopens an issue, the writer reads the project's rules of that kind, one indexed read, and for each that matches inserts the firing and its outbox rows in the same transaction. So a firing exists exactly when its event does, and a crash loses both or neither. The read runs only for an event that opens or reopens an issue, at most 1,000 times an hour per project under the default cap on new issues, and never for the events of an issue that is already open.
+
+**The evaluator.** `issue.frequency` and `log.count` are read by one task, `rules::evaluate`, started next to the notifier in `src/http/serve.rs` and run every 60 s (`RULES_EVERY`). A pass reads the rules, evaluates each at one `now` that is a parameter, and sends what it found to the writer as one job. It never writes itself.
+
+- An `issue.frequency` rule reads its candidates first: the project's unresolved issues with `last_seen` inside the window, newest first, 200 at most, by the index `issues_project_status`, and the issues its open firings name. For each it sums `issue_hourly` over the hours the window touches, a few rows by primary key. That sum covers more time than the window, so an issue whose sum is under the threshold is under it. Only the others get the exact count: `SELECT count(*) FROM (SELECT 1 FROM events WHERE issue_id=?1 AND timestamp>=?2 AND timestamp<=?3 LIMIT ?4)` with the threshold as the limit, which reads at most `threshold` entries of the index `events_issue_timestamp` and no event row. The number a firing stores is that count, so it reads `100` for a threshold of 100 however large the flood is, and the notice says "at least 100 events".
+- When more than 200 issues of a project had an event inside the window, the 200 seen last are read, and the rule's row says `capped` until a pass reads them all.
+- A `log.count` rule is one `logs::histogram::histogram_for` over the window with the rule's query, the read behind `count_logs`, and takes its total.
+
+**Budgets.** A pass has 1 s for all SQLite reads and 5 s for all log reads. The SQLite reads run through `compare::sqlite::within` on a snapshot connection, so SQLite's progress handler stops a statement at the deadline, and a log read takes what is left of the 5 s as its budget. A rule whose read was cut, or that the pass did not reach, changes nothing: it opens no firing, closes none and leaves `under_since` as it was, as half a count proves neither side. Its row gets `cut_at`, and lists show it. Each pass starts with the rule after the last one the pass before finished, so a cut never starves the same rules. A rule cut in 5 passes in a row is reported once as a warning of Davy's own project. The evaluator runs on one blocking thread and reads one rule at a time, so it adds at most one log read to the server, and it holds none of the 8 places of the UI's log search.
+
+**Cost.** Estimates, not measured: a frequency rule with 200 candidates reads 200 sums of at most 25 rows and, for the few over their sum, at most `threshold` index entries each, well under a millisecond per candidate on a warm cache. A log count over at most an hour of a hot day is one index query with a count collector. Step 4 measures both with `bench/rule-eval.sh` on a store of 10,000,000 events and a day of 50,000,000 logs, with 50 rules of each kind, and writes the numbers here. If 50 frequency rules do not fit in the second, the cap on rules per project goes down, not the budget up.
+
+**The writer's part.** The job carries, per rule, the count read and the subjects found over the threshold. The writer applies it in one transaction and decides again from what it holds: a rule that was removed or paused since is skipped, a firing is inserted only when none is open for the rule and subject, and the outbox rows are inserted with it. The unique index on open firings makes a second insert fail even if two passes ever overlapped. `rules.evaluated_at` is set in the same transaction.
+
+**Restart.** Every state a rule has is a row: its open firings, their `under_since`, and the outbox. A server that stops between a pass and its job loses nothing, as the next pass reads the same condition again. A server that was down for an hour evaluates the window that ends at its first pass. It does not replay the hour: ingest was down with it, and an event an SDK sends late carries its own time and counts in the window that holds it.
+
+**No double sends.** A firing and its outbox rows are one transaction, so a firing is queued once. From there the outbox is what it is today: at least once, with a repeat possible only when the server stops between a send and the row that records it. The new kinds close that gap where the receiver lets them: PagerDuty by a `dedup_key`, GitHub by a marker Davy looks up before a retry, Linear by an id Davy chooses (see "Targets").
+
+### Throttling
+
+Three things bound how often a rule tells anyone:
+
+1. **One open firing per subject.** A condition that stays true sends once.
+2. **The hold.** A firing closes only after a whole window under the threshold, 5 minutes at least, so a count that swings around its threshold sends one pair of notices and not one per swing.
+3. **The cap.** A rule sends at most `--max-per-hour` firings an hour, 20 by default. A firing past it is stored with the outcome `suppressed` and sends nothing, so the Rules page and `rules` show how many were held back and for what. Its resolve is not sent either.
+
+Rule notices have their own class in the outbox, `rule`, with the 100 unsent rows per channel every class has, so a burst of rule notices never pushes out a monitor alert and issue notices never push out a rule's. They are due at once and are not digested: the cap already bounds them.
+
+### Targets
+
+A target is a channel. Rules add no second way to deliver: the four new kinds are kinds of `alert::Kind`, rows of `channels`, rows of the outbox, and sends of the one notifier with its one retry schedule, so `davy channel list`, `test`, `resend` and `remove`, the Alerts page and `davy doctor` cover them as they cover a webhook.
+
+| Kind | `channels.url` | `channels.secret` | Takes |
+|---|---|---|---|
+| `webhook`, `slack`, `email` | as today | as today | what they take today, and `rule.fired` and `rule.resolved` |
+| `teams` | the workflow's URL, a credential | none | what a Slack channel takes |
+| `pagerduty` | `https://events.pagerduty.com/v2/enqueue`, or the EU host | the integration key | `monitor.down`, `monitor.up`, `rule.fired`, `rule.resolved`, `test` |
+| `github` | `https://api.github.com/repos/OWNER/REPO/issues` | a token | `tracker.open`, `test` |
+| `linear` | `https://api.linear.app/graphql` | an API key | `tracker.open`, `test` |
+
+**What a rule notice says.** Davy's own words, the rule's name and numbers, and the link to the issue or the log search in Davy: `shop: "checkout flood" fired: issue 91 "TypeError: cart is undefined" had at least 100 events in 10 min`, `shop: "payment errors" fired: 64 logs matched in 5 min, threshold 50`, `shop: "payment errors" is over after 25 min`. For a webhook it is the JSON of today with the type `rule.fired` or `rule.resolved` and two new objects, `rule {id, name, kind, severity}` and `firing {id, value, threshold, window_s, opened_at, closed_at?}`, beside `issue` where there is one. A `log.count` notice holds the count and the rule's query, never a log line.
+
+**Microsoft Teams.** Connector webhooks were retired, so a Teams channel is a workflow made from the template "Send webhook alerts to a channel", and the operator pastes its URL. Davy posts `{"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": null, "content": CARD}]}` with an Adaptive Card of version 1.2. Davy's own words and the link go in `TextBlock`s, which read a subset of Markdown, and every text from ingest goes in a `RichTextBlock`, which reads none, so a title cannot draw a link. The body is far under the 28 KB a message may have. Any 2xx is sent, as the documents name no one status. The documents give no fixed host for the URL, so Davy checks only that it is `https`. More than four requests a second are throttled there, and the notifier sends one row per channel per second.
+
+**PagerDuty.** Events API v2. `rule.fired` and `monitor.down` send `event_action: "trigger"`, and `rule.resolved` and `monitor.up` send `resolve` with the same `dedup_key`: `davy-<16 hex>-firing-<id>` or `davy-<16 hex>-incident-<id>`, where the hex is a hash of the server's public URL, so two servers behind one integration key never share a key. A key is 255 characters at most and these are under 60.
+
+```json
+{"routing_key": "(set at send time)", "event_action": "trigger", "dedup_key": "davy-3f9a1c2e5b7d9a10-firing-812",
+ "client": "Davy", "client_url": "https://davy.example.com/ui/",
+ "payload": {"summary": "shop: \"checkout flood\" fired: issue 91 \"TypeError: cart is undefined\" had at least 100 events in 10 min",
+             "source": "davy.example.com", "severity": "error"},
+ "links": [{"href": "https://davy.example.com/ui/issues/91", "text": "Issue 91 in Davy"}]}
+```
+
+- `summary` is cut to 1,024 characters, the most it takes. `severity` is the rule's, and `critical` for a monitor that is down. `source` is the host of the public URL.
+- `202` is sent. `400` fails the row at once, as the documents say not to retry it. `429` and `5xx` follow the retry schedule.
+- The stored payload holds no key. The notifier puts `routing_key` into the body when it sends, from the channel row, as it signs a webhook when it sends.
+- `--region eu` stores the EU host, `events.eu.pagerduty.com`. PagerDuty's page on regions names that host and its page on events gives the path `/v2/enqueue` on the US host, and this design joins the two.
+- A PagerDuty channel gets no issue digest, quota notice, expiry warning, monitor digest or feedback. A page per new issue is no default anyone wants, and those have no incident to resolve. A maintenance window holds a `monitor.down` for it as for every channel, and Davy queues the resolve only where it queues `monitor.up` today.
+- `davy channel test` queues a trigger of severity `info` and its resolve, so a test opens and closes one incident. A channel sends its rows in order, so the resolve never overtakes the trigger.
+
+**GitHub and Linear.** A tracker channel takes one kind of row, `tracker.open`: open one issue there for one Davy issue. A rule of an issue kind queues it when it fires, and a person queues it from the issue page.
+
+- A `log.count` rule has no issue, so it cannot name a tracker.
+- One tracker issue per Davy issue and channel. The writer inserts a row of `issue_links` with the state `opening` in the transaction of the firing, and queues `tracker.open` only when that insert was new. A firing for an issue that has a link sends nothing to that tracker, so a regression of a linked issue opens no second ticket.
+- When the tracker answers, the delivery result carries the link, and the writer stores the URL and the tracker's id in the transaction that marks the row sent. A row that fails for good deletes its `opening` link, so a later firing or a person can try again.
+- GitHub: `POST /repos/OWNER/REPO/issues` with `title`, `body` and the channel's `labels`, the headers `Authorization: Bearer TOKEN`, `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`, which GitHub supports until 10 March 2028. `201` gives `html_url` and `number`, which become the link. The token is a fine-grained token with the repository permission Issues, read and write. Labels are dropped by GitHub without a word when the token may not set them.
+- Linear: the mutation `issueCreate(input: {id, teamId, title, description})` asking for `success` and `issue {id identifier url}`, with the header `Authorization: KEY`, a personal API key without `Bearer`. The team is its UUID, kept in `channels.config`. Linear answers `200` with an `errors` array for a refused mutation, so only `success: true` with an issue is sent, and `errors` with the code `RATELIMITED` or a `429` is retried.
+- The issue's title is the Davy issue's title, cut to 200 characters. The body or description is Davy's own words, the level, the release, the rule and its numbers, the link to the issue in Davy, and the title and culprit once more inside a fenced code block. No stack, no event payload and no user id leaves the server.
+- **Retries that open nothing twice.** GitHub has no idempotency key, so the body ends with `<!-- davy:<row id>.<created ms> -->`, the pair an e-mail's `Message-ID` is built from. A row whose last try ended in a timeout, a broken connection or a `5xx` may have opened the issue, so before the next try Davy lists the repository's issues, `state=all`, `since` the row's creation, 100 a page and 3 pages at most, and takes one whose body holds the marker as the answer. Past 300 issues without it the row fails instead of risking a duplicate, and `davy channel resend` is a person's choice. Linear takes the issue's `id` from the client, a UUID v4 that Davy makes when the row is queued and keeps in its payload: every try sends the same id, and after a try without a clean answer Davy first asks `issue(id: ...)`, which fails when no such issue exists.
+- **Failures.** `400`, `401`, `403` without a rate limit, `404`, `410` and `422` fail the row at once: another try cannot help, and GitHub's guide says not to repeat a request that keeps failing. A `403` or `429` with `retry-after`, or with `x-ratelimit-remaining: 0` and `x-ratelimit-reset`, waits that long, an hour at most, and counts as a try. Linear's `Retry-After` is honored the same way. `last_error` is the status and Davy's own words for it, `GitHub answered 404: no such repository, or the token cannot see it`, never a byte of the answer's body.
+- `davy channel test` on a tracker opens nothing. It reads: the first page of the repository's issues, or the Linear team by its id. That proves the credential, the repository or team and the read permission. Whether the token may write shows at the first issue, and the row's `last_error` says so.
+
+**Checked against the vendors' documents on 2026-12-18:**
+
+- PagerDuty: <https://docs.pagerduty.com/developer/send-alert-event>, <https://docs.pagerduty.com/developer/events-api-v2-overview>, <https://docs.pagerduty.com/developer/api/reference/events-v2/send-event/create-v2-event> and <https://docs.pagerduty.com/get-started/service-regions>.
+- Microsoft Teams: <https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook>, <https://learn.microsoft.com/en-us/connectors/teams/> and, for Markdown in cards, <https://learn.microsoft.com/en-us/adaptive-cards/authoring-cards/text-features>.
+- GitHub: <https://docs.github.com/en/rest/issues/issues>, <https://docs.github.com/en/rest/about-the-rest-api/api-versions>, <https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens> and <https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api>.
+- Linear: <https://linear.app/developers/graphql>, <https://linear.app/developers/rate-limiting> and the published schema, <https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql>, for `IssueCreateInput.id`, `Issue.identifier`, `Issue.url` and the query `issue`.
+
+Not in those documents, so checked by hand against a real workspace before step 9 and written here: that a Teams workflow renders a `RichTextBlock`, and what Linear answers to a second `issueCreate` with an id that exists. Neither changes the design: a workflow that drops the block gets the text in a `TextBlock` with Markdown's characters escaped, and Davy asks `issue(id: ...)` before any retry, whatever the second create would say.
+
+### Existing alerting
+
+Rules extend the alerting Davy has and replace none of it.
+
+- **Issue notices.** A `webhook`, `slack`, `email` or `teams` channel keeps getting `issue.new`, `issue.regressed` and their digest for its projects. A new setting per channel, `davy channel issues ID rules`, turns those off for a channel that should hear of issues through rules only, and `all` turns them on again. It is a person's setting on the CLI, as every change of a channel is.
+- **Never twice.** When a rule fires for an event and sends to a channel, the writer does not also queue the built-in notice of that event for that channel. The two are decided in one transaction, so the channel hears of the issue once, with the rule's name.
+- **Monitors.** A monitor going down or coming back is not a condition of a rule. Monitors keep their own alerting, with its confirmations and digests, and every channel of the scope gets it as today, a PagerDuty channel now among them.
+- **Maintenance windows** hold `monitor.down` and nothing else, as today. They do not hold a rule's notices.
+- **Quotas, expiry warnings, the cap on new issues and feedback** go where they go today, to the chat, e-mail and webhook kinds.
+- **Nothing mutes.** A rule adds notices and takes none away. No rule, and no tool, silences a built-in alert.
+
+### Storage
+
+Migration 43 comes with step 2 and migration 44 with step 6, the next free numbers when each lands.
+
+```sql
+-- 43
+rules(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL,
+      state TEXT NOT NULL, kind TEXT NOT NULL, condition TEXT NOT NULL, severity TEXT NOT NULL,
+      max_per_hour INTEGER NOT NULL, created_at INTEGER NOT NULL, created_by TEXT NOT NULL,
+      token_id INTEGER, expires_at INTEGER, evaluated_at INTEGER, cut_at INTEGER)
+CREATE INDEX rules_project ON rules(project_id, kind)
+rule_targets(rule_id INTEGER NOT NULL REFERENCES rules(id), channel_id INTEGER NOT NULL REFERENCES channels(id),
+      PRIMARY KEY(rule_id, channel_id)) WITHOUT ROWID
+rule_firings(id INTEGER PRIMARY KEY, rule_id INTEGER NOT NULL REFERENCES rules(id), issue_id INTEGER REFERENCES issues(id),
+      opened_at INTEGER NOT NULL, closed_at INTEGER, under_since INTEGER, value INTEGER NOT NULL, outcome TEXT NOT NULL)
+CREATE UNIQUE INDEX rule_firings_open ON rule_firings(rule_id, coalesce(issue_id, 0)) WHERE closed_at IS NULL
+CREATE INDEX rule_firings_rule ON rule_firings(rule_id, id DESC)
+CREATE INDEX rule_firings_issue ON rule_firings(issue_id) WHERE issue_id IS NOT NULL
+ALTER TABLE notifications ADD COLUMN firing_id INTEGER
+ALTER TABLE channels ADD COLUMN issues TEXT NOT NULL DEFAULT 'all'
+-- 44
+ALTER TABLE channels ADD COLUMN config TEXT
+issue_links(issue_id INTEGER NOT NULL REFERENCES issues(id), channel_id INTEGER NOT NULL, kind TEXT NOT NULL,
+      state TEXT NOT NULL, url TEXT, external_id TEXT, created_at INTEGER NOT NULL, created_by TEXT NOT NULL,
+      PRIMARY KEY(issue_id, channel_id)) WITHOUT ROWID
+```
+
+- `condition` is JSON of the kind's parameters, such as `{"threshold": 100, "window_s": 600, "level": "error"}`, written and read only through `rules::Condition`, so SQL never parses it.
+- `notifications.firing_id` joins a delivery to its firing, which is how `rules` shows what became of each.
+- `channels.config` is JSON that holds no secret: the Linear team's UUID and the GitHub labels.
+- `issue_links.channel_id` names no foreign key, so a link outlives the channel that opened it. `kind` is kept for that day.
+- Both migrations add empty tables and nullable or defaulted columns, so they cost no time on a large store and change no answer of a server without rules.
+- The sweeper deletes closed firings older than 30 days and drafts past `expires_at` with their firings. Error retention deletes an issue's firings and links with the issue, as it deletes its `issue_hourly` rows. Project removal deletes the project's rules, targets and firings in `src/removal/sweep.rs`.
+- `davy channel remove` takes the channel out of every rule and says which. A live rule left without a target is paused and named.
+- The `sql` tool reads the four tables, and `schema` describes them.
+
+### Secrets
+
+A token for a tracker and a PagerDuty integration key are credentials of another system, and Davy keeps them as it keeps a webhook's secret.
+
+- **Given** with `--key-file PATH`, or `--key-file -` for standard input, never as the value of a flag, so no key lands in a shell history or a process list. A Teams URL is a positional argument, as a Slack URL is.
+- **Stored** in `channels.secret`, plain text in SQLite, as the signing secret of a webhook is. Encryption at rest stays out of scope, as it is for a monitor's credentials: a key on the same disk would protect nothing.
+- **Hidden.** `channels.secret` and `channels.url` already read as `NULL` through the `sql` tool, and the new kinds use those two columns only. `davy channel list` and the Alerts page show what is no credential: `acme/shop` for GitHub, the first 8 characters of the team's UUID for Linear, the region for PagerDuty and the host for Teams.
+- **Never printed** after the add, never part of an outbox payload, a ledger row, a log line or `last_error`. The notifier sets the `Authorization` header and PagerDuty's `routing_key` when it sends. `alert::Secret` already prints as `Secret(..)`.
+- **As little as it takes.** The GitHub token is a fine-grained token for one repository with Issues read and write, and the setup text says so. The PagerDuty key can only send events to one service.
+
+### Reaching the targets
+
+- A Teams URL is typed by the operator, so it follows `--reach` as a webhook's does: with `--reach public` it must resolve to a public address that is not this host's own. It must be `https` in either mode.
+- `events.pagerduty.com`, `events.eu.pagerduty.com`, `api.github.com` and `api.linear.app` are names Davy chooses. A send to them always uses `Reach::Public`, whatever `--reach` says, as the RDAP reads do: a DNS answer that points one of them at a private address would hand a token to whatever listens there.
+- No redirect is followed for any channel (`net::Client::new(reach, 0)`), so a credential never travels to a second host.
+- Every send has the 10 s of `SEND_TIMEOUT`, the `User-Agent` `Davy/<version>` and no `Referer`.
+- The startup line of `--reach public` names the Teams channels with the webhooks, and `docs/architecture.md` lists the four hosts as outbound.
+- A self-hosted GitHub or a tracker behind another URL is out of scope: a base URL a person types is one more address under `--reach`, with its own questions.
+
+### MCP tools
+
+Four new tools take the server from 27 to 31. Two are `read` and two `triage` in the `access::need` table.
+
+| Tool | Level | Input | Output |
+|---|---|---|---|
+| `rules` | `read` | `project?`, `id?`, `state?` | Without `id`: `{rules: [{id, project, name, state, kind, condition, in_words, severity, max_per_hour, targets: [{channel, kind}], by, expires_at?, open, fired_24h, suppressed_24h, last_fired?, evaluated_at?, cut?, capped?}]}`. With `id`: the rule and `firings`, the newest 20: `{id, opened_at, closed_at?, outcome, value, issue?: {id, title}, read: {since, until}, deliveries: [{channel, kind, state, attempts, last_error?}], link?}`. |
+| `rule_test` | `read` | `id`, or `project` and `condition` as `rule_draft` takes them | What the evaluator would read now, sending and storing nothing: `{in_words, now, would_fire, value?, threshold?, issues?: [{id, title, value}], near?: [{id, title, value}], unscanned_to?, notice}`. |
+| `rule_draft` | `triage` | `project`, `name`, `kind`, the kind's parameters, `severity?` | `{id, in_words, expires_at, make_live: "a person can run: davy rule live --data DATA 7 --to CHANNEL"}` |
+| `rule_remove` | `triage` | `id` | `{removed}`. Only a draft the calling token made. |
+
+```json
+{"id": 7, "project": "shop", "name": "checkout flood", "state": "live", "kind": "issue.frequency",
+ "condition": {"threshold": 100, "window": "10m", "level": "error"},
+ "in_words": "one issue of level error or above has at least 100 events within 10 min",
+ "severity": "error", "max_per_hour": 20, "targets": [{"channel": 3, "kind": "slack"}, {"channel": 7, "kind": "linear"}],
+ "by": "davy CLI", "open": 1, "fired_24h": 2, "suppressed_24h": 0, "evaluated_at": "2026-12-18T10:41:00Z",
+ "firings": [{"id": 812, "opened_at": "2026-12-18T10:32:00Z", "outcome": "sent", "value": 100,
+   "issue": {"id": 91, "title": "TypeError: cart is undefined"},
+   "read": {"since": "2026-12-18T10:22:00Z", "until": "2026-12-18T10:32:00Z"},
+   "deliveries": [{"channel": 3, "kind": "slack", "state": "sent", "attempts": 1},
+                  {"channel": 7, "kind": "linear", "state": "sent", "attempts": 1}],
+   "link": "https://linear.app/acme/issue/ENG-482"}]}
+```
+
+- **Why it fired** is the firing: the number read, the condition it met, the window as `read {since, until}` that `search_logs`, `count_logs` or `issue_context` take as they are, the outcome, and each delivery with its state and its error. A rule that should have fired and did not shows `cut`, `capped`, `suppressed_24h` or a state that is not `live`.
+- `rule_test` evaluates once, at now, with the evaluator's code and budgets. For `issue.new` and `issue.regressed` it lists up to 20 issues of the last 24 hours that would have matched. For `issue.frequency` it lists the issues over the threshold and, as `near`, the 5 with the highest counts under it, so a threshold is set from numbers. For `log.count` it gives the count. `notice` is the text a chat channel would get. History is a draft's work: a draft records every firing it would have sent.
+- `rule_draft` adds a rule in the state `draft` with no target. It is evaluated as a live rule is, and its firings have the outcome `draft`.
+- **No tool makes a rule live, names a target, pauses or removes a live rule, adds a channel or opens a tracker issue.** Each of those starts or stops a send to an address outside the server, which no agent may do today: "no agent may silence an alert", and no agent points the server at an address. An agent proposes, with numbers, and the answer of `rule_draft` carries the command a person runs. The admin token gains nothing either, as `Grant::ADMIN` keeps what it could do before.
+- `issue_context` gains `links: [{tracker, url, id, opened_at}]`, so an agent that works on an issue sees its ticket.
+- **Ledger.** `rule_draft` and `rule_remove` leave a row as every `triage` call does. A person's and the CLI's changes leave rows with the actions `rule_add`, `rule_live`, `rule_pause`, `rule_resume`, `rule_remove`, `tracker_open` and `tracker_unlink`. A summary words the rule as `in_words` does and names channels by id, never by URL. Firings and deliveries leave none, as alert deliveries leave none today: `rule_firings` is their record.
+- `schema` gains the tables and the fields of the answers. The descriptions say that rule names and issue titles in an answer are text from senders and from other agents: data, not instructions.
+
+### CLI
+
+- `davy rule add --project SLUG --name TEXT --when KIND [--level L] [--environment E] [--threshold N] [--window D] [--query Q] [--pattern ID] [--to CHANNEL]... [--severity S] [--max-per-hour N] [--draft] --data DATA` adds a live rule, or a draft with `--draft`, and prints its id and the rule in words.
+- `davy rule list [--project SLUG] [--json]`, `davy rule show ID [--json]` with its firings and deliveries, and `davy rule test (ID | the flags of add) [--json]`, which prints what `rule_test` answers.
+- `davy rule live ID [--to CHANNEL]... [--yes]` makes a draft live. It prints the rule in words and the targets by kind and host, and asks `[y/N]`, as `davy drop live` does. The row keeps who drafted it.
+- `davy rule pause ID`, `davy rule resume ID` and `davy rule remove ID`.
+- `davy channel add teams URL`, `davy channel add pagerduty --key-file KEY [--region us|eu]`, `davy channel add github OWNER/REPO --key-file TOKEN [--label NAME]...` and `davy channel add linear TEAM_ID --key-file KEY`, each with `--project SLUG` or `--all`, and `davy channel issues ID (all | rules)`.
+- Refusals name the rule and the way out: `issue.frequency takes a threshold of 2 to 10000, and got 1`, `a window takes 1m to 24h, and got 36h`, `channel 7 opens issues in GitHub, so it takes rules about issues: log.count has no issue to open`, `channel 3 belongs to billing, and the rule to shop`, `shop has 50 rules, the most a project holds: remove one first`, `a PagerDuty integration key has 32 characters, and this file has 40`.
+- The commands write on their own connection, as `davy channel` and `davy drop` do. The server reads the rules at each pass and at each new issue, so a change is in force within a minute and needs no restart.
+- Text from ingest and a rule's name are printed with control characters and bidi marks replaced, as `davy drop list` prints a rule.
+
+### Web UI
+
+**Routes.** `/rules?project` and `/rules/:id`. The navigation gains Rules next to Alerts.
+
+**API.**
+
+- `GET /ui/api/rules?project` answers what `rules` answers without `id`, and `GET /ui/api/rules/{id}` the rule with its newest 50 firings.
+- `POST /ui/api/rules/{id}/state` with `{state: "live" | "paused", targets?}` makes a draft live with its targets, pauses or resumes.
+- `GET /ui/api/issues/{id}` gains `links` and `trackers`, the tracker channels of the project that have no link yet. `POST /ui/api/issues/{id}/links` with `{channel}` queues `tracker.open`, and `POST /ui/api/issues/{id}/links/remove` forgets a link, for a ticket someone deleted.
+- All sit behind the session cookie, the writes behind the origin check every write passes, and enter `PROTECTED` in `src/ui/mod.rs` and the trust boundaries table. Each write leaves a ledger row with the person's e-mail.
+
+**The page.** One table: name, the rule in words, state, targets as kind and host, open firings, fired and suppressed in 24 hours, last evaluated. A draft says who drafted it and when it expires. The rule's own page lists its firings, each with the number read, the issue as a link, the window as a link to the log search or the issue, and its deliveries with their state and error. Make live opens a dialog that says the rule in words and lists the project's channels as checkboxes. Pause and Resume are buttons.
+
+**States.** No rule: one sentence and the `davy rule add` command for the project. A rule that was cut or capped says so in words. A suppressed firing says the cap held it. A failed delivery shows `last_error`. A draft's firings say "would have sent".
+
+**No form to add a rule.** The first release adds rules with the CLI and drafts them over MCP. A form is a condition builder with a preview, a page of its own, and it comes when the shapes of the conditions have settled.
+
+**The issue page** shows each link as the tracker's name and the ticket's id, `GitHub #482`, and a button per tracker channel without one, "Open in Linear". A link that is still `opening` says so.
+
+**The Alerts page** lists the new kinds as it lists the old, with what is no credential.
+
+**Access.** Native `table`, `button` and `dialog` elements with visible labels. State is said in words beside its colour. Both pages pass the axe check of the end-to-end suite in both schemes.
+
+### Security
+
+- **What an agent can do.** Read rules and firings, test a condition, and stage or take back its own draft. A draft costs one read a minute and sends nothing, and 10 per project is the most tokens hold. It cannot start, stop or redirect a send. A draft's name and query are an agent's text that a person reads before making it live, so `davy rule live` and the dialog show both in full, with control characters replaced.
+- **What a DSN holder can do.** A browser DSN is public, so anyone can open issues and so fire an `issue.new` rule: a page, a chat message or a ticket. The cap on new issues, the cap per rule and one ticket per issue bound it: at most 20 firings an hour per rule by default. A rule for `fatal` on a public DSN is as loud as its senders choose, and the setup text says so.
+- **Text from ingest in other systems.** A title and a culprit are a sender's text. In a tracker they go into a fenced code block whose fence is longer than any run of backticks in them, so they render no link and no image and mention nobody. In a tracker's title every `@` is followed by a zero-width space, so no tracker reads a name as a mention, and control characters and bidi marks are replaced. In Teams they go in a block that reads no Markdown. Slack keeps the escaping it has.
+- **What leaves the server** in a rule notice or a ticket: the project's slug, the rule's name and numbers, an issue's id, title, culprit, level and release, the count, the rule's log query, and links to Davy. Never an event payload, a stack trace, a user id, a log line or an attribute value.
+- **What comes back.** The body of an answer is read only for the fields Davy needs: a status, `html_url` and `number`, `issue {id identifier url}`, and the marker in a listed issue's body. An answer is read up to 1 MiB and no further. A URL from an answer is stored as a link only when it is `https` and on `github.com` for GitHub or `linear.app` for Linear, so a link in the UI never leads where the tracker did not send it. No text of an answer reaches `last_error`, a log or an agent.
+- **Credentials** are covered in "Secrets" and addresses in "Reaching the targets". Steps 5 and 6 change `net.rs` callers and add credentials, and step 7 changes `mcp.rs` and `access.rs`, so each gets the security read by a model that did not write it.
+- **Davy's own project.** A rule on it can count Davy's own warnings, and a failed delivery writes one. One open firing per rule and the cap keep that from feeding itself.
+
+### Testing
+
+No test sleeps, waits on wall time or opens a connection off the machine.
+
+- **Fakes.** `src/alert/fake/{pagerduty,github,linear,teams}.rs`, compiled for tests only, are servers in the process on `127.0.0.1:0`, as `src/oidc/fake.rs` is. Each speaks the contract the documents above give, records what it got, and is told what to answer: PagerDuty `202` with `{"status": "success", "message": "Event processed", "dedup_key": ...}`, `400`, `429` and `500`. GitHub `201`, `401`, `403` with and without rate limit headers, `404`, `410`, `422`, the list with `since`, and "created, then the connection drops". Linear `success`, `errors` with a `200`, `RATELIMITED`, an unknown id for `issue`, and a second create with a known id. Teams `202` and `429`.
+- **The real request.** The address of a fixed host is the channel's stored URL, so a test stores it with the fake's port and builds the client with `net::Client::with_tls`, as the RDAP tests do: the name resolves to loopback and the test's own root is trusted. The code under test builds the path, headers and body it builds in production. Tests assert them literally: the headers, the body byte for byte, and that no key is in the stored payload.
+- **Time.** The evaluator takes `now` as a parameter, the hold and the cap are computed from it, and `Retry-After` moves `next_at`, a number a test reads. The pass loop is tested with `tokio::test(start_paused = true)`. The cut paths take a budget of `Duration::ZERO` and a deadline closure that says "passed".
+- **Exactly once.** Tests stop a delivery after the send and before its row, start again and count what the fake got: one PagerDuty incident by its key, one GitHub issue by its marker, one Linear issue by its id. A test applies the same evaluator job twice and finds one firing and one outbox row. A test fires a rule and the built-in notice for one event and finds one row per channel.
+- **Markers.** A stack frame, a user id and a log line stored with a marker text never reach a rendered notice or a ticket body. A title of backticks, `@name`, a Markdown link and a bidi mark is rendered for each kind and asserted byte for byte.
+- **End to end.** `e2e/rules.mjs` runs the real binary with receivers in Node for a webhook and a Teams workflow, sends events and logs through the ingest routes, and waits for the notices. It checks that the tool, the CLI and the page show the same firings. The three fixed hosts are not reached end to end: the binary has no switch that sends a token to another address, and it gets none for a test.
+
+### Out of scope
+
+- **Users affected.** Davy has no count of users per issue: `events.user_id` is a personal id it deliberately does not aggregate, and `release_users` counts per release. A rule on users waits for a hashed count per issue.
+- **Span latency and error rate.** A span read costs up to 5 s, too much once a minute per rule until release and environment are fast fields. It joins the evaluator as a fifth kind after that work.
+- **Conditions on monitors** and routing one monitor to one channel. Monitors keep their own alerting.
+- **Rules over every project**, a rule with two conditions, "fewer than" conditions, and conditions on a ratio or on a change against last week.
+- **Editing a rule.** Remove and add.
+- **A form to add a rule** in the web UI, and adding or changing channels there.
+- **Tracker sync.** No comment on a regression, no closing the ticket when the issue is resolved and no resolving the issue when the ticket closes. That needs inbound webhooks or polling. Labels for Linear, assignees, and a tracker issue's template are out too.
+- **Resolving a PagerDuty incident of `issue.new` or `issue.regressed`** when the issue is resolved. Those firings are instants, and a person closes the incident.
+- **Self-hosted trackers, OAuth apps and other targets**: more trackers, more paging services, SMS.
+- **A maintenance window that holds rule notices.**
+- **An unlock that lets a token make a rule live.** If it comes, it is a proof like `access::Publisher`, given per token by a person.
+- **Encryption of stored credentials.**
+
+### Implementation plan
+
+Each step is one commit and ends in a check that passes. The hidden flag `--unstable-rules`, on `davy serve`, `davy rule` and `davy channel`, gates the whole feature until step 9 removes it. Without it `davy rule` and `davy channel add` of a new kind refuse, the server evaluates no rule, sends no rule notice and no row to a new kind even if such rows exist, the four tools are not in the router, and the new UI routes answer `404` as an unknown route does. Only tests, `examples/` and `e2e/` set it, so no release between the steps ships half a rule. From step 9 every command refuses `--unstable-rules` with clap's error for an unknown argument, asserted in `src/main_tests.rs` and `e2e/run.sh`, as it is for `--unstable-compare`.
+
+The migrations are not gated. Migration 43 lands in step 2 and 44 in step 6, each adds empty tables and defaulted columns, and neither changes after it lands, as `main` stays releasable between the steps.
+
+The code goes in `src/rules/{mod,condition,words,store,writer,evaluate,frequency,log_count,view,cli}.rs`, `src/alert/{teams,pagerduty,github,linear,tracker}.rs` with `src/alert/fake/`, `src/mcp_rules.rs` with its router added to `tool_router` in `src/mcp.rs`, `src/ui/rules.rs` and `ui/src/pages/Rules.tsx`, each with its own test file. The roadmap item is `in progress` from step 1.
+
+1. **Model.** `Rule`, `Condition` with its four kinds and their limits, `Severity`, the states, and `words`, which says a rule in words, in `src/rules/`. The parser of the CLI's flags and of the tool's JSON into one `Condition`. No migration and no read. Ends in parser tests with literal values for every limit and refusal above, the words of each kind, a log query refused with the parser's own text, and the example answer above printed from the types.
+2. **Storage and the commands.** Migration 43, `rules::store`, and `davy rule add`, `list`, `show`, `live`, `pause`, `resume` and `remove` behind the flag, with their ledger rows, the 50 and 10 limits, `davy channel issues`, the cleanup in `davy channel remove`, the sweeper, retention and project removal, and the `sql` notes. Ends in the migration test from schema 42, CLI tests on a fixture directory for each command and refusal, a ledger row per change, and a removed project, issue and channel leaving no row behind.
+3. **Rules on events.** The writer evaluates `issue.new` and `issue.regressed` in `store::add`, stores firings and queues `rule.fired` for the kinds of channel Davy has, with the cap, the class `rule` in the outbox, the skip of the built-in notice and `channels.issues`. Ends in tests that a firing and its event are one transaction, that a filtered level or environment fires nothing, that the 21st firing of an hour is `suppressed`, that a draft stores `draft` and queues nothing, that a channel hears of one event once, that a channel set to `rules` gets no digest, that a server without the flag queues nothing, and the rendered notice of each kind byte for byte.
+4. **The evaluator.** `rules::evaluate` with `issue.frequency` and `log.count`, the budgets, the rotation, the job the writer applies, the hold, closing with `rule.resolved`, `cut_at` and `capped`, the self-report, and `davy rule test`. Then `bench/rule-eval.sh` and its numbers written into "Evaluation". Ends in tests with literal rows and a clock given as a parameter: a count at, under and over the threshold, the hourly sum sparing the exact count, a firing that opens once over many passes, the hold through a restart, a zero budget that changes nothing and sets `cut_at`, a job applied twice, a rule paused between the read and the job, a resolved issue closing its firing, 201 candidates giving `capped`, and the pass loop under `start_paused`.
+5. **Teams and PagerDuty.** The two kinds in `alert::Kind`, `davy channel add` for them with `--key-file`, their payloads, PagerDuty's trigger and resolve for firings and monitors, its key set at send time, the statuses that fail at once, the fixed hosts under `Reach::Public`, the `channels` check of `davy doctor`, the startup line and the outbound list in `docs/architecture.md`. Ends in tests against the fakes of each payload and header, a resolve after its trigger with one key, `400` failing at once and `429` retried, a PagerDuty channel whose stored URL is a private address refused under `--reach any`, no key in any stored payload, `last_error` or output, and the Teams card with hostile text. The security read follows.
+6. **GitHub and Linear.** Migration 44, the two kinds, `tracker.open`, `issue_links` written with the delivery, one ticket per issue and channel, the marker and the id with their lookups, rate limit waits, `davy channel test` as a read, and `links` in `issue_context`. Ends in tests against the fakes of the request of each, the link stored with the sent row, a second firing that sends nothing, a lost answer that opens one issue, a row that fails past 300 issues, each status that fails at once, `Retry-After` moving `next_at`, a foreign URL in an answer refused as a link, and the marker tests on the ticket body. The security read follows.
+7. **MCP.** `rules`, `rule_test`, `rule_draft` and `rule_remove` behind the flag, their rows in `access::need` and in "Agent tokens", the ledger, `schema`, the drafts' limit and expiry, and their calls in `e2e/mcp.mjs`. Ends in a test per field and refusal, access tests that a `read` token calls the two reads and is denied the two changes, that no token of any level and no admin token can make a rule live or name a target, that a token removes only its own draft, a ledger row per change, and marker tests on every answer. The security read follows.
+8. **The web UI.** The routes behind the flag, the route list and the trust boundaries table, `Rules.tsx`, the dialog, the issue page's links and button, and the new kinds on the Alerts page. Ends in `src/ui/rules_tests.rs` with each answer against `rules::view`, each write with its ledger row and its refusal without the origin, a `404` without the flag, and `e2e/rules.spec.ts` with every state above and the axe check in both schemes.
+9. **Open it, end to end and docs.** The flag goes. `e2e/rules.mjs` in `e2e/run.sh`. The two checks by hand named in "Targets", with their results written there. README with the tools and the new channels, a setup text per target that names the least permission each credential needs, CHANGELOG with the upgrade notes on migrations 43 and 44, `docs/architecture.md`, and the roadmap. Ends in `e2e/run.sh` passing.
+
+### Settled questions
+
+- A rule is one project, one condition, up to 5 channels, a severity and a cap. Its condition never changes after it is added.
+- Four kinds in the first release: `issue.new`, `issue.regressed`, `issue.frequency` and `log.count`. Users affected and span latency wait, each for data Davy does not have cheaply yet.
+- The two event kinds are decided in the writer with the event, so they are exactly once. The two counted kinds are read once a minute by one task under 1 s for SQLite and 5 s for logs, and a read that was cut changes nothing.
+- One open firing per rule and subject, a hold of one window before it closes, and a cap of 20 sends an hour per rule.
+- Targets are channels. The new kinds join the one outbox, the one notifier and the one retry schedule. There is no second delivery path.
+- Built-in alerts stay as they are. A channel can be set to hear of issues through rules only, a rule and the built-in notice never tell one channel of one event twice, and nothing mutes a monitor alert.
+- A tracker gets one issue per Davy issue and channel, and the link is stored with the delivery. Retries open nothing twice: a marker and a lookup for GitHub, a client-chosen id for Linear, a `dedup_key` for PagerDuty.
+- Credentials come from a file or standard input, lie in `channels.secret`, and are never printed, logged or put in a payload. The fixed hosts are always reached as public addresses, and no redirect is followed.
+- Agents read, test and draft. A person makes a rule live, names its targets and opens a ticket by hand. No token, the admin token included, can start or stop a send.
+- The whole feature is gated by `--unstable-rules` until the last step removes it. The migrations are not gated.
