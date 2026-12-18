@@ -237,7 +237,7 @@ function Summary({ view }: { view: IssueView }) {
             {view.releases.length === 0 ? <span className="none">none named</span> : null}
             {view.releases.map((r) => (
               <div key={r.release} className="mono">
-                {shown(r.release)} <span className="dim">{r.events.toLocaleString("en-US")}</span>
+                {r.release === "" ? <span className="none">no release</span> : shown(r.release)} <span className="dim">{r.events.toLocaleString("en-US")}</span>
               </div>
             ))}
             <CompareReleases issue={issue} releases={view.releases} now={now} />

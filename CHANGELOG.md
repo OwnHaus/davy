@@ -20,6 +20,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - A drop rule refuses a message or service that holds a space of another width (U+2000 to U+200A) or a letter drawn blank, the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the blank Braille pattern (U+2800), as it refuses a no-break space. Each looks like a space or like nothing, so a rule that held one did not read as what it matches.
 - Every project has its own dot colour in the issue list, and the same colour in the stored-per-day chart of the Usage page. Two projects no longer share a dot while there are 8 or fewer. The dots were picked from the project name, so two could match.
 - Commands that read the data directory take the retention the last `davy serve` on it started with, as `davy compare` does, where they assumed the built-in defaults unless given a flag. `davy trace`, `davy traces` and `davy context` read its trace retention, which `--trace-retention-days` overrides. `davy doctor` and `davy usage` read its error retention, error retention cap and trace retention; `--max-error-retention-days` and `--trace-retention-days` override the cap and the trace retention, and the error retention has no flag there. Log retention and hot days are not recorded, so `--log-retention-days` and `--hot-days` still give them.
+- The issue page names a release row of events sent without a release "no release", where it showed the count alone.
 
 ## 0.9.0 (2026-12-18)
 

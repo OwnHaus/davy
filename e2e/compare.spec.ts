@@ -380,7 +380,8 @@ test("the compare page compares each dimension, a cohort that matched nothing, a
     // Nor has one of a release and the empty release, which counts with events of none.
     await page.goto(`${URL}/ui/compare?dimension=project&value=kiosk&value=shop&since=7d`);
     await cards(page).nth(0).locator(".cmp-issues a", { hasText: "screen went dark" }).click();
-    await expect(row(page.locator(".kv").first(), "Releases").locator("div.mono")).toHaveText(["1", "kiosk@1.0.0 2"]);
+    await expect(row(page.locator(".kv").first(), "Releases").locator("div.mono")).toHaveText(["no release 1", "kiosk@1.0.0 2"]);
+    if (SHOTS) await page.locator(".kv").first().screenshot({ path: `${SHOTS}/issue-no-release.png` });
     await expect(page.getByRole("link", { name: "Compare these releases" })).toHaveCount(0);
   });
 
