@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.9.1 (2026-12-18)
+
 ### Added
 
 - The Usage page opens with four figures for the last 7 days (records accepted, bytes stored, records dropped by rules, items turned away), each against the 7 days before and with a bar per day for the last 14.
