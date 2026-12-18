@@ -1,4 +1,7 @@
-import type { Delivery, State, Status } from "../api/types";
+import { useQuery } from "@tanstack/react-query";
+import { get } from "../api/client";
+import type { Delivery, Project, State, Status } from "../api/types";
+import { projectHue } from "../lib/hues";
 import { shown } from "../lib/text";
 import { stamp } from "../lib/time";
 import { Icon, type IconName } from "./Icon";
@@ -36,14 +39,11 @@ export function StatusDot({ status }: { status: Status }) {
   );
 }
 
-/** The series hues a project may take. The greens are left out: a green dot already means resolved. */
-const PROJECT_HUES = [1, 2, 4, 5, 7, 8];
-
-/** A project keeps one of them, chosen from its slug, so it reads the same in every list. */
+/** A project keeps one hue, chosen from its place among all projects, so it reads the same in every list. */
 export function ProjectDot({ slug }: { slug: string }) {
-  let h = 0;
-  for (const ch of slug) h = (h * 31 + ch.charCodeAt(0)) % PROJECT_HUES.length;
-  return <i className="pdot" style={{ background: `var(--s${PROJECT_HUES[h]})` }} aria-hidden="true" />;
+  const projects = useQuery({ queryKey: ["projects"], queryFn: () => get<Project[]>("/projects"), staleTime: 60_000 });
+  const color = projectHue(projects.data?.map((p) => p.slug) ?? [], slug);
+  return <i className="pdot" style={{ background: color }} aria-hidden="true" />;
 }
 
 /** Plain words, not a badge: a discarded issue keeps its status and only stops storing events. */

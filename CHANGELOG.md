@@ -20,6 +20,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ### Fixed
 
+- Every project has its own dot colour in the issue list, and the same colour in the stored-per-day chart of the Usage page. Two projects no longer share a dot while there are 8 or fewer. The dots were picked from the project name, so two could match.
 - `release_health` floors `crash_free_sessions` and `crash_free_users` over integers, so an exact share is no longer shown a hundredth low: 23 crashed of 125 sessions answers 81.6, where it answered 81.59.
 
 ### Upgrade notes
