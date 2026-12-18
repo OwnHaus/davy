@@ -53,7 +53,7 @@
       "id": "integrations",
       "title": "Alert rules and integrations",
       "what": "Conditions on issues and logs, issues opened in GitHub and Linear, and alerts to Microsoft Teams and PagerDuty.",
-      "status": "later"
+      "status": "in progress"
     },
     {
       "id": "cold-tier",

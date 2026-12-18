@@ -4425,7 +4425,7 @@ Nothing changes for a server without rules. Every channel keeps getting what it 
 
 A rule belongs to one project and holds:
 
-- **A name**, 1 to 80 characters, shown in every notice of the rule.
+- **A name**, 1 to 80 characters, shown in every notice of the rule. A blank name, and one with a character a person cannot see or tell from a space (`text::invisible`), are refused, as a drop rule's text is.
 - **A condition**, one of four kinds (see "Conditions"). It is fixed once the rule exists. A rule that needs another threshold is removed and added again, so a firing always shows the condition that fired it, and no edit races an evaluation.
 - **Targets**, 0 to 5 channels by id. Each is a confirmed channel of the same project or one for all projects. A draft may have none. A live rule has at least one.
 - **A severity**, `critical`, `error` (the default), `warning` or `info`. It is shown in the text and is PagerDuty's `payload.severity`.
@@ -4447,10 +4447,12 @@ A rule belongs to one project and holds:
 | `issue.frequency` | one unresolved issue has at least `threshold` events within `window` | the issue | every minute | `threshold` 2 to 10,000, `window` 1m to 24h, `level?` |
 | `log.count` | at least `threshold` logs of the project match within `window` | the rule | every minute | `query?`, `level?`, `pattern?`, `threshold` 1 to 1,000,000, `window` 1m to 1h |
 
-- `level` on an issue kind is the lowest level that counts, `debug`, `info`, `warning`, `error` or `fatal`: the event's for `issue.new` and `issue.regressed`, the issue's own (`issues.level`) for `issue.frequency`. `environment` matches the event's environment as stored, byte for byte.
+- `level` on an issue kind is the lowest level that counts, `debug`, `info`, `warning`, `error` or `fatal`: the event's for `issue.new` and `issue.regressed`, the issue's own (`issues.level`) for `issue.frequency`. `environment` matches the event's environment as stored, byte for byte. One with a space at either end or a character a person cannot see or tell from a space (`text::invisible`) is refused, as a name is.
 - `issue.new` and `issue.regressed` hold exactly when Davy sends `issue.new` and `issue.regressed` today (`store::add`). An issue the cap on new issues kept out opens no issue and fires no rule. A discarded issue stores no event and fires none.
 - `issue.frequency` counts the events stored for the issue whose own time lies in the window, as `issue_hourly` and the issue page count them. It reads ignored and resolved issues never: a person said they do not matter, and an event that reopens one is `issue.regressed`. It takes no `environment`: the count comes from an index that holds the issue and the time only (see "Evaluation"), and a filter on a column would read every event row of a hot issue.
 - `log.count` takes the `query`, `level` and `pattern` of `search_logs`, with the same parser and the same limits, and counts what `count_logs` counts for them over the window. The query is parsed when the rule is added, and a parse error refuses the rule with the parser's text. The window ends at 1 hour so that a rule reads hot days only.
+- A `window` is whole minutes, written as `time::duration` takes a span: `10m`, `2h` or `1d`. `90s` is refused, and the rule shows its window back as `10m`, `90m` or `24h`. A parameter the kind does not take is refused with the ones it does, such as `issue.frequency takes threshold, window and level, and no environment`, so no flag is silently dropped.
+- The level names of the issue kinds are exact: `warn` is refused there. `log.count` names its level as `search_logs` does (`warn`, `fatal` and the rest). A blank `query` is refused: a rule that counts every log leaves it out.
 - Conditions compare with "at least". A rule for too few logs, such as a worker that went silent, is a heartbeat monitor, which Davy has.
 
 Not in the first release, each with its reason in "Out of scope": users affected, span latency, a condition on a monitor, and a rule over every project.
@@ -4469,7 +4471,7 @@ Not in the first release, each with its reason in "Out of scope": users affected
 
 **Cost.** Estimates, not measured: a frequency rule with 200 candidates reads 200 sums of at most 25 rows and, for the few over their sum, at most `threshold` index entries each, well under a millisecond per candidate on a warm cache. A log count over at most an hour of a hot day is one index query with a count collector. Step 4 measures both with `bench/rule-eval.sh` on a store of 10,000,000 events and a day of 50,000,000 logs, with 50 rules of each kind, and writes the numbers here. If 50 frequency rules do not fit in the second, the cap on rules per project goes down, not the budget up.
 
-**The writer's part.** The job carries, per rule, the count read and the subjects found over the threshold. The writer applies it in one transaction and decides again from what it holds: a rule that was removed or paused since is skipped, a firing is inserted only when none is open for the rule and subject, and the outbox rows are inserted with it. The unique index on open firings makes a second insert fail even if two passes ever overlapped. `rules.evaluated_at` is set in the same transaction.
+**The writer's part.** The job carries, per rule, the count read and the subjects found over the threshold. The writer applies it in one transaction and decides again from what it holds: a rule that was removed or paused since is skipped, a firing is inserted only when none is open for the rule and subject, and the outbox rows are inserted with it. The unique index on open firings makes a second insert fail even if two passes ever overlapped. `rules.evaluated_at` is set in the same transaction, for a capped rule too.
 
 **Restart.** Every state a rule has is a row: its open firings, their `under_since`, and the outbox. A server that stops between a pass and its job loses nothing, as the next pass reads the same condition again. A server that was down for an hour evaluates the window that ends at its first pass. It does not replay the hour: ingest was down with it, and an event an SDK sends late carries its own time and counts in the window that holds it.
 
@@ -4497,7 +4499,7 @@ A target is a channel. Rules add no second way to deliver: the four new kinds ar
 | `github` | `https://api.github.com/repos/OWNER/REPO/issues` | a token | `tracker.open`, `test` |
 | `linear` | `https://api.linear.app/graphql` | an API key | `tracker.open`, `test` |
 
-**What a rule notice says.** Davy's own words, the rule's name and numbers, and the link to the issue or the log search in Davy: `shop: "checkout flood" fired: issue 91 "TypeError: cart is undefined" had at least 100 events in 10 min`, `shop: "payment errors" fired: 64 logs matched in 5 min, threshold 50`, `shop: "payment errors" is over after 25 min`. For a webhook it is the JSON of today with the type `rule.fired` or `rule.resolved` and two new objects, `rule {id, name, kind, severity}` and `firing {id, value, threshold, window_s, opened_at, closed_at?}`, beside `issue` where there is one. A `log.count` notice holds the count and the rule's query, never a log line.
+**What a rule notice says.** Davy's own words, the rule's name and numbers, and the link to the issue or the log search in Davy: `shop: "checkout flood" fired: issue 91 "TypeError: cart is undefined" had at least 100 events in 10 min`, `shop: "payment errors" fired: 64 logs matched in 5 min, threshold 50`, `shop: "payment errors" is over after 25 min`. For a webhook it is the JSON of today with the type `rule.fired` or `rule.resolved` and two new objects, `rule {id, name, kind, severity}` and `firing {id, value, threshold, window_s, opened_at, closed_at?}`, beside `issue` where there is one. That notice is a wire format of its own and keeps `window_s` in seconds, where `rules` shows the window as `10m`. A `log.count` notice holds the count and the rule's query, never a log line.
 
 **Microsoft Teams.** Connector webhooks were retired, so a Teams channel is a workflow made from the template "Send webhook alerts to a channel", and the operator pastes its URL. Davy posts `{"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": null, "content": CARD}]}` with an Adaptive Card of version 1.2. Davy's own words and the link go in `TextBlock`s, which read a subset of Markdown, and every text from ingest goes in a `RichTextBlock`, which reads none, so a title cannot draw a link. The body is far under the 28 KB a message may have. Any 2xx is sent, as the documents name no one status. The documents give no fixed host for the URL, so Davy checks only that it is `https`. More than four requests a second are throttled there, and the notifier sends one row per channel per second.
 
@@ -4559,7 +4561,7 @@ Migration 43 comes with step 2 and migration 44 with step 6, the next free numbe
 rules(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL,
       state TEXT NOT NULL, kind TEXT NOT NULL, condition TEXT NOT NULL, severity TEXT NOT NULL,
       max_per_hour INTEGER NOT NULL, created_at INTEGER NOT NULL, created_by TEXT NOT NULL,
-      token_id INTEGER, expires_at INTEGER, evaluated_at INTEGER, cut_at INTEGER)
+      token_id INTEGER, expires_at INTEGER, evaluated_at INTEGER, cut_at INTEGER, capped_at INTEGER)
 CREATE INDEX rules_project ON rules(project_id, kind)
 rule_targets(rule_id INTEGER NOT NULL REFERENCES rules(id), channel_id INTEGER NOT NULL REFERENCES channels(id),
       PRIMARY KEY(rule_id, channel_id)) WITHOUT ROWID
@@ -4577,7 +4579,8 @@ issue_links(issue_id INTEGER NOT NULL REFERENCES issues(id), channel_id INTEGER 
       PRIMARY KEY(issue_id, channel_id)) WITHOUT ROWID
 ```
 
-- `condition` is JSON of the kind's parameters, such as `{"threshold": 100, "window_s": 600, "level": "error"}`, written and read only through `rules::Condition`, so SQL never parses it.
+- `condition` is JSON of the kind's parameters, the same that `rules` shows and `rule_draft` takes, such as `{"threshold": 100, "window": "10m", "level": "error"}`. It is written and read only through `rules::Condition` and `rules::Params`, so SQL never parses it and one format serves the store, the tools and the CLI.
+- `cut_at` and `capped_at` are the times of the latest pass that cut the rule's read or capped its issues. They clear apart: a pass that is not cut clears `cut_at`, and one that is not capped clears `capped_at`, so each of `cut` and `capped` shows only while the rule is behind in that way. `evaluated_at` is set by every pass the writer applies to the rule, a capped one included, and a cut one applies nothing.
 - `notifications.firing_id` joins a delivery to its firing, which is how `rules` shows what became of each.
 - `channels.config` is JSON that holds no secret: the Linear team's UUID and the GitHub labels.
 - `issue_links.channel_id` names no foreign key, so a link outlives the channel that opened it. `kind` is kept for that day.
@@ -4611,9 +4614,9 @@ Four new tools take the server from 27 to 31. Two are `read` and two `triage` in
 
 | Tool | Level | Input | Output |
 |---|---|---|---|
-| `rules` | `read` | `project?`, `id?`, `state?` | Without `id`: `{rules: [{id, project, name, state, kind, condition, in_words, severity, max_per_hour, targets: [{channel, kind}], by, expires_at?, open, fired_24h, suppressed_24h, last_fired?, evaluated_at?, cut?, capped?}]}`. With `id`: the rule and `firings`, the newest 20: `{id, opened_at, closed_at?, outcome, value, issue?: {id, title}, read: {since, until}, deliveries: [{channel, kind, state, attempts, last_error?}], link?}`. |
-| `rule_test` | `read` | `id`, or `project` and `condition` as `rule_draft` takes them | What the evaluator would read now, sending and storing nothing: `{in_words, now, would_fire, value?, threshold?, issues?: [{id, title, value}], near?: [{id, title, value}], unscanned_to?, notice}`. |
-| `rule_draft` | `triage` | `project`, `name`, `kind`, the kind's parameters, `severity?` | `{id, in_words, expires_at, make_live: "a person can run: davy rule live --data DATA 7 --to CHANNEL"}` |
+| `rules` | `read` | `project?`, `id?`, `state?` | Without `id`: `{rules: [{id, project, name, state, kind, condition, in_words, severity, max_per_hour, targets: [{channel, kind}], by, expires_at?, open, fired_24h, suppressed_24h, last_fired?, evaluated_at?, cut?, capped?}]}`. With `id`: the rule and `firings`, the newest 20: `{id, opened_at, closed_at?, outcome, value, issue?: {id, title}, read: {since, until}, deliveries: [{channel, kind, state, attempts, last_error?}], link?}`, where `value` is the number read, and 1 for the two kinds decided with their event. |
+| `rule_test` | `read` | `id`, or `project`, `kind` and `condition` as `rule_draft` takes them | What the evaluator would read now, sending and storing nothing: `{in_words, now, would_fire, value?, threshold?, issues?: [{id, title, value}], near?: [{id, title, value}], unscanned_to?, notice}`. |
+| `rule_draft` | `triage` | `project`, `name`, `kind`, `condition`, `severity?` | `{id, in_words, expires_at, make_live: "a person can run: davy rule live --data DATA 7 --to CHANNEL"}` |
 | `rule_remove` | `triage` | `id` | `{removed}`. Only a draft the calling token made. |
 
 ```json
@@ -4621,7 +4624,8 @@ Four new tools take the server from 27 to 31. Two are `read` and two `triage` in
  "condition": {"threshold": 100, "window": "10m", "level": "error"},
  "in_words": "one issue of level error or above has at least 100 events within 10 min",
  "severity": "error", "max_per_hour": 20, "targets": [{"channel": 3, "kind": "slack"}, {"channel": 7, "kind": "linear"}],
- "by": "davy CLI", "open": 1, "fired_24h": 2, "suppressed_24h": 0, "evaluated_at": "2026-12-18T10:41:00Z",
+ "by": "davy CLI", "open": 1, "fired_24h": 2, "suppressed_24h": 0, "last_fired": "2026-12-18T10:32:00Z",
+ "evaluated_at": "2026-12-18T10:41:00Z",
  "firings": [{"id": 812, "opened_at": "2026-12-18T10:32:00Z", "outcome": "sent", "value": 100,
    "issue": {"id": 91, "title": "TypeError: cart is undefined"},
    "read": {"since": "2026-12-18T10:22:00Z", "until": "2026-12-18T10:32:00Z"},
@@ -4630,8 +4634,9 @@ Four new tools take the server from 27 to 31. Two are `read` and two `triage` in
    "link": "https://linear.app/acme/issue/ENG-482"}]}
 ```
 
-- **Why it fired** is the firing: the number read, the condition it met, the window as `read {since, until}` that `search_logs`, `count_logs` or `issue_context` take as they are, the outcome, and each delivery with its state and its error. A rule that should have fired and did not shows `cut`, `capped`, `suppressed_24h` or a state that is not `live`.
+- **Why it fired** is the firing: the number read, the condition it met, the window as `read {since, until}` that `search_logs`, `count_logs` or `issue_context` take as they are (for `issue.new` and `issue.regressed` both are the instant the firing opened), the outcome, and each delivery with its state and its error. A rule that should have fired and did not shows `cut`, `capped`, `suppressed_24h` or a state that is not `live`.
 - `rule_test` evaluates once, at now, with the evaluator's code and budgets. For `issue.new` and `issue.regressed` it lists up to 20 issues of the last 24 hours that would have matched. For `issue.frequency` it lists the issues over the threshold and, as `near`, the 5 with the highest counts under it, so a threshold is set from numbers. For `log.count` it gives the count. `notice` is the text a chat channel would get. History is a draft's work: a draft records every firing it would have sent.
+- `rule_draft` and `rule_test` take the kind's parameters as one object, `condition`, the shape `rules` shows, such as `{"threshold": 100, "window": "10m"}`. An object with a field no kind takes is refused by name, so no parameter is silently dropped.
 - `rule_draft` adds a rule in the state `draft` with no target. It is evaluated as a live rule is, and its firings have the outcome `draft`.
 - **No tool makes a rule live, names a target, pauses or removes a live rule, adds a channel or opens a tracker issue.** Each of those starts or stops a send to an address outside the server, which no agent may do today: "no agent may silence an alert", and no agent points the server at an address. An agent proposes, with numbers, and the answer of `rule_draft` carries the command a person runs. The admin token gains nothing either, as `Grant::ADMIN` keeps what it could do before.
 - `issue_context` gains `links: [{tracker, url, id, opened_at}]`, so an agent that works on an issue sees its ticket.

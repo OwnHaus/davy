@@ -37,6 +37,7 @@ pub mod quota;
 pub mod ready;
 pub mod removal;
 pub mod retention;
+pub mod rules;
 pub mod scrub;
 pub mod secret;
 pub mod self_report;
