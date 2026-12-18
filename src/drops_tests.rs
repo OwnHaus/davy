@@ -78,6 +78,12 @@ fn rule_text_holds_no_character_a_person_cannot_see() {
         ("\u{202E}ko", "202E"),
         ("\u{00AD}ok", "00AD"),
         ("ok\u{E0041}", "E0041"),
+        ("ok\u{3164}", "3164"),
+        ("\u{115F}ok", "115F"),
+        ("o\u{2800}k", "2800"),
+        ("o\u{FFA0}k", "FFA0"),
+        ("a\u{2003}b", "2003"),
+        ("a\u{200A}b", "200A"),
     ] {
         let refused = format!(
             "message holds U+{code}, which a person cannot see or tell from a space: type it without"

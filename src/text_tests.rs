@@ -1,4 +1,4 @@
-use super::{json, printable, size};
+use super::{invisible, json, printable, size};
 
 #[test]
 fn control_characters_and_marks_that_reorder_text_are_replaced() {
@@ -45,4 +45,19 @@ fn json_escapes_c1_controls_and_marks_and_reads_back_the_same() {
         json(&value, true).unwrap(),
         "{\n  \"n\": [\n    1,\n    2\n  ],\n  \"title\": \"a\\u009b2J\\u202eb\\u001bc\\u007fd\\u2066é\"\n}"
     );
+}
+
+#[test]
+fn blank_letters_and_spaces_of_other_widths_are_invisible() {
+    for c in [
+        '\u{115F}', '\u{1160}', '\u{2000}', '\u{2005}', '\u{200A}', '\u{2800}', '\u{3164}',
+        '\u{FFA0}', '\u{00A0}', '\u{200B}', '\u{202E}', '\n',
+    ] {
+        assert!(invisible(c), "U+{:04X}", u32::from(c));
+    }
+    for c in [
+        ' ', 'a', 'é', '\u{1100}', '\u{2801}', '\u{3131}', '\u{0915}', '\u{FFA1}',
+    ] {
+        assert!(!invisible(c), "U+{:04X}", u32::from(c));
+    }
 }

@@ -43,8 +43,10 @@ fn reorders(c: char) -> bool {
 /// A character a person cannot see or tell from a space: a control
 /// character, a format character (Unicode category Cf: bidi marks, zero
 /// width spaces and joiners, U+2060, U+FEFF and the rest), a line or
-/// paragraph separator, or a no-break space. Rule text that holds one
-/// would look like a rule it is not.
+/// paragraph separator, a no-break space, a space of another width
+/// (U+2000 to U+200A), or a letter drawn blank (the Hangul fillers and the
+/// blank Braille pattern). Rule text that holds one would look like a rule
+/// it is not.
 pub fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -57,12 +59,16 @@ pub fn invisible(c: char) -> bool {
                 | '\u{070F}'
                 | '\u{0890}'..='\u{0891}'
                 | '\u{08E2}'
+                | '\u{115F}'..='\u{1160}'
                 | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
+                | '\u{2000}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
                 | '\u{FEFF}'
+                | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
                 | '\u{110BD}'
                 | '\u{110CD}'

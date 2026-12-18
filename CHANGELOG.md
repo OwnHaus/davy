@@ -12,6 +12,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ### Fixed
 
+- A drop rule refuses a message or service that holds a space of another width (U+2000 to U+200A) or a letter drawn blank, the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the blank Braille pattern (U+2800), as it refuses a no-break space. Each looks like a space or like nothing, so a rule that held one did not read as what it matches.
 - Every project has its own dot colour in the issue list, and the same colour in the stored-per-day chart of the Usage page. Two projects no longer share a dot while there are 8 or fewer. The dots were picked from the project name, so two could match.
 
 ## 0.9.0 (2026-12-18)
