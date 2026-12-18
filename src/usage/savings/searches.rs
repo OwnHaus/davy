@@ -135,6 +135,12 @@ pub fn add(c: &Connection, at_ms: Timestamp, s: &Search) -> rusqlite::Result<()>
     Ok(())
 }
 
+/// Deletes up to `?2` days of `search_days` before `?1`.
+/// The rows are picked in a derived table, which SQLite searches by its
+/// primary key, see `removal::sweep::batch_sql`.
+pub(crate) const PRUNE_DAYS: &str = "DELETE FROM search_days WHERE (day, project_id) IN
+     (SELECT * FROM (SELECT day, project_id FROM search_days WHERE day < ?1 LIMIT ?2))";
+
 /// Deletes the searches run before the [`KEEP_DAYS`] days before `at_ms`,
 /// at most [`KEEP_ROWS`] of them, which is all the table holds, and the
 /// days of `search_days` before that day, at most [`KEEP_ROWS`] a sweep.
@@ -146,11 +152,8 @@ pub fn prune(c: &Connection, at_ms: Timestamp) -> rusqlite::Result<()> {
         "DELETE FROM searches WHERE id IN (SELECT id FROM searches WHERE at < ?1 ORDER BY id LIMIT ?2)",
     )?
     .execute(params![cutoff / 1_000_000, KEEP_ROWS])?;
-    c.prepare_cached(
-        "DELETE FROM search_days WHERE (day, project_id) IN
-         (SELECT day, project_id FROM search_days WHERE day < ?1 LIMIT ?2)",
-    )?
-    .execute(params![time::day_of(cutoff).to_string(), KEEP_ROWS])?;
+    c.prepare_cached(PRUNE_DAYS)?
+        .execute(params![time::day_of(cutoff).to_string(), KEEP_ROWS])?;
     Ok(())
 }
 

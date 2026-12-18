@@ -175,6 +175,20 @@ pub fn sample(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Deletes up to `?2` cut days up to `?1` of `days`.
+/// The rows are picked in a derived table, which SQLite searches by its
+/// primary key, see `removal::sweep::batch_sql`.
+pub(crate) fn prune_sql(days: &str) -> String {
+    format!(
+        "DELETE FROM {days} WHERE (day, project_id) IN
+         (SELECT * FROM (SELECT day, project_id FROM {days} WHERE day<=?1 AND cut=1 LIMIT ?2))"
+    )
+}
+
+/// Deletes at most `?2` rows of `store_days` of days up to `?1`.
+pub(super) const PRUNE_STORE_DAYS: &str = "DELETE FROM store_days WHERE day IN
+     (SELECT day FROM store_days WHERE day<=?1 LIMIT ?2)";
+
 /// Deletes the rows of `log_days`, `trace_days` and `store_days` of days
 /// other than the [`KEEP_DAYS`] that end on the day of `at_ms`, at most
 /// [`PRUNE_ROWS`] of each, as [`super::prune`] does for `usage_daily`. A
@@ -185,19 +199,9 @@ pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     if let Ok(cutoff) = today.checked_sub(KEEP_DAYS.days()) {
         let cutoff = cutoff.to_string();
         for days in [LOGS.days, TRACES.days] {
-            c.execute(
-                &format!(
-                    "DELETE FROM {days} WHERE (day, project_id) IN
-                     (SELECT day, project_id FROM {days} WHERE day<=?1 AND cut=1 LIMIT ?2)"
-                ),
-                (&cutoff, PRUNE_ROWS),
-            )?;
+            c.execute(&prune_sql(days), (&cutoff, PRUNE_ROWS))?;
         }
-        c.execute(
-            "DELETE FROM store_days WHERE day IN
-             (SELECT day FROM store_days WHERE day<=?1 LIMIT ?2)",
-            (&cutoff, PRUNE_ROWS),
-        )?;
+        c.execute(PRUNE_STORE_DAYS, (&cutoff, PRUNE_ROWS))?;
     }
     Ok(())
 }

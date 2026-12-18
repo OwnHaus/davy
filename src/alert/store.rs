@@ -9,7 +9,7 @@ use crate::{event::Timestamp, net::MAX_ERROR_CHARS, store::Outcome};
 use anyhow::{Context as _, Result};
 use rusqlite::{
     Connection, OptionalExtension, params,
-    types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef},
+    types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef},
 };
 use serde::Serialize;
 use url::Url;
@@ -558,8 +558,8 @@ fn attempted(c: &Connection, id: i64, at: Timestamp, result: &Result<(), String>
 }
 
 impl ToSql for Kind {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(self.as_str().into())
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
+        self.as_str().to_sql(a)
     }
 }
 

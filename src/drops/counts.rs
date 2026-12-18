@@ -55,17 +55,19 @@ pub fn write(c: &Connection, rows: &[(Key, Count)]) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Deletes up to `?2` counts of days up to `?1`.
+/// The rows are picked in a derived table, which SQLite searches by its
+/// primary key, see `removal::sweep::batch_sql`.
+pub(crate) const PRUNE: &str = "DELETE FROM drop_daily WHERE (day, rule_id, live) IN
+     (SELECT * FROM (SELECT day, rule_id, live FROM drop_daily WHERE day<=?1 LIMIT ?2))";
+
 /// Deletes the counts of days before the [`usage::KEEP_DAYS`] that end on
 /// the day of `at_ms`, at most [`usage::PRUNE_ROWS`] of them, and the
 /// agents' shadow rules that expired.
 pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     let today = time::day_of(at_ms.saturating_mul(1_000_000));
     if let Ok(cutoff) = today.checked_sub(usage::KEEP_DAYS.days()) {
-        c.execute(
-            "DELETE FROM drop_daily WHERE (day, rule_id, live) IN
-             (SELECT day, rule_id, live FROM drop_daily WHERE day<=?1 LIMIT ?2)",
-            params![cutoff.to_string(), usage::PRUNE_ROWS],
-        )?;
+        c.execute(PRUNE, params![cutoff.to_string(), usage::PRUNE_ROWS])?;
     }
     c.execute("DELETE FROM drop_rules WHERE expires_at<=?1", [at_ms])?;
     Ok(())

@@ -1,5 +1,5 @@
 use super::{NewMonitor, Target, checkin_store_tests::memory, retention, store};
-use rusqlite::Connection;
+use rusqlite::{Connection, params_from_iter, types::Null};
 use std::time::Duration;
 
 /// 31 days after the epoch, so rows at 0 are past the 30 days kept.
@@ -52,4 +52,41 @@ fn a_spent_budget_stops_after_one_batch_per_class() {
     assert_eq!(left(&c), (1510, 1501));
     retention::prune(&c, NOW, i64::MAX, Duration::ZERO).unwrap();
     assert_eq!(left(&c), (510, 501));
+}
+
+#[test]
+fn each_class_finds_the_rows_it_deletes_by_their_key() {
+    let c = memory();
+    let first: Vec<String> = retention::CLASSES
+        .iter()
+        .map(|(sql, ..)| {
+            let mut q = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let unbound = params_from_iter(std::iter::repeat_n(Null, q.parameter_count()));
+            q.query_row(unbound, |r| r.get::<_, String>(3)).unwrap()
+        })
+        .filter(|step| !step.starts_with("SEARCH "))
+        .collect();
+    assert_eq!(first, Vec::<String>::new());
+}
+
+#[test]
+fn the_classes_of_two_column_keys_search_each_row_by_its_whole_key() {
+    let c = memory();
+    let first: Vec<String> = retention::CLASSES
+        .iter()
+        .filter(|(sql, ..)| sql.contains(") IN (SELECT * FROM ("))
+        .map(|(sql, ..)| {
+            let mut q = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let unbound = params_from_iter(std::iter::repeat_n(Null, q.parameter_count()));
+            q.query_row(unbound, |r| r.get::<_, String>(3)).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        first,
+        [
+            "SEARCH monitor_every USING PRIMARY KEY (monitor_id=? AND since=?)",
+            "SEARCH status_daily USING PRIMARY KEY (monitor_id=? AND day=?)",
+            "SEARCH status_component_daily USING PRIMARY KEY (component_id=? AND day=?)",
+        ]
+    );
 }

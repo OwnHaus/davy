@@ -26,7 +26,7 @@ const KEEP_DRAFTS_MS: i64 = 7 * DAY_MS;
 
 /// Whether the rollup of the status pages reads a class.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rollup {
+pub(super) enum Rollup {
     /// It does not, so its cutoff is its own.
     No,
     /// It does, so its cutoff waits for the oldest day still to roll.
@@ -43,7 +43,7 @@ enum Rollup {
 /// row, whose `version` then changes, as the pages' caches are keyed by it,
 /// with the end of a published notice, which the page's `changed_at`
 /// keeps, so its `updated` does not go back.
-const CLASSES: [(&str, i64, Rollup, bool); 11] = [
+pub(super) const CLASSES: [(&str, i64, Rollup, bool); 11] = [
     // CROSS JOIN keeps monitors as the outer loop, so each monitor's old
     // rows are a range of checks_monitor_at instead of a scan of every check.
     // The check kept is one row per monitor, found by the same index.
@@ -85,25 +85,25 @@ const CLASSES: [(&str, i64, Rollup, bool); 11] = [
     // the oldest check kept, the one kept before `?3` too, so no gap the
     // rollup judges falls in it.
     (
-        "DELETE FROM monitor_every WHERE (monitor_id,since) IN (SELECT e.monitor_id, e.since
+        "DELETE FROM monitor_every WHERE (monitor_id,since) IN (SELECT * FROM (SELECT e.monitor_id, e.since
          FROM monitor_every e WHERE EXISTS(SELECT 1 FROM monitor_every n
          WHERE n.monitor_id=e.monitor_id AND n.since>e.since AND n.since<?1 AND n.since<=coalesce(
-         (SELECT max(k.at) FROM checks k WHERE k.monitor_id=e.monitor_id AND k.at<?3), ?1)) LIMIT ?2)",
+         (SELECT max(k.at) FROM checks k WHERE k.monitor_id=e.monitor_id AND k.at<?3), ?1)) LIMIT ?2))",
         KEEP_MS,
         Rollup::ReadsBefore,
         false,
     ),
     (
-        "DELETE FROM status_daily WHERE (monitor_id,day) IN (SELECT d.monitor_id, d.day
-         FROM monitors m CROSS JOIN status_daily d ON d.monitor_id=m.id AND d.day<?1/86400000 LIMIT ?2)",
+        "DELETE FROM status_daily WHERE (monitor_id,day) IN (SELECT * FROM (SELECT d.monitor_id, d.day
+         FROM monitors m CROSS JOIN status_daily d ON d.monitor_id=m.id AND d.day<?1/86400000 LIMIT ?2))",
         KEEP_STATUS_MS,
         Rollup::No,
         false,
     ),
     (
-        "DELETE FROM status_component_daily WHERE (component_id,day) IN (SELECT d.component_id, d.day
+        "DELETE FROM status_component_daily WHERE (component_id,day) IN (SELECT * FROM (SELECT d.component_id, d.day
          FROM status_components s CROSS JOIN status_component_daily d
-         ON d.component_id=s.id AND d.day<?1/86400000 LIMIT ?2)",
+         ON d.component_id=s.id AND d.day<?1/86400000 LIMIT ?2))",
         KEEP_STATUS_MS,
         Rollup::No,
         false,

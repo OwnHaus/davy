@@ -12,7 +12,7 @@ use crate::{
 use anyhow::Result;
 use rusqlite::{
     Connection, OptionalExtension, params,
-    types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef},
+    types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef},
 };
 use serde::Serialize;
 
@@ -606,8 +606,8 @@ pub fn remove(c: &Connection, id: i64) -> Result<bool> {
 }
 
 impl ToSql for State {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(self.as_str().into())
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
+        self.as_str().to_sql(a)
     }
 }
 

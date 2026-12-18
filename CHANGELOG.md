@@ -10,6 +10,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - The projects table of the Usage page marks a project "Silent for N days" when it sent records earlier in the last 90 days and none on the last 3.
 - `GET /llms.txt` answers without a credential with a plain-text index for an agent: what the server is, its `/mcp` URL, every MCP tool under the level it needs and links to the docs. The tool list is read from the tool registry, so it names every tool the server has.
 
+### Changed
+
+- The SQLite built into the binary is 3.55.0, from 3.54.1. The database file format stays the same, so an upgrade or a rollback to 0.9.0 opens the same store.
+
 ### Fixed
 
 - A drop rule refuses a message or service that holds a space of another width (U+2000 to U+200A) or a letter drawn blank, the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the blank Braille pattern (U+2800), as it refuses a no-break space. Each looks like a space or like nothing, so a rule that held one did not read as what it matches.

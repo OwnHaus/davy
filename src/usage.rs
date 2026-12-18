@@ -212,17 +212,19 @@ pub fn write(c: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Deletes up to `?2` counts of days up to `?1`.
+/// The rows are picked in a derived table, which SQLite searches by its
+/// primary key, see `removal::sweep::batch_sql`.
+pub(crate) const PRUNE: &str = "DELETE FROM usage_daily WHERE (day, project_id, signal) IN
+     (SELECT * FROM (SELECT day, project_id, signal FROM usage_daily WHERE day<=?1 LIMIT ?2))";
+
 /// Deletes the counts of days other than the [`KEEP_DAYS`] that end on
 /// the day of `at`, at most [`PRUNE_ROWS`] of them, so a sweep after a
 /// long outage holds the writer only briefly. The next sweep goes on.
 pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     let today = time::day_of(at_ms.saturating_mul(1_000_000));
     if let Ok(cutoff) = today.checked_sub(KEEP_DAYS.days()) {
-        c.execute(
-            "DELETE FROM usage_daily WHERE (day, project_id, signal) IN
-             (SELECT day, project_id, signal FROM usage_daily WHERE day<=?1 LIMIT ?2)",
-            (cutoff.to_string(), PRUNE_ROWS),
-        )?;
+        c.execute(PRUNE, (cutoff.to_string(), PRUNE_ROWS))?;
     }
     Ok(())
 }
@@ -429,3 +431,7 @@ pub fn between(
 #[cfg(test)]
 #[path = "usage/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "usage/prune_plans_tests.rs"]
+mod prune_plans_tests;

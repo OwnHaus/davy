@@ -174,12 +174,15 @@ fn rows(o: &Owned, what: &str, only: &str) -> String {
     }
 }
 
-/// Deletes up to [`BATCH`] rows of `o` of project ?1.
+/// Deletes up to [`BATCH`] rows of `o` of project ?1. The rows are picked
+/// in a derived table: SQLite 3.55 plans a row value `IN` a plain
+/// subquery as a scan of the whole table, and `IN` a derived table as a
+/// search of its primary key.
 fn batch_sql(o: &Owned) -> String {
     let key = o.key;
     let picked: Vec<String> = key.split(", ").map(|k| format!("t.{k}")).collect();
     format!(
-        "DELETE FROM {} WHERE ({key}) IN ({} LIMIT ?2)",
+        "DELETE FROM {} WHERE ({key}) IN (SELECT * FROM ({} LIMIT ?2))",
         o.table,
         rows(o, &picked.join(", "), o.only)
     )
