@@ -228,6 +228,8 @@ function Sessions({ c, base, against, cut, usersCut }: Block & { cut: boolean; u
         />
         <Row name="Started" value={s ? count(s.started) : "none"} />
         <Row name="Users" value={u ? count(u.users) : missingUsers} />
+        <Row name="Errored users" value={u ? count(u.errored_users) : missingUsers} />
+        <Row name="Crashed users" value={u ? count(u.crashed_users) : missingUsers} />
         <Row
           name="Crash-free users"
           value={u ? percent(u.crash_free_users) : missingUsers}

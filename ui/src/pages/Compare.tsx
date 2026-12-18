@@ -7,8 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Refused, get, query } from "../api/client";
-import type { ComparePage, CompareValues, PerSource } from "../api/types";
-import { shown } from "../lib/text";
+import type { ColdNote, ComparePage, CompareValues, PerSource } from "../api/types";
+import { plural, shown } from "../lib/text";
 import { day } from "../lib/time";
 import { useSettled } from "../lib/live";
 import { CohortCard, decimal, nothing, type Shared } from "../parts/Cohort";
@@ -197,6 +197,29 @@ function Answer({ search, page, seen, head }: AnswerProps) {
   return <Cards data={page.data} picked={!(search.value?.length ?? 0)} all={search.all === "1"} seen={seen} head={head} />;
 }
 
+/** A number in words, `1,234 rows`. */
+const many = (n: number, one: string) => `${n.toLocaleString("en-US")} ${plural(n, one)}`;
+
+/** The cold spans read, as `davy compare` and `compare_cohorts` say it: what was read, and what a stop or a failed check left out. */
+function coldText(c: ColdNote): string {
+  const parts = [`Cold spans from ${at(c.cold_from)} to ${at(c.cold_to)} were read: ${many(c.rows_read, "row")} in ${c.scan_ms.toLocaleString("en-US")} ms.`];
+  if (c.unscanned_to) {
+    const to = at(c.unscanned_to);
+    parts.push(
+      c.store_failed
+        ? `The cold store did not answer, so spans up to ${to} may be missing. davy doctor checks the store.`
+        : `The time budget ran out, so spans up to ${to} may be missing. A shorter window reads them all.`,
+    );
+  }
+  const [blocks, files] = [c.corrupt_blocks ?? 0, c.corrupt_files ?? 0];
+  if (blocks + files > 0) {
+    const what = [blocks > 0 ? many(blocks, "block") : null, files > 0 ? many(files, "file") : null].filter((w) => w !== null).join(" and ");
+    const rows = c.corrupt_rows ?? 0;
+    parts.push(`${many(rows, "row")} of ${what} ${plural(rows, "was", "were")} left out, as ${plural(rows, "it", "they")} failed a check. davy doctor names them.`);
+  }
+  return parts.join(" ");
+}
+
 /** The notes above the cards: what a dimension reads, and where a source starts late or was cut. */
 function notesOf(data: ComparePage, full: boolean): string[] {
   const notes: string[] = [];
@@ -217,13 +240,16 @@ function notesOf(data: ComparePage, full: boolean): string[] {
     const from = data.from?.[source];
     if (from) notes.push(`${name} are kept from ${at(from)}, so they count from there.`);
   }
+  // A cut of the cold spans is said once, by the cold note, which says why.
+  const coldCut = !!data.cold?.unscanned_to;
   for (const [source, name] of sources) {
     const cut = data.unscanned_to?.[source];
-    if (cut) notes.push(`${name} that ${source === "spans" ? "end" : "arrived"} before ${at(cut)} were not all read: a shorter window reads them all.`);
+    if (cut && !(source === "spans" && coldCut)) notes.push(`${name} that ${source === "spans" ? "end" : "arrived"} before ${at(cut)} were not all read: a shorter window reads them all.`);
   }
   if (data.users_cut) {
     notes.push("Users are left out: counting them took longer than 1 s, and a shorter window brings them back.");
   }
+  if (data.cold) notes.push(coldText(data.cold));
   const rate = data.sample_rate;
   if (rate && rate.low < 1) {
     const kept = rate.low === rate.high ? `${decimal(rate.low * 100)}%` : `${decimal(rate.low * 100)}% to ${decimal(rate.high * 100)}%`;

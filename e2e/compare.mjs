@@ -234,6 +234,8 @@ function card(c, full, base) {
       Errored: [s?.errored_share === undefined ? 'none' : percent(s.errored_share), points(s?.errored_share, base?.sessions?.errored_share, base)],
       Started: [s ? count(s.started) : 'none', ''],
       Users: [u ? count(u.users) : 'none sent', ''],
+      'Errored users': [u ? count(u.errored_users) : 'none sent', ''],
+      'Crashed users': [u ? count(u.crashed_users) : 'none sent', ''],
       'Crash-free users': [u ? percent(u.crash_free_users) : 'none sent', points(u?.crash_free_users, base?.users?.crash_free_users, base)],
     })
   }

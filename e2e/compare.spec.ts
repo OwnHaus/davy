@@ -325,6 +325,50 @@ test("the compare page compares each dimension, a cohort that matched nothing, a
     await page.unroute(/\/ui\/api\/compare\?/);
   });
 
+  await test.step("users: errored and crashed users under the users of a cohort", async () => {
+    await answerWith(page, (json) => {
+      json.cohorts[0].users = { users: 1200, errored_users: 40, crashed_users: 3, crash_free_users: 99.75 };
+    });
+    await page.goto(`${URL}/ui/compare?project=shop&dimension=release&value=${encodeURIComponent(OLD)}&value=${encodeURIComponent(NEW)}`);
+    const base = cards(page).nth(0);
+    await expect(row(base, "Users")).toHaveText("1,200");
+    await expect(row(base, "Errored users")).toHaveText("40");
+    await expect(row(base, "Crashed users")).toHaveText("3");
+    await expect(base.locator("dt")).toContainText(["Users", "Errored users", "Crashed users", "Crash-free users"]);
+    await rowsLineUp(page, 2);
+    await page.unroute(/\/ui\/api\/compare\?/);
+  });
+
+  await test.step("cold spans: a note of what was read, and of a stop said once", async () => {
+    const cold = { cold_from: "2026-12-10T00:00:00Z", cold_to: "2026-12-11T00:00:00Z", scan_ms: 1234, rows_read: 56789 };
+    await answerWith(page, (json) => {
+      json.cold = cold;
+    });
+    await page.goto(`${URL}/ui/compare?project=shop&dimension=release&value=${encodeURIComponent(OLD)}&value=${encodeURIComponent(NEW)}`);
+    const notes = page.locator(".cmp-notes");
+    await expect(notes).toContainText("Cold spans from Dec 10 00:00 UTC to Dec 11 00:00 UTC were read: 56,789 rows in 1,234 ms.");
+    await expect(notes).not.toContainText("may be missing");
+    if (SHOTS) await page.locator(".cmp-answer").screenshot({ path: `${SHOTS}/compare-cold.png` });
+    await page.unroute(/\/ui\/api\/compare\?/);
+    await answerWith(page, (json) => {
+      json.cold = { ...cold, unscanned_to: "2026-12-10T12:00:00Z", store_failed: true, corrupt_rows: 9, corrupt_blocks: 1 };
+      json.unscanned_to = { spans: "2026-12-10T12:00:00Z" };
+    });
+    await page.reload();
+    await expect(notes).toContainText(
+      "The cold store did not answer, so spans up to Dec 10 12:00 UTC may be missing. davy doctor checks the store. 9 rows of 1 block were left out, as they failed a check. davy doctor names them.",
+    );
+    await expect(notes).not.toContainText("Spans that end before");
+    await noAxeViolations(page, "cold spans");
+    await page.unroute(/\/ui\/api\/compare\?/);
+    await answerWith(page, (json) => {
+      json.cold = { ...cold, corrupt_rows: 1, corrupt_blocks: 1 };
+    });
+    await page.reload();
+    await expect(notes).toContainText("1 row of 1 block was left out, as it failed a check. davy doctor names them.");
+    await page.unroute(/\/ui\/api\/compare\?/);
+  });
+
   await test.step("a cut with a cohort that matched nothing does not blame the value alone", async () => {
     await answerWith(page, (json) => {
       json.unscanned_to = { errors: "2026-12-12T14:00:00Z" };

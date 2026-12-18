@@ -9,6 +9,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - The Usage page opens with four figures for the last 7 days (records accepted, bytes stored, records dropped by rules, items turned away), each against the 7 days before and with a bar per day for the last 14.
 - The projects table of the Usage page marks a project "Silent for N days" when it sent records earlier in the last 90 days and none on the last 3.
 - `GET /llms.txt` answers without a credential with a plain-text index for an agent: what the server is, its `/mcp` URL, every MCP tool under the level it needs and links to the docs. The tool list is read from the tool registry, so it names every tool the server has.
+- The cohort cards of the Compare page show errored and crashed users under the users of a cohort, as `compare_cohorts` and `davy compare` give them.
+- When a comparison read cold spans, the Compare page says which days, how many rows and how long, and where a stop or a failed check left spans out, as `davy compare` and `compare_cohorts` say it.
 
 ### Changed
 

@@ -791,7 +791,7 @@ done
 node "$ROOT/e2e/compare.mjs" check "$BIN" "$CP" "$URL" "$TOKEN" || { cat "$SCRATCH/compare.log"; exit 1; }
 (cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$CP" pnpm exec playwright test compare.spec.ts --reporter=line --output "$SCRATCH/playwright-compare") || { cat "$SCRATCH/compare.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
-echo 'compare: verified two releases side by side with their changes against the baseline, the two newest picked, environments, projects, services and a span attribute, a value given twice, a cohort that matched nothing, a refusal, a cut and a 429, the navigation link and the link from an issue to its two newest releases, and axe in both schemes'
+echo 'compare: verified two releases side by side with their changes against the baseline, the two newest picked, environments, projects, services and a span attribute, a value given twice, a cohort that matched nothing, a refusal, a cut and a 429, errored and crashed users, the note of cold spans read and of their stop, the navigation link and the link from an issue to its two newest releases, and axe in both schemes'
 # Traces end to end: an app with the Sentry SDK serves a request that
 # fails in its database span, with a log line inside, and an OTLP exporter
 # sends a trace two days old. traces.mjs reads them over MCP, the CLI and
