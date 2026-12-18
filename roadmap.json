@@ -46,7 +46,7 @@
       "title": "Comparing cohorts",
       "what": "Two to six releases, environments, projects, services or span attributes side by side: errors, crash-free sessions and users, and latency with its spread.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.9.0",
       "date": "2026-12-16"
     },
     {
