@@ -115,7 +115,8 @@ impl Digest {
     }
 
     /// The line, then each listed issue with its link, then a link to the
-    /// rest.
+    /// rest. Each issue's line has its control characters replaced, so a
+    /// title cannot start a line of its own, such as a link.
     fn text(&self, base: &str) -> String {
         let one = self.project().is_some();
         let mut parts = vec![self.line()];
@@ -123,6 +124,7 @@ impl Digest {
             let line = entry
                 .notice()
                 .line((!one).then_some(&entry.project), self.at);
+            let line = text::printable(&line, ' ');
             parts.push(format!("{line}\n{}", entry.link(base)));
         }
         if let Some(more) = self.entries.len().checked_sub(LISTED).filter(|&n| n > 0) {

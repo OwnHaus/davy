@@ -312,10 +312,11 @@ impl Notice {
         }
     }
 
-    /// The line of a Slack message, and below it a domain's hint or a
-    /// rule's severity and link.
+    /// The line of a Slack message, its control characters replaced so a
+    /// title cannot start a line of its own, and below it a domain's hint
+    /// or a rule's severity and link.
     fn chat(&self, project: Option<&str>, at: Timestamp) -> String {
-        let line = self.line(project, at);
+        let line = text::printable(&self.line(project, at), ' ').into_owned();
         let hint = match self {
             Self::MonitorExpiring(e) => e.hint().map(str::to_owned),
             Self::RuleFired(f) => Some(f.below()),

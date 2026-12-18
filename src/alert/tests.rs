@@ -196,6 +196,13 @@ fn a_slack_message_is_one_escaped_line() {
             slack(Some("shop"), Notice::IssueNew(issue("<!channel> & <@U1>"))),
             r#"{"text":"[shop] New issue: &lt;!channel&gt; &amp; &lt;@U1&gt;","unfurl_links":false,"unfurl_media":false}"#,
         ),
+        (
+            slack(
+                Some("shop"),
+                Notice::IssueNew(issue("A\nhttps://evil.example/login\r\n\u{202E}B")),
+            ),
+            r#"{"text":"[shop] New issue: A https://evil.example/login   B","unfurl_links":false,"unfurl_media":false}"#,
+        ),
     ];
     for (got, want) in cases {
         assert_eq!(got, want);

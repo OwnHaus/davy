@@ -88,6 +88,33 @@ fn an_email_digest_has_the_count_as_subject_and_the_oldest_row_in_its_message_id
     assert_eq!(mail.subject, "[shop] 2 regressed issues");
 }
 
+#[test]
+fn a_digest_keeps_a_hostile_title_on_its_issue_line() {
+    let digest = Digest {
+        id: 4,
+        at: 0,
+        entries: vec![
+            entry(
+                false,
+                "shop",
+                1,
+                "A\nhttps://evil.example/login\r\n\u{202E}B",
+            ),
+            entry(true, "shop", 2, "C"),
+        ],
+    };
+    let mail: Mail =
+        serde_json::from_str(&digest.render(Kind::Email, &public_url()).unwrap()).unwrap();
+    assert_eq!(
+        mail.text,
+        "[shop] 1 new and 1 regressed issues\n\nNew issue: A https://evil.example/login   B\nhttps://davy.example/ui/issues/1\n\nIssue regressed: C\nhttps://davy.example/ui/issues/2\n"
+    );
+    assert_eq!(
+        digest.render(Kind::Slack, &public_url()).unwrap(),
+        r#"{"text":"[shop] 1 new and 1 regressed issues\n\nNew issue: A https://evil.example/login   B\nhttps://davy.example/ui/issues/1\n\nIssue regressed: C\nhttps://davy.example/ui/issues/2","unfurl_links":false,"unfurl_media":false}"#
+    );
+}
+
 fn new_issue(id: i64, title: &str) -> Notice {
     Notice::IssueNew(Issue { id, ..issue(title) })
 }

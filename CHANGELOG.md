@@ -8,6 +8,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 - Schema version 43 adds `rules`, `rule_targets` and `rule_firings`, and the columns `notifications.firing_id` and `channels.issues`, which alert rules will use. They stay empty until alert rules are finished, and the `sql` tool can read them. The upgrade adds empty tables and columns with defaults, so it reads no stored row and takes no time.
 
+### Fixed
+
+- An issue digest, by e-mail or Slack, and a single issue's Slack message show each issue's title on its own line, with line breaks and other control characters replaced by spaces. A title that held a line break could put a line of its own, such as a link, into the message.
+
 ## 0.9.1 (2026-12-18)
 
 ### Added
