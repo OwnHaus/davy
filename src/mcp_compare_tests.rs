@@ -254,7 +254,7 @@ async fn a_service_reads_spans_only_and_distribution_adds_the_bins() {
     assert_eq!(v["cohorts"][0]["bins"].as_array().unwrap().len() + 1, edges);
     assert_eq!(
         v["notes"].as_array().unwrap().last().unwrap(),
-        "nothing in any source matched \"web\": a value matches byte for byte, case included, and release_health and span_stats list the values to compare."
+        "nothing in any source matched \"web\": a value matches byte for byte, case included, so check its spelling against what your apps send."
     );
 }
 

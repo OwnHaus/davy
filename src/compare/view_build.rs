@@ -353,7 +353,7 @@ fn notes(resolved: &Resolved, cohorts: &[Cohort], users_cut: bool, read: Coverag
             ""
         };
         notes.push(format!(
-            "nothing in any source matched {}{read}: a value matches byte for byte, case included, and release_health and span_stats list the values to compare.",
+            "nothing in any source matched {}{read}: a value matches byte for byte, case included, so check its spelling against what your apps send.",
             empty.join(", ")
         ));
     }

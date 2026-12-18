@@ -206,7 +206,7 @@ if (compared.unscanned_to?.spans == null) {
   assert.equal(none.spans.count, 0)
 }
 const read = usersCut || compared.unscanned_to != null ? ' in what was read before a budget ran out' : ''
-assert.ok(compared.notes.includes(`nothing in any source matched "e2e@1"${read}: a value matches byte for byte, case included, and release_health and span_stats list the values to compare.`), compared.notes.join('\n'))
+assert.ok(compared.notes.includes(`nothing in any source matched "e2e@1"${read}: a value matches byte for byte, case included, so check its spelling against what your apps send.`), compared.notes.join('\n'))
 
 const fixed = await call('mark_fixed', { issue_id: issue, release: 'e2e@2' })
 assert.deepEqual(fixed, { text: `issue ${issue} resolved in release e2e@2`, isError: false })

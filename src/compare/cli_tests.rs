@@ -222,7 +222,7 @@ fn what_a_read_left_out_goes_to_stderr() {
     let hot = data("compare-cli-notes", true);
     let releases = ["release", "1.5.0", "9.9.9", "--project", "shop"];
     let nothing = "nothing in any source matched \"9.9.9\"";
-    let rest = ": a value matches byte for byte, case included, and release_health and span_stats list the values to compare.";
+    let rest = ": a value matches byte for byte, case included, so check its spelling against what your apps send.";
     let kept_2_days = [&releases[..], &["--error-retention-days", "2"]].concat();
     let (_, err) = run(&hot, &kept_2_days);
     let from = "errors from 2025-11-21T01:00:00Z, as nothing older is kept\n\
@@ -541,7 +541,7 @@ fn projects_compare_side_by_side() {
     assert_eq!(
         err,
         format!(
-            "{PERCENTILES}\n{FEW}\nnothing in any source matched \"api\": a value matches byte for byte, case included, and release_health and span_stats list the values to compare.\n"
+            "{PERCENTILES}\n{FEW}\nnothing in any source matched \"api\": a value matches byte for byte, case included, so check its spelling against what your apps send.\n"
         )
     );
 }

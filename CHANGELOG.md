@@ -12,6 +12,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ### Changed
 
+- When a compared value matches nothing, `davy compare` and `compare_cohorts` say to check its spelling against what your apps send, where they named the tools that list the values.
 - The SQLite built into the binary is 3.55.0, from 3.54.1. The database file format stays the same, so an upgrade or a rollback to 0.9.0 opens the same store.
 
 ### Fixed

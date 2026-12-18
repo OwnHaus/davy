@@ -334,7 +334,7 @@ fn a_value_that_matched_nothing_is_named() {
     assert_eq!(nothing.spans.as_ref().unwrap().count, 0);
     assert_eq!(
         v.notes.last().unwrap(),
-        "nothing in any source matched \"1.5.O\": a value matches byte for byte, case included, and release_health and span_stats list the values to compare."
+        "nothing in any source matched \"1.5.O\": a value matches byte for byte, case included, so check its spelling against what your apps send."
     );
 }
 
@@ -369,7 +369,7 @@ fn a_spent_budget_leaves_the_users_out_and_says_where_it_stopped() {
         v.notes[2..],
         [
             "users are left out of every cohort: counting them took longer than the 1 s the errors, sessions and users have, and a shorter window brings them back.",
-            "nothing in any source matched \"9.9.9\" in what was read before a budget ran out: a value matches byte for byte, case included, and release_health and span_stats list the values to compare."
+            "nothing in any source matched \"9.9.9\" in what was read before a budget ran out: a value matches byte for byte, case included, so check its spelling against what your apps send."
         ]
     );
 }
@@ -619,7 +619,7 @@ fn users_cut_alone_says_nothing_matched_only_in_what_was_read() {
         v.notes[2..],
         [
             "users are left out of every cohort: counting them took longer than the 1 s the errors, sessions and users have, and a shorter window brings them back.",
-            "nothing in any source matched \"9.9.9\" in what was read before a budget ran out: a value matches byte for byte, case included, and release_health and span_stats list the values to compare."
+            "nothing in any source matched \"9.9.9\" in what was read before a budget ran out: a value matches byte for byte, case included, so check its spelling against what your apps send."
         ]
     );
 }
