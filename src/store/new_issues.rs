@@ -37,13 +37,24 @@ pub struct NewIssues {
     per_hour: u32,
     /// What to warn of once the batch that counted it is stored.
     pub(super) reached: Vec<String>,
+    /// Set with `--unstable-rules`: the writer decides the rules of an
+    /// event that opens or reopens an issue, see src/rules/writer.rs. It
+    /// rides here as this is the writer's state that reaches
+    /// `store::add`.
+    pub(super) rules: Option<crate::rules::writer::OnEvents>,
 }
 impl NewIssues {
     pub fn new(per_hour: u32) -> Self {
         Self {
             per_hour,
             reached: Vec::new(),
+            rules: None,
         }
+    }
+    /// The same, deciding rules on events when `rules` is set.
+    #[must_use]
+    pub fn with_rules(self, rules: Option<crate::rules::writer::OnEvents>) -> Self {
+        Self { rules, ..self }
     }
     /// Warns of each project that reached the cap in the batch just
     /// stored.

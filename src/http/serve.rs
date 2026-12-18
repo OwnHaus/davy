@@ -136,6 +136,8 @@ impl Flusher {
 struct Outbound {
     mailing: alert::confirm_task::Mailing,
     reach: net::Reach,
+    /// Whether rules' notices are sent, see `--unstable-rules`.
+    rules: bool,
 }
 
 impl Outbound {
@@ -143,6 +145,7 @@ impl Outbound {
         Self {
             mailing,
             reach: options.reach,
+            rules: options.rules,
         }
     }
 }
@@ -152,7 +155,11 @@ fn tasks(
     data: &std::path::Path,
     sender: &store::Sender,
     retention: crate::retention::Defaults,
-    Outbound { mailing, reach }: Outbound,
+    Outbound {
+        mailing,
+        reach,
+        rules,
+    }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
     (log_writer, traces, status): (&LogWriter, &TraceWriter, Arc<StatusCache>),
@@ -181,7 +188,7 @@ fn tasks(
         alert::deliver::Transports::new(reach, mailing.smtp.clone())?,
         sender.clone(),
         NOTIFY_EVERY,
-        public_url.clone(),
+        (public_url.clone(), rules),
     );
     let confirmations = alert::confirm_task::run(
         store::open(data)?,
@@ -404,6 +411,9 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
+    /// Whether the writer decides alert rules on events, see
+    /// src/rules/writer.rs. Off unless `--unstable-rules`.
+    pub rules: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -421,7 +431,11 @@ pub async fn serve(
     let Secrets { token, smtp, oidc } = secrets;
     let data = claim.data();
     let early = options.self_report.then(|| Early::install(data));
-    let issues = store::new_issues::NewIssues::new(options.new_issues_per_hour);
+    let issues = store::new_issues::NewIssues::new(options.new_issues_per_hour).with_rules(
+        options
+            .rules
+            .then(|| crate::rules::writer::OnEvents::new(public_url)),
+    );
     // Before the writer starts, so these writes are alone; status, the
     // doctor and davy compare read them in their own processes.
     {

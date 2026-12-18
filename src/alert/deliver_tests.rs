@@ -144,7 +144,7 @@ async fn the_notifier_sends_a_channel_s_rows_in_order_and_marks_them_sent() {
         Transports::new(Reach::Any, None).unwrap(),
         writer.sender.clone(),
         Duration::from_millis(10),
-        url::Url::parse("https://davy.example/").unwrap(),
+        (url::Url::parse("https://davy.example/").unwrap(), false),
     ));
     let first = seen.recv().await.unwrap();
     let second = seen.recv().await.unwrap();
@@ -200,8 +200,8 @@ async fn waiting_issue_notices_survive_a_restart_and_reach_a_webhook_as_one_dige
     }
     let c = crate::store::open(&dir).unwrap();
     let public = url::Url::parse("https://davy.example/").unwrap();
-    assert_eq!(store::due(&c, 30_999, &public).unwrap().len(), 0);
-    let due = store::due(&c, 31_000, &public).unwrap();
+    assert_eq!(store::due(&c, 30_999, &public, false).unwrap().len(), 0);
+    let due = store::due(&c, 31_000, &public, false).unwrap();
     assert_eq!((due[0].id, due[0].merged.clone()), (1, vec![2]));
     let transports = Transports::new(Reach::Any, None).unwrap();
     assert_eq!(send(&transports, &due[0], 31_000).await, Ok(()));

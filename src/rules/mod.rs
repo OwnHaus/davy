@@ -9,6 +9,7 @@ pub mod read;
 pub mod store;
 pub mod view;
 pub mod words;
+pub mod writer;
 
 pub use condition::{Condition, EventFilter, Kind, Params, Window};
 

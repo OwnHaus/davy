@@ -227,7 +227,7 @@ fn an_email_has_the_plain_line_as_subject_and_the_details_in_its_body() {
         mail(Some("shop"), Notice::IssueRegressed(issue("<b> & x\r\nBcc: a@b.c")), 0),
         Mail {
             subject: "[shop] Issue regressed: <b> & x  Bcc: a@b.c".into(),
-            text: "[shop] Issue regressed: <b> & x\r\nBcc: a@b.c\n\ntitle: <b> & x\r\nBcc: a@b.c\nissue_id: 3\nlevel: error\nculprit: parseOrder(src/app.js)\nrelease: shop@2.0.0\nat: 1970-01-01T00:00:00Z\n".into(),
+            text: "[shop] Issue regressed: <b> & x  Bcc: a@b.c\n\ntitle: <b> & x  Bcc: a@b.c\nissue_id: 3\nlevel: error\nculprit: parseOrder(src/app.js)\nrelease: shop@2.0.0\nat: 1970-01-01T00:00:00Z\n".into(),
             message_id: "19.0".into(),
         }
     );
@@ -416,7 +416,7 @@ fn an_email_channel_is_listed_and_due_with_its_address() {
         .unwrap();
     assert_eq!(store::list(&c).unwrap()[0].to, "ops@example.com".to_owned());
     store::notify(&c, 1, &Notice::Test, 0).unwrap();
-    let due = store::due(&c, 0, &public_url()).unwrap();
+    let due = store::due(&c, 0, &public_url(), false).unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].channel, id);
     assert_eq!(
@@ -459,7 +459,7 @@ fn only_the_oldest_unsent_row_of_each_channel_is_due() {
     c.execute("UPDATE notifications SET next_at=5000 WHERE id=2", [])
         .unwrap();
     let due = |at| -> Vec<(i64, i64, &'static str)> {
-        store::due(&c, at, &public_url())
+        store::due(&c, at, &public_url(), false)
             .unwrap()
             .into_iter()
             .map(|d| {

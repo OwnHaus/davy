@@ -199,6 +199,8 @@ pub enum Notice {
         feedback: crate::feedback::Feedback,
     },
     Test,
+    /// A rule fired for the event that opened or reopened an issue.
+    RuleFired(Box<super::fired::Fired>),
 }
 
 /// The payload of an e-mail row: what the notifier puts in the message.
@@ -232,6 +234,12 @@ struct Webhook<'a> {
     quota: Option<&'a Quota>,
     #[serde(skip_serializing_if = "Option::is_none")]
     issue_cap: Option<&'a IssueCap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rule: Option<&'a super::fired::Rule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    firing: Option<&'a super::fired::Firing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -280,6 +288,7 @@ impl Notice {
             Self::IssueCap(_) => "issue.cap",
             Self::Feedback { .. } => "feedback",
             Self::Test => "test",
+            Self::RuleFired(_) => "rule.fired",
         }
     }
 
@@ -303,11 +312,13 @@ impl Notice {
         }
     }
 
-    /// The line of a Slack message, and below it a domain's hint.
+    /// The line of a Slack message, and below it a domain's hint or a
+    /// rule's severity and link.
     fn chat(&self, project: Option<&str>, at: Timestamp) -> String {
         let line = self.line(project, at);
         let hint = match self {
-            Self::MonitorExpiring(e) => e.hint(),
+            Self::MonitorExpiring(e) => e.hint().map(str::to_owned),
+            Self::RuleFired(f) => Some(f.below()),
             _ => None,
         };
         match hint {
@@ -317,7 +328,7 @@ impl Notice {
     }
 
     fn mail(&self, id: i64, project: Option<&str>, at: Timestamp) -> Mail {
-        let line = self.line(project, at);
+        let line = text::printable(&self.line(project, at), ' ').into_owned();
         let details = self
             .details(at)
             .into_iter()
@@ -326,7 +337,7 @@ impl Notice {
             .join("\n");
         let text = format!("{line}\n\n{details}\n");
         Mail {
-            subject: text::printable(&line, ' ').into_owned(),
+            subject: line,
             text,
             message_id: format!("{id}.{at}"),
         }
@@ -337,12 +348,12 @@ impl Notice {
         let mut lines = match self {
             Self::IssueNew(issue) | Self::IssueRegressed(issue) => {
                 let mut lines = vec![
-                    ("title", cut(&issue.title)),
+                    ("title", one_line(&issue.title)),
                     ("issue_id", issue.id.to_string()),
                     ("level", issue.level.clone()),
                 ];
-                lines.extend(issue.culprit.as_deref().map(|c| ("culprit", cut(c))));
-                lines.extend(issue.release.as_deref().map(|r| ("release", cut(r))));
+                lines.extend(issue.culprit.as_deref().map(|c| ("culprit", one_line(c))));
+                lines.extend(issue.release.as_deref().map(|r| ("release", one_line(r))));
                 lines
             }
             Self::MonitorDown(i) | Self::MonitorUp(i) => {
@@ -393,6 +404,7 @@ impl Notice {
                 ("resets_at", cap.resets_at.clone()),
             ],
             Self::Test => Vec::new(),
+            Self::RuleFired(f) => f.details(),
         };
         lines.push(("at", time::rfc3339_ms(at)));
         lines
@@ -401,6 +413,7 @@ impl Notice {
     fn webhook<'a>(&'a self, id: i64, project: Option<&'a str>, at: Timestamp) -> Webhook<'a> {
         let (issue, incident) = match self {
             Self::IssueNew(issue) | Self::IssueRegressed(issue) => (Some(issue), None),
+            Self::RuleFired(f) => (Some(&f.issue), None),
             Self::MonitorDown(incident) | Self::MonitorUp(incident) => (None, Some(incident)),
             Self::Feedback { .. }
             | Self::MonitorExpiring(_)
@@ -419,6 +432,10 @@ impl Notice {
         };
         let expiring = match self {
             Self::MonitorExpiring(e) => Some(e),
+            _ => None,
+        };
+        let fired = match self {
+            Self::RuleFired(f) => Some(f.as_ref()),
             _ => None,
         };
         let monitor = incident
@@ -449,10 +466,23 @@ impl Notice {
                 Self::IssueCap(cap) => Some(cap),
                 _ => None,
             },
+            rule: fired.map(|f| &f.rule),
+            firing: fired.map(|f| &f.firing),
+            link: fired.map(|f| f.link.as_str()),
         }
     }
 
-    /// The issue of an issue notice.
+    /// The firing a notice tells of, stored with its outbox rows.
+    #[must_use]
+    pub fn firing(&self) -> Option<i64> {
+        match self {
+            Self::RuleFired(f) => Some(f.firing.id),
+            _ => None,
+        }
+    }
+
+    /// The issue of an issue notice, which waits for a digest. A rule's
+    /// notice has its issue too, and is not digested.
     #[must_use]
     pub fn issue(&self) -> Option<&Issue> {
         match self {
@@ -465,6 +495,8 @@ impl Notice {
     /// at `at`.
     pub(super) fn line(&self, project: Option<&str>, at: Timestamp) -> String {
         let text = match self {
+            // Said as the design says it, `shop: "name" fired: ...`.
+            Self::RuleFired(f) => return f.line(project),
             Self::IssueNew(issue) => format!("New issue: {}", cut(&issue.title)),
             Self::IssueRegressed(issue) => format!("Issue regressed: {}", cut(&issue.title)),
             Self::MonitorDown(i) => {
@@ -517,8 +549,15 @@ fn client(feedback: &crate::feedback::Feedback) -> &str {
     feedback.client.as_deref().unwrap_or("an agent")
 }
 
-fn cut(s: &str) -> String {
+pub(super) fn cut(s: &str) -> String {
     s.chars().take(MAX_TEXT_CHARS).collect()
+}
+
+/// A sender's text as the value of one `name: value` line of an e-mail
+/// body: cut, with every control character a space, so a newline in it
+/// cannot start a line of its own, such as `link:`.
+pub(super) fn one_line(s: &str) -> String {
+    text::printable(&cut(s), ' ').into_owned()
 }
 
 /// Escaped so a title from an event cannot mention `@channel` or hide a link.

@@ -319,8 +319,8 @@ fn unsent(c: &Connection, channel: i64, class: &str) -> Result<i64> {
     Ok(c.query_row(
         "SELECT count(*) FROM notifications WHERE channel_id=?1 AND sent_at IS NULL AND failed_at IS NULL
            AND CASE WHEN type='monitor.digest' THEN 'sdk' WHEN type IN ('issue.new','issue.regressed','issue.cap') THEN 'issue'
-             WHEN type='monitor.expiring' THEN 'expiry' WHEN type='feedback' THEN 'feedback' ELSE 'operator' END
-           IN (?2, iif(?2='feedback','issue',NULL), iif(?2='feedback','operator',NULL), iif(?2='feedback','expiry',NULL))",
+             WHEN type IN ('rule.fired','rule.resolved') THEN 'rule' WHEN type='monitor.expiring' THEN 'expiry' WHEN type='feedback' THEN 'feedback' ELSE 'operator' END
+           IN (?2, iif(?2='feedback','issue',NULL), iif(?2='feedback','operator',NULL), iif(?2='feedback','expiry',NULL), iif(?2='feedback','rule',NULL))",
         params![channel, class],
         |r| r.get(0),
     )?)
@@ -332,6 +332,8 @@ fn lane_class(kind: &str) -> &'static str {
         "monitor.digest" => "sdk",
         // A DSN holder sets off issue.cap too, once an hour per project.
         "issue.new" | "issue.regressed" | "issue.cap" => "issue",
+        // Bounded by each rule's cap, and never behind a flood of issues.
+        "rule.fired" | "rule.resolved" => "rule",
         "feedback" => "feedback",
         // Hundreds of monitors behind one certificate warn at once, and a
         // down alert must never wait for room behind them.
@@ -342,22 +344,23 @@ fn lane_class(kind: &str) -> &'static str {
 
 /// Stores one notification row, or counts it as dropped when the channel
 /// already has [`MAX_UNSENT`] of its class: issue notices with the cap on
-/// new issues, SDK monitor notices, expiry warnings and the operator's own
-/// monitor and test notices each have their own. A dropped SDK notice counts in `sdk_dropped`, any other in
+/// new issues, SDK monitor notices, expiry warnings, rule notices and the
+/// operator's own monitor and test notices each have their own. A dropped SDK notice counts in `sdk_dropped`, any other in
 /// `dropped`. Feedback does not count against an alert, so it cannot push
 /// one out. The body holds the row's ID, so the row is stored first. An
 /// issue notice of a project is due when the channel's waiting issue rows
 /// are, or [`WINDOW_MS`] after `at` when none waits, and keeps its issue for
 /// a digest. Any other notice is due at once. `about` is the project the
-/// notice is about, by id and slug, whose removal deletes the row.
-fn queue(
+/// notice is about, by id and slug, whose removal deletes the row. False
+/// when the row was dropped.
+pub(super) fn queue(
     c: &Connection,
     channel: i64,
     kind: Kind,
     about: Option<(i64, &str)>,
     notice: &Notice,
     at: Timestamp,
-) -> Result<()> {
+) -> Result<bool> {
     let project = about.map(|(_, slug)| slug);
     let lane = lane(c, notice)?;
     let sdk = lane == "monitor.digest";
@@ -372,7 +375,7 @@ fn queue(
             _ => "UPDATE channels SET dropped=dropped+1 WHERE id=?1",
         };
         c.execute(count, [channel])?;
-        return Ok(());
+        return Ok(false);
     }
     let held = notice
         .issue()
@@ -385,11 +388,11 @@ fn queue(
         })
         .transpose()?;
     c.execute(
-        "INSERT INTO notifications(channel_id,type,payload,created_at,next_at,issue,project_id)
+        "INSERT INTO notifications(channel_id,type,payload,created_at,next_at,issue,project_id,firing_id)
          VALUES (?1,?2,'',?3,CASE WHEN ?2='monitor.digest' THEN coalesce((SELECT min(next_at) FROM notifications WHERE channel_id=?1 AND type='monitor.digest' AND sent_at IS NULL AND failed_at IS NULL AND attempts=0),?3+?5) WHEN ?4 IS NULL THEN ?3 ELSE coalesce((SELECT max(next_at)
            FROM notifications WHERE channel_id=?1 AND issue IS NOT NULL AND attempts=0
-           AND sent_at IS NULL AND failed_at IS NULL AND next_at>?3),?3+?5) END,?4,?6)",
-        params![channel, lane, at, held, WINDOW_MS, about.map(|(id, _)| id)],
+           AND sent_at IS NULL AND failed_at IS NULL AND next_at>?3),?3+?5) END,?4,?6,?7)",
+        params![channel, lane, at, held, WINDOW_MS, about.map(|(id, _)| id), notice.firing()],
     )?;
     let id = c.last_insert_rowid();
     c.execute(
@@ -399,7 +402,7 @@ fn queue(
             notice.render(if sdk { Kind::Webhook } else { kind }, id, project, at)?
         ],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 /// A notification ready to send.
@@ -420,17 +423,20 @@ pub struct Due {
 /// back an issue or another monitor alert, and feedback never holds back an
 /// alert. Issue rows that wait for their window hold back nothing. When
 /// their window ends they go out together, as one [`Digest`] when there are
-/// several, with links that start at `public_url`.
-pub fn due(c: &Connection, now: Timestamp, public_url: &Url) -> Result<Vec<Due>> {
+/// several, with links that start at `public_url`. A rule's notice is due
+/// only with `rules`, set by `--unstable-rules`; without it the row waits
+/// and holds back nothing.
+pub fn due(c: &Connection, now: Timestamp, public_url: &Url, rules: bool) -> Result<Vec<Due>> {
     let mut q = c.prepare(
         "SELECT n.id,ch.id,ch.kind,ch.url,ch.secret,n.payload,n.attempts,n.issue IS NOT NULL,n.type='monitor.digest'
          FROM channels ch JOIN notifications n ON n.id=(SELECT id FROM notifications
            WHERE channel_id=ch.id AND sent_at IS NULL AND failed_at IS NULL
+           AND (?2 OR type NOT IN ('rule.fired','rule.resolved'))
            AND (type<>'monitor.digest' OR (next_at<=?1 AND ch.sdk_next_at<=?1))
            ORDER BY issue IS NOT NULL AND attempts=0 AND next_at>?1,type='monitor.digest',type='monitor.expiring',type='feedback',id LIMIT 1)
          WHERE n.next_at<=?1 AND ch.confirmed_at IS NOT NULL ORDER BY n.id",
     )?;
-    let rows = q.query_map([now], |r| {
+    let rows = q.query_map(params![now, rules], |r| {
         Ok((
             [r.get::<_, i64>(0)?, r.get(1)?, r.get(6)?],
             r.get::<_, Kind>(2)?,

@@ -52,6 +52,15 @@ fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues, beat: &Bea
 pub(crate) fn write_batch(c: &mut Connection, batch: &[Write]) -> Vec<Outcome> {
     write(c, batch, &mut NewIssues::default(), &Beat::default())
 }
+/// [`write`] with `issues` kept by the caller across batches.
+#[cfg(test)]
+pub(crate) fn write_batch_with(
+    c: &mut Connection,
+    batch: &[Write],
+    issues: &mut NewIssues,
+) -> Vec<Outcome> {
+    write(c, batch, issues, &Beat::default())
+}
 
 /// Runs `jobs` in one transaction. `issues` warns of the caps it reached
 /// once it is stored, and forgets them when it rolls back. `beat` hears

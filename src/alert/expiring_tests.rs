@@ -197,7 +197,7 @@ fn a_down_alert_goes_out_before_the_expiry_warnings_queued_ahead_of_it() {
     let c = outbox("monitor.expiring", 3);
     super::store::notify(&c, 1, &down(), AT).unwrap();
     let public = url::Url::parse("https://davy.example/").unwrap();
-    let due = super::store::due(&c, AT, &public).unwrap();
+    let due = super::store::due(&c, AT, &public, false).unwrap();
     assert_eq!(due.iter().map(|d| d.id).collect::<Vec<_>>(), [4]);
 }
 

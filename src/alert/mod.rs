@@ -11,11 +11,15 @@ pub mod digest;
 mod digest_tests;
 #[cfg(test)]
 mod expiring_tests;
+pub mod fired;
+#[cfg(test)]
+mod fired_tests;
 pub mod mail;
 #[cfg(test)]
 mod mail_tests;
 mod monitor_digest;
 mod notice;
+pub mod rule_queue;
 pub mod store;
 #[cfg(test)]
 mod tests;

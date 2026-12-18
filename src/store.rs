@@ -31,9 +31,9 @@ pub use reads::{
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::path::Path;
 use tokio::sync::oneshot;
-#[cfg(test)]
-pub(crate) use writer::write_batch;
 pub use writer::{Queued, Refused, Writer, queue, queue_and_wait, submit, sweep_every};
+#[cfg(test)]
+pub(crate) use writer::{write_batch, write_batch_with};
 
 /// The queue of jobs from people in the web UI, apart from ingest, so a full
 /// ingest queue does not refuse a login.
@@ -301,7 +301,7 @@ fn add<'a>(
         } else {
             alert::Notice::IssueRegressed(issue)
         };
-        alert::store::notify(c, project, &notice, e.received_at)?;
+        crate::rules::writer::on_issue(c, project, &notice, e, issues.rules.as_ref())?;
     }
     Ok(())
 }

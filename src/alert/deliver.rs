@@ -79,19 +79,20 @@ pub async fn send(transports: &Transports, due: &Due, now: Timestamp) -> Result<
 /// Every `period`, sends the due rows from `c`, one at a time per channel,
 /// and marks each through `writer`. A channel stays busy until its result is
 /// stored, so a row is not sent twice by one server. A digest links to the
-/// web UI at `public_url`. Runs until aborted.
+/// web UI at `public_url`. Rules' notices go out only with `rules`. Runs
+/// until aborted.
 pub async fn run(
     c: Connection,
     transports: Transports,
     writer: crate::store::Sender,
     period: Duration,
-    public_url: url::Url,
+    (public_url, rules): (url::Url, bool),
 ) {
     tasks::poll(
         "notifier",
         period,
         usize::MAX,
-        move || store::due(&c, time::now_ms(), &public_url),
+        move || store::due(&c, time::now_ms(), &public_url, rules),
         |due| due.channel,
         |due| deliver(transports.clone(), due, writer.clone()),
     )
