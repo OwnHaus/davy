@@ -141,10 +141,13 @@ impl Notices {
         Some(Join::Start(rx, permit, tx))
     }
 
-    /// Ends the flight of `key` with `read`: keeps the page, leaves the
-    /// flights, frees the permit and only then wakes the waiters, so a
-    /// waiter that got its page finds the permit free.
+    /// Ends the flight of `key` with `read`: frees the permit, keeps the
+    /// page, leaves the flights and only then wakes the waiters, so a
+    /// request that finds the page, kept or sent, finds the permit free.
+    /// The flight stays open until the page is kept, so a request for
+    /// `key` in between waits for it instead of reading it again.
     fn land(&self, key: Key, read: Read, permit: OwnedSemaphorePermit, tx: &Sender) {
+        drop(permit);
         if let Ok(Some(body)) = &read {
             lock(&self.kept).put(key, Arc::clone(body));
         }
@@ -154,7 +157,6 @@ impl Notices {
             flights.remove(&key);
         }
         drop(flights);
-        drop(permit);
         tx.send_replace(Some(read));
     }
 }
