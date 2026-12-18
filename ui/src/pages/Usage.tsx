@@ -14,6 +14,7 @@ import { Activity } from "../parts/Activity";
 import { Forecast } from "../parts/Forecast";
 import { Outcomes } from "../parts/Outcomes";
 import { Savings } from "../parts/Savings";
+import { Tiles } from "../parts/Tiles";
 import { dayLabel } from "../parts/StackedArea";
 import { Stored } from "../parts/Stored";
 import type { UsageSearch } from "../search";
@@ -81,6 +82,11 @@ export function Usage() {
       <main className="page" aria-label="Usage" aria-busy={report.isFetching || savings.isFetching || days.isFetching}>
         <div className="col wide">
           <h1 className="ph">Usage{project ? <span className="of"> of {shown(project)}</span> : null}</h1>
+          <Part id="u-tiles" title="Last 7 days" sub="against the 7 before, bars per day for 14, UTC">
+            <Loaded q={activity} what="the days">
+              {(d) => <Tiles data={d} />}
+            </Loaded>
+          </Part>
           <Part id="u-disk" title="Disk" sub="the filesystem of the data directory">
             <Loaded q={report} what="the disk">
               {(r) => <DiskHeader r={r} />}

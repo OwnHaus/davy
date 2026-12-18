@@ -322,6 +322,17 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     await expect(page).toHaveURL(`${URL}/ui/usage?project=logs`);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Usage of logs");
 
+    // Four figures with a bar per day for 14 days; what the e2e projects sent
+    // today is in the first.
+    const tiles = page.getByRole("region", { name: /^Last 7 days/ });
+    await expect(tiles.locator(".tile")).toHaveCount(4);
+    await expect(tiles.locator(".tile").first().locator(".tlabel")).toHaveText("Accepted");
+    await expect(tiles.locator(".tile").first().locator(".tnum")).not.toHaveText("0");
+    for (const bars of await tiles.locator(".tbars").all()) {
+      await expect(bars).toHaveAttribute("aria-label", /per day, [A-Z][a-z]{2} \d{1,2} to today: /);
+      await expect(bars.locator(".tbar")).toHaveCount(14);
+    }
+
     // The disk's sizes and its day depend on the runner, so only the shape.
     const disk = page.getByRole("region", { name: /^Disk/ });
     await expect(disk.locator("dt").filter({ hasText: /^Full$/ })).toHaveCount(1);

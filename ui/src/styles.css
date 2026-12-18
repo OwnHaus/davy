@@ -608,6 +608,15 @@ table.iss th.lead, table.iss td.lead { padding-left: 14px; }
 .ph .of { font-weight: 400; color: var(--muted); }
 .ukv { grid-template-columns: 116px minmax(0, 1fr); }
 .usub { color: var(--muted); }
+.tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: 12px 14px 12px; border-radius: var(--r-card); background: var(--panel); }
+.tlabel { font-size: 12px; color: var(--muted); }
+.tnum { font-family: var(--font-display); font-size: 24px; font-weight: 650; letter-spacing: -.01em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.tdelta { font-size: 12px; color: var(--muted); line-height: 1.4; margin-bottom: 8px; }
+.tbars { display: flex; align-items: flex-end; gap: 3px; width: 100%; height: 30px; }
+.tbar { flex: 1 1 0; min-width: 0; border-radius: 2px; background: var(--h2); }
+.tbar.today { background: var(--h1); }
+.tbar.nil { background: var(--faint); opacity: .5; }
 .why { margin: 8px 0 0; max-width: 680px; line-height: 1.5; color: var(--muted); }
 .chead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-bottom: 10px; }
 .chead > :first-child { flex: 1 1 320px; }
