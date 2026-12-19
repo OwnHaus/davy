@@ -536,3 +536,86 @@ async fn the_compare_routes_reach_the_ui_as_serve_builds_it() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["values"][0]["value"], "shop", "{body}");
 }
+
+/// The jobs the tasks of [`tasks`] send are answered until a pass of the
+/// rules comes; gives whether one came.
+fn a_pass_of_the_rules_came(inbox: &crossbeam_channel::Receiver<store::Write>) -> bool {
+    while let Ok(w) = inbox.recv_timeout(Duration::from_secs(30)) {
+        let rules = matches!(w.job, store::Job::Rules(_));
+        drop(w.done.send(Ok(())));
+        if rules {
+            return true;
+        }
+    }
+    false
+}
+
+/// `serve` hands `--unstable-rules` to the evaluator: with it a pass of
+/// the rules reaches the writer, without it the rules task ends at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rules_are_evaluated_only_with_the_flag() {
+    use crate::rules::{State, fixture};
+    for rules in [true, false] {
+        let data = scratch(&format!("serve-rules-{rules}"));
+        let c = store::open(&data).unwrap();
+        fixture::fill(&c);
+        fixture::rule(
+            &c,
+            "issue.frequency",
+            fixture::frequency(3, "10m"),
+            &[1],
+            State::Live,
+        );
+        let log_writer =
+            LogWriter::start(logs::dir(&data), 30, logs::store::no_overrides()).unwrap();
+        let traces = TraceWriter::start_on(
+            crate::traces::store::dir(&data),
+            crate::traces::store::floor::roomy,
+        )
+        .unwrap();
+        let public = url::Url::parse("https://davy.example").unwrap();
+        let status = crate::http::status::cache(&data, &public).unwrap();
+        let outbound = Outbound {
+            mailing: alert::confirm_task::Mailing {
+                smtp: None,
+                confirm: false,
+            },
+            reach: net::Reach::Any,
+            rules,
+        };
+        let (sender, inbox) = crossbeam_channel::bounded(64);
+        let usage = Counter::default();
+        let (tasks, flusher) = tasks(
+            &data,
+            &sender,
+            crate::retention::Defaults::default(),
+            outbound,
+            &public,
+            &usage,
+            (&log_writer, &traces, status),
+        )
+        .unwrap();
+        let (_, task) = tasks.iter().find(|(name, _)| *name == "rules").unwrap();
+        if rules {
+            let answering = tokio::task::spawn_blocking(move || a_pass_of_the_rules_came(&inbox));
+            assert!(answering.await.unwrap());
+            assert!(!task.is_finished());
+        } else {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !task.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the rules task ends at once");
+            drop(inbox);
+        }
+        stop(tasks).await.unwrap();
+        flusher.stop().await.unwrap();
+        // The log and trace writers stop as `serve` stops them.
+        let writer = store::Writer::start(store::open(&data).unwrap(), 8).unwrap();
+        shut_down(log_writer, traces, &usage, writer).await.unwrap();
+        drop(c);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+}

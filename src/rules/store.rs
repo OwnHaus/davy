@@ -300,7 +300,9 @@ pub fn live_targets(
 
 /// Makes rule `id` live with `to`, or with the channels it tells, see
 /// [`live_targets`]. It keeps who made it, and a draft no longer expires.
-/// Gives the rule as it was.
+/// The firings its draft has open close without a word, so the next pass
+/// that reads the rule over its threshold opens one that is sent. Gives
+/// the rule as it was.
 pub fn make_live(
     c: &Connection,
     id: i64,
@@ -314,8 +316,15 @@ pub fn make_live(
     set_targets(c, id, targets.ids())?;
     c.prepare_cached("UPDATE rules SET state='live', expires_at=NULL WHERE id=?1")?
         .execute([id])?;
+    c.prepare_cached(CLOSE_DRAFTS)?.execute(params![id, now])?;
     Ok(Ok(found))
 }
+
+/// Closes the open draft firings of rule `?1` at `?2`, through the index
+/// of open firings, so weeks of closed drafts are not walked.
+pub(crate) const CLOSE_DRAFTS: &str =
+    "UPDATE rule_firings INDEXED BY rule_firings_open SET closed_at=?2
+     WHERE rule_id=?1 AND closed_at IS NULL AND outcome='draft'";
 
 /// Pauses live rule `id` at `now`, closing its open firings, as a paused
 /// rule is not evaluated. Gives the rule as it was.

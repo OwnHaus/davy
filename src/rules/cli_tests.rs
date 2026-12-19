@@ -122,6 +122,8 @@ fn without_the_flag_every_command_is_off_and_writes_nothing() {
         "pause 1",
         "resume 1",
         "remove 1",
+        "test 1",
+        "test --project shop --when issue.new",
     ] {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let ran = run(&mut out, &mut err, None, args(&data, words, false), NOW);

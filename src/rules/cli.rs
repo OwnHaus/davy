@@ -111,6 +111,9 @@ pub enum Rule {
         #[arg(long)]
         data: PathBuf,
     },
+    /// Prints what the evaluator would read of a rule now, from its ID or
+    /// the flags of add. Sends and stores nothing.
+    Test(Box<super::trial_cli::Test>),
     /// Removes a rule with its firings.
     Remove {
         /// The ID that `davy rule list` prints.
@@ -269,6 +272,7 @@ pub fn run(
         Rule::Pause { id, data } => change(out, &data, Change::Pause, id, now)?,
         Rule::Resume { id, data } => change(out, &data, Change::Resume, id, now)?,
         Rule::Remove { id, data } => remove(out, &data, id, now)?,
+        Rule::Test(t) => super::trial_cli::run(out, &t, now)?,
     }
     Ok(())
 }

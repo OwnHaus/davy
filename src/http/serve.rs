@@ -113,7 +113,7 @@ fn health(
     Ok(super::health::routes(health))
 }
 
-type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 8];
+type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 9];
 
 /// The usage flusher, stopped between two sends rather than aborted, so a
 /// job it sent is never left without an answer.
@@ -228,6 +228,7 @@ fn tasks(
             ("quotas", tokio::spawn(quotas)),
             ("status pages", tokio::spawn(super::status::keep(status))),
             ("rdap", rdap(data, sender, monitor::rdap_task::Task::new)?),
+            ("rules", crate::rules::evaluate::spawn(data, sender, rules)?),
         ],
         Flusher {
             stop,

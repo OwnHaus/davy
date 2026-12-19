@@ -18,6 +18,7 @@ use crate::{
     alert,
     event::{ErrorEvent, Timestamp},
     grouping::group,
+    rules::apply as rules,
 };
 use anyhow::Result;
 use latest::Latest;
@@ -413,6 +414,8 @@ pub enum Job {
     },
     /// What the quota gate refused, see src/quota.rs.
     Quota(crate::quota::Flush),
+    /// What a pass of the rule evaluator read, applied alone.
+    Rules(crate::rules::apply::Found),
 }
 impl Job {
     /// The project a job from a client writes to, which the writer skips
@@ -563,6 +566,7 @@ fn run<'a>(
         Job::Search { at, search } => Ok(Ok(crate::usage::savings::searches::add(c, *at, search)?)),
         Job::Drop(change) => crate::drops::apply(c, change),
         Job::Quota(flush) => Ok(Ok(crate::quota::write(c, flush)?)),
+        Job::Rules(found) => Ok(Ok(rules::apply(c, found, issues.rules.as_ref())?)),
         Job::Check {
             monitor,
             at,

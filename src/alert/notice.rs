@@ -201,6 +201,8 @@ pub enum Notice {
     Test,
     /// A rule fired for the event that opened or reopened an issue.
     RuleFired(Box<super::fired::Fired>),
+    /// A firing of a rule that counts is over.
+    RuleResolved(Box<super::fired::Fired>),
 }
 
 /// The payload of an e-mail row: what the notifier puts in the message.
@@ -289,6 +291,7 @@ impl Notice {
             Self::Feedback { .. } => "feedback",
             Self::Test => "test",
             Self::RuleFired(_) => "rule.fired",
+            Self::RuleResolved(_) => "rule.resolved",
         }
     }
 
@@ -315,11 +318,11 @@ impl Notice {
     /// The line of a Slack message, its control characters replaced so a
     /// title cannot start a line of its own, and below it a domain's hint
     /// or a rule's severity and link.
-    fn chat(&self, project: Option<&str>, at: Timestamp) -> String {
+    pub(crate) fn chat(&self, project: Option<&str>, at: Timestamp) -> String {
         let line = text::printable(&self.line(project, at), ' ').into_owned();
         let hint = match self {
             Self::MonitorExpiring(e) => e.hint().map(str::to_owned),
-            Self::RuleFired(f) => Some(f.below()),
+            Self::RuleFired(f) | Self::RuleResolved(f) => Some(f.below()),
             _ => None,
         };
         match hint {
@@ -405,7 +408,7 @@ impl Notice {
                 ("resets_at", cap.resets_at.clone()),
             ],
             Self::Test => Vec::new(),
-            Self::RuleFired(f) => f.details(),
+            Self::RuleFired(f) | Self::RuleResolved(f) => f.details(),
         };
         lines.push(("at", time::rfc3339_ms(at)));
         lines
@@ -414,7 +417,7 @@ impl Notice {
     fn webhook<'a>(&'a self, id: i64, project: Option<&'a str>, at: Timestamp) -> Webhook<'a> {
         let (issue, incident) = match self {
             Self::IssueNew(issue) | Self::IssueRegressed(issue) => (Some(issue), None),
-            Self::RuleFired(f) => (Some(&f.issue), None),
+            Self::RuleFired(f) | Self::RuleResolved(f) => (f.subject.issue(), None),
             Self::MonitorDown(incident) | Self::MonitorUp(incident) => (None, Some(incident)),
             Self::Feedback { .. }
             | Self::MonitorExpiring(_)
@@ -436,7 +439,7 @@ impl Notice {
             _ => None,
         };
         let fired = match self {
-            Self::RuleFired(f) => Some(f.as_ref()),
+            Self::RuleFired(f) | Self::RuleResolved(f) => Some(f.as_ref()),
             _ => None,
         };
         let monitor = incident
@@ -477,7 +480,7 @@ impl Notice {
     #[must_use]
     pub fn firing(&self) -> Option<i64> {
         match self {
-            Self::RuleFired(f) => Some(f.firing.id),
+            Self::RuleFired(f) | Self::RuleResolved(f) => Some(f.firing.id),
             _ => None,
         }
     }
@@ -497,7 +500,8 @@ impl Notice {
     pub(super) fn line(&self, project: Option<&str>, at: Timestamp) -> String {
         let text = match self {
             // Said as the design says it, `shop: "name" fired: ...`.
-            Self::RuleFired(f) => return f.line(project),
+            Self::RuleFired(f) => return f.line(project, false),
+            Self::RuleResolved(f) => return f.line(project, true),
             Self::IssueNew(issue) => format!("New issue: {}", cut(&issue.title)),
             Self::IssueRegressed(issue) => format!("Issue regressed: {}", cut(&issue.title)),
             Self::MonitorDown(i) => {

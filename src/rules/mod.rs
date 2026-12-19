@@ -3,10 +3,16 @@
 //! integrations" in docs/design.md. This module holds a rule as a person
 //! or an agent gives it, checked, with the limits every rule keeps.
 
+pub mod apply;
 pub mod cli;
 pub mod condition;
+pub mod evaluate;
+pub mod frequency;
+pub mod log_count;
 pub mod read;
 pub mod store;
+pub mod trial;
+pub mod trial_cli;
 pub mod view;
 pub mod words;
 pub mod writer;
@@ -274,5 +280,7 @@ impl Outcome {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod fixture;
 #[cfg(test)]
 mod tests;

@@ -1,6 +1,6 @@
 use super::{
     Kind, Notice,
-    fired::{Fired, Firing, Rule},
+    fired::{Fired, Firing, Rule, Subject},
     tests::issue,
 };
 use crate::rules::Severity;
@@ -17,10 +17,14 @@ fn fired(title: &str, regressed: bool) -> Notice {
                 "issue.new"
             },
             severity: Severity::Critical,
+            query: None,
         },
         firing: Firing::instant(812, 1_795_164_121_000),
-        issue: issue(title),
-        regressed,
+        subject: if regressed {
+            Subject::Regressed(issue(title))
+        } else {
+            Subject::New(issue(title))
+        },
         link: "https://davy.example/ui/issues/3".into(),
     }))
 }

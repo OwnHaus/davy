@@ -288,9 +288,9 @@ fn a_firing_id_is_never_used_twice() {
 }
 
 #[test]
-fn the_batches_of_firings_and_the_open_count_read_an_index() {
+fn the_batches_of_firings_the_open_count_and_closing_drafts_read_an_index() {
     let c = memory();
-    for sql in [FIRINGS_OF, CLOSED, super::super::read::OPEN] {
+    for sql in [FIRINGS_OF, CLOSED, super::super::read::OPEN, CLOSE_DRAFTS] {
         let mut q = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let unbound = rusqlite::params_from_iter(std::iter::repeat_n(
             rusqlite::types::Null,
@@ -305,7 +305,7 @@ fn the_batches_of_firings_and_the_open_count_read_an_index() {
             !plan.iter().any(|l| l.starts_with("SCAN rule_firings")),
             "{sql}: {plan:?}"
         );
-        let index = if sql == super::super::read::OPEN {
+        let index = if [super::super::read::OPEN, CLOSE_DRAFTS].contains(&sql) {
             "rule_firings_open"
         } else {
             "USING"

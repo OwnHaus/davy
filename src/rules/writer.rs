@@ -8,7 +8,7 @@ use super::{Condition, EventFilter, Kind, Outcome, Params, Severity, State};
 use crate::{
     alert::{
         self, Notice,
-        fired::{Fired, Firing, Rule as FiredRule},
+        fired::{Fired, Firing, Rule as FiredRule, Subject},
         rule_queue::Scope,
     },
     event::{ErrorEvent, Level, Timestamp},
@@ -31,6 +31,11 @@ impl OnEvents {
         Self {
             base: public_url.as_str().trim_end_matches('/').to_owned(),
         }
+    }
+
+    /// The public URL without its last `/`, where links start.
+    pub(super) fn base(&self) -> &str {
+        &self.base
     }
 }
 
@@ -130,10 +135,14 @@ fn fire(
                 name: rule.name,
                 kind: kind.as_str(),
                 severity: rule.severity,
+                query: None,
             },
             firing: Firing::instant(firing, at),
-            issue: issue.clone(),
-            regressed,
+            subject: if regressed {
+                Subject::Regressed(issue.clone())
+            } else {
+                Subject::New(issue.clone())
+            },
             link: format!("{}/ui/issues/{}", rules.base, issue.id),
         }));
         scope.fired(c, &targets, &fired, at)?;
@@ -235,6 +244,18 @@ pub fn capped(c: &Connection, id: i64, per_hour: u32, at: Timestamp) -> Result<b
 /// the `per_hour`-th sent one or at the first opened an hour before `at`,
 /// so drafts and suppressed firings older than the hour are never read.
 fn cap_read(c: &Connection, id: i64, per_hour: u32, at: Timestamp) -> Result<(bool, u32)> {
+    let (sent, read) = sent_read(c, id, per_hour, at)?;
+    Ok((sent >= per_hour, read))
+}
+
+/// The firings rule `id` sent in the hour before `at`, read as [`capped`]
+/// reads them, so `per_hour` at most.
+pub fn sent_in_hour(c: &Connection, id: i64, per_hour: u32, at: Timestamp) -> Result<u32> {
+    Ok(sent_read(c, id, per_hour, at)?.0)
+}
+
+/// [`sent_in_hour`], with the number of firings it read to know.
+fn sent_read(c: &Connection, id: i64, per_hour: u32, at: Timestamp) -> Result<(u32, u32)> {
     let mut q = c.prepare_cached(CAPPED)?;
     let mut rows = q.query([id])?;
     let (mut sent, mut read) = (0_u32, 0_u32);
@@ -246,11 +267,11 @@ fn cap_read(c: &Connection, id: i64, per_hour: u32, at: Timestamp) -> Result<(bo
         if row.get_ref(1)?.as_str()? == Outcome::Sent.as_str() {
             sent = sent.saturating_add(1);
             if sent >= per_hour {
-                return Ok((true, read));
+                break;
             }
         }
     }
-    Ok((false, read))
+    Ok((sent, read))
 }
 
 /// The firings of rule `?1`, newest first.

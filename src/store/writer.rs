@@ -16,7 +16,8 @@ const BATCH: usize = 64;
 const DEFERRED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Runs `batch`: every job in one transaction, but each [`Job::Usage`],
-/// [`Job::LogDays`], [`Job::TraceDays`], [`Job::Search`], [`Job::Quota`] and [`Job::Forget`] in
+/// [`Job::LogDays`], [`Job::TraceDays`], [`Job::Search`], [`Job::Quota`], [`Job::Rules`] and
+/// [`Job::Forget`] in
 /// one of its own, so counting and search history can neither roll back
 /// ingest nor be rolled back with it, and the slow checks of deleting a
 /// project's row do not keep ingest uncommitted.
@@ -32,6 +33,7 @@ fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues, beat: &Bea
                 | Job::TraceDays(_)
                 | Job::Search { .. }
                 | Job::Quota(_)
+                | Job::Rules(_)
                 | Job::Forget { .. }
         )
     });
