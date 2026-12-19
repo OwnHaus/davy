@@ -356,7 +356,7 @@ pub enum Job {
         /// The rows one send covered: one, or every row of a digest.
         ids: Vec<i64>,
         at: Timestamp,
-        result: Outcome,
+        result: alert::Sent,
     },
     /// A step of an e-mail recipient's confirmation, see src/alert/confirm.rs.
     Confirm(alert::confirm::Change),

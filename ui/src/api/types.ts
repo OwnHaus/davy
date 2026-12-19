@@ -370,7 +370,7 @@ export type MaintenancePage = {
  */
 windows: Array<MaintenanceListed>, };
 
-export type Kind = "webhook" | "slack" | "email";
+export type Kind = "webhook" | "slack" | "email" | "teams" | "pagerduty";
 
 export type Channel = { id: number, 
 /**

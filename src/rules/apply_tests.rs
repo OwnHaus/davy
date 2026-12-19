@@ -179,6 +179,53 @@ fn a_resolved_issue_closes_its_firing_at_once() {
 }
 
 #[test]
+fn a_firing_whose_issue_is_gone_still_resolves_at_its_pagerduty_targets() {
+    let c = memory();
+    c.execute_batch(
+        "INSERT INTO channels(id, project_id, kind, url, secret, created_at, confirmed_at) VALUES
+           (4, 1, 'pagerduty', 'https://events.pagerduty.com/v2/enqueue', 'k', 1, 1)",
+    )
+    .unwrap();
+    let id = rule(
+        &c,
+        "issue.frequency",
+        params(3, "10m"),
+        &[1, 4],
+        State::Live,
+    );
+    issue(&c, 1, "error", NOW - MINUTE);
+    events(&c, 1, &[NOW - 3 * MINUTE, NOW - 2 * MINUTE, NOW - MINUTE]);
+    pass(&c, id, NOW);
+    // Gone as no read of the issue finds it, whatever deleted it.
+    c.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM issues WHERE id=1")
+        .unwrap();
+    pass(&c, id, NOW + MINUTE);
+    assert_eq!(firings(&c, id)[0].2, Some(NOW + MINUTE));
+    // The webhook has nothing to name, PagerDuty closes its incident.
+    assert_eq!(told(&c), ["rule.fired"]);
+    let resolves: Vec<(i64, String, String)> = c
+        .prepare(
+            "SELECT channel_id, type, payload FROM notifications WHERE channel_id=4 ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let fired = resolves.first().map(|(_, kind, _)| kind.as_str());
+    assert_eq!(fired, Some("rule.fired"));
+    assert_eq!(
+        resolves.get(1),
+        Some(&(
+            4,
+            "rule.resolved".to_owned(),
+            r#"{"event_action":"resolve","dedup":"firing-1"}"#.to_owned()
+        ))
+    );
+    assert_eq!(resolves.len(), 2);
+}
+
+#[test]
 fn a_cut_read_changes_nothing_but_cut_at() {
     let c = memory();
     let id = flooded(&c);

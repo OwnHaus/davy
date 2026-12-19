@@ -218,8 +218,9 @@ impl Applied<'_> {
     }
 
     /// Closes `f` at `at`, and tells the rule's targets it is over when it
-    /// told them it fired. A frequency firing whose issue is gone tells
-    /// nothing, as there is nothing left to name.
+    /// told them it fired. A frequency firing whose issue is gone has
+    /// nothing left to name, so only its PagerDuty targets hear, by the
+    /// bare resolve that closes the incident it opened there.
     fn close(
         &mut self,
         c: &Connection,
@@ -232,6 +233,11 @@ impl Applied<'_> {
         let subject = match issue {
             Some(issue) => Subject::Frequent(issue),
             None if f.issue == 0 => Subject::Logs,
+            None if f.sent => {
+                return self
+                    .scope
+                    .closed(c, self.stored.rule.targets.ids(), f.id, at);
+            }
             None => return Ok(()),
         };
         if f.sent {

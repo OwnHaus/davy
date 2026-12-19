@@ -24,6 +24,9 @@ pub struct Incident {
     /// The monitor's name.
     pub name: String,
     pub reason: String,
+    /// When the incident started: with its ID, the incident PagerDuty
+    /// knows it by, which no later incident shares.
+    pub started_at: Timestamp,
     /// Set on a `monitor.down` a maintenance window held and the sweep
     /// sent once the window's run ended.
     pub released: Option<Released>,
@@ -199,10 +202,21 @@ pub enum Notice {
         feedback: crate::feedback::Feedback,
     },
     Test,
+    /// The resolve of the test notice of row `trigger`, which `davy channel
+    /// test` queues after it for a PagerDuty channel, so the test incident
+    /// closes.
+    TestResolved {
+        trigger: i64,
+    },
     /// A rule fired for the event that opened or reopened an issue.
     RuleFired(Box<super::fired::Fired>),
     /// A firing of a rule that counts is over.
     RuleResolved(Box<super::fired::Fired>),
+    /// An open firing that pausing or removing its rule closed, which only
+    /// a PagerDuty target hears of, as only there it opened an incident.
+    RuleClosed {
+        firing: i64,
+    },
 }
 
 /// The payload of an e-mail row: what the notifier puts in the message.
@@ -289,9 +303,9 @@ impl Notice {
             Self::QuotaReached(_) => "quota.reached",
             Self::IssueCap(_) => "issue.cap",
             Self::Feedback { .. } => "feedback",
-            Self::Test => "test",
+            Self::Test | Self::TestResolved { .. } => "test",
             Self::RuleFired(_) => "rule.fired",
-            Self::RuleResolved(_) => "rule.resolved",
+            Self::RuleResolved(_) | Self::RuleClosed { .. } => "rule.resolved",
         }
     }
 
@@ -312,6 +326,8 @@ impl Notice {
                 "unfurl_media": false,
             })),
             Kind::Email => serde_json::to_string(&self.mail(id, project, at)),
+            Kind::Teams => super::teams::notice(self, project, at),
+            Kind::PagerDuty => super::pagerduty::stored(self, id, project, at),
         }
     }
 
@@ -408,7 +424,9 @@ impl Notice {
                 ("resets_at", cap.resets_at.clone()),
             ],
             Self::Test => Vec::new(),
+            Self::TestResolved { trigger } => vec![("test_id", trigger.to_string())],
             Self::RuleFired(f) | Self::RuleResolved(f) => f.details(),
+            Self::RuleClosed { firing } => vec![("firing_id", firing.to_string())],
         };
         lines.push(("at", time::rfc3339_ms(at)));
         lines
@@ -424,7 +442,9 @@ impl Notice {
             | Self::QuotaWarn(_)
             | Self::QuotaReached(_)
             | Self::IssueCap(_)
-            | Self::Test => (None, None),
+            | Self::Test
+            | Self::TestResolved { .. }
+            | Self::RuleClosed { .. } => (None, None),
         };
         let feedback = match self {
             Self::Feedback { id, feedback } => Some(FeedbackBody { id: *id, feedback }),
@@ -481,6 +501,7 @@ impl Notice {
     pub fn firing(&self) -> Option<i64> {
         match self {
             Self::RuleFired(f) | Self::RuleResolved(f) => Some(f.firing.id),
+            Self::RuleClosed { firing } => Some(*firing),
             _ => None,
         }
     }
@@ -533,6 +554,10 @@ impl Notice {
                 cap.per_hour, cap.resets_at
             ),
             Self::Test => "Test notice from Davy".to_owned(),
+            Self::TestResolved { .. } => "Test notice from Davy, resolved".to_owned(),
+            Self::RuleClosed { firing } => {
+                format!("Firing {firing} closed, as its rule was paused or removed")
+            }
         };
         match project {
             Some(project) => format!("[{project}] {text}"),

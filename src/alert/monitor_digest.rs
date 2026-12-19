@@ -1,7 +1,7 @@
 //! A separate bounded lane for notices whose monitor was made with a public
 //! DSN. Operator alerts always pass it, including while it retries.
 
-use super::{Kind, Mail, digest::WINDOW_MS, notice::slack, store::Due};
+use super::{Kind, Mail, digest::WINDOW_MS, notice::slack, store::Due, teams::Card};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::Value;
@@ -52,6 +52,12 @@ pub fn render(c: &Connection, due: &mut Due, kind: Kind, now: i64) -> Result<()>
             text: format!("{line}\n"),
             message_id: format!("{}.sdk", due.id),
         })?,
+        Kind::Teams => {
+            let mut card = Card::new("Davy: SDK monitors");
+            card.words(&line);
+            card.render()?
+        }
+        Kind::PagerDuty => anyhow::bail!("a PagerDuty channel takes no monitor digest"),
     };
     Ok(())
 }

@@ -24,15 +24,20 @@ async fn receiver(status: StatusCode) -> (String, Seen) {
     (url, rx)
 }
 
+/// The public URL of the server under test.
+fn base() -> url::Url {
+    url::Url::parse("https://davy.example/").unwrap()
+}
+
 fn webhook(url: &str) -> Due {
     Due {
         id: 18,
         merged: Vec::new(),
         channel: 1,
-        to: Channel::Webhook {
+        to: Ok(Channel::Webhook {
             url: url.to_owned(),
             secret: Secret::load("a1".repeat(32)),
-        },
+        }),
         payload: r#"{"id":18,"type":"test"}"#.to_owned(),
     }
 }
@@ -45,7 +50,7 @@ fn header<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h str> {
 async fn a_webhook_gets_the_body_with_its_delivery_id_and_signature() {
     let (url, mut seen) = receiver(StatusCode::NO_CONTENT).await;
     let sent = send(
-        &Transports::new(Reach::Any, None).unwrap(),
+        &Transports::new(Reach::Any, None, base()).unwrap(),
         &webhook(&url),
         1_795_164_121_999,
     )
@@ -66,21 +71,26 @@ async fn a_webhook_gets_the_body_with_its_delivery_id_and_signature() {
 async fn slack_gets_no_signature_and_an_error_status_or_redirect_fails_the_send() {
     let (url, mut seen) = receiver(StatusCode::INTERNAL_SERVER_ERROR).await;
     let slack = Due {
-        to: Channel::Slack { url },
+        to: Ok(Channel::Slack { url }),
         ..webhook("")
     };
-    let sent = send(&Transports::new(Reach::Any, None).unwrap(), &slack, 0).await;
-    assert_eq!(sent, Err("HTTP 500".to_owned()));
+    let sent = send(
+        &Transports::new(Reach::Any, None, base()).unwrap(),
+        &slack,
+        0,
+    )
+    .await;
+    assert_eq!(sent, Err("HTTP 500".into()));
     let (headers, _) = seen.recv().await.unwrap();
     assert_eq!(header(&headers, "davy-signature"), None);
     let (url, _seen) = receiver(StatusCode::FOUND).await;
     let sent = send(
-        &Transports::new(Reach::Any, None).unwrap(),
+        &Transports::new(Reach::Any, None, base()).unwrap(),
         &webhook(&url),
         0,
     )
     .await;
-    assert_eq!(sent, Err("HTTP 302".to_owned()));
+    assert_eq!(sent, Err("HTTP 302".into()));
 }
 
 #[tokio::test]
@@ -89,12 +99,13 @@ async fn a_refused_connection_names_the_cause_but_not_the_url() {
     let url = format!("http://{}/hook/secret-path", listener.local_addr().unwrap());
     drop(listener);
     let error = send(
-        &Transports::new(Reach::Any, None).unwrap(),
+        &Transports::new(Reach::Any, None, base()).unwrap(),
         &webhook(&url),
         0,
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .error;
     assert!(error.contains("onnect"), "{error}");
     assert!(!error.contains("secret-path"), "{error}");
     assert!(!error.contains("127.0.0.1"), "{error}");
@@ -103,15 +114,15 @@ async fn a_refused_connection_names_the_cause_but_not_the_url() {
 #[tokio::test]
 async fn a_public_reach_sends_nothing_to_a_local_address() {
     let (url, mut seen) = receiver(StatusCode::OK).await;
-    let public = Transports::new(Reach::Public, None).unwrap();
+    let public = Transports::new(Reach::Public, None, base()).unwrap();
     let sent = send(&public, &webhook(&url), 0).await;
-    assert_eq!(sent, Err("address is not public".to_owned()));
+    assert_eq!(sent, Err("address is not public".into()));
     let port = url.split(':').nth(2).unwrap().split('/').next().unwrap();
     let by_name = format!("http://localhost:{port}/hook/secret-path");
     let slack = |url: &str| Due {
-        to: Channel::Slack {
+        to: Ok(Channel::Slack {
             url: url.to_owned(),
-        },
+        }),
         ..webhook(url)
     };
     let mut errors = Vec::new();
@@ -123,7 +134,7 @@ async fn a_public_reach_sends_nothing_to_a_local_address() {
     ] {
         errors.push(send(&public, &due, 0).await);
     }
-    let refused = Err("address is not public".to_owned());
+    let refused = Err("address is not public".into());
     assert_eq!(errors, vec![refused; 4]);
     assert!(seen.try_recv().is_err());
 }
@@ -141,10 +152,10 @@ async fn the_notifier_sends_a_channel_s_rows_in_order_and_marks_them_sent() {
     let writer = crate::store::Writer::start(crate::store::open(&dir).unwrap(), 8).unwrap();
     let notifier = tokio::spawn(run(
         crate::store::open(&dir).unwrap(),
-        Transports::new(Reach::Any, None).unwrap(),
+        Transports::new(Reach::Any, None, base()).unwrap(),
         writer.sender.clone(),
         Duration::from_millis(10),
-        (url::Url::parse("https://davy.example/").unwrap(), false),
+        false,
     ));
     let first = seen.recv().await.unwrap();
     let second = seen.recv().await.unwrap();
@@ -203,7 +214,7 @@ async fn waiting_issue_notices_survive_a_restart_and_reach_a_webhook_as_one_dige
     assert_eq!(store::due(&c, 30_999, &public, false).unwrap().len(), 0);
     let due = store::due(&c, 31_000, &public, false).unwrap();
     assert_eq!((due[0].id, due[0].merged.clone()), (1, vec![2]));
-    let transports = Transports::new(Reach::Any, None).unwrap();
+    let transports = Transports::new(Reach::Any, None, base()).unwrap();
     assert_eq!(send(&transports, &due[0], 31_000).await, Ok(()));
     let (headers, body) = seen.recv().await.unwrap();
     assert_eq!(header(&headers, "davy-delivery"), Some("1"));

@@ -1,7 +1,7 @@
 //! Channel rows. The tables are created by the migrations in `crate::store`.
 
 use super::{
-    Channel, Destination, Kind, Notice, Secret,
+    Channel, Destination, Failed, Kind, Notice, Secret, Sent,
     digest::{Digest, Entry, Held, WINDOW_MS},
     retry_after,
 };
@@ -42,7 +42,8 @@ pub fn add(
 ) -> Result<Added> {
     let secret = match to {
         Destination::Webhook(_) => Some(Secret::random()?),
-        Destination::Slack(_) | Destination::Email(_) => None,
+        Destination::PagerDuty { key, .. } => Some(key.clone()),
+        Destination::Slack(_) | Destination::Email(_) | Destination::Teams(_) => None,
     };
     let inserted = c.execute(
         "INSERT INTO channels(project_id,kind,url,secret,feedback,created_at,confirmed_at)
@@ -63,7 +64,8 @@ pub fn add(
     );
     Ok(Added {
         id: c.last_insert_rowid(),
-        secret,
+        // A PagerDuty key is the operator's own, and never shown again.
+        secret: secret.filter(|_| to.kind() == Kind::Webhook),
     })
 }
 
@@ -133,14 +135,21 @@ pub fn list(c: &Connection) -> Result<Vec<Listed>> {
     .collect()
 }
 
-/// Where a channel of `kind` with `url` sends: the host of a webhook or a
-/// Slack URL, the address of an e-mail channel.
+/// Where a channel of `kind` with `url` sends: the host of a webhook, a
+/// Slack or a Teams URL, the address of an e-mail channel, the region of a
+/// PagerDuty channel, or the host of a PagerDuty URL Davy did not store.
 pub fn to(kind: Kind, url: &str) -> Option<String> {
+    let host = || {
+        Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+    };
     match kind {
         Kind::Email => url.strip_prefix("mailto:").map(str::to_owned),
-        Kind::Webhook | Kind::Slack => Url::parse(url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned)),
+        Kind::Webhook | Kind::Slack | Kind::Teams => host(),
+        Kind::PagerDuty => super::pagerduty::Region::of(url)
+            .map(|r| r.as_str().to_owned())
+            .or_else(host),
     }
 }
 
@@ -182,9 +191,10 @@ pub fn notify_project(c: &Connection, project: i64, notice: &Notice, at: Timesta
 /// Whether [`notify`] would store `notice` for `project` on every channel
 /// it goes to, none of them full for its class, so it drops nothing.
 pub fn room(c: &Connection, project: i64, notice: &Notice) -> Result<bool> {
-    let class = lane_class(lane(c, notice)?);
-    for (id, _) in targets(c, project, true)? {
-        if unsent(c, id, class)? >= MAX_UNSENT {
+    let lane = lane(c, notice)?;
+    let class = lane_class(lane);
+    for (id, kind) in targets(c, project, true)? {
+        if kind.takes(lane) && unsent(c, id, class)? >= MAX_UNSENT {
             return Ok(false);
         }
     }
@@ -251,9 +261,11 @@ pub fn notify_feedback(c: &Connection, notice: &Notice, at: Timestamp) -> Result
     Ok(())
 }
 
-/// Queues a test notice for channel `id`. The inner error is a refusal: no
-/// such channel, or one whose recipient has not confirmed yet on a server
-/// that asks recipients.
+/// Queues a test notice for channel `id`, and for a PagerDuty channel its
+/// resolve after it. The inner error is a refusal: no
+/// such channel, one whose recipient has not confirmed yet on a server
+/// that asks recipients, or a PagerDuty channel whose outbox has no room
+/// for both, as a test incident whose resolve was dropped stays open.
 pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
     let Some((kind, project, confirmed, removing)) = c
         .query_row(
@@ -292,15 +304,27 @@ pub fn test(c: &Connection, id: i64, at: Timestamp) -> Result<Outcome> {
         // the test need not wait for its next poll.
         super::confirm::vouch(c, Some(id), at)?.map_err(anyhow::Error::msg)?;
     }
-    queue(
-        c,
-        id,
-        kind,
-        project.as_ref().map(|(p, slug)| (*p, slug.as_str())),
-        &Notice::Test,
-        at,
-    )?;
+    if kind == Kind::PagerDuty && unsent(c, id, "operator")? > MAX_UNSENT - 2 {
+        return Ok(Err(format!(
+            "channel {id} has no room for a test and its resolve, as its outbox is full: \
+             try again once it has sent"
+        )));
+    }
+    let about = project.as_ref().map(|(p, slug)| (*p, slug.as_str()));
+    let queued = queue(c, id, kind, about, &Notice::Test, at)?;
+    if queued && kind == Kind::PagerDuty {
+        // A PagerDuty test opens an incident; its resolve, sent next,
+        // closes it again.
+        let trigger = c.last_insert_rowid();
+        queue(c, id, kind, about, &Notice::TestResolved { trigger }, at)?;
+    }
     Ok(Ok(()))
+}
+
+/// Whether a channel of `kind` takes `notice` as [`queue`] would store it:
+/// PagerDuty takes no notice of a monitor made by check-ins, for one.
+pub(super) fn takes(c: &Connection, kind: Kind, notice: &Notice) -> Result<bool> {
+    Ok(kind.takes(lane(c, notice)?))
 }
 
 /// The type a notice is stored under: `monitor.digest` for a notice of a
@@ -363,6 +387,9 @@ pub(super) fn queue(
 ) -> Result<bool> {
     let project = about.map(|(_, slug)| slug);
     let lane = lane(c, notice)?;
+    if !kind.takes(lane) {
+        return Ok(false);
+    }
     let sdk = lane == "monitor.digest";
     // Each class has its own 100 rows, so a DSN holder who makes new issues
     // or flaps SDK monitors cannot crowd out a CLI or HTTP monitor notice.
@@ -412,7 +439,9 @@ pub struct Due {
     /// The other rows of a digest, marked with this one.
     pub merged: Vec<i64>,
     pub channel: i64,
-    pub to: Channel,
+    /// The channel, or why its stored row cannot be one, so the send fails
+    /// this row for good.
+    pub to: Result<Channel, String>,
     pub payload: String,
 }
 
@@ -425,7 +454,8 @@ pub struct Due {
 /// their window ends they go out together, as one [`Digest`] when there are
 /// several, with links that start at `public_url`. A rule's notice is due
 /// only with `rules`, set by `--unstable-rules`; without it the row waits
-/// and holds back nothing.
+/// and holds back nothing. So is every row of a Teams or PagerDuty
+/// channel, kinds that come with rules.
 pub fn due(c: &Connection, now: Timestamp, public_url: &Url, rules: bool) -> Result<Vec<Due>> {
     let mut q = c.prepare(
         "SELECT n.id,ch.id,ch.kind,ch.url,ch.secret,n.payload,n.attempts,n.issue IS NOT NULL,n.type='monitor.digest'
@@ -434,7 +464,8 @@ pub fn due(c: &Connection, now: Timestamp, public_url: &Url, rules: bool) -> Res
            AND (?2 OR type NOT IN ('rule.fired','rule.resolved'))
            AND (type<>'monitor.digest' OR (next_at<=?1 AND ch.sdk_next_at<=?1))
            ORDER BY issue IS NOT NULL AND attempts=0 AND next_at>?1,type='monitor.digest',type='monitor.expiring',type='feedback',id LIMIT 1)
-         WHERE n.next_at<=?1 AND ch.confirmed_at IS NOT NULL ORDER BY n.id",
+         WHERE n.next_at<=?1 AND ch.confirmed_at IS NOT NULL AND (?2 OR ch.kind NOT IN ('teams','pagerduty'))
+         ORDER BY n.id",
     )?;
     let rows = q.query_map(params![now, rules], |r| {
         Ok((
@@ -453,7 +484,7 @@ pub fn due(c: &Connection, now: Timestamp, public_url: &Url, rules: bool) -> Res
             id,
             merged: Vec::new(),
             channel,
-            to: channel_of(channel, kind, url, secret)?,
+            to: channel_of(channel, kind, url, secret),
             payload,
         };
         if issue && let Some((digest, merged)) = digest(c, channel, attempts, now)? {
@@ -468,20 +499,37 @@ pub fn due(c: &Connection, now: Timestamp, public_url: &Url, rules: bool) -> Res
     .collect()
 }
 
-fn channel_of(channel: i64, kind: Kind, url: String, secret: Option<String>) -> Result<Channel> {
+/// The channel a row goes to, or why it cannot be sent, which fails that
+/// row alone and leaves every other channel's rows due.
+fn channel_of(
+    channel: i64,
+    kind: Kind,
+    url: String,
+    secret: Option<String>,
+) -> Result<Channel, String> {
     Ok(match (kind, secret) {
         (Kind::Webhook, Some(secret)) => Channel::Webhook {
             url,
             secret: Secret::load(secret),
         },
         (Kind::Slack, _) => Channel::Slack { url },
+        (Kind::Teams, _) => Channel::Teams { url },
+        // A hand edit of the store can leave what is no key, which goes
+        // nowhere, as `davy doctor` says. Why it is none, its length, is for
+        // `davy channel add` to say, so the row's error leaves it out.
+        (Kind::PagerDuty, Some(key)) => Channel::PagerDuty {
+            url,
+            key: super::key::parse(key.as_bytes(), "it")
+                .map_err(|_why| format!("pagerduty channel {channel} has no valid key"))?,
+        },
+        (Kind::PagerDuty, None) => return Err(format!("pagerduty channel {channel} has no key")),
         (Kind::Email, _) => Channel::Email {
             to: url
                 .strip_prefix("mailto:")
-                .with_context(|| format!("e-mail channel {channel} has no mailto: URL"))?
+                .ok_or_else(|| format!("e-mail channel {channel} has no mailto: URL"))?
                 .to_owned(),
         },
-        (Kind::Webhook, None) => anyhow::bail!("webhook channel {channel} has no secret"),
+        (Kind::Webhook, None) => return Err(format!("webhook channel {channel} has no secret")),
     })
 }
 
@@ -535,22 +583,17 @@ fn digest(
 
 /// Records one attempt to send rows `ids` at `at`, every row of a digest
 /// alike. A failure keeps the error, cut to 200 characters, and schedules
-/// the next try or marks the row failed.
-pub fn delivered(
-    c: &Connection,
-    ids: &[i64],
-    at: Timestamp,
-    result: &Result<(), String>,
-) -> Result<()> {
+/// the next try or marks the row failed, at once for one no try can mend.
+pub fn delivered(c: &Connection, ids: &[i64], at: Timestamp, result: &Sent) -> Result<()> {
     for &id in ids {
         attempted(c, id, at, result)?;
     }
     Ok(())
 }
 
-fn attempted(c: &Connection, id: i64, at: Timestamp, result: &Result<(), String>) -> Result<()> {
+fn attempted(c: &Connection, id: i64, at: Timestamp, result: &Sent) -> Result<()> {
     super::monitor_digest::attempted(c, id, at)?;
-    let error = match result {
+    let (error, again) = match result {
         Ok(()) => {
             c.execute(
                 "UPDATE notifications SET attempts=attempts+1,sent_at=?2 WHERE id=?1",
@@ -558,7 +601,10 @@ fn attempted(c: &Connection, id: i64, at: Timestamp, result: &Result<(), String>
             )?;
             return Ok(());
         }
-        Err(e) => e.chars().take(MAX_ERROR_CHARS).collect::<String>(),
+        Err(Failed { error, again }) => (
+            error.chars().take(MAX_ERROR_CHARS).collect::<String>(),
+            *again,
+        ),
     };
     let Some(attempts) = c
         .query_row(
@@ -572,6 +618,7 @@ fn attempted(c: &Connection, id: i64, at: Timestamp, result: &Result<(), String>
     };
     let attempts = attempts.saturating_add(1);
     let wait = retry_after(u32::try_from(attempts).unwrap_or(u32::MAX))
+        .filter(|_| again)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     match wait {
         Some(wait) => c.execute(
@@ -595,9 +642,15 @@ impl ToSql for Kind {
 impl FromSql for Kind {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let s = value.as_str()?;
-        [Self::Webhook, Self::Slack, Self::Email]
-            .into_iter()
-            .find(|kind| kind.as_str() == s)
-            .ok_or_else(|| FromSqlError::Other(format!("unknown channel kind {s:?}").into()))
+        [
+            Self::Webhook,
+            Self::Slack,
+            Self::Email,
+            Self::Teams,
+            Self::PagerDuty,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == s)
+        .ok_or_else(|| FromSqlError::Other(format!("unknown channel kind {s:?}").into()))
     }
 }

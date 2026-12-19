@@ -70,6 +70,27 @@ impl Scope {
         Ok(())
     }
 
+    /// Queues the bare resolve of `firing`, a rule's, for each PagerDuty
+    /// channel of `targets` in the scope: the close of a firing whose issue
+    /// is gone, which no other kind can name, still closes the incident it
+    /// opened. A full outbox drops it and counts it in `dropped`.
+    pub fn closed(
+        &mut self,
+        c: &Connection,
+        targets: &[i64],
+        firing: i64,
+        at: Timestamp,
+    ) -> Result<()> {
+        let notice = Notice::RuleClosed { firing };
+        let slug = self.slug(c)?;
+        for &(id, kind, _) in &self.channels {
+            if kind == Kind::PagerDuty && targets.contains(&id) {
+                queue(c, id, kind, Some((self.project, &slug)), &notice, at)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Queues the built-in `notice` of an issue for every channel of the
     /// scope but those a rule's notice of the same event was stored for,
     /// and those set with `davy channel issues ID rules`.

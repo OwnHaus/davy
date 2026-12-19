@@ -1,6 +1,6 @@
 //! Issue notices that wait together and go out as one message.
 
-use super::{Issue, Kind, Mail, Notice, notice::slack};
+use super::{Issue, Kind, Mail, Notice, notice::slack, teams::Card};
 use crate::{event::Timestamp, text, time};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -9,7 +9,7 @@ use url::Url;
 /// deploy or a batch of test events makes its issues within seconds, and a
 /// new issue is not urgent enough to page in the first 30 s.
 pub const WINDOW_MS: i64 = 30_000;
-/// Slack and e-mail list this many issues, then link to the rest. With
+/// Slack, Teams and e-mail list this many issues, then link to the rest. With
 /// titles cut to 200 characters a Slack text stays far below the 40,000
 /// characters after which Slack cuts it.
 const LISTED: usize = 5;
@@ -91,7 +91,30 @@ impl Digest {
                 text: format!("{}\n", self.text(base)),
                 message_id: format!("{}.{}", self.id, self.at),
             }),
+            Kind::Teams => self.card(base).render(),
+            Kind::PagerDuty => Err(serde::ser::Error::custom(
+                "a PagerDuty channel takes no issue digest",
+            )),
         }
+    }
+
+    /// The Teams card: the line, then each listed issue with its link, as
+    /// [`Self::text`] has them.
+    fn card(&self, base: &str) -> Card {
+        let one = self.project().is_some();
+        let mut card = Card::new("Davy: new and regressed issues");
+        card.text(&self.line());
+        for entry in self.entries.iter().take(LISTED) {
+            let line = entry
+                .notice()
+                .line((!one).then_some(&entry.project), self.at);
+            card.text(&line);
+            card.link(&format!("Issue {}", entry.issue.id), &entry.link(base));
+        }
+        if let Some(more) = self.entries.len().checked_sub(LISTED).filter(|&n| n > 0) {
+            card.link(&format!("and {more} more"), &format!("{base}/ui/issues"));
+        }
+        card
     }
 
     fn webhook<'a>(&'a self, base: &str) -> Webhook<'a> {

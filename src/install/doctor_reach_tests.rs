@@ -42,7 +42,9 @@ fn public_reach_names_the_monitors_and_channels_it_refuses_by_id() {
          INSERT INTO channels(id,kind,url,created_at) VALUES
            (7,'webhook','http://10.0.0.8/hook',0),
            (8,'slack','https://hooks.slack.com/services/x',0),
-           (9,'email','mailto:ops@localhost',0);",
+           (9,'email','mailto:ops@localhost',0),
+           (11,'teams','https://10.0.0.9/workflow',0),
+           (12,'pagerduty','https://127.0.0.1/v2/enqueue',0);",
     )
     .unwrap();
     let sql = "SELECT id,url FROM monitors WHERE kind='http'";
@@ -56,7 +58,7 @@ fn public_reach_names_the_monitors_and_channels_it_refuses_by_id() {
             Status::Warn,
             "with --reach public, as given to doctor: checks and channels connect only to public \
              addresses that are not this host's own, so these fail with \"address is not public\" \
-             at every run: monitors 4, 5; channels 7",
+             at every run: monitors 4, 5; channels 7, 11",
             "give each monitor a public URL with davy monitor edit ID --url URL --data /var/lib/davy, \
              and replace each channel: davy channel remove ID --data /var/lib/davy, then add it with a public URL",
         )

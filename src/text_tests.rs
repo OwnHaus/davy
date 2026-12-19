@@ -8,6 +8,11 @@ fn control_characters_and_marks_that_reorder_text_are_replaced() {
 }
 
 #[test]
+fn a_line_or_paragraph_separator_is_replaced_as_a_newline_is() {
+    assert_eq!(printable("a\u{2028}b\u{2029}c\nd", ' '), "a b c d");
+}
+
+#[test]
 fn sizes_read_in_three_digits_and_powers_of_1000() {
     let cases = [
         (0, "0 B"),

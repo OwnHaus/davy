@@ -2,10 +2,15 @@
 //! not confirmed yet, which gets no alert until then. A channel waits only
 //! once the server asked recipients, and then only a recipient or the
 //! operator confirms it. One that waits on a server that never asked, from
-//! a database written before that rule, is confirmed by the server.
+//! a database written before that rule, is confirmed by the server. And
+//! each PagerDuty channel that can send nothing, as its stored URL is not
+//! an events host of PagerDuty or its key is not a key.
 
 use super::{Check, Status, not_ok, ok};
-use crate::alert::store::{self, Listed};
+use crate::alert::{
+    pagerduty::Region,
+    store::{self, Listed},
+};
 use rusqlite::hooks::{AuthContext, Authorization};
 use std::path::Path;
 
@@ -20,11 +25,15 @@ pub(super) fn channels(data: &Path, d: &str) -> Check {
         // The reader hides channel URLs from agent SQL. Doctor runs for the
         // operator, who may see the addresses, and runs only this query.
         c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
-        Ok((store::list(&c)?, crate::alert::confirm::asks(&c)?))
+        Ok((
+            store::list(&c)?,
+            crate::alert::confirm::asks(&c)?,
+            unsendable(&c)?,
+        ))
     }) {
-        Ok((channels, asks)) => {
+        Ok((channels, asks, unsendable)) => {
             let mails = data.join(super::SMTP_FILE).exists();
-            check(&channels, asks, mails, d)
+            with_unsendable(check(&channels, asks, mails, d), &unsendable, d)
         }
         Err(e) => not_ok(
             NAME,
@@ -33,6 +42,56 @@ pub(super) fn channels(data: &Path, d: &str) -> Check {
             format!("make {d} readable by the user doctor runs as"),
         ),
     }
+}
+
+/// The ids of the PagerDuty channels that can send nothing: one whose URL
+/// is not an events host of PagerDuty, where its key does not belong, or
+/// whose key is not 32 letters and digits, which PagerDuty refuses. Davy
+/// stores neither; a hand edit of the store can.
+fn unsendable(c: &rusqlite::Connection) -> rusqlite::Result<Vec<i64>> {
+    let mut q =
+        c.prepare("SELECT id,url,secret FROM channels WHERE kind='pagerduty' ORDER BY id")?;
+    let rows = q.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut ids = vec![];
+    for row in rows {
+        let (id, url, key) = row?;
+        let key = key.is_some_and(|k| crate::alert::key::parse(k.as_bytes(), "it").is_ok());
+        if Region::of(&url).is_none() || !key {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// `check`, or a warning naming the PagerDuty channels `ids`, followed by
+/// what `check` says and its fix when it is not ok.
+fn with_unsendable(check: Check, ids: &[i64], d: &str) -> Check {
+    let Some(first) = ids.first() else {
+        return check;
+    };
+    let names: Vec<String> = ids.iter().map(i64::to_string).collect();
+    let mut detail = format!(
+        "pagerduty channels that send nothing, as the stored URL is not an events host of PagerDuty \
+         or the key is not one: {}",
+        names.join(", ")
+    );
+    let mut fix = format!(
+        "remove channel {first} with davy channel remove {first} --data {d}, then add it again \
+         with davy channel add pagerduty --project SLUG --key-file FILE --unstable-rules --data {d}"
+    );
+    if check.status != Status::Ok {
+        detail = format!("{detail}; {}", check.detail);
+        if let Some(then) = check.fix {
+            fix = format!("{fix}; {then}");
+        }
+    }
+    not_ok(NAME, Status::Warn, detail, fix)
 }
 
 /// A warning naming each unconfirmed channel, else how many there are.

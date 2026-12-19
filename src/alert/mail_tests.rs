@@ -46,9 +46,9 @@ fn email(payload: String) -> Due {
         id: 19,
         merged: Vec::new(),
         channel: 1,
-        to: Channel::Email {
+        to: Ok(Channel::Email {
             to: "ops@example.com".into(),
-        },
+        }),
         payload,
     }
 }
@@ -59,6 +59,7 @@ fn down() -> String {
         monitor: 1,
         name: "API".into(),
         reason: "HTTP 503".into(),
+        started_at: 1_795_164_000_000,
         released: None,
     })
     .render(Kind::Email, 19, Some("shop"), 1_795_164_190_000)
@@ -67,7 +68,12 @@ fn down() -> String {
 
 fn transports(url: &str) -> Transports {
     let smtp = Smtp::new(url, "Davy <alerts@davy.example>").unwrap();
-    Transports::new(Reach::Any, Some(smtp)).unwrap()
+    Transports::new(
+        Reach::Any,
+        Some(smtp),
+        url::Url::parse("https://davy.example/").unwrap(),
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -109,7 +115,7 @@ async fn a_refused_recipient_fails_the_send_with_the_server_s_answer() {
     let (url, _seen) = server("550 no such user\r\n").await;
     assert_eq!(
         send(&transports(&url), &email(down()), 0).await,
-        Err("permanent error (550): no such user".to_owned())
+        Err("permanent error (550): no such user".into())
     );
 }
 
@@ -120,16 +126,21 @@ async fn a_server_that_never_answers_times_out() {
     let _held = tokio::spawn(async move { listener.accept().await });
     assert_eq!(
         send(&transports(&url), &email(down()), 0).await,
-        Err("timeout".to_owned())
+        Err("timeout".into())
     );
 }
 
 #[tokio::test]
 async fn without_an_smtp_server_an_email_row_fails() {
-    let none = Transports::new(Reach::Any, None).unwrap();
+    let none = Transports::new(
+        Reach::Any,
+        None,
+        url::Url::parse("https://davy.example/").unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         send(&none, &email(down()), 0).await,
-        Err("no SMTP server, set DAVY_SMTP_URL".to_owned())
+        Err("no SMTP server, set DAVY_SMTP_URL".into())
     );
 }
 

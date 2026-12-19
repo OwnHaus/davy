@@ -165,17 +165,7 @@ fn tasks(
     (log_writer, traces, status): (&LogWriter, &TraceWriter, Arc<StatusCache>),
 ) -> anyhow::Result<(Tasks, Flusher)> {
     let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
-    self_report::info(
-        "serve",
-        match reach {
-            net::Reach::Any => {
-                "--reach any: checks, webhooks and Slack channels may connect to any address"
-            }
-            net::Reach::Public => {
-                "--reach public: checks, webhooks and Slack channels connect only to public addresses that are not this host's own"
-            }
-        },
-    );
+    self_report::info("serve", alert::deliver::reach_line(reach, rules));
     let checker = monitor::check::run(
         store::open(data)?,
         monitor::check::readers(data)?,
@@ -185,10 +175,10 @@ fn tasks(
     );
     let notifier = alert::deliver::run(
         store::open(data)?,
-        alert::deliver::Transports::new(reach, mailing.smtp.clone())?,
+        alert::deliver::Transports::new(reach, mailing.smtp.clone(), public_url.clone())?,
         sender.clone(),
         NOTIFY_EVERY,
-        (public_url.clone(), rules),
+        rules,
     );
     let confirmations = alert::confirm_task::run(
         store::open(data)?,

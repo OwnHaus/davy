@@ -6,7 +6,7 @@ use super::{
 use crate::rules::Severity;
 
 /// Rule 7 fired for issue 3 at 2026-11-20T08:42:01Z with firing 812.
-fn fired(title: &str, regressed: bool) -> Notice {
+pub(super) fn fired(title: &str, regressed: bool) -> Notice {
     Notice::RuleFired(Box::new(Fired {
         rule: Rule {
             id: 7,

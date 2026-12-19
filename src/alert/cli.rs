@@ -1,16 +1,18 @@
 //! `davy channel`: where alerts go. Writes from its own process, like the
 //! other commands that change the database.
 
-use super::{Destination, EmailAddress, confirm, store};
+use super::{Destination, EmailAddress, Kind, confirm, store};
 use crate::{monitor::CheckUrl, text, time};
 use clap::{ArgGroup, Subcommand, ValueEnum};
+use rusqlite::OptionalExtension as _;
 use std::{borrow::Cow, io::Write, path::PathBuf};
 
 #[derive(Subcommand)]
 pub enum Channel {
     /// Adds a webhook, a Slack incoming webhook or an e-mail address for
     /// --project or --all. Prints the channel's ID, and for a webhook its
-    /// signing secret, shown only this once.
+    /// signing secret, shown only this once. A PagerDuty key is never
+    /// printed.
     Add(ChannelAdd),
     /// Prints each channel with its unsent, failed and dropped notices, the
     /// notices of monitors made by check-ins that it dropped, and whether
@@ -82,7 +84,7 @@ pub struct ChannelAdd {
     /// How alerts are sent.
     kind: ChannelKind,
     /// The URL of a webhook or Slack channel, or the address of an e-mail one.
-    to: String,
+    to: Option<String>,
     /// Alerts for this project slug only.
     #[arg(long)]
     project: Option<String>,
@@ -94,6 +96,17 @@ pub struct ChannelAdd {
     feedback: bool,
     #[arg(long)]
     data: PathBuf,
+    /// The file that holds the integration key of a PagerDuty channel, or -
+    /// for standard input.
+    #[arg(long, hide = true)]
+    key_file: Option<PathBuf>,
+    /// The PagerDuty region of the service: us, the default, or eu.
+    #[arg(long, hide = true)]
+    region: Option<RegionArg>,
+    /// Turns on the kinds teams and pagerduty, which come with alert rules
+    /// and are not finished.
+    #[arg(long, hide = true)]
+    unstable_rules: bool,
 }
 
 /// What `davy channel issues` sets.
@@ -110,6 +123,17 @@ enum ChannelKind {
     Webhook,
     Slack,
     Email,
+    #[value(hide = true)]
+    Teams,
+    #[value(name = "pagerduty", hide = true)]
+    PagerDuty,
+}
+
+/// The `--region` of a PagerDuty channel.
+#[derive(Clone, Copy, ValueEnum)]
+enum RegionArg {
+    Us,
+    Eu,
 }
 
 pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
@@ -161,7 +185,9 @@ pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
 /// Removes channel `id` at `now` with its place in every alert rule, in
 /// one transaction, and prints each rule it took the channel from. A live
 /// rule left without a channel is paused, and that leaves a row in the
-/// ledger, as `davy rule pause` does.
+/// ledger, as `davy rule pause` does. A PagerDuty channel's outbox goes
+/// with it, resolves included, so the command says that incidents it
+/// opened stay open in PagerDuty.
 pub fn remove(
     out: &mut impl Write,
     data: &std::path::Path,
@@ -170,6 +196,9 @@ pub fn remove(
 ) -> anyhow::Result<()> {
     let mut c = crate::store::open(data)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let kind: Option<Kind> = tx
+        .query_row("SELECT kind FROM channels WHERE id=?1", [id], |r| r.get(0))
+        .optional()?;
     let untold = crate::rules::store::without_channel(&tx, id, now)?;
     anyhow::ensure!(store::remove(&tx, id)?, "no channel {id}");
     for rule in untold.iter().filter(|r| r.paused) {
@@ -202,6 +231,13 @@ pub fn remove(
             writeln!(out, "rule {} {name} no longer tells channel {id}", rule.id)?;
         }
     }
+    if kind == Some(Kind::PagerDuty) {
+        writeln!(
+            out,
+            "incidents channel {id} opened in PagerDuty stay open there, as Davy no longer \
+             sends their resolves: resolve them in PagerDuty"
+        )?;
+    }
     Ok(())
 }
 
@@ -209,18 +245,13 @@ pub fn remove(
 /// transaction, so a removal that commits in between cannot leave a
 /// channel the removal sweep has to find.
 fn add(out: &mut impl Write, args: &ChannelAdd) -> anyhow::Result<()> {
+    let to = destination(args)?;
     let mut c = crate::store::open(&args.data)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let project = match &args.project {
         Some(slug) => Some(crate::store::live_project(&tx, slug)?.map_err(anyhow::Error::msg)?),
         None => None,
     };
-    let to = match args.kind {
-        ChannelKind::Webhook => CheckUrl::parse(&args.to).map(Destination::Webhook),
-        ChannelKind::Slack => CheckUrl::parse(&args.to).map(Destination::Slack),
-        ChannelKind::Email => EmailAddress::parse(&args.to).map(Destination::Email),
-    }
-    .map_err(anyhow::Error::msg)?;
     let added = store::add(&tx, project, &to, args.feedback, time::now_ms())?;
     tx.commit()?;
     match added.secret {
@@ -228,6 +259,77 @@ fn add(out: &mut impl Write, args: &ChannelAdd) -> anyhow::Result<()> {
         None => writeln!(out, "{}", added.id)?,
     }
     Ok(())
+}
+
+/// Where the channel `args` adds sends, read before the transaction opens
+/// so a key read from standard input holds no lock.
+fn destination(args: &ChannelAdd) -> anyhow::Result<Destination> {
+    let kind = args
+        .kind
+        .to_possible_value()
+        .map(|v| v.get_name().to_owned());
+    let kind = kind.as_deref().unwrap_or("this");
+    let pagerduty = matches!(args.kind, ChannelKind::PagerDuty);
+    anyhow::ensure!(
+        args.unstable_rules || !matches!(args.kind, ChannelKind::Teams | ChannelKind::PagerDuty),
+        "a {kind} channel comes with alert rules, which are not finished, so it is off in this release"
+    );
+    anyhow::ensure!(
+        pagerduty || (args.key_file.is_none() && args.region.is_none()),
+        "--key-file and --region are for a pagerduty channel, and a {kind} channel takes neither"
+    );
+    let to = || {
+        args.to
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("a {kind} channel needs the URL or address it sends to"))
+    };
+    let url = |to: &str| CheckUrl::parse(to).map_err(anyhow::Error::msg);
+    Ok(match args.kind {
+        ChannelKind::Webhook => Destination::Webhook(url(to()?)?),
+        ChannelKind::Slack => Destination::Slack(url(to()?)?),
+        ChannelKind::Email => {
+            Destination::Email(EmailAddress::parse(to()?).map_err(anyhow::Error::msg)?)
+        }
+        ChannelKind::Teams => {
+            let url = url(to()?)?;
+            anyhow::ensure!(
+                url.as_str().starts_with("https:"),
+                "the URL of a Teams workflow must be https"
+            );
+            Destination::Teams(url)
+        }
+        ChannelKind::PagerDuty => pagerduty_key(args)?,
+    })
+}
+
+/// The destination of a PagerDuty channel. Every refusal comes before the
+/// key is read.
+fn pagerduty_key(args: &ChannelAdd) -> anyhow::Result<Destination> {
+    anyhow::ensure!(
+        args.to.is_none(),
+        "a pagerduty channel takes no URL: Davy sends to the events host of --region, us or eu"
+    );
+    anyhow::ensure!(
+        !args.feedback,
+        "a pagerduty channel takes no --feedback: it gets the firings of rules, monitors going down and up, and tests"
+    );
+    let path = args.key_file.as_deref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "a pagerduty channel needs --key-file, the file that holds its integration key, or - for standard input"
+        )
+    })?;
+    let (key, warning) = super::key::read(path)?;
+    if let Some(warning) = warning {
+        // Standard output holds the channel's id alone, for scripts.
+        writeln!(std::io::stderr(), "{warning}")?;
+    }
+    Ok(Destination::PagerDuty {
+        region: match args.region {
+            Some(RegionArg::Eu) => super::pagerduty::Region::Eu,
+            Some(RegionArg::Us) | None => super::pagerduty::Region::Us,
+        },
+        key,
+    })
 }
 
 fn list(out: &mut impl Write, data: &std::path::Path, json: bool) -> anyhow::Result<()> {

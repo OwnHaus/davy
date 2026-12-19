@@ -223,7 +223,7 @@ fn removing_a_rule_leaves_no_row_of_it() {
         [id],
     )
     .unwrap();
-    let was = removing(&c, id, NOW).unwrap().unwrap();
+    let (was, _) = removing(&c, id, NOW).unwrap().unwrap();
     assert_eq!(was.id, id);
     // It is paused until its firings are gone, and its open one closed.
     assert_eq!(get(&c, id, NOW).unwrap().unwrap().rule.state, State::Paused);

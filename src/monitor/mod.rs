@@ -127,7 +127,7 @@ mod tcp_tls_tests;
 mod tests;
 mod tls;
 #[cfg(test)]
-mod tls_testing;
+pub(crate) mod tls_testing;
 #[cfg(test)]
 mod tls_tests;
 

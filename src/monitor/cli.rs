@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{text, time};
 use clap::{ArgGroup, Args, Subcommand};
+use rusqlite::OptionalExtension as _;
 use std::{
     borrow::Cow,
     io::{Read, Write},
@@ -253,13 +254,27 @@ pub fn run(
 }
 
 /// Removes a monitor and names each status page that loses its component,
-/// in one transaction, so the names are the pages the removal changed.
+/// in one transaction, so the names are the pages the removal changed. An
+/// incident it has open in PagerDuty is resolved there, as no
+/// `monitor.up` will come.
 fn remove(out: &mut impl Write, data: &Path, id: i64, now: i64) -> anyhow::Result<()> {
     let mut c = crate::store::open(data)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let pages = crate::status::store::monitor_removed(&tx, id, now)?;
+    let project: Option<i64> = tx
+        .query_row("SELECT project_id FROM monitors WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let lost = match project {
+        Some(project) => crate::alert::resolves::monitor_removed(&tx, id, project, now)?,
+        None => 0,
+    };
     anyhow::ensure!(store::remove(&tx, id)?, "no monitor {id}");
     tx.commit()?;
+    if let Some(line) = crate::alert::resolves::dropped(lost) {
+        writeln!(out, "{line}")?;
+    }
     for page in pages {
         writeln!(
             out,

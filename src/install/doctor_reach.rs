@@ -1,10 +1,10 @@
 //! The doctor check `reach`: the addresses checks and channels may connect
 //! to, as the `--reach` doctor was given sets them. Doctor cannot read the
 //! running server's flags, so the detail says which reach it judged with.
-//! With `public` it names each HTTP monitor and webhook or Slack channel
-//! whose URL the server refuses without asking DNS, and each TCP monitor
-//! whose host it refuses so, this host's own addresses included, as it
-//! fails at every run. It names each DNS monitor whose resolver it
+//! With `public` it names each HTTP monitor and webhook, Slack or Teams
+//! channel whose URL the server refuses without asking DNS, and each TCP
+//! monitor whose host it refuses so, this host's own addresses included,
+//! as it fails at every run. It names each DNS monitor whose resolver it
 //! refuses, the first nameserver of `/etc/resolv.conf` for a monitor
 //! without `--resolver`. It names them by id only, because a channel URL
 //! is a credential.
@@ -62,7 +62,13 @@ fn reading(data: &Path, reach: Reach, d: &str, resolv_conf: &Path) -> Check {
             http: refused(&c, "SELECT id,url FROM monitors WHERE kind='http'", &host)?,
             tcp: refused_tcp(&c, &host)?,
             dns: refused_dns(&c, &host, resolv_conf)?,
-            channels: refused(&c, "SELECT id,url FROM channels WHERE kind<>'email'", &host)?,
+            // A PagerDuty channel sends to a fixed host at a public
+            // address whatever --reach says, so only these follow it.
+            channels: refused(
+                &c,
+                "SELECT id,url FROM channels WHERE kind IN ('webhook','slack','teams')",
+                &host,
+            )?,
         })
     }) {
         Ok(refused) => check(&refused, d),

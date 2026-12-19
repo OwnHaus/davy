@@ -11,6 +11,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Fixed
 
 - An issue digest, by e-mail or Slack, and a single issue's Slack message show each issue's title on its own line, with line breaks and other control characters replaced by spaces. A title that held a line break could put a line of its own, such as a link, into the message.
+- The line and paragraph separators U+2028 and U+2029 are replaced as other control characters are, wherever Davy replaces those in a title, a name or other stored text before it puts it into a message or prints it, so neither can break a line in a client or terminal that reads them as one.
 
 ## 0.9.1 (2026-12-18)
 

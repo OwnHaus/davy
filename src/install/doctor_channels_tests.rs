@@ -113,3 +113,61 @@ fn a_channel_added_later_is_read_from_the_database_with_its_address() {
         "{check:?}"
     );
 }
+
+#[test]
+fn a_pagerduty_channel_that_can_send_nothing_warns_before_the_other_warning() {
+    let waits = || {
+        check(
+            &[channel(4, Kind::Email, "ops@example.com", false)],
+            false,
+            true,
+            D,
+        )
+    };
+    assert_eq!(
+        with_unsendable(waits(), &[2, 5], D),
+        not_ok(
+            NAME,
+            Status::Warn,
+            format!(
+                "pagerduty channels that send nothing, as the stored URL is not an events host of PagerDuty \
+                 or the key is not one: 2, 5; {}",
+                waits().detail
+            ),
+            format!(
+                "remove channel 2 with davy channel remove 2 --data /var/lib/davy, then add it again \
+                 with davy channel add pagerduty --project SLUG --key-file FILE --unstable-rules --data /var/lib/davy; {}",
+                waits().fix.unwrap()
+            ),
+        )
+    );
+    let fine = || ok(NAME, "1 channel, confirmed");
+    assert_eq!(with_unsendable(fine(), &[], D), fine());
+}
+
+/// A key of the right form, which no output of the check may show.
+const KEY: &str = "0123456789abcdefABCDEF0123456789";
+
+#[test]
+fn a_pagerduty_channel_edited_by_hand_is_read_without_showing_its_key() {
+    let dir = crate::test_support::scratch("doctor-channels");
+    let c = crate::store::open(&dir).unwrap();
+    for region in [Region::Us, Region::Eu, Region::Us] {
+        let to = crate::alert::Destination::PagerDuty {
+            region,
+            key: crate::alert::Secret::load(KEY.to_owned()),
+        };
+        store::add(&c, None, &to, false, 0).unwrap();
+    }
+    c.execute_batch(
+        "UPDATE channels SET url='https://attacker.example/v2/enqueue' WHERE id=1;
+         UPDATE channels SET secret='short' WHERE id=3;",
+    )
+    .unwrap();
+    drop(c);
+    let check = channels(&dir, D);
+    assert_eq!(check.status, Status::Warn);
+    assert!(check.detail.ends_with("is not one: 1, 3"), "{check:?}");
+    let shown = serde_json::to_string(&check).unwrap();
+    assert!(!shown.contains(KEY) && !shown.contains("short"), "{shown}");
+}

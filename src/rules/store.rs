@@ -327,8 +327,13 @@ pub(crate) const CLOSE_DRAFTS: &str =
      WHERE rule_id=?1 AND closed_at IS NULL AND outcome='draft'";
 
 /// Pauses live rule `id` at `now`, closing its open firings, as a paused
-/// rule is not evaluated. Gives the rule as it was.
-pub fn pause(c: &Connection, id: i64, now: i64) -> Result<std::result::Result<Stored, String>> {
+/// rule is not evaluated. Gives the rule as it was and how many PagerDuty
+/// resolves a full outbox dropped.
+pub fn pause(
+    c: &Connection,
+    id: i64,
+    now: i64,
+) -> Result<std::result::Result<(Stored, usize), String>> {
     let Some(found) = get(c, id, now)? else {
         return Ok(Err(format!("no rule {id}")));
     };
@@ -341,18 +346,21 @@ pub fn pause(c: &Connection, id: i64, now: i64) -> Result<std::result::Result<St
             )));
         }
     }
-    paused(c, id, now)?;
-    Ok(Ok(found))
+    let dropped = paused(c, id, now)?;
+    Ok(Ok((found, dropped)))
 }
 
-fn paused(c: &Connection, id: i64, now: i64) -> Result<()> {
+/// Pauses rule `id`, closing its firings and queueing the PagerDuty resolves
+/// of those it told. Gives how many of those a full outbox dropped.
+fn paused(c: &Connection, id: i64, now: i64) -> Result<usize> {
+    let dropped = crate::alert::pagerduty::closing(c, id, now)?;
     c.prepare_cached("UPDATE rules SET state='paused' WHERE id=?1")?
         .execute([id])?;
     c.prepare_cached(
         "UPDATE rule_firings SET closed_at=?2 WHERE rule_id=?1 AND closed_at IS NULL",
     )?
     .execute(params![id, now])?;
-    Ok(())
+    Ok(dropped)
 }
 
 /// Makes paused rule `id` live again with the channels it tells. Gives the
@@ -379,13 +387,18 @@ pub fn resume(c: &Connection, id: i64, now: i64) -> Result<std::result::Result<S
 
 /// Starts to remove rule `id`: pauses it, so no pass adds a firing while
 /// [`delete_some`] deletes them, and keeps its expiry, so the sweep still
-/// finds a draft whose removal stopped half way. Gives the rule as it was.
-pub fn removing(c: &Connection, id: i64, now: i64) -> Result<std::result::Result<Stored, String>> {
+/// finds a draft whose removal stopped half way. Gives the rule as it was
+/// and how many PagerDuty resolves a full outbox dropped.
+pub fn removing(
+    c: &Connection,
+    id: i64,
+    now: i64,
+) -> Result<std::result::Result<(Stored, usize), String>> {
     let Some(found) = get(c, id, now)? else {
         return Ok(Err(format!("no rule {id}")));
     };
-    paused(c, id, now)?;
-    Ok(Ok(found))
+    let dropped = paused(c, id, now)?;
+    Ok(Ok((found, dropped)))
 }
 
 /// A batch of up to ?2 firings of rule ?1, found through
@@ -449,6 +462,8 @@ pub fn without_channel(c: &Connection, channel: i64, now: i64) -> Result<Vec<Unt
             .query_row([id], |r| r.get(0))?;
         let pause = alone && state == State::Live.as_str();
         if pause {
+            // The channel this rule told alone is gone already, so it has no
+            // PagerDuty resolve left to drop.
             paused(c, id, now)?;
         }
         untold.push(Untold {

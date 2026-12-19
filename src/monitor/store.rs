@@ -406,6 +406,7 @@ fn opened(
         monitor,
         name: name.to_owned(),
         reason,
+        started_at: at,
         released: None,
     };
     Ok(match hold {
@@ -434,6 +435,7 @@ fn resolved(
                     monitor,
                     name: name.to_owned(),
                     reason: r.get(1)?,
+                    started_at: r.get(2)?,
                     released: None,
                 };
                 Ok((incident, r.get::<_, Timestamp>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<Timestamp>>(4)?))

@@ -159,7 +159,10 @@ pub fn run(
         &left,
     )?;
     confirm(err, answer, args.yes, slug)?;
-    remove(&c, id, slug, time::now_ms())?.map_err(anyhow::Error::msg)?;
+    let lost = remove(&c, id, slug, time::now_ms())?.map_err(anyhow::Error::msg)?;
+    if let Some(line) = crate::alert::resolves::dropped(lost) {
+        writeln!(err, "{line}")?;
+    }
     print(out, id, slug, "removing", Some(&left))
 }
 
@@ -343,12 +346,14 @@ fn print(
 }
 
 /// Marks project `id` removed at `at_ms`, which revokes its key and stops
-/// its monitors and channels, and deletes the notices waiting to go out
+/// its monitors and channels, queues for the PagerDuty channels of all
+/// projects the resolve of each incident it leaves open there, and gives
+/// how many of those a full outbox dropped, and deletes the notices waiting to go out
 /// about it or on its channels, those queued before migration 32 included,
 /// and its drop rules, in one transaction with its ledger row. The rest
 /// waits for [`sweep`], so the transaction stays small at any size. A project another run marked first leaves no
 /// row, and a project gone meanwhile is refused.
-pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<(), String>> {
+pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<usize, String>> {
     ledger::recorded_as(c, |tx| {
         let exists = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
@@ -359,7 +364,7 @@ pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<
             return Ok((Err(format!("unknown project {slug:?}")), None));
         }
         if !accepts(tx, id)? {
-            return Ok((Ok(()), None));
+            return Ok((Ok(0), None));
         }
         tx.execute(
             "INSERT INTO removed_projects(id, slug, removed_at) VALUES (?1, ?2, ?3)",
@@ -368,6 +373,9 @@ pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<
         // Its monitors' components show no data from now, and their times
         // leave the pages' `updated`.
         crate::status::store::project_changed(tx, id, at_ms)?;
+        // The channels of all projects outlive it, so PagerDuty hears there
+        // of each incident it leaves open, before its waiting rows go.
+        let lost = crate::alert::resolves::project_removed(tx, id, at_ms)?;
         tx.execute(UNSENT, [id])?;
         let shown = format!("[{slug}] ");
         tx.execute(
@@ -382,7 +390,7 @@ pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<
             summary: "removed the project and its data".to_owned(),
         };
         Ok((
-            Ok(()),
+            Ok(lost),
             Some(Entry::of(Who::Cli, "project_remove", what).destructive()),
         ))
     })

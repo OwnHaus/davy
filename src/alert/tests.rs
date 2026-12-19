@@ -144,6 +144,7 @@ pub(super) fn incident() -> Incident {
         monitor: 1,
         name: "API".into(),
         reason: "HTTP 503".into(),
+        started_at: 1_795_164_000_000,
         released: None,
     }
 }
@@ -294,6 +295,11 @@ pub(super) fn channel(c: &rusqlite::Connection, project: Option<i64>, kind: Kind
         Kind::Webhook => Destination::Webhook(url("https://hooks.example/x")),
         Kind::Slack => Destination::Slack(url("https://hooks.example/x")),
         Kind::Email => Destination::Email(EmailAddress::parse("ops@example.com").unwrap()),
+        Kind::Teams => Destination::Teams(url("https://teams.example/x")),
+        Kind::PagerDuty => Destination::PagerDuty {
+            region: pagerduty::Region::Us,
+            key: Secret::load("0123456789abcdefABCDEF0123456789".to_owned()),
+        },
     };
     store::add(c, project, &to, false, 0).unwrap().id
 }
@@ -428,9 +434,9 @@ fn an_email_channel_is_listed_and_due_with_its_address() {
     assert_eq!(due[0].channel, id);
     assert_eq!(
         due[0].to,
-        Channel::Email {
+        Ok(Channel::Email {
             to: "ops@example.com".into()
-        }
+        })
     );
 }
 
@@ -470,11 +476,13 @@ fn only_the_oldest_unsent_row_of_each_channel_is_due() {
             .unwrap()
             .into_iter()
             .map(|d| {
-                let kind = match d.to {
+                let kind = match d.to.unwrap() {
                     Channel::Webhook { secret, .. } if secret.as_str().len() == 64 => "webhook",
                     Channel::Webhook { .. } => "webhook without its secret",
                     Channel::Slack { .. } => "slack",
                     Channel::Email { .. } => "email",
+                    Channel::Teams { .. } => "teams",
+                    Channel::PagerDuty { .. } => "pagerduty",
                 };
                 (d.id, d.channel, kind)
             })
@@ -491,7 +499,7 @@ fn a_failed_row_waits_longer_each_time_then_fails_and_a_sent_row_stays_sent() {
     let c = memory();
     channel(&c, Some(1), Kind::Slack);
     store::notify(&c, 1, &Notice::Test, 0).unwrap();
-    let failure = Err("HTTP 500".to_owned());
+    let failure = Err("HTTP 500".into());
     let mut seen = Vec::new();
     for at in [1_000, 40_000, 110_000, 240_000, 500_000, 990_000] {
         store::delivered(&c, &[1], at, &failure).unwrap();
@@ -511,7 +519,7 @@ fn a_failed_row_waits_longer_each_time_then_fails_and_a_sent_row_stays_sent() {
         ]
     );
     store::notify(&c, 1, &Notice::Test, 0).unwrap();
-    store::delivered(&c, &[2], 1_000, &Err("x".repeat(300))).unwrap();
+    store::delivered(&c, &[2], 1_000, &Err("x".repeat(300).into())).unwrap();
     assert_eq!(row(&c, 2).4.unwrap().len(), 200);
     store::delivered(&c, &[2], 2_000, &Ok(())).unwrap();
     assert_eq!(row(&c, 2).0, 2);

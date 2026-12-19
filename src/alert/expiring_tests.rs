@@ -164,6 +164,7 @@ fn down() -> Notice {
         monitor: 1,
         name: "API".into(),
         reason: "HTTP 503".into(),
+        started_at: 1_795_164_000_000,
         released: None,
     })
 }

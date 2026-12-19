@@ -56,6 +56,7 @@ pub(super) fn release(c: &Connection, at: Timestamp) -> Result<()> {
                 monitor: r.get(2)?,
                 name: r.get(3)?,
                 reason: r.get(4)?,
+                started_at: r.get(6)?,
                 released: None,
             };
             Ok((r.get(0)?, incident, r.get(5)?, r.get(6)?))

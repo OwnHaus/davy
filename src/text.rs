@@ -18,10 +18,11 @@ pub fn printable(s: &str, with: char) -> Cow<'_, str> {
     }
 }
 
-/// A control character, C0 and C1, or a bidirectional mark, embedding,
-/// override or isolate.
+/// A control character, C0 and C1, a line or paragraph separator, which
+/// some readers break a line at as at a newline, or a bidirectional mark,
+/// embedding, override or isolate.
 fn hidden(c: char) -> bool {
-    c.is_control() || reorders(c)
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || reorders(c)
 }
 
 /// A bidirectional mark, embedding, override or isolate, or a zero-width
