@@ -1,7 +1,8 @@
 //! How span stats read one day: the hot index from its fast fields, one
-//! segment at a time, or from stored documents for an attribute; cold
-//! blocks from their columns frame when the query's hints are the whole
-//! query and the group is a column, else from their rows. Each span's
+//! segment at a time, or from stored documents for an attribute and for a
+//! release or environment on a day made before their fields; cold blocks
+//! from their columns frame when the query's hints are the whole query
+//! and the block holds the group's column, else from their rows. Each span's
 //! rate comes the same way: the day's rate column or the block's, or its
 //! stored attributes, so only a day or block made before Davy kept the
 //! rate leaves it out.
@@ -9,9 +10,12 @@
 use super::{
     super::{
         super::SpanStatus,
-        RATE, StoredSpan,
-        cold::{Columns, SpanFile},
-        schema, stored,
+        ENVIRONMENT, RATE, RELEASE, StoredSpan,
+        cold::{
+            Columns, SpanFile,
+            format::{Header, TAGS},
+        },
+        has_tags, schema, stored,
     },
     Only,
     cold::{Pass, Read},
@@ -59,14 +63,25 @@ pub(super) fn hot(
     };
     let query = day_query(window, m);
     let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
+    // A day made before the fields reads its spans' attributes, decided
+    // by its schema: a segment of a day with them has no column when no
+    // span of it has a value.
+    let tagged = has_tags(searcher.schema());
+    let field = match by {
+        By::Name => Some("name"),
+        By::Service => Some("service"),
+        By::Op => Some("op"),
+        By::Release if tagged => Some(RELEASE),
+        By::Environment if tagged => Some(ENVIRONMENT),
+        By::Release | By::Environment | By::Attribute(_) | By::Project => None,
+    };
     for (ord, seg) in (0..).zip(searcher.segment_readers()) {
         let w = (weight.as_ref(), deadline);
-        let whole = match by {
-            By::Name => texts(seg, w, "name", tally)?,
-            By::Service => texts(seg, w, "service", tally)?,
-            By::Op => texts(seg, w, "op", tally)?,
-            By::Project => projects(seg, w, tally)?,
-            By::Attribute(path) => attributes((&searcher, ord, seg), w, path, tally)?,
+        // The project, the one group of neither a text column nor a path.
+        let whole = match (field, by.path()) {
+            (Some(field), _) => texts(seg, w, field, tally)?,
+            (None, Some(path)) => attributes((&searcher, ord, seg), w, path, tally)?,
+            (None, None) => projects(seg, w, tally)?,
         };
         if !whole {
             return Ok(false);
@@ -205,18 +220,19 @@ fn attributes(
 fn add_span(tally: &mut Tally, by: &By, mut s: StoredSpan) {
     let (error, rate) = (s.status == SpanStatus::Error, s.kept_at());
     let attributes;
-    let value = match by {
-        By::Name => Some(s.name.as_str()),
-        By::Service => s.service.as_deref(),
-        By::Op => s.op.as_deref(),
-        By::Project => {
+    let value = match (by, by.path()) {
+        (_, Some(path)) => {
+            attributes = Value::Object(std::mem::take(&mut s.attributes));
+            return add_attribute(tally, &attributes, path, (s.duration, error, rate));
+        }
+        (By::Name, None) => Some(s.name.as_str()),
+        (By::Service, None) => s.service.as_deref(),
+        (By::Op, None) => s.op.as_deref(),
+        // The project, the one group left of neither a field nor a path.
+        (_, None) => {
             let key = KeyRef::Num(s.project_id.cast_unsigned());
             tally.add(Some(key), s.duration, error, Some(rate));
             return;
-        }
-        By::Attribute(path) => {
-            attributes = Value::Object(std::mem::take(&mut s.attributes));
-            return add_attribute(tally, &attributes, path, (s.duration, error, rate));
         }
     };
     tally.add(value.map(KeyRef::Text), s.duration, error, Some(rate));
@@ -237,6 +253,8 @@ enum Column {
     Service,
     Op,
     Project,
+    Release,
+    Environment,
 }
 
 impl Column {
@@ -246,7 +264,18 @@ impl Column {
             By::Service => Some(Self::Service),
             By::Op => Some(Self::Op),
             By::Project => Some(Self::Project),
+            By::Release => Some(Self::Release),
+            By::Environment => Some(Self::Environment),
             By::Attribute(_) => None,
+        }
+    }
+
+    /// Whether a block of header `h` holds the column: a release or an
+    /// environment only one with [`TAGS`], else its rows are read.
+    fn in_block(self, h: &Header) -> bool {
+        match self {
+            Self::Release | Self::Environment => h.bits & TAGS != 0,
+            Self::Name | Self::Service | Self::Op | Self::Project => true,
         }
     }
 }
@@ -274,7 +303,7 @@ pub(super) fn cold(
         |cols: &Columns, i: usize| (low..=high).contains(&cols.ends[i]) && m.has_hints(cols, i);
     for c in candidates {
         let project = files[c.file].project;
-        if let Some(column) = column {
+        if let Some(column) = column.filter(|col| col.in_block(&c.header)) {
             match pass.read(&mut files, c, SpanFile::columns)? {
                 Read::Stop => break,
                 Read::Left => {}
@@ -311,6 +340,14 @@ fn add_columns(
             Column::Service => cols.services[i].as_deref().map(KeyRef::Text),
             Column::Op => cols.ops[i].as_deref().map(KeyRef::Text),
             Column::Project => Some(KeyRef::Num(project)),
+            Column::Release => cols
+                .releases
+                .as_ref()
+                .and_then(|t| t.get(i))
+                .map(KeyRef::Text),
+            Column::Environment => (cols.environments.as_ref())
+                .and_then(|t| t.get(i))
+                .map(KeyRef::Text),
         };
         let error = cols.status(i) == SpanStatus::Error;
         let rate = cols.rates.as_ref().map(|r| r[i]);

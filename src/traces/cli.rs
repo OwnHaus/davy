@@ -80,8 +80,8 @@ pub struct Traces {
     /// segments only unless --all-spans.
     #[arg(long)]
     pub stats: bool,
-    /// With --stats, group by name (the default), service, op, project or
-    /// attributes.<path>.
+    /// With --stats, group by name (the default), service, op, project,
+    /// release, environment or attributes.<path>.
     #[arg(long, requires = "stats")]
     pub by: Option<String>,
     /// With --stats, what ranks the groups: p95 (the default), count,

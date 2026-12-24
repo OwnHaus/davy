@@ -68,7 +68,7 @@ pub(super) struct SearchSpans {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 pub(super) struct SpanStats {
-    /// Group by name (the default), service, op, project or attributes.<path>, such as attributes.http.route, the dots escaped or not.
+    /// Group by name (the default), service, op, project, release, environment or attributes.<path>, such as attributes.http.route, the dots escaped or not. release and environment are a span's sentry.release and sentry.environment, as attributes.sentry.release and attributes.sentry.environment are.
     by: Option<String>,
     /// Span query, see schema. Leave out to count every span. At most 1000 characters and 64 opening parentheses and NOTs together.
     query: Option<String>,

@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- `span_stats` and `davy traces --stats` group spans by `release` and `environment`, a span's `sentry.release` and `sentry.environment`. `attributes.sentry.release` and `attributes.sentry.environment` give the same groups the same way. On a day of spans written by this version the values come from fields of their own, so no span's stored attributes are read. Its cold files read them from columns of their own too when there is no query or one of `status`, `kind`, `segment` and `duration` terms joined by `AND` alone; another query reads the block's rows, as before. Older days answer the same through the attributes.
+
 ### Fixed
 
 - Removing a project resolves the PagerDuty incidents its rules and monitors opened through its own PagerDuty channels too. Those channels stay until the resolves are sent or have failed for good, after 6 tries, about 15 minutes, longer when PagerDuty asks to wait, also across a restart, and then go with the project; `davy project remove` says how many wait and until when at the latest. Tickets in GitHub or Linear stay open. Before, they went with the project and the incidents stayed open.

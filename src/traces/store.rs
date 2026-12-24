@@ -165,6 +165,12 @@ struct Tags {
     environment: Field,
 }
 
+/// Whether a day of `schema` has [`RELEASE`] and [`ENVIRONMENT`], so a
+/// read takes them from their fields rather than the attributes.
+pub(super) fn has_tags(schema: &Schema) -> bool {
+    Tags::of(schema).is_some()
+}
+
 impl Tags {
     /// The fields in `schema`, none in a day made before them.
     fn of(schema: &Schema) -> Option<Self> {

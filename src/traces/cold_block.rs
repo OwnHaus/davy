@@ -256,9 +256,7 @@ pub(crate) struct Texts {
 }
 
 impl Texts {
-    /// Row `i`'s value, none when it has none. Only tests read the
-    /// columns until queries do.
-    #[cfg(test)]
+    /// Row `i`'s value, none when it has none.
     pub(crate) fn get(&self, i: usize) -> Option<&str> {
         let (start, end) = self.rows[i]?;
         Some(&self.all[start as usize..end as usize])

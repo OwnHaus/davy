@@ -1,9 +1,9 @@
 //! Span stats: the spans of a window that a query matches, grouped by
-//! name, service, op, project or an attribute, with count, errors,
-//! percentiles, the longest and the total duration of each group, across
-//! hot days, cold files and files behind stubs. Days are read newest
-//! first, cold blocks newest first, until the budget runs out or the
-//! store fails. See "Span stats" under "Traces" in docs/design.md.
+//! name, service, op, project, release, environment or an attribute,
+//! with count, errors, percentiles, the longest and the total duration
+//! of each group, across hot days, cold files and files behind stubs.
+//! Days are read newest first, cold blocks newest first, until the
+//! budget runs out or the store fails. See "Span stats" under "Traces" in docs/design.md.
 
 use super::{
     BUDGET, ColdScan, Kept, Only, bounds, cohort,
@@ -19,6 +19,7 @@ use crate::logs::store::{
     aggregate::{Key, MAX_PATH_BYTES, MAX_PATH_PARTS, MAX_TOP},
     cold::parts::{Parts, retrying},
 };
+use crate::traces::tags;
 use anyhow::{Result, ensure};
 use std::{
     cmp::Ordering,
@@ -36,21 +37,32 @@ pub enum By {
     Service,
     Op,
     Project,
+    /// A span's release by [`tags::release`], from the day's field or
+    /// the block's column where it has one, else from its attributes.
+    Release,
+    /// A span's environment, as [`Release`](Self::Release) reads it.
+    Environment,
     /// The path of an attribute, its parts split by dots, none empty.
     Attribute(String),
 }
 
 impl By {
-    /// `name`, `service`, `op`, `project` or `attributes.<path>`, the path
-    /// at most [`MAX_PATH_PARTS`] parts and [`MAX_PATH_BYTES`], as a
-    /// grouped log count takes it.
+    /// `name`, `service`, `op`, `project`, `release`, `environment` or
+    /// `attributes.<path>`, the path at most [`MAX_PATH_PARTS`] parts and
+    /// [`MAX_PATH_BYTES`], as a grouped log count takes it. The path of a
+    /// span's release or environment is that one, so every spelling of it
+    /// reads the same way.
     pub fn parse(s: &str) -> Result<Self, String> {
         Ok(match s {
             "name" => Self::Name,
             "service" => Self::Service,
             "op" => Self::Op,
             "project" => Self::Project,
+            "release" => Self::Release,
+            "environment" => Self::Environment,
             _ => match s.strip_prefix("attributes.").map(|p| p.replace("\\.", ".")) {
+                Some(path) if path == tags::RELEASE_KEY => Self::Release,
+                Some(path) if path == tags::ENVIRONMENT_KEY => Self::Environment,
                 Some(path) if path.split('.').all(|p| !p.is_empty()) => {
                     let parts = path.split('.').count();
                     if parts > MAX_PATH_PARTS || path.len() > MAX_PATH_BYTES {
@@ -63,11 +75,21 @@ impl By {
                 }
                 _ => {
                     return Err(format!(
-                        "cannot group by {s:?}: by takes name, service, op, project or attributes.<path>, such as attributes.http.route"
+                        "cannot group by {s:?}: by takes name, service, op, project, release, environment or attributes.<path>, such as attributes.http.route"
                     ));
                 }
             },
         })
+    }
+
+    /// The attribute a span's group is in, none for a field of its own.
+    pub(super) fn path(&self) -> Option<&str> {
+        match self {
+            Self::Name | Self::Service | Self::Op | Self::Project => None,
+            Self::Release => Some(tags::RELEASE_KEY),
+            Self::Environment => Some(tags::ENVIRONMENT_KEY),
+            Self::Attribute(path) => Some(path),
+        }
     }
 }
 
@@ -290,3 +312,7 @@ mod rate_tests;
 #[cfg(test)]
 #[path = "query_stats_values_tests.rs"]
 mod values_tests;
+
+#[cfg(test)]
+#[path = "query_stats_tags_tests.rs"]
+mod tags_tests;

@@ -277,11 +277,11 @@ fn a_wrong_top_or_group_fails_before_any_read() {
     );
     assert_eq!(
         By::parse("level"),
-        Err(r#"cannot group by "level": by takes name, service, op, project or attributes.<path>, such as attributes.http.route"#.into())
+        Err(r#"cannot group by "level": by takes name, service, op, project, release, environment or attributes.<path>, such as attributes.http.route"#.into())
     );
     assert_eq!(
         By::parse("attributes.a..b"),
-        Err(r#"cannot group by "attributes.a..b": by takes name, service, op, project or attributes.<path>, such as attributes.http.route"#.into())
+        Err(r#"cannot group by "attributes.a..b": by takes name, service, op, project, release, environment or attributes.<path>, such as attributes.http.route"#.into())
     );
 }
 

@@ -21,9 +21,7 @@ use tantivy::{
 /// values, or a value is one no term finds, as its term would match
 /// nothing: then every span of the window is read.
 pub(super) fn tree(by: &By, values: &[Key]) -> Option<UserInputAst> {
-    let By::Attribute(path) = by else {
-        return None;
-    };
+    let path = by.path()?;
     let mut words = analyzer()?;
     let leaves = values
         .iter()
