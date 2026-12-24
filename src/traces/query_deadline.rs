@@ -26,26 +26,30 @@ impl Deadline {
 }
 
 /// Calls `f` with each live document of `seg` that `weight` matches, until
-/// `deadline` passes, looked at before each [`COLLECT_BLOCK_BUFFER_LEN`]
-/// of them. Whether it read them all.
+/// `deadline` passes, looked at before the scorer is built, which may
+/// read up to its first match, and after each [`COLLECT_BLOCK_BUFFER_LEN`]
+/// of them when more are left. Whether it read them all.
 pub(super) fn each(
     seg: &SegmentReader,
     weight: &dyn Weight,
     deadline: Deadline,
     mut f: impl FnMut(DocId) -> Result<()>,
 ) -> Result<bool> {
+    if deadline.passed() {
+        return Ok(false);
+    }
     let alive = seg.alive_bitset();
     let mut docs = weight.scorer(seg, 1.0)?;
     let mut buffer = [0; COLLECT_BLOCK_BUFFER_LEN];
     while docs.doc() != TERMINATED {
-        if deadline.passed() {
-            return Ok(false);
-        }
         let n = docs.fill_buffer(&mut buffer);
         for &doc in &buffer[..n] {
             if alive.is_none_or(|a| a.is_alive(doc)) {
                 f(doc)?;
             }
+        }
+        if docs.doc() != TERMINATED && deadline.passed() {
+            return Ok(false);
         }
     }
     Ok(true)

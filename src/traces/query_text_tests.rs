@@ -40,6 +40,7 @@ fn required_codes_and_durations_become_hints_that_may_be_the_whole_query() {
         kind: None,
         segment: Some(true),
         duration: (200_000_001, u64::MAX),
+        ..Hints::default()
     };
     assert_eq!((h, whole), (want, true));
     let (h, whole) = hints_of("kind:client AND duration:[1ms TO 1s} AND checkout");
@@ -77,7 +78,11 @@ fn terms_side_by_side_or_negated_give_no_hints() {
     );
     let none = Matcher::new(Some("  ")).unwrap();
     assert_eq!(
-        (none.hints, none.whole, none.query(&schema().0).is_none()),
+        (
+            none.hints.clone(),
+            none.whole,
+            none.query(&schema().0).is_none()
+        ),
         (Hints::default(), true, true)
     );
 }
@@ -88,7 +93,7 @@ fn a_bound_below_zero_hints_an_empty_range_and_a_star_no_query() {
         duration: (u64::MAX, 0),
         ..Hints::default()
     };
-    assert_eq!(hints_of("duration:<0"), (none, true));
+    assert_eq!(hints_of("duration:<0"), (none.clone(), true));
     assert_eq!(hints_of("duration:{* TO 0}"), (none, true));
     assert_eq!(hints_of("*"), (Hints::default(), true));
     assert_eq!(hints_of("* AND checkout"), (Hints::default(), false));
@@ -157,16 +162,26 @@ fn a_star_on_a_whole_value_or_an_attribute_is_refused_with_a_reason() {
 }
 
 #[test]
-fn a_day_with_the_fields_gets_the_set_of_a_cohort_and_one_without_the_tree() {
+fn a_day_with_the_fields_gets_the_terms_of_a_cohort_and_one_without_the_tree() {
     let values = [Key::Text("shop@1.5.0".into()), Key::Text("42".into())];
     let m = Matcher::with(&["name:job"], cohort(&By::Release, &values)).unwrap();
     let tagged = format!("{:?}", m.query(&schema().0).unwrap());
     let untagged = format!("{:?}", m.query(&rated_untagged()).unwrap());
-    assert!(tagged.contains("TermSetQuery"), "{tagged}");
-    assert!(!untagged.contains("TermSetQuery"), "{untagged}");
+    assert!(tagged.contains(r#"Str, "shop@1.5.0""#), "{tagged}");
+    assert!(!tagged.contains("PhraseQuery"), "{tagged}");
     assert!(untagged.contains("PhraseQuery"), "{untagged}");
-    // Without a cohort's set, both kinds of day get the same query.
+    assert!(!untagged.contains(r#"Str, "shop@1.5.0""#), "{untagged}");
+    // Without a field of its own in the query, both kinds of day get the
+    // same query; with one, a day without it reads the attributes.
     let m = Matcher::new(Some("name:job")).unwrap();
     let both = [schema().0, rated_untagged()].map(|s| format!("{:?}", m.query(&s)));
     assert_eq!(both[0], both[1]);
+    let m = Matcher::new(Some(r#"name:job AND release:"1.5""#)).unwrap();
+    let both = [schema().0, rated_untagged()].map(|s| format!("{:?}", m.query(&s)));
+    assert!(both[0].contains(r#"Str, "1.5""#), "{}", both[0]);
+    assert!(
+        both[1].contains(r#"Exact { key: "sentry.release", values: ["1.5"]"#),
+        "{}",
+        both[1]
+    );
 }

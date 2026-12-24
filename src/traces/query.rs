@@ -29,10 +29,14 @@ mod cohort;
 mod cold;
 #[path = "query_deadline.rs"]
 mod deadline;
+#[path = "query_hints.rs"]
+mod hints;
 #[path = "query_hist.rs"]
 mod hist;
 #[path = "query_keep.rs"]
 mod keep;
+#[path = "query_place.rs"]
+mod place;
 #[path = "query_rewrite.rs"]
 mod rewrite;
 #[path = "query_search.rs"]
@@ -226,6 +230,9 @@ mod kept_tests;
 #[cfg(test)]
 #[path = "query_search_tests.rs"]
 mod search_tests;
+#[cfg(test)]
+#[path = "query_tags_cold_tests.rs"]
+mod tags_cold_tests;
 #[cfg(test)]
 #[path = "query_tags_tests.rs"]
 mod tags_tests;

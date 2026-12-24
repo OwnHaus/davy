@@ -315,4 +315,4 @@ mod values_tests;
 
 #[cfg(test)]
 #[path = "query_stats_tags_tests.rs"]
-mod tags_tests;
+pub(super) mod tags_tests;

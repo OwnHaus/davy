@@ -9,6 +9,10 @@ use serde_json::{Map, Value};
 use std::borrow::Cow;
 use tantivy::schema::OwnedValue;
 
+#[path = "tags_exact.rs"]
+mod exact;
+pub(crate) use exact::{Exact, Unread};
+
 /// The attribute a span's release is in.
 pub const RELEASE_KEY: &str = "sentry.release";
 /// The attribute a span's environment is in.

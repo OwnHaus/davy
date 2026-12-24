@@ -1,16 +1,23 @@
 //! A span query's tree over the fields the day index stores: `duration`
 //! becomes `dur` in nanoseconds, the names of statuses, kinds and
 //! `segment` values their codes, an attribute's key has its dots
-//! escaped, and `release` and `environment` stay attributes. A raw field
-//! of the index, and a `*` on a field of whole values, are refused with
-//! what to write instead.
+//! escaped, and a path under `release` or `environment` names the
+//! attribute. A raw field of the index, a `*` on a field of whole values,
+//! and what a field of whole values cannot run, are refused with what to
+//! write instead.
 
-use super::super::{ENVIRONMENT, RELEASE};
+use super::{
+    super::{ENVIRONMENT, RELEASE},
+    place::tag_field,
+};
+use crate::logs::store::aggregate::MAX_VALUE_CHARS;
 use tantivy::query_grammar::{Delimiter, UserInputAst, UserInputBound, UserInputLeaf};
 
 /// `ast` over the fields the day index has: `duration` becomes `dur` in
 /// nanoseconds, and the names of statuses, kinds and `segment` values
-/// their codes.
+/// their codes. A boost is dropped: no span read scores, and the built
+/// query is walked for the `release:` and `environment:` leaves
+/// (`query_place::put`), which a boost would hide.
 pub(super) fn rewrite(ast: UserInputAst) -> Result<UserInputAst, String> {
     Ok(match ast {
         UserInputAst::Clause(group) => UserInputAst::Clause(
@@ -19,7 +26,7 @@ pub(super) fn rewrite(ast: UserInputAst) -> Result<UserInputAst, String> {
                 .map(|(o, a)| Ok((o, rewrite(a)?)))
                 .collect::<Result<_, String>>()?,
         ),
-        UserInputAst::Boost(inner, b) => UserInputAst::Boost(Box::new(rewrite(*inner)?), b),
+        UserInputAst::Boost(inner, _) => rewrite(*inner)?,
         UserInputAst::Leaf(leaf) => UserInputAst::Leaf(Box::new(rewrite_leaf(*leaf)?)),
     })
 }
@@ -47,6 +54,7 @@ fn field_of(leaf: &UserInputLeaf) -> Option<&str> {
 
 fn rewrite_leaf(mut leaf: UserInputLeaf) -> Result<UserInputLeaf, String> {
     refuse(&leaf)?;
+    refuse_tag(&leaf)?;
     escape_key(&mut leaf);
     keep_as_attribute(&mut leaf);
     Ok(match leaf {
@@ -125,6 +133,52 @@ fn refuse(leaf: &UserInputLeaf) -> Result<(), String> {
     }
 }
 
+/// Why `leaf` on `release` or `environment` is not part of the span
+/// query, if it is not. Each is a whole value in exact case, as
+/// `service` is, so it takes no `*`, and as a day without the fields
+/// answers it by reading each candidate's attributes (`tags::Exact`), it
+/// takes no range, pattern or slop either. A value past the 200
+/// characters the fields keep matches no span, so it is refused naming
+/// the limit.
+fn refuse_tag(leaf: &UserInputLeaf) -> Result<(), String> {
+    let Some(field) = field_of(leaf).and_then(tag_field) else {
+        return Ok(());
+    };
+    let whole = || {
+        format!(
+            "{field} matches the whole value, exact case, so it takes no *: write the value out, such as {field}:\"shop@1.5.0\", or search its words with attributes.sentry.{field}:; quoted, {field}:\"1.5*\" matches a value with a star in it"
+        )
+    };
+    let long = |v: &str| v.chars().count() > MAX_VALUE_CHARS;
+    let too_long = || {
+        format!(
+            "{field} keeps the first {MAX_VALUE_CHARS} characters of a value, so a longer one matches nothing: write the first {MAX_VALUE_CHARS}"
+        )
+    };
+    match leaf {
+        UserInputLeaf::Literal(l)
+            if l.prefix || (l.delimiter == Delimiter::None && l.phrase.contains('*')) =>
+        {
+            Err(whole())
+        }
+        UserInputLeaf::Literal(l) if long(&l.phrase) => Err(too_long()),
+        UserInputLeaf::Literal(l) if l.slop > 0 => Err(format!(
+            "{field} matches the whole value, exact case, so it takes no ~: write the value out, such as {field}:\"shop@1.5.0\", or search its words with attributes.sentry.{field}:"
+        )),
+        UserInputLeaf::Exists { .. } => Err(format!(
+            "{field} takes no :*, span_stats with by: {field} counts the spans without one as missing"
+        )),
+        UserInputLeaf::Range { .. } | UserInputLeaf::Regex { .. } => Err(format!(
+            "{field} matches the whole value, exact case, so it takes no range or pattern: name the values, such as {field}: IN [a b]"
+        )),
+        UserInputLeaf::Set { elements, .. } if elements.is_empty() => {
+            Err(format!("{field}: IN [] names no value"))
+        }
+        UserInputLeaf::Set { elements, .. } if elements.iter().any(|e| long(e)) => Err(too_long()),
+        _ => Ok(()),
+    }
+}
+
 /// Escapes the dots of an attribute's key in the field `leaf` names.
 /// Span attributes are one flat map, so `attributes.http.route` names the
 /// key `http.route`, which the index, without `expand_dots`, reads as
@@ -149,23 +203,22 @@ fn escape_key(leaf: &mut UserInputLeaf) {
     *field = out;
 }
 
-/// Keeps `release` and `environment`, and a path under either, naming
-/// the span's attributes, as they did before a new day had fields of
-/// those names: the parser reads a field the schema lacks as a key of
-/// `attributes`, its default JSON field. Without this, `release:blue`
-/// would be a term of the new field, which a day made before it lacks,
-/// and a cold row's document has not. See "Release and environment as
+/// Keeps a path under `release` or `environment`, such as
+/// `release.name`, naming a key of the span's attributes, as it did
+/// before a day had fields of those names: the parser would read it as a
+/// path inside the field `release`, which holds no object. `release` and
+/// `environment` alone name the fields. See "Release and environment as
 /// span fast fields" in docs/design.md.
 fn keep_as_attribute(leaf: &mut UserInputLeaf) {
     let Some(field) = field_mut(leaf) else {
         return;
     };
-    let tag = [RELEASE, ENVIRONMENT].into_iter().any(|name| {
+    let under = [RELEASE, ENVIRONMENT].into_iter().any(|name| {
         field
             .strip_prefix(name)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            .is_some_and(|rest| rest.starts_with('.'))
     });
-    if tag {
+    if under {
         field.insert_str(0, "attributes.");
     }
 }

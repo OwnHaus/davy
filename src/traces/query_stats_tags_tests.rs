@@ -25,7 +25,10 @@ use std::path::{Path, PathBuf};
 
 /// The kinds of day, each holding `spans`: made after the upgrade, made
 /// before it, turned cold in a file of version 3 and in one of version 2.
-fn days(name: &str, spans: &dyn Fn() -> Vec<Span>) -> [(&'static str, PathBuf); 4] {
+pub(in crate::traces::store) fn days(
+    name: &str,
+    spans: &dyn Fn() -> Vec<Span>,
+) -> [(&'static str, PathBuf); 4] {
     let hot = |kind: &str, before: &dyn Fn(&Path)| {
         let root = scratch(&format!("{name}-{kind}"));
         std::fs::create_dir_all(&root).unwrap();

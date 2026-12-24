@@ -83,6 +83,7 @@ pub(super) fn hot(
             (None, Some(path)) => attributes((&searcher, ord, seg), w, path, tally)?,
             (None, None) => projects(seg, w, tally)?,
         };
+        m.unread()?;
         if !whole {
             return Ok(false);
         }
@@ -297,13 +298,14 @@ pub(super) fn cold(
     };
     let (mut files, mut candidates) = pass.open(root, parts, (only, (low, high)), wants)?;
     candidates.sort_by_key(|c| Reverse(c.header.max_end));
-    let column = Column::of(by).filter(|_| m.whole);
+    let column = Column::of(by);
     let mut scratch = Vec::new();
     let keep =
         |cols: &Columns, i: usize| (low..=high).contains(&cols.ends[i]) && m.has_hints(cols, i);
     for c in candidates {
         let project = files[c.file].project;
-        if let Some(column) = column.filter(|col| col.in_block(&c.header)) {
+        let tags = c.header.bits & TAGS != 0;
+        if let Some(column) = column.filter(|col| col.in_block(&c.header) && m.decides(tags)) {
             match pass.read(&mut files, c, SpanFile::columns)? {
                 Read::Stop => break,
                 Read::Left => {}
@@ -316,7 +318,7 @@ pub(super) fn cold(
             Read::Stop => break,
             Read::Left => {}
             Read::Got(spans) => {
-                for s in m.matching(spans)? {
+                for s in m.matching(spans, tags)? {
                     add_span(tally, by, s);
                 }
             }

@@ -110,7 +110,7 @@ pub(super) fn projects(by: &By, values: &[Key]) -> Vec<u64> {
 /// [`MAX_VALUE_CHARS`], so one that long may be the start of a longer
 /// one, whose last word goes on past the cut: that word is left out of
 /// the phrase.
-fn phrase<'v>(value: &'v str, words: &mut TextAnalyzer) -> Option<&'v str> {
+pub(super) fn phrase<'v>(value: &'v str, words: &mut TextAnalyzer) -> Option<&'v str> {
     if value.starts_with('[') {
         return None;
     }
@@ -128,7 +128,7 @@ fn phrase<'v>(value: &'v str, words: &mut TextAnalyzer) -> Option<&'v str> {
 /// bytes or more, so a full commit hash or a value of punctuation alone
 /// keeps no word. Without one no tree is built, so the read takes every
 /// span and the tally decides.
-fn analyzer() -> Option<TextAnalyzer> {
+pub(super) fn analyzer() -> Option<TextAnalyzer> {
     let (day, f) = schema();
     let name = match day.get_field_entry(f.attributes).field_type() {
         FieldType::JsonObject(o) => o.get_text_indexing_options()?.tokenizer().to_owned(),

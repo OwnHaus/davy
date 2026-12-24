@@ -160,7 +160,7 @@ fn builder() -> (SchemaBuilder, Fields) {
 
 /// [`RELEASE`] and [`ENVIRONMENT`] in a day's own schema.
 #[derive(Clone, Copy)]
-struct Tags {
+pub(super) struct Tags {
     release: Field,
     environment: Field,
 }
@@ -173,7 +173,7 @@ pub(super) fn has_tags(schema: &Schema) -> bool {
 
 impl Tags {
     /// The fields in `schema`, none in a day made before them.
-    fn of(schema: &Schema) -> Option<Self> {
+    pub(super) fn of(schema: &Schema) -> Option<Self> {
         Some(Self {
             release: schema.get_field(RELEASE).ok()?,
             environment: schema.get_field(ENVIRONMENT).ok()?,
@@ -183,7 +183,7 @@ impl Tags {
     /// Adds the release and environment of the merged `attributes` to `d`,
     /// as [`super::tags`] reads them from the span's stored attributes. A
     /// stored value is never an object, so the key of each is found whole.
-    fn add(self, d: &mut TantivyDocument, attributes: &BTreeMap<String, OwnedValue>) {
+    pub(super) fn add(self, d: &mut TantivyDocument, attributes: &BTreeMap<String, OwnedValue>) {
         let fields = [
             (self.release, super::tags::RELEASE_KEY),
             (self.environment, super::tags::ENVIRONMENT_KEY),
@@ -573,13 +573,7 @@ fn stored(searcher: &Searcher, f: &Fields, at: DocAddress) -> Result<StoredSpan>
         .u64("segment")?
         .first(at.doc_id)
         .unwrap_or(0);
-    let attributes = match first(f.attributes).map(|v| OwnedValue::from(v.as_value())) {
-        Some(o @ OwnedValue::Object(_)) => match serde_json::to_value(&o)? {
-            Value::Object(m) => m,
-            _ => Map::new(),
-        },
-        _ => Map::new(),
-    };
+    let attributes = stored_attributes(&doc, f.attributes)?;
     Ok(StoredSpan {
         project_id: uint(f.project).cast_signed(),
         trace_id: string(f.trace_id)
@@ -597,6 +591,19 @@ fn stored(searcher: &Searcher, f: &Fields, at: DocAddress) -> Result<StoredSpan>
         segment: segment == 1,
         attributes,
     })
+}
+
+/// The attributes `doc` stores in `field`, as a span read back has them.
+pub(super) fn stored_attributes(doc: &TantivyDocument, field: Field) -> Result<Map<String, Value>> {
+    Ok(
+        match doc.get_first(field).map(|v| OwnedValue::from(v.as_value())) {
+            Some(o @ OwnedValue::Object(_)) => match serde_json::to_value(&o)? {
+                Value::Object(m) => m,
+                _ => Map::new(),
+            },
+            _ => Map::new(),
+        },
+    )
 }
 
 /// Stores `spans`, all of `day`, under the trace directory `root` and

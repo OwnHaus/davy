@@ -11,7 +11,7 @@
 use super::{
     super::{
         StoredSpan,
-        cold::{Columns, SpanFile},
+        cold::{Columns, SpanFile, format::TAGS},
         schema, stored,
     },
     BUDGET, ColdScan, Kept, Only, bounds,
@@ -225,6 +225,7 @@ fn hot(
             top.offer((first, e), DocAddress::new(ord, doc));
             Ok(())
         })?;
+        m.unread()?;
         if !whole {
             return Ok(false);
         }
@@ -262,11 +263,12 @@ fn cold(
         let by_columns =
             |cols: &Columns, i: usize| (low..=high).contains(&cols.ends[i]) && m.has_hints(cols, i);
         let by_raw = |cols: &_, i, raw: &[u8]| m.may_hold(cols, i, raw, &mut scratch);
+        let tags = c.header.bits & TAGS != 0;
         match pass.read(&mut files, c, |f, i| f.rows(i, by_columns, by_raw))? {
             Read::Stop => break,
             Read::Left => {}
             Read::Got(spans) => {
-                for s in m.matching(spans)? {
+                for s in m.matching(spans, tags)? {
                     best.offer(s);
                 }
             }

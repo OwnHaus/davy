@@ -8,20 +8,24 @@
 //! search's cold rows do (`src/logs/cold_query.rs`). A query the hints
 //! say whole, such as `status:error AND segment:true`, needs no index.
 
+pub(super) use super::hints::Hints;
 use super::{
     super::{
-        super::{SpanKind, SpanStatus},
-        Fields, StoredSpan,
+        super::SpanStatus,
+        Fields, StoredSpan, Tags,
         cold::{Columns, format::Header},
         has_tags, hex, schema,
     },
     cohort::Cohort,
+    hints::hints,
+    place::{Kind, put, take},
     rewrite::rewrite,
 };
 use crate::logs::store::{
     cold::query::{fold, required, unstored},
     text_query::{grammar, parse_ast},
 };
+use crate::traces::tags::Unread;
 use anyhow::{Result, anyhow};
 use memchr::memmem::Finder;
 use serde_json::{Map, Value};
@@ -31,45 +35,69 @@ use tantivy::{
     collector::DocSetCollector,
     directory::RamDirectory,
     query::{Occur, Query, QueryParser, QueryParserError},
-    query_grammar::{UserInputAst, UserInputBound, UserInputLeaf},
+    query_grammar::UserInputAst,
     schema::{OwnedValue, Schema},
 };
 
+/// `ast` built by `parser`, with each `release:` and `environment:` leaf
+/// put back as `kind` asks; an error names the query `text`.
+fn compile(
+    (parser, fields, text): (&QueryParser, &Fields, &str),
+    ast: Option<UserInputAst>,
+    kind: &Kind<'_>,
+) -> Result<Option<Box<dyn Query>>> {
+    let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
+    let Some(ast) = ast else {
+        return Ok(None);
+    };
+    let mut tags = Vec::new();
+    let ast = take(ast, &mut tags);
+    let q = parse_ast(parser, ast).map_err(|e| invalid(&e))?;
+    if tags.is_empty() {
+        return Ok(Some(q));
+    }
+    put(q.as_ref(), &tags, fields, kind)
+        .map(Some)
+        .map_err(|e| invalid(&e))
+}
+
+/// The words a row matching `query` holds, ignoring case: one of each
+/// list, of the fields `words`.
+fn needles(query: &dyn Query, words: &[tantivy::schema::Field]) -> Vec<Vec<Finder<'static>>> {
+    let mut folded = Vec::new();
+    required(query, words)
+        .into_iter()
+        .map(|any| {
+            any.into_iter()
+                .map(|w| {
+                    folded.clear();
+                    fold(w.as_bytes(), &mut folded);
+                    Finder::new(&folded).into_owned()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Memory for the index of one block's candidates, tantivy's least.
 const BLOCK_HEAP: usize = 15_000_000;
-
-/// What every match has, from the query's required terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Hints {
-    pub(super) status: Option<SpanStatus>,
-    pub(super) kind: Option<SpanKind>,
-    pub(super) segment: Option<bool>,
-    /// The least and the most duration, in nanoseconds, both included.
-    pub(super) duration: (u64, u64),
-}
-
-impl Default for Hints {
-    fn default() -> Self {
-        Self {
-            status: None,
-            kind: None,
-            segment: None,
-            duration: (0, u64::MAX),
-        }
-    }
-}
 
 /// A parsed span query, compiled once for a day index without the
 /// release and environment fields and once for a day with them, as
 /// tantivy panics on a field past a day's last one.
 pub(super) struct Matcher {
-    /// For a day without the fields, and for a cold block's rows.
+    /// For a day with the fields, and for a cold block's rows, whose
+    /// documents [`stored_document`] gives the fields.
     query: Option<Box<dyn Query>>,
-    /// For a day with the fields, when it differs from `query`.
-    tagged: Option<Box<dyn Query>>,
+    /// For a day without the fields, where `release:` and `environment:`
+    /// are [`crate::traces::tags::Exact`].
+    untagged: Option<Box<dyn Query>>,
+    /// What [`Self::untagged`] could not read.
+    unread: Unread,
     pub(super) hints: Hints,
     /// Whether the hints are all the query asks, so a row that has them
-    /// matches.
+    /// matches, on a block that holds the release and environment columns.
+    /// See [`decides`](Self::decides).
     pub(super) whole: bool,
     /// Words a matching row holds, ignoring case: one of each list.
     needles: Vec<Vec<Finder<'static>>>,
@@ -105,7 +133,8 @@ impl Matcher {
         if parts.is_empty() && cohort.tree.is_none() && cohort.terms.is_none() {
             return Ok(Self {
                 query: None,
-                tagged: None,
+                untagged: None,
+                unread: Unread::default(),
                 hints: Hints::default(),
                 whole: true,
                 needles: Vec::new(),
@@ -124,36 +153,23 @@ impl Matcher {
                 " AND cohorts"
             });
         }
-        let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
-        let index = Index::create_in_ram(day);
+        let index = Index::create_in_ram(day.clone());
         let words = vec![fields.name, fields.service, fields.op, fields.attributes];
         let parser = QueryParser::for_index(&index, words.clone());
-        let parse = |ast| parse_ast(&parser, ast).map_err(|e| invalid(&e));
-        let tagged = match cohort.terms {
-            Some(terms) => joined(asts.clone(), Some(terms)).map(parse).transpose()?,
-            None => None,
-        };
-        let ast = joined(asts, tree);
-        let (hints, whole) = ast.as_ref().map_or((Hints::default(), true), hints);
-        let query = ast.map(parse).transpose()?;
-        let mut folded = Vec::new();
-        let needles = query.as_ref().map_or_else(Vec::new, |q| {
-            let lists = required(q.as_ref(), &words).into_iter();
-            lists
-                .map(|any| {
-                    any.into_iter()
-                        .map(|w| {
-                            folded.clear();
-                            fold(w.as_bytes(), &mut folded);
-                            Finder::new(&folded).into_owned()
-                        })
-                        .collect()
-                })
-                .collect()
-        });
+        let old = joined(asts.clone(), tree.clone());
+        let (hints, whole) = old.as_ref().map_or((Hints::default(), true), hints);
+        let unread = Unread::default();
+        let built = (&parser, &fields, text.as_str());
+        let untagged = compile(built, old, &Kind::Untagged(&parser, &unread))?;
+        let tagged = joined(asts, cohort.terms.or(tree));
+        let query = compile(built, tagged, &Kind::Tagged(&day))?;
+        let needles = query
+            .as_ref()
+            .map_or_else(Vec::new, |q| needles(q.as_ref(), &words));
         Ok(Self {
             query,
-            tagged,
+            untagged,
+            unread,
             hints,
             whole,
             needles,
@@ -162,12 +178,29 @@ impl Matcher {
         })
     }
 
+    /// An error when the query for a day without the fields could not
+    /// read a span's stored document, for the read that ran it.
+    pub(super) fn unread(&self) -> Result<()> {
+        self.unread.check()
+    }
+
     /// The query for a day index of `schema`, none when every span
     /// matches. A day with the release and environment fields gets the
     /// query naming them.
     pub(super) fn query(&self, schema: &Schema) -> Option<Box<dyn Query>> {
-        let tagged = self.tagged.as_ref().filter(|_| has_tags(schema));
-        tagged.or(self.query.as_ref()).map(|q| q.box_clone())
+        let query = if has_tags(schema) {
+            &self.query
+        } else {
+            &self.untagged
+        };
+        query.as_ref().map(|q| q.box_clone())
+    }
+
+    /// Whether the hints decide a row of a block that holds the release
+    /// and environment columns when `tags`, so no row needs the index in
+    /// memory. A block without them cannot decide a hint of either.
+    pub(super) fn decides(&self, tags: bool) -> bool {
+        self.whole && (tags || !self.hints.tagged())
     }
 
     /// Whether a block of header `h` may hold a match, by its kind, its
@@ -192,12 +225,7 @@ impl Matcher {
 
     /// Whether row `i` of `c` has the hints.
     pub(super) fn has_hints(&self, c: &Columns, i: usize) -> bool {
-        let h = &self.hints;
-        let d = c.durations[i];
-        h.status.is_none_or(|s| c.status(i) == s)
-            && h.kind.is_none_or(|k| c.kind(i) == k)
-            && h.segment.is_none_or(|s| c.segment(i) == s)
-            && (h.duration.0..=h.duration.1).contains(&d)
+        self.hints.has(c, i)
     }
 
     /// Whether row `i` of `c`, whose attributes are `raw`, holds a word of
@@ -209,7 +237,7 @@ impl Matcher {
         raw: &[u8],
         scratch: &mut Vec<u8>,
     ) -> bool {
-        if self.whole || self.needles.is_empty() {
+        if self.decides(c.releases.is_some()) || self.needles.is_empty() {
             return true;
         }
         scratch.clear();
@@ -230,21 +258,23 @@ impl Matcher {
             .all(|any| any.iter().any(|f| f.find(scratch).is_some()))
     }
 
-    /// The `spans` the query matches, in their order. Each already has the
-    /// hints.
-    pub(super) fn matching(&self, spans: Vec<StoredSpan>) -> Result<Vec<StoredSpan>> {
+    /// The `spans` the query matches, in their order, of a block that
+    /// holds the release and environment columns when `tags`. Each already
+    /// has the hints.
+    pub(super) fn matching(&self, spans: Vec<StoredSpan>, tags: bool) -> Result<Vec<StoredSpan>> {
         let Some(query) = self
             .query
             .as_ref()
-            .filter(|_| !self.whole && !spans.is_empty())
+            .filter(|_| !self.decides(tags) && !spans.is_empty())
         else {
             return Ok(spans);
         };
         let mut writer: SingleSegmentIndexWriter<TantivyDocument> = Index::builder()
             .schema(self.unstored.clone())
             .single_segment_index_writer(RamDirectory::create(), BLOCK_HEAP)?;
+        let tags = Tags::of(&self.unstored);
         for s in &spans {
-            writer.add_document(stored_document(&self.fields, s))?;
+            writer.add_document(stored_document(&self.fields, tags, s))?;
         }
         let index = writer.finalize()?;
         let hits = index
@@ -264,8 +294,9 @@ impl Matcher {
     }
 }
 
-/// The document a stored span came from, as the writer made it.
-fn stored_document(f: &Fields, s: &StoredSpan) -> TantivyDocument {
+/// The document a stored span came from, as the writer made it on a day
+/// with the release and environment fields of `tags`.
+fn stored_document(f: &Fields, tags: Option<Tags>, s: &StoredSpan) -> TantivyDocument {
     let mut d = TantivyDocument::default();
     d.add_u64(f.project, s.project_id.cast_unsigned());
     d.add_i64(f.end, s.end);
@@ -285,7 +316,11 @@ fn stored_document(f: &Fields, s: &StoredSpan) -> TantivyDocument {
     d.add_u64(f.kind, s.kind as u64);
     d.add_u64(f.status, s.status as u64);
     d.add_u64(f.segment, u64::from(s.segment));
-    d.add_object(f.attributes, object(&s.attributes));
+    let attributes = object(&s.attributes);
+    if let Some(tags) = tags {
+        tags.add(&mut d, &attributes);
+    }
+    d.add_object(f.attributes, attributes);
     d
 }
 
@@ -308,94 +343,6 @@ fn owned(v: &Value) -> OwnedValue {
         Value::Array(items) => OwnedValue::Array(items.iter().map(owned).collect()),
         Value::Object(m) => OwnedValue::Object(object(m).into_iter().collect()),
     }
-}
-
-/// The hints of the rewritten `ast`, and whether they are all it asks:
-/// the leaves every match has, those of a single term or of `+` (`AND`)
-/// at the top. With the log language's `OR` between bare terms, two terms
-/// side by side give none.
-fn hints(ast: &UserInputAst) -> (Hints, bool) {
-    let one;
-    let items: &[(Option<Occur>, UserInputAst)] = match ast {
-        UserInputAst::Clause(group) => group,
-        other => {
-            one = [(Some(Occur::Must), other.clone())];
-            &one
-        }
-    };
-    let musts = items.iter().any(|(o, _)| *o == Some(Occur::Must));
-    let mut h = Hints::default();
-    let mut whole = !items.is_empty();
-    for (o, a) in items {
-        let required = *o == Some(Occur::Must) || (!musts && items.len() == 1 && o.is_none());
-        let took = required
-            && match a {
-                UserInputAst::Leaf(leaf) => hint(&mut h, leaf),
-                _ => false,
-            };
-        whole &= took;
-    }
-    (h, whole)
-}
-
-/// Adds what `leaf` requires to `h`. Whether it is all the leaf asks.
-fn hint(h: &mut Hints, leaf: &UserInputLeaf) -> bool {
-    let code = |v: &str| v.parse::<u64>().ok();
-    match leaf {
-        // Every span: no hint, and nothing for the index to decide.
-        UserInputLeaf::All => true,
-        UserInputLeaf::Literal(l) if !l.prefix => {
-            let Some(n) = code(&l.phrase) else {
-                return false;
-            };
-            let n32 = i32::try_from(n).unwrap_or(-1);
-            match l.field_name.as_deref() {
-                Some("status") => set(&mut h.status, SpanStatus::from_otlp(n32)),
-                Some("kind") => set(&mut h.kind, SpanKind::from_otlp(n32)),
-                Some("segment") => set(&mut h.segment, n == 1),
-                Some("dur") => narrow(h, (n, n)),
-                _ => false,
-            }
-        }
-        UserInputLeaf::Range {
-            field: Some(f),
-            lower,
-            upper,
-        } if f == "dur" => {
-            let low = match lower {
-                UserInputBound::Inclusive(v) => code(v),
-                UserInputBound::Exclusive(v) => code(v).and_then(|n| n.checked_add(1)),
-                UserInputBound::Unbounded => Some(0),
-            };
-            let high = match upper {
-                UserInputBound::Inclusive(v) => code(v),
-                // Below zero matches nothing, hot or cold.
-                UserInputBound::Exclusive(v) => match code(v) {
-                    Some(0) => return narrow(h, (u64::MAX, 0)),
-                    n => n.map(|n| n.saturating_sub(1)),
-                },
-                UserInputBound::Unbounded => Some(u64::MAX),
-            };
-            low.zip(high).is_some_and(|r| narrow(h, r))
-        }
-        _ => false,
-    }
-}
-
-/// Sets `slot` to `v` unless it holds another value, which the index
-/// then decides.
-fn set<T: PartialEq>(slot: &mut Option<T>, v: T) -> bool {
-    if let Some(old) = slot {
-        *old == v
-    } else {
-        *slot = Some(v);
-        true
-    }
-}
-
-fn narrow(h: &mut Hints, (low, high): (u64, u64)) -> bool {
-    h.duration = (h.duration.0.max(low), h.duration.1.min(high));
-    true
 }
 
 /// `text` read by the grammar, its fields rewritten to those the day
