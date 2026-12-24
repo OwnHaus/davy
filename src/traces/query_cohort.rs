@@ -1,12 +1,17 @@
 //! What span stats read when they keep groups for given values only, as
 //! a comparison's cohorts: for an attribute a tree of one quoted term per
-//! value, so the index finds the candidate spans, and for projects the
-//! projects. The tree is built, never read from text, so no character of
-//! a value is syntax. The tally then keeps the values byte for byte. See
-//! "Cost bounds" under "Comparing cohorts" in docs/design.md.
+//! value, so the index finds the candidate spans, on a day with the
+//! release and environment fields a set of their whole values, and for
+//! projects the projects. The trees are built, never read from text, so
+//! no character of a value is syntax. The tally then keeps the values
+//! byte for byte. See "Cost bounds" under "Comparing cohorts" and "Days
+//! and blocks without the fields" in docs/design.md.
 
-use super::{super::schema, stats::By};
-use crate::logs::store::aggregate::{Key, MAX_VALUE_CHARS};
+use super::{
+    super::{ENVIRONMENT, RELEASE, schema},
+    stats::By,
+};
+use crate::logs::store::aggregate::{Key, MAX_VALUE_CHARS, cut};
 use tantivy::{
     Index,
     query::Occur,
@@ -15,12 +20,55 @@ use tantivy::{
     tokenizer::{TextAnalyzer, TokenStream as _},
 };
 
+/// What a read keeping the groups of `values` only narrows the spans to.
+#[derive(Debug, Default)]
+pub(super) struct Cohort {
+    /// For a day without the fields of `by`, and for one with them when
+    /// `terms` is none.
+    pub(super) tree: Option<UserInputAst>,
+    /// For a day with the fields of `by`, in place of `tree`.
+    pub(super) terms: Option<UserInputAst>,
+}
+
+/// The cohort of `values` of `by`.
+pub(super) fn cohort(by: &By, values: &[Key]) -> Cohort {
+    Cohort {
+        tree: tree(by, values),
+        terms: terms(by, values),
+    }
+}
+
+/// A set of the whole `values` on the field of `by` in a day index, so
+/// a value no word finds, such as a commit hash or an array, is found by
+/// its term. The field's raw tokenizer makes each value its one term, as
+/// the writer did, cut to [`MAX_VALUE_CHARS`] as the writer and the tally
+/// cut it. None when `by` has no field of its own or there are no values.
+fn terms(by: &By, values: &[Key]) -> Option<UserInputAst> {
+    let field = match by {
+        By::Release => RELEASE,
+        By::Environment => ENVIRONMENT,
+        _ => return None,
+    };
+    let elements = values
+        .iter()
+        .map(|v| match v {
+            Key::Text(v) => Some(cut(v).to_owned()),
+            Key::Num(_) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let leaf = UserInputLeaf::Set {
+        field: Some(field.to_owned()),
+        elements,
+    };
+    (!values.is_empty()).then(|| UserInputAst::Leaf(Box::new(leaf)))
+}
+
 /// A tree matching every span whose attribute of `by` holds the words of
 /// one of `values`, in order: a quoted term matches by words, so `"1.5"`
 /// finds `1.5.0` too. None when `by` is no attribute, there are no
 /// values, or a value is one no term finds, as its term would match
 /// nothing: then every span of the window is read.
-pub(super) fn tree(by: &By, values: &[Key]) -> Option<UserInputAst> {
+fn tree(by: &By, values: &[Key]) -> Option<UserInputAst> {
     let path = by.path()?;
     let mut words = analyzer()?;
     let leaves = values

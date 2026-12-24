@@ -8,11 +8,15 @@
 //! search's cold rows do (`src/logs/cold_query.rs`). A query the hints
 //! say whole, such as `status:error AND segment:true`, needs no index.
 
-use super::super::{
-    super::{SpanKind, SpanStatus},
-    ENVIRONMENT, Fields, RELEASE, StoredSpan,
-    cold::{Columns, format::Header},
-    hex, schema,
+use super::{
+    super::{
+        super::{SpanKind, SpanStatus},
+        Fields, StoredSpan,
+        cold::{Columns, format::Header},
+        has_tags, hex, schema,
+    },
+    cohort::Cohort,
+    rewrite::rewrite,
 };
 use crate::logs::store::{
     cold::query::{fold, required, unstored},
@@ -27,7 +31,7 @@ use tantivy::{
     collector::DocSetCollector,
     directory::RamDirectory,
     query::{Occur, Query, QueryParser, QueryParserError},
-    query_grammar::{Delimiter, UserInputAst, UserInputBound, UserInputLeaf},
+    query_grammar::{UserInputAst, UserInputBound, UserInputLeaf},
     schema::{OwnedValue, Schema},
 };
 
@@ -55,9 +59,14 @@ impl Default for Hints {
     }
 }
 
-/// A parsed span query.
+/// A parsed span query, compiled once for a day index without the
+/// release and environment fields and once for a day with them, as
+/// tantivy panics on a field past a day's last one.
 pub(super) struct Matcher {
+    /// For a day without the fields, and for a cold block's rows.
     query: Option<Box<dyn Query>>,
+    /// For a day with the fields, when it differs from `query`.
+    tagged: Option<Box<dyn Query>>,
     pub(super) hints: Hints,
     /// Whether the hints are all the query asks, so a row that has them
     /// matches.
@@ -79,13 +88,13 @@ impl Matcher {
     /// filters of a call costs it no group of its own and it cannot close
     /// one.
     pub(super) fn all<S: AsRef<str>>(parts: &[S]) -> Result<Self> {
-        Self::with(parts, None)
+        Self::with(parts, Cohort::default())
     }
 
-    /// As [`all`](Self::all), and `tree` too when given: a query built as
-    /// tantivy's tree rather than read from text, so no character of a
-    /// value in it is syntax. It is held to no limit of a typed query.
-    pub(super) fn with<S: AsRef<str>>(parts: &[S], tree: Option<UserInputAst>) -> Result<Self> {
+    /// As [`all`](Self::all), and `cohort` too: trees built as tantivy's
+    /// rather than read from text, so no character of a value in them is
+    /// syntax. They are held to no limit of a typed query.
+    pub(super) fn with<S: AsRef<str>>(parts: &[S], cohort: Cohort) -> Result<Self> {
         let (day, fields) = schema();
         let unstored = unstored(&day)?;
         let parts: Vec<&str> = parts
@@ -93,9 +102,10 @@ impl Matcher {
             .map(AsRef::as_ref)
             .filter(|t| !t.trim().is_empty())
             .collect();
-        if parts.is_empty() && tree.is_none() {
+        if parts.is_empty() && cohort.tree.is_none() && cohort.terms.is_none() {
             return Ok(Self {
                 query: None,
+                tagged: None,
                 hints: Hints::default(),
                 whole: true,
                 needles: Vec::new(),
@@ -103,42 +113,47 @@ impl Matcher {
                 fields,
             });
         }
-        let mut asts = parts.iter().map(|t| read(t)).collect::<Result<Vec<_>>>()?;
+        let asts = parts.iter().map(|t| read(t)).collect::<Result<Vec<_>>>()?;
         let mut text = parts.join(" AND ");
-        if let Some(tree) = tree {
-            asts.push(rewrite(tree).map_err(|e| anyhow!("invalid cohorts: {e}"))?);
+        let tree = cohort.tree.map(rewrite).transpose();
+        let tree = tree.map_err(|e| anyhow!("invalid cohorts: {e}"))?;
+        if tree.is_some() || cohort.terms.is_some() {
             text.push_str(if parts.is_empty() {
                 "cohorts"
             } else {
                 " AND cohorts"
             });
         }
-        let ast = if asts.len() == 1 {
-            asts.remove(0)
-        } else {
-            UserInputAst::Clause(asts.into_iter().map(|a| (Some(Occur::Must), a)).collect())
-        };
         let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
-        let (hints, whole) = hints(&ast);
         let index = Index::create_in_ram(day);
         let words = vec![fields.name, fields.service, fields.op, fields.attributes];
         let parser = QueryParser::for_index(&index, words.clone());
-        let query = parse_ast(&parser, ast).map_err(|e| invalid(&e))?;
+        let parse = |ast| parse_ast(&parser, ast).map_err(|e| invalid(&e));
+        let tagged = match cohort.terms {
+            Some(terms) => joined(asts.clone(), Some(terms)).map(parse).transpose()?,
+            None => None,
+        };
+        let ast = joined(asts, tree);
+        let (hints, whole) = ast.as_ref().map_or((Hints::default(), true), hints);
+        let query = ast.map(parse).transpose()?;
         let mut folded = Vec::new();
-        let needles = required(query.as_ref(), &words)
-            .into_iter()
-            .map(|any| {
-                any.into_iter()
-                    .map(|w| {
-                        folded.clear();
-                        fold(w.as_bytes(), &mut folded);
-                        Finder::new(&folded).into_owned()
-                    })
-                    .collect()
-            })
-            .collect();
+        let needles = query.as_ref().map_or_else(Vec::new, |q| {
+            let lists = required(q.as_ref(), &words).into_iter();
+            lists
+                .map(|any| {
+                    any.into_iter()
+                        .map(|w| {
+                            folded.clear();
+                            fold(w.as_bytes(), &mut folded);
+                            Finder::new(&folded).into_owned()
+                        })
+                        .collect()
+                })
+                .collect()
+        });
         Ok(Self {
-            query: Some(query),
+            query,
+            tagged,
             hints,
             whole,
             needles,
@@ -147,9 +162,12 @@ impl Matcher {
         })
     }
 
-    /// The query for a day index, none when every span matches.
-    pub(super) fn query(&self) -> Option<Box<dyn Query>> {
-        self.query.as_ref().map(|q| q.box_clone())
+    /// The query for a day index of `schema`, none when every span
+    /// matches. A day with the release and environment fields gets the
+    /// query naming them.
+    pub(super) fn query(&self, schema: &Schema) -> Option<Box<dyn Query>> {
+        let tagged = self.tagged.as_ref().filter(|_| has_tags(schema));
+        tagged.or(self.query.as_ref()).map(|q| q.box_clone())
     }
 
     /// Whether a block of header `h` may hold a match, by its kind, its
@@ -292,270 +310,6 @@ fn owned(v: &Value) -> OwnedValue {
     }
 }
 
-/// `ast` over the fields the day index has: `duration` becomes `dur` in
-/// nanoseconds, and the names of statuses, kinds and `segment` values
-/// their codes.
-fn rewrite(ast: UserInputAst) -> Result<UserInputAst, String> {
-    Ok(match ast {
-        UserInputAst::Clause(group) => UserInputAst::Clause(
-            group
-                .into_iter()
-                .map(|(o, a)| Ok((o, rewrite(a)?)))
-                .collect::<Result<_, String>>()?,
-        ),
-        UserInputAst::Boost(inner, b) => UserInputAst::Boost(Box::new(rewrite(*inner)?), b),
-        UserInputAst::Leaf(leaf) => UserInputAst::Leaf(Box::new(rewrite_leaf(*leaf)?)),
-    })
-}
-
-/// Fields of the day index a query does not name: the call takes the
-/// project and the window as arguments, and a trace by its id is a
-/// lookup, so a field here could only widen or bypass them. The rate is
-/// a fast field a cold block's rows do not hold as a field, so a query
-/// on it could not mean the same in both tiers.
-const RAW: [&str; 7] = [
-    "dur", "end", "trace_id", "span_id", "parent", "project", "rate",
-];
-
-/// The field `leaf` names, when it names one.
-fn field_of(leaf: &UserInputLeaf) -> Option<&str> {
-    match leaf {
-        UserInputLeaf::Literal(l) => l.field_name.as_deref(),
-        UserInputLeaf::Range { field, .. }
-        | UserInputLeaf::Set { field, .. }
-        | UserInputLeaf::Regex { field, .. } => field.as_deref(),
-        UserInputLeaf::Exists { field } => Some(field),
-        UserInputLeaf::All => None,
-    }
-}
-
-fn rewrite_leaf(mut leaf: UserInputLeaf) -> Result<UserInputLeaf, String> {
-    refuse(&leaf)?;
-    escape_key(&mut leaf);
-    keep_as_attribute(&mut leaf);
-    Ok(match leaf {
-        UserInputLeaf::Literal(mut l) => {
-            if let Some(field) = l.field_name.as_deref().and_then(Coded::of) {
-                l.phrase = field.code(&l.phrase)?;
-                l.field_name = Some(field.name().to_owned());
-            }
-            UserInputLeaf::Literal(l)
-        }
-        UserInputLeaf::Range {
-            field: Some(name),
-            lower,
-            upper,
-        } if Coded::of(&name).is_some() => {
-            let field = Coded::of(&name).expect("checked by the guard");
-            let bound = |b| match b {
-                UserInputBound::Inclusive(v) => field.code(&v).map(UserInputBound::Inclusive),
-                UserInputBound::Exclusive(v) => field.code(&v).map(UserInputBound::Exclusive),
-                UserInputBound::Unbounded => Ok(UserInputBound::Unbounded),
-            };
-            UserInputLeaf::Range {
-                field: Some(field.name().to_owned()),
-                lower: bound(lower)?,
-                upper: bound(upper)?,
-            }
-        }
-        UserInputLeaf::Set {
-            field: Some(name),
-            elements,
-        } if Coded::of(&name).is_some() => {
-            let field = Coded::of(&name).expect("checked by the guard");
-            UserInputLeaf::Set {
-                field: Some(field.name().to_owned()),
-                elements: elements
-                    .iter()
-                    .map(|e| field.code(e))
-                    .collect::<Result<_, _>>()?,
-            }
-        }
-        UserInputLeaf::Exists { field } if field == "duration" => UserInputLeaf::Exists {
-            field: "dur".to_owned(),
-        },
-        other => other,
-    })
-}
-
-/// Why `leaf` is not part of the span query, if it is not: a raw field,
-/// a `*` on a field that holds whole values, or an attribute's `*`.
-fn refuse(leaf: &UserInputLeaf) -> Result<(), String> {
-    let Some(field) = field_of(leaf) else {
-        return Ok(());
-    };
-    if RAW.contains(&field) {
-        return Err(format!(
-            "{field} is not a field of the span query: use duration:>200ms for a duration, the project, since and until arguments for those, and get_trace for a trace by id"
-        ));
-    }
-    match leaf {
-        // A bare word with a * is one term with the *, which no whole
-        // value has; a quoted one with a * after it is a phrase prefix,
-        // which a field of whole values cannot run.
-        UserInputLeaf::Literal(l)
-            if ["name", "service", "op"].contains(&field)
-                && (l.prefix || (l.delimiter == Delimiter::None && l.phrase.contains('*'))) =>
-        {
-            Err(format!(
-                "{field} matches the whole value, exact case, so it takes no *: write the value out, such as name:\"POST /checkout\""
-            ))
-        }
-        UserInputLeaf::Exists { .. } if field.split('.').next() == Some("attributes") => Err(
-            "an attribute takes no :*, span_stats with by: attributes.<key> counts the spans without the key as missing"
-                .to_owned(),
-        ),
-        _ => Ok(()),
-    }
-}
-
-/// Escapes the dots of an attribute's key in the field `leaf` names.
-/// Span attributes are one flat map, so `attributes.http.route` names the
-/// key `http.route`, which the index, without `expand_dots`, reads as
-/// `attributes.http\.route`. A dot already escaped stays as it is.
-fn escape_key(leaf: &mut UserInputLeaf) {
-    let Some(field) = field_mut(leaf) else {
-        return;
-    };
-    let Some(key) = field.strip_prefix("attributes.") else {
-        return;
-    };
-    let mut out = String::with_capacity(field.len() + 8);
-    out.push_str("attributes.");
-    let mut escaping = false;
-    for c in key.chars() {
-        if c == '.' && !escaping {
-            out.push('\\');
-        }
-        escaping = c == '\\' && !escaping;
-        out.push(c);
-    }
-    *field = out;
-}
-
-/// Keeps `release` and `environment`, and a path under either, naming
-/// the span's attributes, as they did before a new day had fields of
-/// those names: the parser reads a field the schema lacks as a key of
-/// `attributes`, its default JSON field. Without this, `release:blue`
-/// would be a term of the new field, which a day made before it lacks,
-/// and a cold row's document has not. See "Release and environment as
-/// span fast fields" in docs/design.md.
-fn keep_as_attribute(leaf: &mut UserInputLeaf) {
-    let Some(field) = field_mut(leaf) else {
-        return;
-    };
-    let tag = [RELEASE, ENVIRONMENT].into_iter().any(|name| {
-        field
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-    });
-    if tag {
-        field.insert_str(0, "attributes.");
-    }
-}
-
-/// The field `leaf` names, to change, when it names one.
-fn field_mut(leaf: &mut UserInputLeaf) -> Option<&mut String> {
-    match leaf {
-        UserInputLeaf::Literal(l) => l.field_name.as_mut(),
-        UserInputLeaf::Range { field, .. }
-        | UserInputLeaf::Set { field, .. }
-        | UserInputLeaf::Regex { field, .. } => field.as_mut(),
-        UserInputLeaf::Exists { field } => Some(field),
-        UserInputLeaf::All => None,
-    }
-}
-
-/// A field whose values a query names and the index stores as numbers.
-#[derive(Clone, Copy)]
-enum Coded {
-    Status,
-    Kind,
-    Segment,
-    Duration,
-}
-
-impl Coded {
-    fn of(field: &str) -> Option<Self> {
-        Some(match field {
-            "status" => Self::Status,
-            "kind" => Self::Kind,
-            "segment" => Self::Segment,
-            "duration" => Self::Duration,
-            _ => return None,
-        })
-    }
-
-    /// The field of the day index.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Status => "status",
-            Self::Kind => "kind",
-            Self::Segment => "segment",
-            Self::Duration => "dur",
-        }
-    }
-
-    /// The number the index stores for `value`.
-    fn code(self, value: &str) -> Result<String, String> {
-        let v = value.to_ascii_lowercase();
-        let code = match (self, v.as_str()) {
-            (Self::Status, "unset") | (Self::Kind, "unspecified") | (Self::Segment, "false") => 0,
-            (Self::Status, "ok") | (Self::Kind, "internal") | (Self::Segment, "true") => 1,
-            (Self::Status, "error") | (Self::Kind, "server") => 2,
-            (Self::Kind, "client") => 3,
-            (Self::Kind, "producer") => 4,
-            (Self::Kind, "consumer") => 5,
-            (Self::Duration, _) => return duration(&v).map(|ns| ns.to_string()),
-            (Self::Status, _) => {
-                return Err(format!("status is error, ok or unset, not {value:?}"));
-            }
-            (Self::Kind, _) => {
-                return Err(format!(
-                    "kind is unspecified, internal, server, client, producer or consumer, not {value:?}"
-                ));
-            }
-            (Self::Segment, _) => return Err(format!("segment is true or false, not {value:?}")),
-        };
-        Ok(code.to_string())
-    }
-}
-
-/// `text` in nanoseconds: a number and a unit of `ns`, `us`, `µs`, `ms`,
-/// `s`, `m` or `h`, milliseconds without one.
-fn duration(text: &str) -> Result<u64, String> {
-    let split = text
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let scale: f64 = match unit {
-        "ns" => 1.0,
-        "us" | "µs" => 1e3,
-        "" | "ms" => 1e6,
-        "s" => 1e9,
-        "m" => 60e9,
-        "h" => 3_600e9,
-        _ => {
-            return Err(format!(
-                "a duration is a number and ns, us, ms, s, m or h, not {text:?}"
-            ));
-        }
-    };
-    let n: f64 = number.parse().map_err(|_not_a_number| {
-        format!("a duration is a number and ns, us, ms, s, m or h, not {text:?}")
-    })?;
-    let ns = (n * scale).round();
-    if !(0.0..=1.8e19).contains(&ns) {
-        return Err(format!("a duration out of range: {text:?}"));
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "checked to lie in 0..=1.8e19 above, under u64::MAX"
-    )]
-    Ok(ns as u64)
-}
-
 /// The hints of the rewritten `ast`, and whether they are all it asks:
 /// the leaves every match has, those of a single term or of `+` (`AND`)
 /// at the top. With the log language's `OR` between bare terms, two terms
@@ -653,6 +407,18 @@ fn read(text: &str) -> Result<UserInputAst> {
         e => invalid(&e),
     })?;
     rewrite(ast).map_err(|e| invalid(&e))
+}
+
+/// `asts` and `tree` as one tree that matches what each does, none when
+/// there is none.
+fn joined(mut asts: Vec<UserInputAst>, tree: Option<UserInputAst>) -> Option<UserInputAst> {
+    asts.extend(tree);
+    match asts.len() {
+        0 | 1 => asts.pop(),
+        _ => Some(UserInputAst::Clause(
+            asts.into_iter().map(|a| (Some(Occur::Must), a)).collect(),
+        )),
+    }
 }
 
 /// Why `text` is not a span query, if it is not.

@@ -207,7 +207,7 @@ pub(super) fn capped_at(
         "values are at most {MAX_TOP}, not {}",
         q.values.len()
     );
-    let m = Matcher::with(&q.text, cohort::tree(&q.by, &q.values))?;
+    let m = Matcher::with(&q.text, cohort::cohort(&q.by, &q.values))?;
     let began = Instant::now();
     retrying(|| once(root, q, &m, (began, budget), cap))
 }

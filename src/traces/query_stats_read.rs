@@ -61,7 +61,7 @@ pub(super) fn hot(
     let Some(searcher) = super::searcher(root, day)? else {
         return Ok(true);
     };
-    let query = day_query(window, m);
+    let query = day_query(window, m, searcher.schema());
     let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
     // A day made before the fields reads its spans' attributes, decided
     // by its schema: a segment of a day with them has no column when no

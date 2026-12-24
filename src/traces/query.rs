@@ -33,6 +33,8 @@ mod deadline;
 mod hist;
 #[path = "query_keep.rs"]
 mod keep;
+#[path = "query_rewrite.rs"]
+mod rewrite;
 #[path = "query_search.rs"]
 mod search;
 #[path = "query_stats.rs"]

@@ -212,3 +212,55 @@ fn a_day_where_no_span_has_a_release_counts_every_span_missing() {
         }
     }
 }
+
+/// [`spans`] moved `back` days before [`DAY`], with ids of their own.
+fn before(back: u8) -> Vec<Span> {
+    const NANOS_A_DAY: i64 = 86_400_000_000_000;
+    let mut spans = spans();
+    for s in &mut spans {
+        s.end -= i64::from(back) * NANOS_A_DAY;
+        s.span_id = s.span_id.map(|b| b + 10 * back);
+    }
+    spans
+}
+
+#[test]
+fn a_window_of_every_kind_of_day_keeps_the_same_cohorts_on_each() {
+    // A cohort of release or environment is a set of terms on the field
+    // for the days with it, which tantivy would look up past the last
+    // field of the day made before it and panic, so each day takes the
+    // query of its own schema.
+    let root = scratch("span-stats-tags-window");
+    std::fs::create_dir_all(&root).unwrap();
+    let day = |back: i8| DAY.checked_sub(jiff::Span::new().days(back)).unwrap();
+    write_cold(&root, before(3), day(3));
+    assert!(as_version(&root, day(3), 2) > 0);
+    write_cold(&root, before(2), day(2));
+    drop(open_day(&root, day(1), rated_untagged()).unwrap());
+    let mut state = State::new(root.clone());
+    state
+        .add(before(1).into_iter().chain(spans()).collect())
+        .unwrap();
+    state.close_all().unwrap();
+    // The array and the empty value have no word, so the days without
+    // the fields read every span for them.
+    let cohorts = [
+        (By::Release, vec!["shop@1.5.0", "42"]),
+        (By::Release, vec!["shop@1.5.0", r#"["a",1]"#, ""]),
+        (By::Environment, vec!["production", "1.5", ""]),
+    ];
+    for (by, values) in cohorts {
+        for text in [None, Some("name:job")] {
+            let q = StatsQuery {
+                values: values.iter().map(|v| Key::Text((*v).into())).collect(),
+                ..query(by.clone(), text)
+            };
+            let s = answer(&root, &q);
+            let want: Vec<(String, u64)> = (values.iter()).map(|v| ((*v).to_owned(), 4)).collect();
+            let mut want = (want, 0);
+            want.0.sort();
+            assert_eq!(groups(&s), want, "{by:?} {values:?} {text:?}");
+            assert_eq!(s.total, 4 * values.len() as u64, "{by:?} {values:?}");
+        }
+    }
+}

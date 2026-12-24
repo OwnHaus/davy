@@ -1,4 +1,4 @@
-use super::{super::stats::By, analyzer, phrase, projects, tree};
+use super::{super::stats::By, analyzer, cohort, phrase, projects, terms, tree};
 use crate::logs::store::{aggregate::Key, text_query::grammar};
 
 fn texts(values: &[&str]) -> Vec<Key> {
@@ -68,4 +68,36 @@ fn a_tree_is_the_one_the_grammar_reads_from_the_text_of_its_values() {
 fn projects_are_the_values_of_a_project_read() {
     assert_eq!(projects(&By::Project, &[Key::Num(2), Key::Num(5)]), [2, 5]);
     assert_eq!(projects(&release(), &[Key::Num(2)]), Vec::<u64>::new());
+}
+
+#[test]
+fn a_release_or_environment_cohort_is_a_set_of_its_whole_values() {
+    // A hash and an array have no tree, the set finds them by term.
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    let values = texts(&["1.5", hash, r#"["a",1]"#, "a b"]);
+    let text = format!(r#"release: IN ["1.5" {hash} "[\"a\",1]" "a b"]"#);
+    assert_eq!(terms(&By::Release, &values), Some(grammar(&text).unwrap()));
+    let text = r#"environment: IN ["prod"]"#;
+    let environment = cohort(&By::Environment, &texts(&["prod"]));
+    assert_eq!(environment.terms, Some(grammar(text).unwrap()));
+    assert!(environment.tree.is_some());
+    let release = cohort(&By::Release, &values);
+    assert_eq!((release.tree, release.terms.is_some()), (None, true));
+}
+
+#[test]
+fn only_release_and_environment_with_values_have_a_set() {
+    assert_eq!(terms(&release(), &texts(&["1.5"])), None);
+    assert_eq!(terms(&By::Service, &texts(&["api"])), None);
+    assert_eq!(terms(&By::Release, &[]), None);
+    assert_eq!(terms(&By::Release, &[Key::Num(1)]), None);
+}
+
+#[test]
+fn a_set_cuts_a_long_value_to_200_characters_as_the_writer_does() {
+    let long = "é".repeat(214);
+    let set = terms(&By::Release, &texts(&[&long])).unwrap();
+    let cut = "é".repeat(200);
+    let text = format!(r#"release: IN ["{cut}"]"#);
+    assert_eq!(set, grammar(&text).unwrap());
 }

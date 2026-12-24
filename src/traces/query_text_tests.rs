@@ -1,28 +1,11 @@
-use super::{Hints, Matcher, check, duration};
-use crate::traces::{SpanKind, SpanStatus};
-
-#[test]
-fn a_duration_reads_its_unit_and_milliseconds_without_one() {
-    let read = |t| duration(t).unwrap();
-    assert_eq!(read("250ns"), 250);
-    assert_eq!(read("3us"), 3_000);
-    assert_eq!(read("3µs"), 3_000);
-    assert_eq!(read("200"), 200_000_000);
-    assert_eq!(read("1.5ms"), 1_500_000);
-    assert_eq!(read("2s"), 2_000_000_000);
-    assert_eq!(read("1m"), 60_000_000_000);
-    assert_eq!(read("1h"), 3_600_000_000_000);
-    assert_eq!(read("0"), 0);
-    let e = duration("2d").unwrap_err();
-    assert_eq!(
-        e,
-        r#"a duration is a number and ns, us, ms, s, m or h, not "2d""#
-    );
-    assert_eq!(
-        duration("9999999999h").unwrap_err(),
-        r#"a duration out of range: "9999999999h""#
-    );
-}
+use super::{super::cohort::cohort, super::stats::By, Hints, Matcher, check};
+use crate::{
+    logs::store::aggregate::Key,
+    traces::{
+        SpanKind, SpanStatus,
+        store::{rated_untagged, schema},
+    },
+};
 
 #[test]
 fn a_wrong_status_kind_or_segment_says_what_it_can_be() {
@@ -94,7 +77,7 @@ fn terms_side_by_side_or_negated_give_no_hints() {
     );
     let none = Matcher::new(Some("  ")).unwrap();
     assert_eq!(
-        (none.hints, none.whole, none.query().is_none()),
+        (none.hints, none.whole, none.query(&schema().0).is_none()),
         (Hints::default(), true, true)
     );
 }
@@ -150,42 +133,6 @@ fn fields_the_call_takes_as_arguments_are_refused_in_the_text() {
     check("duration:>200ms AND attributes.project:x").unwrap();
 }
 
-/// The field of the first leaf of `text` once rewritten.
-fn field_after(text: &str) -> String {
-    use super::{field_of, grammar, rewrite};
-    use tantivy::query_grammar::UserInputAst;
-    fn first(ast: &UserInputAst) -> String {
-        match ast {
-            UserInputAst::Leaf(l) => field_of(l).unwrap_or_default().to_owned(),
-            UserInputAst::Clause(group) => first(&group[0].1),
-            UserInputAst::Boost(inner, _) => first(inner),
-        }
-    }
-    first(&rewrite(grammar(text).unwrap()).unwrap())
-}
-
-#[test]
-fn an_attribute_key_has_its_dots_escaped_once() {
-    assert_eq!(
-        field_after(r#"attributes.http.route:"/cart""#),
-        r"attributes.http\.route"
-    );
-    assert_eq!(
-        field_after(r"attributes.http\.route:cart"),
-        r"attributes.http\.route"
-    );
-    assert_eq!(
-        field_after("attributes.http.response.status_code:[500 TO 599]"),
-        r"attributes.http\.response\.status_code"
-    );
-    assert_eq!(
-        field_after("attributes.db.system: IN [postgresql mysql]"),
-        r"attributes.db\.system"
-    );
-    assert_eq!(field_after("attributes.user:alice"), "attributes.user");
-    assert_eq!(field_after("name:checkout"), "name");
-}
-
 #[test]
 fn a_star_on_a_whole_value_or_an_attribute_is_refused_with_a_reason() {
     let e = |t| format!("{:#}", check(t).unwrap_err());
@@ -207,4 +154,19 @@ fn a_star_on_a_whole_value_or_an_attribute_is_refused_with_a_reason() {
     );
     check("attributes.user:ali*").unwrap();
     check(r#"name:"POST /checkout""#).unwrap();
+}
+
+#[test]
+fn a_day_with_the_fields_gets_the_set_of_a_cohort_and_one_without_the_tree() {
+    let values = [Key::Text("shop@1.5.0".into()), Key::Text("42".into())];
+    let m = Matcher::with(&["name:job"], cohort(&By::Release, &values)).unwrap();
+    let tagged = format!("{:?}", m.query(&schema().0).unwrap());
+    let untagged = format!("{:?}", m.query(&rated_untagged()).unwrap());
+    assert!(tagged.contains("TermSetQuery"), "{tagged}");
+    assert!(!untagged.contains("TermSetQuery"), "{untagged}");
+    assert!(untagged.contains("PhraseQuery"), "{untagged}");
+    // Without a cohort's set, both kinds of day get the same query.
+    let m = Matcher::new(Some("name:job")).unwrap();
+    let both = [schema().0, rated_untagged()].map(|s| format!("{:?}", m.query(&s)));
+    assert_eq!(both[0], both[1]);
 }

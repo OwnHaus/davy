@@ -39,6 +39,7 @@ use std::{
 use tantivy::{
     DocAddress, Term,
     query::{BooleanQuery, EnableScoring, Occur, Query, RangeQuery},
+    schema::Schema,
 };
 
 /// Which spans a search answers first.
@@ -175,8 +176,13 @@ fn read_day(
     })
 }
 
-/// The query of a day index: the window, the projects and the text.
-pub(super) fn day_query((only, (low, high)): (&Only, (i64, i64)), m: &Matcher) -> BooleanQuery {
+/// The query of a day index of schema `day`: the window, the projects
+/// and the text.
+pub(super) fn day_query(
+    (only, (low, high)): (&Only, (i64, i64)),
+    m: &Matcher,
+    day: &Schema,
+) -> BooleanQuery {
     let f = schema().1;
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
         Occur::Must,
@@ -186,7 +192,7 @@ pub(super) fn day_query((only, (low, high)): (&Only, (i64, i64)), m: &Matcher) -
         )),
     )];
     clauses.extend(only.clauses());
-    clauses.extend(m.query().into_iter().map(|q| (Occur::Must, q)));
+    clauses.extend(m.query(day).into_iter().map(|q| (Occur::Must, q)));
     BooleanQuery::new(clauses)
 }
 
@@ -203,7 +209,8 @@ fn hot(
         return Ok(true);
     };
     let only = Only::of(q.project, &q.kept, day);
-    let query = day_query((&only, part(day, q.since, q.until)), m);
+    let window = (&only, part(day, q.since, q.until));
+    let query = day_query(window, m, searcher.schema());
     let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
     let mut top = Top::new(q.limit);
     for (ord, seg) in (0..).zip(searcher.segment_readers()) {
