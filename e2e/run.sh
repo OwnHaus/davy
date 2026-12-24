@@ -508,22 +508,24 @@ for LINE in "serve --listen 127.0.0.1:1" "compare release e2e@2 e2e@1 --project 
   "$BIN" $LINE --data "$SCRATCH/data" --unstable-compare >"$SCRATCH/compare-off.out" 2>"$SCRATCH/compare-off.err" || CODE=$?
   [ "$CODE" = 2 ] && [ ! -s "$SCRATCH/compare-off.out" ] && grep -q "unexpected argument '--unstable-compare' found" "$SCRATCH/compare-off.err" || { echo "davy $LINE --unstable-compare exited $CODE"; cat "$SCRATCH/compare-off.err"; exit 1; }
 done
-# davy rule is off without its hidden flag. With it a draft goes in,
+# The flag that gated alert rules is gone the same way. A draft goes in,
 # shows in the list and comes out again.
-CODE=0
-"$BIN" rule list --data "$SCRATCH/data" >"$SCRATCH/rule-off.out" 2>"$SCRATCH/rule-off.err" || CODE=$?
-[ "$CODE" = 1 ] && [ ! -s "$SCRATCH/rule-off.out" ] && grep -q "davy rule is not finished, so it is off in this release" "$SCRATCH/rule-off.err" || { echo "davy rule list exited $CODE"; cat "$SCRATCH/rule-off.err"; exit 1; }
-RULE=$("$BIN" rule add --unstable-rules --project health --name e2e --when issue.new --draft --data "$SCRATCH/data" | cut -f1)
-"$BIN" rule list --unstable-rules --project health --json --data "$SCRATCH/data" > "$SCRATCH/rules.json"
-"$BIN" rule remove --unstable-rules "$RULE" --data "$SCRATCH/data" > /dev/null
-"$BIN" rule list --unstable-rules --project health --data "$SCRATCH/data" > "$SCRATCH/rules-after.out"
+for LINE in "serve --listen 127.0.0.1:1" "rule list" "channel issues 1 all"; do
+  CODE=0
+  "$BIN" $LINE --data "$SCRATCH/data" --unstable-rules >"$SCRATCH/rule-off.out" 2>"$SCRATCH/rule-off.err" || CODE=$?
+  [ "$CODE" = 2 ] && [ ! -s "$SCRATCH/rule-off.out" ] && grep -q "unexpected argument '--unstable-rules' found" "$SCRATCH/rule-off.err" || { echo "davy $LINE --unstable-rules exited $CODE"; cat "$SCRATCH/rule-off.err"; exit 1; }
+done
+RULE=$("$BIN" rule add --project health --name e2e --when issue.new --draft --data "$SCRATCH/data" | cut -f1)
+"$BIN" rule list --project health --json --data "$SCRATCH/data" > "$SCRATCH/rules.json"
+"$BIN" rule remove "$RULE" --data "$SCRATCH/data" > /dev/null
+"$BIN" rule list --project health --data "$SCRATCH/data" > "$SCRATCH/rules-after.out"
 python3 - "$SCRATCH" "$RULE" <<'PY'
 import json,pathlib,sys
 p=pathlib.Path(sys.argv[1])
 rules=json.loads((p/'rules.json').read_text())
 assert [(r['id'],r['name'],r['state']) for r in rules]==[(int(sys.argv[2]),'e2e','draft')],rules
 assert (p/'rules-after.out').read_text()=='no alert rules\n',(p/'rules-after.out').read_text()
-print('rule CLI: off without its flag; a draft added, listed and removed')
+print('rule CLI: refused --unstable-rules; a draft added, listed and removed')
 PY
 # The command the view printed for -x works as printed, slug and all.
 sh "$SCRATCH/retention-x.sh" > "$SCRATCH/retention-x.json"
@@ -679,17 +681,17 @@ PY
 # earlier run stays where it is, the log writer's warning about a stray file
 # goes to stderr only, and the store holds no project and no log line.
 kill "$PID"; wait "$PID" || true; PID=''
-# The alert rule tools are on /mcp only with --unstable-rules. An agent
-# drafts, tests and removes its own draft, and a person's rule stays.
-PERSON=$("$BIN" rule add --unstable-rules --project health --name 'person rule' --when issue.new --draft --data "$SCRATCH/data" | cut -f1)
-DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-rules --no-self-report >>"$SCRATCH/server.log" 2>&1 &
+# The alert rule tools are on /mcp. An agent drafts, tests and removes its
+# own draft, and a person's rule stays.
+PERSON=$("$BIN" rule add --project health --name 'person rule' --when issue.new --draft --data "$SCRATCH/data" | cut -f1)
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --no-self-report >>"$SCRATCH/server.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi
   sleep 0.1
 done
 node "$ROOT/e2e/mcp.mjs" "$URL" "$TOKEN" "" rules "$PERSON"
-"$BIN" rule remove --unstable-rules "$PERSON" --data "$SCRATCH/data" > /dev/null
+"$BIN" rule remove "$PERSON" --data "$SCRATCH/data" > /dev/null
 kill "$PID"; wait "$PID" || true; PID=''
 QUIET="$SCRATCH/quiet"
 (cd "$SCRATCH" && "$BIN" crash --data "$QUIET") 2>/dev/null || true
@@ -821,11 +823,10 @@ node "$ROOT/e2e/compare.mjs" check "$BIN" "$CP" "$URL" "$TOKEN" || { cat "$SCRAT
 (cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$CP" pnpm exec playwright test compare.spec.ts --reporter=line --output "$SCRATCH/playwright-compare") || { cat "$SCRATCH/compare.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
 echo 'compare: verified two releases side by side with their changes against the baseline, the two newest picked, environments, projects, services and a span attribute, a value given twice, a cohort that matched nothing, a refusal, a cut and a 429, errored and crashed users, the note of cold spans read and of their stop, the navigation link and the link from an issue to its two newest releases, and axe in both schemes'
-# The rules pages with --unstable-rules: shop has two webhook channels to a
-# closed local port and a GitHub one, which nothing here sends to, a draft
-# that fires on shop's two new issues, a paused rule and a draft log.count
-# rule; kiosk has none. rules.spec.ts reads and changes them in a browser,
-# then checks the same server without the flag has no page, link or API.
+# The rules pages: shop has two webhook channels to a closed local port
+# and a GitHub one, which nothing here sends to, a draft that fires on
+# shop's two new issues, a paused rule and a draft log.count rule; kiosk
+# has none. rules.spec.ts reads and changes them in a browser.
 RL="$SCRATCH/rules"
 "$BIN" setup --data "$RL" --public-url "$URL" --listen "127.0.0.1:$PORT" >/dev/null
 RL_DSN=$("$BIN" project create shop --data "$RL" --public-url "$URL")
@@ -834,12 +835,12 @@ RL_KEY=$(printf '%s' "$RL_DSN" | sed -E 's#^http://([0-9a-f]+)@.*#\1#')
 "$BIN" channel add webhook http://127.0.0.1:9/first --project shop --data "$RL" >/dev/null
 "$BIN" channel add webhook http://127.0.0.1:9/second --project shop --data "$RL" >/dev/null
 umask 077; printf 'github_pat_0123456789abcdef\n' >"$SCRATCH/github.key"; umask 022
-"$BIN" channel add github acme/shop --key-file "$SCRATCH/github.key" --project shop --unstable-rules --data "$RL" >/dev/null
-"$BIN" rule add --unstable-rules --data "$RL" --project shop --name 'new errors' --when issue.new --level error --draft >/dev/null
-"$BIN" rule add --unstable-rules --data "$RL" --project shop --name 'checkout storm' --when issue.frequency --threshold 3 --window 10m --to 1 >/dev/null
-"$BIN" rule pause --unstable-rules --data "$RL" 2 >/dev/null
-"$BIN" rule add --unstable-rules --data "$RL" --project shop --name 'timeouts in logs' --when log.count --query timeout --threshold 50 --window 5m --draft >/dev/null
-DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$RL" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-rules --no-self-report >"$SCRATCH/rules.log" 2>&1 &
+"$BIN" channel add github acme/shop --key-file "$SCRATCH/github.key" --project shop --data "$RL" >/dev/null
+"$BIN" rule add --data "$RL" --project shop --name 'new errors' --when issue.new --level error --draft >/dev/null
+"$BIN" rule add --data "$RL" --project shop --name 'checkout storm' --when issue.frequency --threshold 3 --window 10m --to 1 >/dev/null
+"$BIN" rule pause --data "$RL" 2 >/dev/null
+"$BIN" rule add --data "$RL" --project shop --name 'timeouts in logs' --when log.count --query timeout --threshold 50 --window 5m --draft >/dev/null
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$RL" --listen "127.0.0.1:$PORT" --public-url "$URL" --no-self-report >"$SCRATCH/rules.log" 2>&1 &
 PID=$!
 for i in {1..100}; do
   if curl -s -o /dev/null "$URL/"; then break; fi
@@ -851,21 +852,13 @@ for message in 'TypeError: cart is undefined' 'Timeout reading orders'; do
 done
 # The draft records a firing per new issue once the writer commits it.
 for i in {1..100}; do
-  "$BIN" rule show --unstable-rules --data "$RL" 1 2>/dev/null | grep -q 'fired 2 in 24 h' && break
+  "$BIN" rule show --data "$RL" 1 2>/dev/null | grep -q 'fired 2 in 24 h' && break
   if [ "$i" = 100 ]; then echo 'rules: the draft did not fire on the two new issues in 20 s' >&2; cat "$SCRATCH/rules.log" >&2; exit 1; fi
   sleep 0.2
 done
 (cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$RL" pnpm exec playwright test rules.spec.ts --reporter=line --output "$SCRATCH/playwright-rules") || { cat "$SCRATCH/rules.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
-DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$RL" --listen "127.0.0.1:$PORT" --public-url "$URL" --no-self-report >>"$SCRATCH/rules.log" 2>&1 &
-PID=$!
-for i in {1..100}; do
-  if curl -s -o /dev/null "$URL/"; then break; fi
-  sleep 0.1
-done
-(cd "$ROOT/e2e" && DAVY_RULES=off DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$RL" pnpm exec playwright test rules.spec.ts --reporter=line --output "$SCRATCH/playwright-rules-off") || { cat "$SCRATCH/rules.log"; exit 1; }
-kill "$PID"; wait "$PID" || true; PID=''
-echo 'rules: verified the list of every project'"'"'s rules and an empty project, a draft with what it would have sent, Make live with its channels and focus back on Cancel, Escape and success, a log count offered no tracker, a draft whose removal stopped half way, Pause and Resume with a ledger row each, a ticket opened by hand after a question and one forgotten, a ticket that failed for good, a refusal in the ledger, no page, link or API without --unstable-rules, and axe in both schemes'
+echo 'rules: verified the list of every project'"'"'s rules and an empty project, a draft with what it would have sent, Make live with its channels and focus back on Cancel, Escape and success, a log count offered no tracker, a draft whose removal stopped half way, Pause and Resume with a ledger row each, a ticket opened by hand after a question and one forgotten, a ticket that failed for good, a refusal in the ledger, and axe in both schemes'
 # Traces end to end: an app with the Sentry SDK serves a request that
 # fails in its database span, with a log line inside, and an OTLP exporter
 # sends a trace two days old. traces.mjs reads them over MCP, the CLI and

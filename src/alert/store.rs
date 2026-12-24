@@ -494,22 +494,18 @@ pub struct Due {
 /// back an issue or another monitor alert, and feedback never holds back an
 /// alert. Issue rows that wait for their window hold back nothing. When
 /// their window ends they go out together, as one [`Digest`] when there are
-/// several, with links that start at `public_url`. A rule's notice is due
-/// only with `rules`, set by `--unstable-rules`; without it the row waits
-/// and holds back nothing. So are a ticket and every row of a Teams,
-/// PagerDuty, GitHub or Linear channel, kinds that come with rules.
-pub fn due(c: &Connection, now: Timestamp, public_url: &Url, rules: bool) -> Result<Vec<Due>> {
+/// several, with links that start at `public_url`.
+pub fn due(c: &Connection, now: Timestamp, public_url: &Url) -> Result<Vec<Due>> {
     let mut q = c.prepare(
         "SELECT n.id,ch.id,ch.kind,ch.url,ch.secret,n.payload,n.attempts,n.issue IS NOT NULL,n.type='monitor.digest',ch.config
          FROM channels ch JOIN notifications n ON n.id=(SELECT id FROM notifications
            WHERE channel_id=ch.id AND sent_at IS NULL AND failed_at IS NULL
-           AND (?2 OR type NOT IN ('rule.fired','rule.resolved','tracker.open'))
            AND (type<>'monitor.digest' OR (next_at<=?1 AND ch.sdk_next_at<=?1))
            ORDER BY issue IS NOT NULL AND attempts=0 AND next_at>?1,type='monitor.digest',type='monitor.expiring',type='feedback',id LIMIT 1)
-         WHERE n.next_at<=?1 AND ch.confirmed_at IS NOT NULL AND (?2 OR ch.kind NOT IN ('teams','pagerduty','github','linear'))
+         WHERE n.next_at<=?1 AND ch.confirmed_at IS NOT NULL
          ORDER BY n.id",
     )?;
-    let rows = q.query_map(params![now, rules], |r| {
+    let rows = q.query_map(params![now], |r| {
         Ok((
             [r.get::<_, i64>(0)?, r.get(1)?, r.get(6)?],
             r.get::<_, Kind>(2)?,

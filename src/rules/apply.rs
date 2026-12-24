@@ -66,8 +66,8 @@ struct Applied<'a> {
     room: Option<u32>,
 }
 
-/// Applies `found`. A server without `--unstable-rules` (`rules` is None)
-/// applies nothing, as it runs no pass.
+/// Applies `found`. A writer without rules on events (`rules` is None, as
+/// in tests of other things) applies nothing.
 pub fn apply(c: &Connection, found: &Found, rules: Option<&OnEvents>) -> Result<()> {
     let Some(rules) = rules else {
         return Ok(());

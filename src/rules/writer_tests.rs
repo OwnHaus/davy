@@ -28,10 +28,10 @@ fn memory() -> Connection {
     c
 }
 
-/// The writer's state of a server started with `--unstable-rules`.
+/// The writer's state of a server, which decides rules on events.
 fn with_rules() -> NewIssues {
     let url = url::Url::parse("https://davy.example/").unwrap();
-    NewIssues::default().with_rules(Some(OnEvents::new(&url)))
+    NewIssues::default().with_rules(OnEvents::new(&url))
 }
 
 /// Adds a rule of `kind` to shop telling `targets`, filtered by `level`
@@ -324,7 +324,7 @@ fn a_channel_set_to_rules_gets_no_digest_and_hears_its_rules() {
     assert_eq!(types(&c, 1), ["issue.new", "issue.new"]);
     assert_eq!(types(&c, 3), Vec::<String>::new());
     let url = url::Url::parse("https://davy.example/").unwrap();
-    let due = alert::store::due(&c, HOUR + 60_000, &url, true).unwrap();
+    let due = alert::store::due(&c, HOUR + 60_000, &url).unwrap();
     let channels: Vec<i64> = due.iter().map(|d| d.channel).collect();
     assert_eq!(channels, [1, 2]);
     rule(&c, "issue.new", (None, None), &[3], State::Live);
@@ -475,7 +475,7 @@ fn a_channel_whose_rule_notices_fill_their_class_gets_the_built_in_notice() {
 }
 
 #[test]
-fn a_server_without_the_flag_sends_no_rule_notice_that_waits() {
+fn a_rule_notice_is_due_with_the_built_in_ones() {
     let mut c = memory();
     let mut issues = with_rules();
     rule(&c, "issue.new", (None, None), &[1], State::Live);
@@ -483,8 +483,8 @@ fn a_server_without_the_flag_sends_no_rule_notice_that_waits() {
     assert_eq!(send(&mut c, &mut issues, events), Ok(()));
     alert::store::notify(&c, 1, &Notice::Test, HOUR + 1).unwrap();
     let url = url::Url::parse("https://davy.example/").unwrap();
-    let due = |rules: bool| -> Vec<String> {
-        alert::store::due(&c, HOUR + 60_000, &url, rules)
+    let due = || -> Vec<String> {
+        alert::store::due(&c, HOUR + 60_000, &url)
             .unwrap()
             .iter()
             .map(|d| {
@@ -497,9 +497,7 @@ fn a_server_without_the_flag_sends_no_rule_notice_that_waits() {
             })
             .collect()
     };
-    // The rule's row waits and holds back nothing behind it.
-    assert_eq!(due(false), ["2 issue.new", "3 issue.new", "1 test"]);
-    assert_eq!(due(true), ["1 rule.fired", "2 issue.new", "3 issue.new"]);
+    assert_eq!(due(), ["1 rule.fired", "2 issue.new", "3 issue.new"]);
 }
 
 #[test]

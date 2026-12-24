@@ -55,8 +55,7 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 /// UI queue, `budget` the memory budget of ingest, `usage` the last disk
 /// walk and the places for usage reads, shared with the MCP tool `usage`,
 /// `sso` the OpenID Connect provider people may sign in through,
-/// `status` the status pages' cache, and `rules` whether alert rules are
-/// on.
+/// and `status` the status pages' cache.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub fn serve(
     data: &Path,
@@ -67,12 +66,10 @@ pub fn serve(
     usage: crate::usage::Shared,
     sso: Option<crate::oidc::Provider>,
     status: Arc<crate::status::cache::StatusCache>,
-    rules: bool,
 ) -> anyhow::Result<Router> {
     let local = Local::new(store::open(data)?, writes.clone()).with_sso(sso)?;
-    let reads = Reads::new(store::open(data)?, data.to_owned(), budget, writes, status)
-        .with_usage(usage)
-        .with_rules(rules);
+    let reads =
+        Reads::new(store::open(data)?, data.to_owned(), budget, writes, status).with_usage(usage);
     Ok(router(
         Arc::new(local),
         Arc::new(reads),
@@ -112,18 +109,9 @@ fn protected(
     retention: crate::retention::Defaults,
 ) -> Router {
     let cache = Arc::clone(reads.status());
-    let on = reads.rules();
-    let rules = if on {
-        rules::routes(Arc::clone(&reads), public_url)
-    } else {
-        Router::new()
-    };
     Router::new()
-        .route(
-            "/ui/api/me",
-            get(move |person| async move { me(person, on) }),
-        )
-        .merge(rules)
+        .route("/ui/api/me", get(|person| async move { me(person) }))
+        .merge(rules::routes(Arc::clone(&reads), public_url))
         .merge(status::routes(Arc::clone(&reads), cache, public_url))
         .merge(retention::routes(Arc::clone(&reads), retention))
         .merge(monitors::routes(Arc::clone(&reads)))
@@ -184,10 +172,9 @@ pub(crate) const PROTECTED: &[(&str, &str)] = &[
 ];
 
 /// Who is logged in.
-fn me(Extension(person): Extension<Person>, rules: bool) -> Result<Response, Refusal> {
+fn me(Extension(person): Extension<Person>) -> Result<Response, Refusal> {
     json(&account::Me {
         email: person.email.as_str().to_owned(),
-        rules,
     })
 }
 

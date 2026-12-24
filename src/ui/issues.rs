@@ -58,7 +58,6 @@ pub struct Reads {
     writes: store::Sender,
     usage: crate::usage::Shared,
     status: Arc<crate::status::cache::StatusCache>,
-    rules: bool,
 }
 
 impl Reads {
@@ -79,20 +78,7 @@ impl Reads {
             writes,
             usage: crate::usage::Shared::default(),
             status,
-            rules: false,
         }
-    }
-
-    /// The same with alert rules on (`--unstable-rules`): the rules pages,
-    /// their routes and an issue's tickets.
-    #[must_use]
-    pub fn with_rules(self, rules: bool) -> Self {
-        Self { rules, ..self }
-    }
-
-    /// Whether alert rules are on.
-    pub(super) fn rules(&self) -> bool {
-        self.rules
     }
 
     /// The read connection, for the tests that watch what a route reads.
@@ -339,14 +325,10 @@ pub struct IssueView {
     /// `days_from`, else null.
     pub kept_from: Option<String>,
     pub releases: Vec<ReleaseCount>,
-    /// The issue's tickets, opening ones included, with alert rules on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub links: Option<Vec<ticket::Link>>,
-    /// The tracker channels it has no ticket in yet, with alert rules on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub trackers: Option<Vec<ticket::Tracker>>,
+    /// The issue's tickets, opening ones included.
+    pub links: Vec<ticket::Link>,
+    /// The tracker channels it has no ticket in yet.
+    pub trackers: Vec<ticket::Tracker>,
 }
 
 /// The issue page's state: the reads, and the retention of a project
@@ -364,7 +346,6 @@ async fn detail(
     Query::parse(&uri, &[])?;
     let id = issue_id(&id)?;
     let defaults = detail.retention;
-    let rules = detail.reads.rules();
     let view = detail
         .reads
         .run(move |c| {
@@ -383,8 +364,8 @@ async fn detail(
                 days_from: time::rfc3339_ms(first),
                 kept_from: days::kept_from(first, cutoff).map(time::rfc3339_ms),
                 releases: store::issue_releases(c, id)?,
-                links: rules.then(|| ticket::links(c, id)).transpose()?,
-                trackers: rules.then(|| ticket::trackers(c, id)).transpose()?,
+                links: ticket::links(c, id)?,
+                trackers: ticket::trackers(c, id)?,
                 issue,
             }))
         })

@@ -1,8 +1,7 @@
 //! Rules on events: `issue.new` and `issue.regressed` decided in the
 //! writer, in the transaction that stores the event, so a firing exists
-//! exactly when its event does (docs/design.md, "In the writer"). Only a
-//! server started with `--unstable-rules` decides them; one without it
-//! queues the built-in notices as it always did.
+//! exactly when its event does (docs/design.md, "In the writer"). With no
+//! live rule the writer queues the built-in notices as it always did.
 
 use super::{Condition, EventFilter, Kind, Outcome, Params, Severity, State};
 use crate::{

@@ -92,8 +92,9 @@ enum Command {
     /// Public status pages: components over monitors, incidents and
     /// maintenance, each published by a person.
     Status(davy::status::cli::Status),
-    /// Alert rules: what tells a project's channels. Not finished.
-    #[command(hide = true)]
+    /// Alert rules: a condition on a project's issues or logs, the
+    /// channels it tells and how often. Agents draft them over MCP, a
+    /// person makes them live.
     Rule(davy::rules::cli::Args),
     /// Drop rules: lines a project's logs drop before they are stored.
     Drop {
@@ -312,9 +313,7 @@ fn main() -> anyhow::Result<()> {
     // Every file Davy creates holds events, logs, sessions or keys.
     #[cfg(unix)]
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
-    let rules = std::env::args_os().any(|a| a == "--unstable-rules");
-    let matches = davy::rules::cli::help_unless(cli(), rules).get_matches();
-    let parsed = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let parsed = Cli::from_arg_matches(&cli().get_matches()).unwrap_or_else(|e| e.exit());
     // Before the runtime starts its threads, as taking the socket clears
     // its variables from the environment.
     #[cfg(unix)]

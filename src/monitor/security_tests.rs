@@ -199,7 +199,7 @@ fn sdk_flapping_is_bounded_and_legitimate_alerts_pass() {
             .unwrap();
             store::ping(&c, cli.id, now, true).unwrap();
         }
-        for due in alert::store::due(&c, now, &url, false).unwrap() {
+        for due in alert::store::due(&c, now, &url).unwrap() {
             let index = usize::try_from(due.channel - 1).unwrap();
             let payload: serde_json::Value = serde_json::from_str(&due.payload).unwrap();
             if second == 15 {
@@ -274,7 +274,7 @@ fn a_waiting_issue_does_not_hold_back_the_sdk_digest() {
     alert::store::notify(&c, 1, &Notice::IssueNew(issue), 25_000).unwrap();
     let url = url::Url::parse("https://davy.example/").unwrap();
     let types = |now| -> Vec<String> {
-        alert::store::due(&c, now, &url, false)
+        alert::store::due(&c, now, &url)
             .unwrap()
             .iter()
             .map(|d| {

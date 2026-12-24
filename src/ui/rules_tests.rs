@@ -1,8 +1,7 @@
 //! The contract of the Rules pages' routes and of an issue's tickets: the
-//! answers, each change's ledger row, refusals, and every route gone
-//! without `--unstable-rules`.
+//! answers, each change's ledger row and refusals.
 
-use super::{Defaults, NO_HASH_WAIT, Ui, build_with, status_cache, ui};
+use super::{Ui, ui};
 use crate::{
     rules::{Params, State, fixture},
     time,
@@ -307,44 +306,4 @@ async fn a_person_opens_and_forgets_an_issues_ticket_by_hand() {
         "tracker_unlink done shop channel 4 3: forgot the ticket in GitHub"
     );
     assert_eq!(rows.len(), 6, "{rows:#?}");
-}
-
-#[tokio::test]
-async fn without_the_flag_there_are_no_rules_routes_and_no_tickets_on_an_issue() {
-    let data = crate::test_support::scratch("ui-rules-off");
-    let status = status_cache(&data);
-    let s = build_with(
-        &data,
-        (NO_HASH_WAIT, None),
-        Defaults::default(),
-        status,
-        false,
-    );
-    seed(&s);
-    let cookie = s.person("ann@example.com", time::now_ms());
-    let header = [("cookie", cookie.as_str())];
-    let me = s.get("/ui/api/me", &header).await;
-    assert_eq!(me.body["rules"], false);
-    for uri in ["/ui/api/rules", "/ui/api/rules/1"] {
-        let r = s.get(uri, &header).await;
-        assert_eq!(
-            (r.status, &r.body),
-            (404, &json!({ "error": "no such route" })),
-            "{uri}"
-        );
-    }
-    for uri in [
-        "/ui/api/rules/1/state",
-        "/ui/api/issues/3/links",
-        "/ui/api/issues/3/links/remove",
-    ] {
-        let r = s
-            .post(uri, &header, &json!({ "state": "paused", "channel": 4 }))
-            .await;
-        assert_eq!(r.status, 404, "{uri}");
-    }
-    let page = s.get("/ui/api/issues/3", &header).await;
-    assert_eq!(page.status, 200);
-    assert!(page.body.get("links").is_none() && page.body.get("trackers").is_none());
-    assert_eq!(ledger(&s), Vec::<String>::new());
 }

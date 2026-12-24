@@ -64,6 +64,7 @@ Call `schema` before writing other SQL. To see how often a log line happens and 
 Davy records its own warnings, errors and crashes in a project of its own, `davy` unless a person took that slug: `project_status` sums up its last 24 hours for any slug and names it in davy.project, `search_logs` with that project reads the lines, and a crash is an issue of level fatal there, which `issue_context` opens. \
 To see what each project stores, how fast it grows and when the disk fills, call `usage`; its what_if shows what another retention or log volume would do. \
 To see what dropping some logs would save, add a shadow rule with `drop_rule_shadow`: it drops nothing and counts, and `drop_rules` shows the result; a person makes a rule live with the command it gives. \
+To propose an alert, test a condition with `rule_test` and stage it with `rule_draft`: a draft sends nothing and records what it would have fired, which `rules` shows, and a person makes it live with the command it gives. \
 Your token's level decides which tools you see: read, triage (resolve issues, shadow rules, feedback) or full (keep data longer). Deleting data, by a shorter retention or a live drop rule, needs a full token a person unlocked for destructive changes; a refused call names the level it needs. \
 When a tool was missing, returned the wrong thing or needed a workaround, call `submit_feedback`.";
 
@@ -83,8 +84,7 @@ log_patterns lists the shapes of the lines with the most bytes; pass a row's id 
 /// Projects without a retention of their own keep what `retention` says,
 /// and `usage` holds the last disk walk and the places for usage reads,
 /// shared with the web UI. The status page tools refresh `status`, the
-/// pages' cache, after each write. The alert rule tools are there only
-/// with `rules`, see `--unstable-rules`.
+/// pages' cache, after each write.
 pub fn router(
     data: PathBuf,
     writes: store::Sender,
@@ -92,7 +92,6 @@ pub fn router(
     public_url: &url::Url,
     retention: Defaults,
     (usage, status): (usage::Shared, Arc<StatusCache>),
-    rules: bool,
 ) -> anyhow::Result<Router> {
     let public_origin = crate::http::public_origin(public_url);
     let gate = Arc::new(access::Gate {
@@ -106,9 +105,9 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: tool_router(rules),
+        tool_router: tool_router(),
         status,
-        rules: rules.then(|| Arc::new(tokio::sync::Semaphore::new(rule_tools::TESTS))),
+        rule_tests: Arc::new(tokio::sync::Semaphore::new(rule_tools::TESTS)),
     };
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -130,23 +129,19 @@ pub fn router(
         .nest_service("/mcp", service)
         .layer(middleware::from_fn_with_state(seen, first_agent))
         .layer(middleware::from_fn_with_state(gate, access::require))
-        .merge(llms::routes(public_url, rules)))
+        .merge(llms::routes(public_url)))
 }
 
-/// Every tool, the alert rule tools only with `rules`.
-fn tool_router(rules: bool) -> ToolRouter<Tools> {
-    let all = Tools::tool_router()
+/// Every tool.
+fn tool_router() -> ToolRouter<Tools> {
+    Tools::tool_router()
         + Tools::drop_router()
         + Tools::ledger_router()
         + Tools::trace_router()
         + Tools::status_router()
         + Tools::monitor_router()
-        + Tools::compare_router();
-    if rules {
-        all + Tools::rule_router()
-    } else {
-        all
-    }
+        + Tools::compare_router()
+        + Tools::rule_router()
 }
 
 /// Whether this server has recorded an agent on `/mcp` yet, for the setup
@@ -182,8 +177,8 @@ struct Tools {
     tool_router: ToolRouter<Self>,
     /// The status pages' cache.
     status: Arc<StatusCache>,
-    /// With `--unstable-rules`, the slots of `rule_test`.
-    rules: Option<Arc<tokio::sync::Semaphore>>,
+    /// The slots of `rule_test`.
+    rule_tests: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -457,10 +452,13 @@ impl Tools {
         description = "The SQL tables (projects, issues, events, releases, issue_hourly, event_hourly, release_sessions, client_reports, user_feedback), what their columns mean, and how to search logs and spans. Read it before writing SQL or a span query."
     )]
     async fn schema(&self) -> Reply {
-        let rules = self.rule_notes();
         self.blocking(move |data| {
             let notes = query::schema(&query::open(data)?)? + monitor_tools::SCHEMA_NOTE;
-            Ok(notes + LOG_NOTES + trace_tools::SPAN_NOTES + compare_tools::SCHEMA_NOTE + rules)
+            Ok(notes
+                + LOG_NOTES
+                + trace_tools::SPAN_NOTES
+                + compare_tools::SCHEMA_NOTE
+                + rule_tools::SCHEMA_NOTE)
         })
         .await
     }

@@ -65,7 +65,9 @@ export function Shell({ crumb, keys, note, rail, inspector, children }: ShellPro
           <Link to="/alerts" data-text="Alerts">
             Alerts
           </Link>
-          <RulesLink />
+          <Link to="/rules" data-text="Rules">
+            Rules
+          </Link>
           <Link to="/projects" data-text="Projects">
             Projects
           </Link>
@@ -138,17 +140,6 @@ function Account() {
 export const setupQuery = { queryKey: ["setup"], queryFn: () => get<Setup>("/setup"), staleTime: 60_000 };
 
 export const setupOpen = (setup: Setup | undefined) => setup?.steps.some((s) => s.required && s.at === null) ?? false;
-
-/** Rules, on a server that has them on. */
-function RulesLink() {
-  const me = useQuery(meQuery);
-  if (!me.data?.rules) return null;
-  return (
-    <Link to="/rules" data-text="Rules">
-      Rules
-    </Link>
-  );
-}
 
 function SetupLink() {
   const setup = useQuery(setupQuery);

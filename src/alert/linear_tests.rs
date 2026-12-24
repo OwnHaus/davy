@@ -144,7 +144,7 @@ async fn a_stop_after_the_send_before_the_row_opens_no_second_issue() {
     let transports = through(&fake);
     // Linear opens the issue, and Davy stops before the writer stores it:
     // the row still has no attempt.
-    let due = store::due(&c, AT, &public_url(), true).unwrap();
+    let due = store::due(&c, AT, &public_url()).unwrap();
     assert_eq!(send(&transports, &due[0], AT).await, Ok(Some(opened(1))));
     assert_eq!(row(&c, 1).2, 0);
     assert_eq!(flush(&c, &transports, AT).await, [Ok(Some(opened(1)))]);
@@ -166,7 +166,7 @@ async fn a_refused_create_of_an_issue_that_exists_links_it_now_or_on_a_later_row
     let fake = fake::linear::start().await;
     let (c, ch, _) = fired();
     let transports = through(&fake);
-    let due = store::due(&c, AT, &public_url(), true).unwrap();
+    let due = store::due(&c, AT, &public_url()).unwrap();
     assert_eq!(send(&transports, &due[0], AT).await, Ok(Some(opened(1))));
     // The lookup misses the issue, Linear refuses the create of its id,
     // and the second lookup finds it.
@@ -179,7 +179,7 @@ async fn a_refused_create_of_an_issue_that_exists_links_it_now_or_on_a_later_row
     let (c, ch2, _) = fired();
     assert_eq!(ch2, ch);
     let transports = through(&fake);
-    let due = store::due(&c, AT, &public_url(), true).unwrap();
+    let due = store::due(&c, AT, &public_url()).unwrap();
     assert_eq!(send(&transports, &due[0], AT).await, Ok(Some(opened(1))));
     // Both lookups miss it: the row fails, and a later row of the same
     // issue and channel, which sends the same id, finds it.

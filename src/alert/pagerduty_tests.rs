@@ -48,7 +48,7 @@ fn through(fake: &fake::Server) -> Transports {
 pub(super) async fn flush(c: &Connection, transports: &Transports, now: Timestamp) -> Vec<Sent> {
     let mut results = Vec::new();
     loop {
-        let due = store::due(c, now, &public_url(), true).unwrap();
+        let due = store::due(c, now, &public_url()).unwrap();
         if due.is_empty() {
             return results;
         }
@@ -257,7 +257,7 @@ async fn a_send_whose_answer_was_lost_is_sent_again_as_the_same_incident() {
     let transports = through(&fake);
     store::notify(&c, 1, &Notice::MonitorDown(incident()), AT).unwrap();
     // PagerDuty takes the event, and Davy stops before it stores that.
-    let due = store::due(&c, AT, &public_url(), true).unwrap();
+    let due = store::due(&c, AT, &public_url()).unwrap();
     assert_eq!(send(&transports, &due[0], AT).await, Ok(None));
     assert_eq!(flush(&c, &transports, AT).await, [Ok(None)]);
     let events: Vec<(String, String)> = fake
@@ -284,7 +284,7 @@ async fn an_events_host_at_a_private_address_is_refused_under_reach_any() {
         let transports = Transports::new(net::Reach::Any, None, public_url())
             .unwrap()
             .sending_events_to(format!("https://{host}:{}{PATH}", fake.port));
-        let due = store::due(&c, AT, &public_url(), true).unwrap();
+        let due = store::due(&c, AT, &public_url()).unwrap();
         assert_eq!(
             send(&transports, &due[0], AT).await,
             Err("address is not public".into()),
@@ -340,7 +340,7 @@ async fn a_channel_with_no_key_fails_its_row_and_the_other_channels_still_send()
     c.execute("UPDATE channels SET secret='short' WHERE id=?1", [edited])
         .unwrap();
     store::notify(&c, 1, &Notice::MonitorDown(incident()), AT).unwrap();
-    let due = store::due(&c, AT, &public_url(), true).unwrap();
+    let due = store::due(&c, AT, &public_url()).unwrap();
     let channels: Vec<i64> = due.iter().map(|d| d.channel).collect();
     assert_eq!(channels, [broken, edited, other]);
     let no_key = Failed::for_good(format!("pagerduty channel {broken} has no key"));
@@ -428,21 +428,18 @@ fn a_pagerduty_channel_gets_monitors_rules_and_tests_only() {
 }
 
 #[test]
-fn a_server_without_unstable_rules_sends_nothing_to_teams_or_pagerduty() {
+fn a_monitor_notice_goes_to_teams_and_pagerduty_as_to_slack() {
     let c = memory();
     let slack = channel(&c, Some(1), Kind::Slack);
     let teams = channel(&c, Some(1), Kind::Teams);
     let pagerduty = channel(&c, Some(1), Kind::PagerDuty);
     store::notify(&c, 1, &Notice::MonitorDown(incident()), AT).unwrap();
-    let channels = |rules| -> Vec<i64> {
-        store::due(&c, AT, &public_url(), rules)
-            .unwrap()
-            .iter()
-            .map(|d| d.channel)
-            .collect()
-    };
-    assert_eq!(channels(false), [slack]);
-    assert_eq!(channels(true), [slack, teams, pagerduty]);
+    let channels: Vec<i64> = store::due(&c, AT, &public_url())
+        .unwrap()
+        .iter()
+        .map(|d| d.channel)
+        .collect();
+    assert_eq!(channels, [slack, teams, pagerduty]);
 }
 
 #[test]

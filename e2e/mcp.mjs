@@ -2,9 +2,8 @@ import assert from 'node:assert/strict'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
-// With the mode rules, against a server started with --unstable-rules,
-// it calls the alert rule tools only; person is the id of a rule the CLI
-// added.
+// With the mode rules it calls the alert rule tools only; person is the id
+// of a rule the CLI added.
 const [url, token, noisy, mode, person] = process.argv.slice(2)
 const transport = new StreamableHTTPClientTransport(new URL('/mcp', url), {
   requestInit: { headers: { Authorization: `Bearer ${token}` } },
@@ -18,9 +17,9 @@ const { tools } = await client.listTools()
 // savings view and the drop tools only show the command for a person to
 // run. drop_rule_live and status_publish are for an agent token a person
 // unlocked, see src/mcp_status_tests.rs. status.mjs calls the status tools.
-const listed = ['compare_cohorts', 'connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage']
+const listed = ['compare_cohorts', 'connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'rule_draft', 'rule_remove', 'rule_test', 'rules', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage']
 if (mode === 'rules') {
-  assert.deepEqual(tools.map(t => t.name).sort(), [...listed, 'rule_draft', 'rule_remove', 'rule_test', 'rules'].sort())
+  assert.deepEqual(tools.map(t => t.name).sort(), listed)
   await rules(Number(person))
   await client.close()
   process.exit(0)
@@ -38,7 +37,7 @@ async function call(name, args) {
 async function rules(person) {
   const draft = JSON.parse((await call('rule_draft', { project: 'health', name: 'e2e checkout', kind: 'issue.frequency', condition: { threshold: 5, window: '10m' } })).text)
   assert.equal(draft.in_words, 'one issue has at least 5 events within 10 min')
-  assert.match(draft.make_live, new RegExp(`^a person can run: davy rule live --unstable-rules --data DATA ${draft.id} --to CHANNEL$`))
+  assert.match(draft.make_live, new RegExp(`^a person can run: davy rule live --data DATA ${draft.id} --to CHANNEL$`))
   assert.match(draft.expires_at, /^\d{4}-\d\d-\d\dT/)
   assert.match(draft.note, /^A draft sends nothing/)
   const listed = JSON.parse((await call('rules', { project: 'health', state: 'draft' })).text)
@@ -63,7 +62,7 @@ async function rules(person) {
     ['rule_draft', null, 'error'],
     ['rule_draft', `alert rule ${draft.id}`, 'done'],
   ])
-  console.log(`mcp: verified 29 tools with --unstable-rules, rule_draft ${draft.id} listed, tested and removed, a person's rule ${person} and a channel refused, and 4 ledger rows`)
+  console.log(`mcp: verified 29 tools, rule_draft ${draft.id} listed, tested and removed, a person's rule ${person} and a channel refused, and 4 ledger rows`)
 }
 
 // A heartbeat shows its schedule and slug, never its ping URL, whose token
@@ -268,4 +267,4 @@ assert.deepEqual(feedback.rows[0].slice(1), ['e2e tried', 'e2e happened', null])
 assert.ok(feedback.rows[0][0], 'the client name comes from _meta or User-Agent')
 
 await client.close()
-console.log(`mcp: verified 25 tools, monitors with the heartbeat token left out, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, compare_cohorts, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)
+console.log(`mcp: verified 29 tools, monitors with the heartbeat token left out, set_retention, usage, the savings view, sql, issue_context, search_logs, count_logs with and without by, log_patterns, release_health, compare_cohorts, mark_fixed on issue ${issue} with its ledger row and submit_feedback from client ${feedback.rows[0][0]}`)

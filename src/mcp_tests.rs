@@ -53,7 +53,6 @@ fn server_at(public: &str, usage: usage::Shared) -> Server {
             &public,
             Defaults::default(),
             (usage, status),
-            false,
         )
         .unwrap(),
         writes,

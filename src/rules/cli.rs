@@ -1,7 +1,6 @@
 //! `davy rule`: the only way to add a rule, name its channels, make it
 //! live, pause, resume or remove it. Each change leaves a row in the
-//! ledger, a refusal included. Behind `--unstable-rules` until the rules
-//! are finished. See "CLI" under "Alert rules and integrations" in
+//! ledger, a refusal included. See "CLI" under "Alert rules and integrations" in
 //! docs/design.md.
 
 use super::{
@@ -26,34 +25,11 @@ pub const BY: &str = "cli";
 
 use change::Change;
 
-const RULE_OFF: &str = "davy rule is not finished, so it is off in this release\n";
-const ISSUES_OFF: &str = "davy channel issues is not finished, so it is off in this release\n";
-
-/// `command` as clap shows it: unless `on`, the help of `davy rule`, of
-/// each of its commands and of `davy channel issues` says only that they
-/// are off, as their flags may still change.
-pub fn help_unless(command: clap::Command, on: bool) -> clap::Command {
-    fn off(c: clap::Command, says: &'static str) -> clap::Command {
-        c.help_template(says).mut_subcommands(move |s| off(s, says))
-    }
-    if on {
-        return command;
-    }
-    command
-        .mut_subcommand("rule", |c| off(c, RULE_OFF))
-        .mut_subcommand("channel", |c| {
-            c.mut_subcommand("issues", |c| off(c, ISSUES_OFF))
-        })
-}
-
 /// `davy rule`.
 #[derive(clap::Args)]
 pub struct Args {
     #[command(subcommand)]
     pub command: Rule,
-    /// Turns on `davy rule`, which is not finished.
-    #[arg(long, hide = true, global = true)]
-    pub unstable_rules: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -234,10 +210,6 @@ pub fn run(
     args: Args,
     now: i64,
 ) -> Result<()> {
-    anyhow::ensure!(
-        args.unstable_rules,
-        "davy rule is not finished, so it is off in this release"
-    );
     match args.command {
         Rule::Add(a) => add(out, &a, now)?,
         Rule::List {

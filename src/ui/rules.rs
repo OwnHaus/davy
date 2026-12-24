@@ -1,10 +1,9 @@
-//! The Rules pages' routes, on a server started with `--unstable-rules`
-//! only: the rules and one rule with its firings, read within 1 s on a
-//! connection of their own, and a person's changes, each with its ledger
-//! row: making a rule live with the channels it tells, pausing and
-//! resuming it, and opening or forgetting an issue's ticket by hand.
-//! Without the flag none of these routes exist. See "Web UI" under "Alert
-//! rules and integrations" in docs/design.md.
+//! The Rules pages' routes: the rules and one rule with its firings, read
+//! within 1 s on a connection of their own, and a person's changes, each
+//! with its ledger row: making a rule live with the channels it tells,
+//! pausing and resuming it, and opening or forgetting an issue's ticket by
+//! hand. See "Web UI" under "Alert rules and integrations" in
+//! docs/design.md.
 
 use super::{Refusal, issues::Query, issues::Reads, json};
 use crate::{

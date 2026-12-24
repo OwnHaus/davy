@@ -38,8 +38,7 @@ fn data(name: &str) -> PathBuf {
     data
 }
 
-/// What `davy rule test WORDS --data DATA --unstable-rules` printed, or
-/// its error.
+/// What `davy rule test WORDS --data DATA` printed, or its error.
 fn test(data: &Path, words: &str) -> Result<String, String> {
     let mut argv = vec!["davy".to_owned(), "rule".to_owned(), "test".to_owned()];
     argv.extend(
@@ -48,11 +47,7 @@ fn test(data: &Path, words: &str) -> Result<String, String> {
             .filter(|w| !w.is_empty())
             .map(str::to_owned),
     );
-    argv.extend([
-        "--data".to_owned(),
-        data.display().to_string(),
-        "--unstable-rules".to_owned(),
-    ]);
+    argv.extend(["--data".to_owned(), data.display().to_string()]);
     let Top::Rule(parsed) = Cli::try_parse_from(argv)
         .map_err(|e| e.kind().to_string())?
         .command;

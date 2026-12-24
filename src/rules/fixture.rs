@@ -32,7 +32,7 @@ pub fn fill(c: &Connection) {
     .unwrap();
 }
 
-/// The writer's state of a server started with `--unstable-rules`.
+/// The writer's state of a server, which decides rules on events.
 pub fn on() -> OnEvents {
     OnEvents::new(&url::Url::parse("https://davy.example/").unwrap())
 }

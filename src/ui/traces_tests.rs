@@ -409,8 +409,7 @@ async fn every_server_has_the_routes_and_me_names_no_trace_flag() {
     let cookie = s.person("ann@example.com", time::now_ms());
     let c = [("cookie", cookie.as_str())];
     let r = s.get("/ui/api/me", &c).await;
-    let me = json!({"email": "ann@example.com", "rules": true});
-    assert_eq!(r.body, me, "the test server has alert rules on");
+    assert_eq!(r.body, json!({"email": "ann@example.com"}));
     let r = s.get(&uri(CHECKOUT, ""), &c).await;
     assert_eq!(
         (r.status, &r.body["total"]),

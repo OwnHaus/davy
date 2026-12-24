@@ -165,7 +165,7 @@ test("a person signs in, finds the SDK's issue, reads its frame and resolves it"
     const shown = 15;
     await expect(rows).toHaveCount(shown);
     await expect(rows.filter({ hasText: 'created project "davy"' })).toHaveCount(1);
-    await expect(rows.filter({ hasText: "--reach any: checks, webhooks and Slack channels may connect to any address" })).toHaveCount(1);
+    await expect(rows.filter({ hasText: "--reach any: checks, webhooks, Slack and Teams channels may connect to any address" })).toHaveCount(1);
     await expect(rows.filter({ hasText: "a sign-in from 127.0.0.1 with a wrong e-mail or password" })).toHaveCount(1);
     await expect(rows.filter({ hasText: "a person signed in from 127.0.0.1 with a password" })).toHaveCount(1);
     await expect(rows.filter({ hasText: "sentry payment provider timed out" })).toHaveCount(1);

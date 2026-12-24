@@ -549,24 +549,6 @@ async fn a_full_queue_skips_the_pass_and_the_next_one_runs() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn without_the_flag_no_pass_runs() {
-    let (dir, c) = data("rules-off");
-    rule(
-        &c,
-        "issue.frequency",
-        frequency(3, "10m"),
-        &[1],
-        State::Live,
-    );
-    let (sender, inbox) = crossbeam_channel::bounded(8);
-    let started = tokio::time::Instant::now();
-    spawn(&dir, &sender, false).unwrap().await.unwrap();
-    assert_eq!(started.elapsed(), Duration::ZERO);
-    assert_eq!(inbox.try_iter().count(), 0);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn drafts_are_read_after_the_live_rules_and_never_take_their_turn() {
     let (dir, c) = data("rules-drafts-last");

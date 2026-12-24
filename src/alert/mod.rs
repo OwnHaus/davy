@@ -122,16 +122,6 @@ impl Kind {
             Self::Webhook | Self::Slack | Self::Email | Self::Teams => lane != "tracker.open",
         }
     }
-
-    /// The kinds that come with alert rules, which a server sends to only
-    /// with `--unstable-rules`, and `davy channel add` adds only with it.
-    #[must_use]
-    pub fn unstable(self) -> bool {
-        matches!(
-            self,
-            Self::Teams | Self::PagerDuty | Self::GitHub | Self::Linear
-        )
-    }
 }
 
 /// One `user@domain` address of at most 254 bytes.

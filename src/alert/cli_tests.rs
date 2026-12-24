@@ -1,5 +1,5 @@
-//! `davy channel add` of the kinds that come with alert rules: off without
-//! `--unstable-rules`, every refusal before a key is read, and a PagerDuty
+//! `davy channel add` of the kinds that come with alert rules: every
+//! refusal before a key is read, and a PagerDuty
 //! key in no output, no stored row and no error of a send that failed.
 
 use super::{
@@ -53,33 +53,15 @@ fn channel(data: &Path, words: &str) -> Result<String, String> {
     Ok(String::from_utf8(out).unwrap())
 }
 
-#[test]
-fn the_kinds_that_come_with_rules_are_off_without_unstable_rules() {
-    let (data, key) = data("channel-off");
-    let off = |kind: &str| {
-        Err(format!(
-            "a {kind} channel comes with alert rules, which are not finished, so it is off in this release"
-        ))
-    };
-    let added = channel(
-        &data,
-        &format!("add pagerduty --key-file {} --project shop", key.display()),
-    );
-    assert_eq!(added, off("pagerduty"));
-    let added = channel(&data, "add teams https://teams.example/x --project shop");
-    assert_eq!(added, off("teams"));
-    assert_eq!(channel(&data, "list"), Ok(String::new()));
-}
-
 #[tokio::test]
 async fn a_pagerduty_channel_keeps_its_key_out_of_every_output() {
     let (data, key) = data("channel-pagerduty");
     let k = key.display();
-    let words = format!("add pagerduty --key-file {k} --project shop --unstable-rules");
+    let words = format!("add pagerduty --key-file {k} --project shop");
     assert_eq!(channel(&data, &words), Ok("1\n".to_owned()));
-    let words = format!("add pagerduty --key-file {k} --region eu --all --unstable-rules");
+    let words = format!("add pagerduty --key-file {k} --region eu --all");
     assert_eq!(channel(&data, &words), Ok("2\n".to_owned()));
-    let words = "add teams https://teams.example/workflows/secret --all --unstable-rules";
+    let words = "add teams https://teams.example/workflows/secret --all";
     assert_eq!(channel(&data, words), Ok("3\n".to_owned()));
     assert_eq!(
         channel(&data, "list"),
@@ -183,7 +165,7 @@ fn each_refusal_of_a_tracker_comes_before_a_key_is_read() {
             "a GitHub label has 1 to 50 characters a person can see, without spaces around them",
         ),
     ] {
-        let refused = channel(&data, &format!("{words} --unstable-rules"));
+        let refused = channel(&data, &words);
         assert_eq!(refused, Err(error.to_owned()), "{words}");
     }
     assert_eq!(channel(&data, "list"), Ok(String::new()));
@@ -233,14 +215,14 @@ fn each_refusal_of_a_new_kind_comes_before_a_key_is_read() {
             "could not read this file: No such file or directory (os error 2)",
         ),
     ] {
-        let refused = channel(&data, &format!("{words} --unstable-rules"));
+        let refused = channel(&data, &words);
         assert_eq!(refused, Err(error.to_owned()), "{words}");
     }
     let long = format!("{KEY}01234567");
     std::fs::write(&key, &long).unwrap();
     let refused = channel(
         &data,
-        &format!("add pagerduty --key-file {k} --project shop --unstable-rules"),
+        &format!("add pagerduty --key-file {k} --project shop"),
     );
     assert_eq!(
         refused,
@@ -263,16 +245,15 @@ fn a_github_and_a_linear_channel_keep_their_token_out_of_every_output() {
         path.display().to_string()
     };
     let (github, linear) = (file("github.key", token), file("linear.key", api_key));
-    let words = format!(
-        "add github acme/shop --key-file {github} --label davy --label bug --project shop --unstable-rules"
-    );
+    let words =
+        format!("add github acme/shop --key-file {github} --label davy --label bug --project shop");
     assert_eq!(channel(&data, &words), Ok("1\n".to_owned()));
     let words = format!(
-        "add linear 9CFB482A-81E3-4154-B5B9-2C805E70A02D --key-file {linear} --project shop --unstable-rules"
+        "add linear 9CFB482A-81E3-4154-B5B9-2C805E70A02D --key-file {linear} --project shop"
     );
     assert_eq!(channel(&data, &words), Ok("2\n".to_owned()));
     let split = file("split.key", &format!("{token}\r\nx-injected: 1"));
-    let words = format!("add github acme/shop --key-file {split} --project shop --unstable-rules");
+    let words = format!("add github acme/shop --key-file {split} --project shop");
     assert_eq!(
         channel(&data, &words),
         Err(

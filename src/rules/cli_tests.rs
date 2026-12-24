@@ -6,7 +6,6 @@ use std::io::Cursor;
 /// 2025-11-22 12:30 UTC.
 const NOW: i64 = 1_763_814_600_000;
 const MIN: i64 = 60_000;
-const OFF: &str = "davy rule is not finished, so it is off in this release";
 
 #[derive(Parser)]
 struct Cli {
@@ -41,14 +40,11 @@ fn data(name: &str) -> PathBuf {
     data
 }
 
-/// `davy rule WORDS --data DATA`, with `--unstable-rules` when `on`.
-fn args(data: &Path, words: &str, on: bool) -> Args {
+/// `davy rule WORDS --data DATA`.
+fn args(data: &Path, words: &str) -> Args {
     let mut argv: Vec<String> = ["davy", "rule"].map(str::to_owned).to_vec();
     argv.extend(words.split(' ').map(str::to_owned));
     argv.extend(["--data".to_owned(), data.display().to_string()]);
-    if on {
-        argv.push("--unstable-rules".to_owned());
-    }
     match Cli::try_parse_from(argv).unwrap().command {
         Top::Rule(parsed) => *parsed,
         Top::Channel(_) => unreachable!(),
@@ -69,7 +65,7 @@ fn rule_at(
         &mut out,
         &mut err,
         terminal.as_mut().map(|t| t as &mut dyn BufRead),
-        args(data, words, true),
+        args(data, words),
         now,
     );
     let shown = String::from_utf8(err).unwrap();
@@ -109,58 +105,6 @@ fn ledger_rows(data: &Path) -> Vec<String> {
 fn count(data: &Path, sql: &str) -> i64 {
     let c = db::open_current(data).unwrap();
     c.query_row(sql, [], |r| r.get(0)).unwrap()
-}
-
-#[test]
-fn without_the_flag_every_command_is_off_and_writes_nothing() {
-    let data = data("rule-off");
-    for words in [
-        "add --project shop --name a --when issue.new --to 1",
-        "list",
-        "show 1",
-        "live 1 --yes",
-        "pause 1",
-        "resume 1",
-        "remove 1",
-        "test 1",
-        "test --project shop --when issue.new",
-    ] {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let ran = run(&mut out, &mut err, None, args(&data, words, false), NOW);
-        assert_eq!(ran.unwrap_err().to_string(), OFF, "{words}");
-        assert!(out.is_empty() && err.is_empty(), "{words}");
-    }
-    assert_eq!(count(&data, "SELECT count(*) FROM rules"), 0);
-    assert_eq!(ledger_rows(&data), Vec::<String>::new());
-}
-
-#[test]
-fn the_flag_parses_after_the_subcommand_and_before_it() {
-    let parsed = Cli::try_parse_from(["davy", "rule", "--unstable-rules", "list", "--data", "d"]);
-    assert!(matches!(parsed.unwrap().command, Top::Rule(a) if a.unstable_rules));
-    let parsed = Cli::try_parse_from(["davy", "rule", "list", "--data", "d"]);
-    assert!(matches!(parsed.unwrap().command, Top::Rule(a) if !a.unstable_rules));
-}
-
-#[test]
-fn without_the_flag_the_help_says_only_that_it_is_off() {
-    use clap::CommandFactory;
-    let help = |on: bool, argv: &[&str]| {
-        let e = help_unless(Cli::command(), on)
-            .try_get_matches_from(argv)
-            .unwrap_err();
-        e.render().to_string()
-    };
-    for (argv, says) in [
-        (&["davy", "rule", "--help"][..], RULE_OFF),
-        (&["davy", "rule", "add", "--help"], RULE_OFF),
-        (&["davy", "channel", "issues", "--help"], ISSUES_OFF),
-    ] {
-        let shown = help(false, argv);
-        assert_eq!(shown, says, "{argv:?}");
-        assert!(help(true, argv).contains("Usage"), "{argv:?}");
-    }
-    assert!(help(false, &["davy", "channel", "remove", "--help"]).contains("Usage"));
 }
 
 #[test]
@@ -595,7 +539,7 @@ fn a_removed_channel_leaves_no_target_and_pauses_the_rule_it_was_the_last_of() {
 }
 
 #[test]
-fn channel_issues_is_behind_its_flag_and_stores_the_setting() {
+fn channel_issues_stores_the_setting() {
     let data = data("rule-channel-issues");
     let d = data.display().to_string();
     let issues = |extra: &[&str]| {
@@ -621,14 +565,10 @@ fn channel_issues_is_behind_its_flag_and_stores_the_setting() {
         }
     };
     assert_eq!(
-        issues(&[]).unwrap_err(),
-        "davy channel issues is not finished, so it is off in this release"
-    );
-    assert_eq!(
         count(&data, "SELECT count(*) FROM channels WHERE issues='rules'"),
         0
     );
-    issues(&["--unstable-rules"]).unwrap();
+    issues(&[]).unwrap();
     assert_eq!(
         count(
             &data,
@@ -644,7 +584,6 @@ fn channel_issues_is_behind_its_flag_and_stores_the_setting() {
         "all",
         "--data",
         d.as_str(),
-        "--unstable-rules",
     ];
     let Top::Channel(c) = Cli::try_parse_from(argv).unwrap().command else {
         unreachable!()

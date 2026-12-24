@@ -1,6 +1,6 @@
 //! A ticket a person opens by hand from an issue's page in the web UI, on
 //! a GitHub or Linear channel, and a link a person forgets. Both run in
-//! the writer, behind `--unstable-rules`, with the person's ledger row.
+//! the writer, with the person's ledger row.
 //! Every check runs before the first write, so a refusal changes nothing.
 //! See "Web UI" under "Alert rules and integrations" in docs/design.md.
 

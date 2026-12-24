@@ -677,24 +677,5 @@ fn maintenance_and_compare_are_in_the_help() {
     assert!(matches!(parsed.command, Command::Maintenance(_)));
 }
 
-#[test]
-fn the_old_unstable_flags_are_refused_by_every_command_that_took_them() {
-    use clap::error::ErrorKind::UnknownArgument;
-    let (u, c) = ("--unstable-uptime", "--unstable-compare");
-    let lines = [
-        ("serve --data d", u),
-        ("monitor list --data d", u),
-        ("maintenance list --data d", u),
-        ("doctor --data d", u),
-        ("monitor add s x --data d --heartbeat", u),
-        ("serve --data d", c),
-        ("compare release 1 2 --project s --data d", c),
-    ];
-    for (line, flag) in lines {
-        let ok: Vec<&str> = std::iter::once("davy").chain(line.split(' ')).collect();
-        let old = [ok.as_slice(), &[flag]].concat();
-        let kind = |args: &[&str]| Cli::try_parse_from(args).err().map(|e| e.kind());
-        assert_ne!(kind(&ok), Some(UnknownArgument), "{ok:?}");
-        assert_eq!(kind(&old), Some(UnknownArgument), "{old:?}");
-    }
-}
+#[path = "main_flags_tests.rs"]
+mod flags;

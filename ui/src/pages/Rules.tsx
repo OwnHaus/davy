@@ -101,7 +101,7 @@ function NoRules({ project }: { project: string | undefined }) {
   return (
     <div className="none">
       <p>{project ? `${shown(project)} has no rule yet.` : "No rule yet."} Add one on the server, or ask an agent to draft one over MCP and make it live here.</p>
-      <pre className="cmd">{`davy rule add --project ${project ? shown(project) : "<project>"} --name "new errors" --when issue.new --to 1 --unstable-rules --data /var/lib/davy`}</pre>
+      <pre className="cmd">{`davy rule add --project ${project ? shown(project) : "<project>"} --name "new errors" --when issue.new --to 1 --data /var/lib/davy`}</pre>
     </div>
   );
 }

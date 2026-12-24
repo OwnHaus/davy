@@ -29,7 +29,6 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         trusted_proxy: vec![],
         reach: crate::net::Reach::Any,
         span_quota_default: None,
-        unstable_rules: false,
     }
 }
 
@@ -330,22 +329,6 @@ fn reach_defaults_to_any_and_public_reaches_the_tasks() {
         refused.to_string().lines().next().unwrap(),
         "error: invalid value 'private' for '--reach <REACH>'"
     );
-}
-
-#[test]
-fn rules_are_on_only_with_the_unstable_flag() {
-    #[derive(clap::Parser)]
-    struct Serve {
-        #[command(flatten)]
-        args: Args,
-    }
-    let rules = |extra: &[&str]| {
-        let base = ["serve", "--data", "/nowhere"];
-        let parsed = <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra)).unwrap();
-        options(&parsed.args, vec![]).rules
-    };
-    assert!(!rules(&[]));
-    assert!(rules(&["--unstable-rules"]));
 }
 
 #[test]

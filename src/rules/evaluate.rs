@@ -410,17 +410,12 @@ fn reopen(open: &Open, e: &tokio::task::JoinError, panics: u32) -> Option<Evalua
     }
 }
 
-/// Spawns the evaluator of the store in `data` when `on`, as
-/// `--unstable-rules` asks; without it the task ends at once and no pass
-/// runs.
+/// Spawns the evaluator of the store in `data`. With no live rule a pass
+/// reads the rules and sends nothing.
 pub fn spawn(
     data: &std::path::Path,
     sender: &store::Sender,
-    on: bool,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    if !on {
-        return Ok(tokio::spawn(async {}));
-    }
     let open = opener(data.to_path_buf());
     let ev = open()?;
     Ok(tokio::spawn(run(

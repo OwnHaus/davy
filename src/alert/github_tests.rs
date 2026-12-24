@@ -151,7 +151,7 @@ async fn a_stop_after_the_send_before_the_row_opens_no_second_issue() {
     let transports = through(&fake);
     // GitHub opens the issue, and Davy stops before the writer stores it:
     // the row still has no attempt.
-    let due = store::due(&c, AT, &public_url(), true).unwrap();
+    let due = store::due(&c, AT, &public_url()).unwrap();
     assert_eq!(send(&transports, &due[0], AT).await, Ok(Some(opened(1))));
     assert_eq!(row(&c, 1).2, 0);
     assert_eq!(flush(&c, &transports, AT).await, [Ok(Some(opened(1)))]);

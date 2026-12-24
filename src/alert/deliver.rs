@@ -172,23 +172,19 @@ pub async fn send(transports: &Transports, due: &Due, now: Timestamp) -> Sent {
 /// Every `period`, sends the due rows from `c`, one at a time per channel,
 /// and marks each through `writer`. A channel stays busy until its result is
 /// stored, so a row is not sent twice by one server. A digest links to the
-/// web UI at the public URL of `transports`. Rules' notices, and every row
-/// of a Teams, PagerDuty, GitHub or Linear channel, go out only with
-/// `rules`. Runs until
-/// aborted.
+/// web UI at the public URL of `transports`. Runs until aborted.
 pub async fn run(
     c: Connection,
     transports: Transports,
     writer: crate::store::Sender,
     period: Duration,
-    rules: bool,
 ) {
     let public_url = transports.public_url.clone();
     tasks::poll(
         "notifier",
         period,
         usize::MAX,
-        move || store::due(&c, time::now_ms(), &public_url, rules),
+        move || store::due(&c, time::now_ms(), &public_url),
         |due| due.channel,
         |due| deliver(transports.clone(), due, writer.clone()),
     )
@@ -205,21 +201,14 @@ async fn deliver(transports: Transports, due: Due, writer: crate::store::Sender)
     crate::store::queue_and_wait(&writer, job).await;
 }
 
-/// The line `davy serve` logs of where its channels may connect, with the
-/// Teams channels among those that follow `reach` once `rules` adds them.
+/// The line `davy serve` logs of where its channels may connect.
 #[must_use]
-pub fn reach_line(reach: net::Reach, rules: bool) -> &'static str {
-    match (reach, rules) {
-        (net::Reach::Any, false) => {
-            "--reach any: checks, webhooks and Slack channels may connect to any address"
-        }
-        (net::Reach::Public, false) => {
-            "--reach public: checks, webhooks and Slack channels connect only to public addresses that are not this host's own"
-        }
-        (net::Reach::Any, true) => {
+pub fn reach_line(reach: net::Reach) -> &'static str {
+    match reach {
+        net::Reach::Any => {
             "--reach any: checks, webhooks, Slack and Teams channels may connect to any address; PagerDuty, GitHub and Linear only to public addresses"
         }
-        (net::Reach::Public, true) => {
+        net::Reach::Public => {
             "--reach public: checks, webhooks, Slack and Teams channels connect only to public addresses that are not this host's own; PagerDuty, GitHub and Linear too"
         }
     }

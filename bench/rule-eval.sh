@@ -76,16 +76,16 @@ FREQ="5m:5 10m:100 30m:10 1h:30 1h:60 2h:50 6h:200 12h:1000 24h:500 24h:5000"
 LOGQ="timeout|10m request|60m ETIMEDOUT|60m slow|30m tenant|5m attributes.res.statusCode:500|60m attributes.req.method:post|60m database|15m refreshed|60m nothingmatchesthis|60m"
 for P in $PROJECTS; do
   HOOK=$("$BIN" channel add --data "$DATA" --project "$P" webhook "https://hooks.example/$P" | cut -f1)
-  "$BIN" rule add --unstable-rules --data "$DATA" --project "$P" --name "frequent fatal 24h" \
+  "$BIN" rule add --data "$DATA" --project "$P" --name "frequent fatal 24h" \
     --when issue.frequency --level fatal --window 24h --threshold 2 --draft > /dev/null
-  "$BIN" rule add --unstable-rules --data "$DATA" --project "$P" --name "live 1h" \
+  "$BIN" rule add --data "$DATA" --project "$P" --name "live 1h" \
     --when issue.frequency --window 1h --threshold 30 --to "$HOOK" > /dev/null
   for f in $FREQ; do
-    "$BIN" rule add --unstable-rules --data "$DATA" --project "$P" --name "frequent $f" \
+    "$BIN" rule add --data "$DATA" --project "$P" --name "frequent $f" \
       --when issue.frequency --level warning --window "${f%%:*}" --threshold "${f##*:}" --draft > /dev/null
   done
   for q in $LOGQ; do
-    "$BIN" rule add --unstable-rules --data "$DATA" --project "$P" --name "logs ${q%%|*}" \
+    "$BIN" rule add --data "$DATA" --project "$P" --name "logs ${q%%|*}" \
       --when log.count --query "${q%%|*}" --window "${q##*|}" --threshold 100 --draft > /dev/null
   done
 done

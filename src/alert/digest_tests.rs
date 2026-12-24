@@ -121,7 +121,7 @@ fn new_issue(id: i64, title: &str) -> Notice {
 
 /// `(id, merged, payload)` of each due row at `now`.
 fn due(c: &rusqlite::Connection, now: i64) -> Vec<(i64, Vec<i64>, String)> {
-    store::due(c, now, &public_url(), false)
+    store::due(c, now, &public_url())
         .unwrap()
         .into_iter()
         .map(|d| (d.id, d.merged, d.payload))

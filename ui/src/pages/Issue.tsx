@@ -249,7 +249,7 @@ function Summary({ view, id }: { view: IssueView; id: string }) {
               <dd className="mono">{issue.resolved_in_release === null ? "no release set" : shown(issue.resolved_in_release)}</dd>
             </>
           ) : null}
-          {view.links === undefined || view.trackers === undefined ? null : <Tickets issue={id} links={view.links} trackers={view.trackers} />}
+          <Tickets issue={id} links={view.links} trackers={view.trackers} />
         </dl>
       </div>
       <IssueDays view={view} />

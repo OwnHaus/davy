@@ -10,14 +10,10 @@ import { expect, test, type Page } from "@playwright/test";
 //
 // Nothing here reaches GitHub: the browser's request to open a ticket is
 // answered in the browser, and so is the ticket the issue page then shows.
-//
-// With DAVY_RULES=off the server runs without --unstable-rules, and the
-// second test checks that the pages, the link and the API are absent.
 
 const BIN = need("DAVY_BIN");
 const URL = need("DAVY_URL");
 const DATA = need("DAVY_DATA");
-const OFF = process.env.DAVY_RULES === "off";
 /** Where to keep screenshots of the pages, when set. */
 const SHOTS = process.env.DAVY_SHOTS;
 const EMAIL = "rules@example.com";
@@ -54,7 +50,6 @@ async function ledger(page: Page): Promise<Row[]> {
 }
 
 test("the rules pages list, explain and change rules, and the issue page opens a ticket by hand", async ({ page }) => {
-  test.skip(OFF, "the server runs without --unstable-rules");
   test.setTimeout(120_000);
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
@@ -252,25 +247,4 @@ test("the rules pages list, explain and change rules, and the issue page opens a
   });
 
   expect(problems).toEqual([]);
-});
-
-test("without --unstable-rules there is no rules page, link or API", async ({ page }) => {
-  test.skip(!OFF, "the server runs with --unstable-rules");
-  await page.goto(`${URL}/ui/login`);
-  await page.fill("#email", EMAIL);
-  await page.fill("#password", PASSWORD);
-  await page.click("button[type=submit]");
-  await expect(page).toHaveURL(`${URL}/ui/issues`);
-  await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Alerts", exact: true })).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Rules", exact: true })).toHaveCount(0);
-  for (const path of ["/ui/api/rules", "/ui/api/rules/1"]) expect((await page.request.get(`${URL}${path}`)).status(), path).toBe(404);
-  const post = await page.request.post(`${URL}/ui/api/rules/1/state`, { data: { state: "paused" }, headers: { origin: URL } });
-  expect(post.status()).toBe(404);
-  const view = (await (await page.request.get(`${URL}/ui/api/issues/1`)).json()) as Record<string, unknown>;
-  expect(view.links).toBeUndefined();
-  expect(view.trackers).toBeUndefined();
-  await page.goto(`${URL}/ui/rules`);
-  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("Rules");
-  await page.goto(`${URL}/ui/issues/1`);
-  await expect(page.getByText("Tickets", { exact: true })).toHaveCount(0);
 });

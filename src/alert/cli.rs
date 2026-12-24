@@ -9,10 +9,11 @@ use std::{borrow::Cow, io::Write, path::PathBuf};
 
 #[derive(Subcommand)]
 pub enum Channel {
-    /// Adds a webhook, a Slack incoming webhook or an e-mail address for
-    /// --project or --all. Prints the channel's ID, and for a webhook its
-    /// signing secret, shown only this once. A PagerDuty key is never
-    /// printed.
+    /// Adds a webhook, a Slack incoming webhook, an e-mail address, a
+    /// Teams workflow, a PagerDuty service, a GitHub repository or a Linear
+    /// team for --project or --all. Prints the channel's ID, and for a
+    /// webhook its signing secret, shown only this once. A key or token
+    /// given with --key-file is never printed.
     Add(ChannelAdd),
     /// Prints each channel with its unsent, failed and dropped notices, the
     /// notices of monitors made by check-ins that it dropped, and whether
@@ -47,9 +48,8 @@ pub enum Channel {
         #[arg(long)]
         data: PathBuf,
     },
-    /// Sets whether a channel gets issue notices, all, or hears of issues
-    /// through alert rules only, rules. Not finished.
-    #[command(hide = true)]
+    /// Sets what a channel hears of issues: all, the notice of every new and
+    /// regressed issue, or rules, only what alert rules tell it.
     Issues {
         /// The ID that `davy channel list` prints.
         id: i64,
@@ -58,9 +58,6 @@ pub enum Channel {
         setting: IssuesSetting,
         #[arg(long)]
         data: PathBuf,
-        /// Turns on `davy channel issues`, which is not finished.
-        #[arg(long, hide = true)]
-        unstable_rules: bool,
     },
     /// Confirms an e-mail channel without its recipient, for an address the
     /// operator vouches for. With --all, confirms every waiting channel and
@@ -83,7 +80,9 @@ pub enum Channel {
 pub struct ChannelAdd {
     /// How alerts are sent.
     kind: ChannelKind,
-    /// The URL of a webhook or Slack channel, or the address of an e-mail one.
+    /// The URL of a webhook, Slack or Teams channel, the address of an
+    /// e-mail one, OWNER/REPO of a GitHub one or the team's UUID of a
+    /// Linear one. A PagerDuty channel takes none.
     to: Option<String>,
     /// Alerts for this project slug only.
     #[arg(long)]
@@ -99,18 +98,14 @@ pub struct ChannelAdd {
     /// The file that holds the integration key of a PagerDuty channel, the
     /// token of a GitHub one or the API key of a Linear one, or - for
     /// standard input.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     key_file: Option<PathBuf>,
     /// The PagerDuty region of the service: us, the default, or eu.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     region: Option<RegionArg>,
     /// A label each issue a GitHub channel opens carries, up to 10.
-    #[arg(long = "label", hide = true)]
+    #[arg(long = "label")]
     labels: Vec<String>,
-    /// Turns on the kinds teams, pagerduty, github and linear, which come
-    /// with alert rules and are not finished.
-    #[arg(long, hide = true)]
-    unstable_rules: bool,
 }
 
 /// What `davy channel issues` sets.
@@ -127,13 +122,11 @@ enum ChannelKind {
     Webhook,
     Slack,
     Email,
-    #[value(hide = true)]
     Teams,
-    #[value(name = "pagerduty", hide = true)]
+    #[value(name = "pagerduty")]
     PagerDuty,
-    #[value(name = "github", hide = true)]
+    #[value(name = "github")]
     GitHub,
-    #[value(hide = true)]
     Linear,
 }
 
@@ -149,16 +142,7 @@ pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
         Channel::Add(args) => add(out, &args)?,
         Channel::List { data, json } => list(out, &data, json)?,
         Channel::Remove { id, data } => remove(out, &data, id, time::now_ms())?,
-        Channel::Issues {
-            id,
-            setting,
-            data,
-            unstable_rules,
-        } => {
-            anyhow::ensure!(
-                unstable_rules,
-                "davy channel issues is not finished, so it is off in this release"
-            );
+        Channel::Issues { id, setting, data } => {
             let rules_only = matches!(setting, IssuesSetting::Rules);
             let c = crate::store::open_current(&data)?;
             anyhow::ensure!(
@@ -291,10 +275,6 @@ fn destination(args: &ChannelAdd) -> anyhow::Result<Destination> {
     let keyed = matches!(
         args.kind,
         ChannelKind::PagerDuty | ChannelKind::GitHub | ChannelKind::Linear
-    );
-    anyhow::ensure!(
-        args.unstable_rules || !keyed && !matches!(args.kind, ChannelKind::Teams),
-        "a {kind} channel comes with alert rules, which are not finished, so it is off in this release"
     );
     anyhow::ensure!(
         keyed || args.key_file.is_none(),

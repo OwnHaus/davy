@@ -3,7 +3,7 @@
 //! and what their answers hold.
 
 use super::super::Tools;
-use super::super::access::tests::{ADMIN, RULE_TOOLS, Server, server, server_with};
+use super::super::access::tests::{ADMIN, RULE_TOOLS, Server, server};
 use super::{NOTE, TESTS};
 use crate::{
     access::Level,
@@ -82,26 +82,8 @@ async fn drafted(s: &Server, token: &str, name: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn without_the_flag_the_rule_tools_are_not_there() {
+async fn the_page_and_schema_name_the_rule_tools_under_their_levels() {
     let s = server(Some(ADMIN));
-    let tools = s.tools(ADMIN).await;
-    for tool in RULE_TOOLS {
-        assert!(!tools.iter().any(|t| t == tool), "{tool}");
-        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                          "params": {"name": tool, "arguments": {}}});
-        let (_, body) = s.post(Some(ADMIN), call).await;
-        assert_eq!(body["error"]["message"], "tool not found", "{tool}");
-    }
-    let (_, _, page) = s.get("/llms.txt").await;
-    assert!(!page.contains("rule_draft"), "{page}");
-    let (schema, _) = s.call(ADMIN, "schema", json!({})).await;
-    assert!(!schema.contains("change alert rules"));
-    assert_eq!(tools.len(), 25);
-}
-
-#[tokio::test]
-async fn with_the_flag_the_page_and_schema_name_them_under_their_levels() {
-    let s = server_with(Some(ADMIN), true);
     assert_eq!(s.tools(ADMIN).await.len(), 29);
     let (_, _, page) = s.get("/llms.txt").await;
     let block = |level: &str| {
@@ -122,7 +104,7 @@ async fn with_the_flag_the_page_and_schema_name_them_under_their_levels() {
 
 #[tokio::test]
 async fn a_read_token_reads_and_tests_and_is_denied_the_changes() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let id = persons_rule(&s);
     let read = s.token("reader", Level::Read, false);
     let mut tools = s.tools(&read).await;
@@ -161,7 +143,7 @@ async fn a_read_token_reads_and_tests_and_is_denied_the_changes() {
 
 #[tokio::test]
 async fn no_caller_makes_a_rule_live_or_names_a_channel() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let id = persons_rule(&s);
     let triage = s.token("triager", Level::Triage, false);
     let full = s.token("trusted", Level::Full, true);
@@ -222,7 +204,7 @@ async fn no_caller_makes_a_rule_live_or_names_a_channel() {
 
 #[tokio::test]
 async fn a_token_removes_its_own_draft_and_no_other_rule() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let persons = persons_rule(&s);
     let (a, b) = (
         s.token("agent-a", Level::Triage, false),
@@ -262,7 +244,7 @@ async fn a_token_removes_its_own_draft_and_no_other_rule() {
 
 #[tokio::test]
 async fn each_change_leaves_one_ledger_row_that_names_the_rule() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let triage = s.token("triager", Level::Triage, false);
     let id = drafted(&s, &triage, "checkout \"errors\"").await;
     s.call(&triage, "rules", json!({})).await;
@@ -323,7 +305,7 @@ async fn each_change_leaves_one_ledger_row_that_names_the_rule() {
 
 #[tokio::test]
 async fn each_field_is_checked_before_anything_is_written() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let triage = s.token("triager", Level::Triage, false);
     let long = "n".repeat(81);
     let with = |field: &str, value: Value| {
@@ -400,7 +382,7 @@ async fn each_field_is_checked_before_anything_is_written() {
 
 #[tokio::test]
 async fn every_answer_carries_the_note_and_no_channel_url_or_secret() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let id = persons_rule(&s);
     let c = store::open(&s.data).unwrap();
     let now = time::now_ms();
@@ -443,7 +425,7 @@ async fn every_answer_carries_the_note_and_no_channel_url_or_secret() {
 
 #[tokio::test]
 async fn a_draft_answer_says_how_a_person_makes_it_live() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let triage = s.token("triager", Level::Triage, false);
     let before = time::now_ms();
     let (text, error) = s
@@ -454,7 +436,7 @@ async fn a_draft_answer_says_how_a_person_makes_it_live() {
     let id = v["id"].as_i64().unwrap();
     assert_eq!(
         v["make_live"],
-        format!("a person can run: davy rule live --unstable-rules --data DATA {id} --to CHANNEL")
+        format!("a person can run: davy rule live --data DATA {id} --to CHANNEL")
     );
     assert!(!text.contains(&*s.data.display().to_string()), "{text}");
     assert_eq!(
@@ -478,7 +460,7 @@ async fn a_draft_answer_says_how_a_person_makes_it_live() {
 
 #[tokio::test]
 async fn a_third_test_at_once_is_refused() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let gate = Arc::new(Semaphore::new(TESTS));
     let tools = Tools {
         public_url: url::Url::parse("https://davy.example/").unwrap(),
@@ -488,7 +470,7 @@ async fn a_third_test_at_once_is_refused() {
         usage: usage::Shared::default(),
         tool_router: Tools::rule_router(),
         status: s.status.clone(),
-        rules: Some(Arc::clone(&gate)),
+        rule_tests: Arc::clone(&gate),
     };
     let args = || {
         Parameters(serde_json::from_value(json!({"project": "api", "kind": "issue.new"})).unwrap())
@@ -508,7 +490,7 @@ async fn a_third_test_at_once_is_refused() {
 
 #[tokio::test]
 async fn more_than_a_hundred_rules_are_cut_and_say_so() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let c = store::open(&s.data).unwrap();
     c.execute(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<101)
@@ -533,7 +515,7 @@ async fn more_than_a_hundred_rules_are_cut_and_say_so() {
 
 #[tokio::test]
 async fn a_draft_with_more_firings_than_its_batches_says_it_is_not_gone_yet() {
-    let s = server_with(Some(ADMIN), true);
+    let s = server(Some(ADMIN));
     let triage = s.token("triager", Level::Triage, false);
     let id = drafted(&s, &triage, "busy").await;
     let firings = (1 + super::BATCHES) * 1000 + 500;

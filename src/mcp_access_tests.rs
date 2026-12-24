@@ -22,7 +22,7 @@ use tower::ServiceExt;
 
 pub(in crate::mcp) const ADMIN: &str = "a-test-token-that-is-long-enough!";
 
-pub(in crate::mcp) const READ_TOOLS: [&str; 17] = [
+pub(in crate::mcp) const READ_TOOLS: [&str; 19] = [
     "compare_cohorts",
     "connect_project",
     "count_logs",
@@ -34,6 +34,8 @@ pub(in crate::mcp) const READ_TOOLS: [&str; 17] = [
     "monitors",
     "project_status",
     "release_health",
+    "rule_test",
+    "rules",
     "schema",
     "search_logs",
     "search_spans",
@@ -41,14 +43,16 @@ pub(in crate::mcp) const READ_TOOLS: [&str; 17] = [
     "sql",
     "usage",
 ];
-pub(in crate::mcp) const TRIAGE_TOOLS: [&str; 4] = [
+pub(in crate::mcp) const TRIAGE_TOOLS: [&str; 6] = [
     "drop_rule_remove",
     "drop_rule_shadow",
     "mark_fixed",
+    "rule_draft",
+    "rule_remove",
     "submit_feedback",
 ];
 
-/// The alert rule tools, on a server with `--unstable-rules` only: two
+/// The alert rule tools, also in [`READ_TOOLS`] and [`TRIAGE_TOOLS`]: two
 /// reads, then two changes.
 pub(in crate::mcp) const RULE_TOOLS: [&str; 4] =
     ["rules", "rule_test", "rule_draft", "rule_remove"];
@@ -73,12 +77,6 @@ pub(in crate::mcp) struct Server {
 /// A store with project `api` and a writer, and `/mcp` with the admin
 /// token `admin`.
 pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
-    server_with(admin, false)
-}
-
-/// [`server`] with the alert rule tools when `rules`, as
-/// `--unstable-rules` starts it.
-pub(in crate::mcp) fn server_with(admin: Option<&str>, rules: bool) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -93,7 +91,6 @@ pub(in crate::mcp) fn server_with(admin: Option<&str>, rules: bool) -> Server {
         &public,
         Defaults::default(),
         (usage::Shared::default(), status.clone()),
-        rules,
     )
     .unwrap();
     Server {
@@ -226,7 +223,6 @@ fn the_table_classifies_every_tool_and_no_other_name() {
         &TRIAGE_TOOLS,
         &["set_retention", "drop_rule_live"],
         &STATUS_TOOLS,
-        &RULE_TOOLS,
     ]);
     assert_eq!(names, all);
     for name in &names {

@@ -167,7 +167,6 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         &public,
         crate::retention::Defaults::default(),
         (crate::usage::Shared::default(), status),
-        false,
     )
     .unwrap();
     let early = mcp_tool(
@@ -297,7 +296,6 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
         &public,
         crate::retention::Defaults::default(),
         (crate::usage::Shared::default(), status),
-        false,
     )
     .unwrap();
     let found = mcp_tool(
@@ -509,7 +507,7 @@ fn reached_on(data: &std::path::Path) -> (Router, store::Writer) {
         &public,
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
-        (crate::http::status::cache(data, &public).unwrap(), false),
+        crate::http::status::cache(data, &public).unwrap(),
     )
     .unwrap();
     (routes, writer)
@@ -550,13 +548,13 @@ fn a_pass_of_the_rules_came(inbox: &crossbeam_channel::Receiver<store::Write>) -
     false
 }
 
-/// `serve` hands `--unstable-rules` to the evaluator: with it a pass of
-/// the rules reaches the writer, without it the rules task ends at once.
+/// Every server evaluates the rules: a pass of them reaches the writer
+/// and the task keeps running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_rules_are_evaluated_only_with_the_flag() {
+async fn every_server_evaluates_the_rules() {
     use crate::rules::{State, fixture};
-    for rules in [true, false] {
-        let data = scratch(&format!("serve-rules-{rules}"));
+    {
+        let data = scratch("serve-rules");
         let c = store::open(&data).unwrap();
         fixture::fill(&c);
         fixture::rule(
@@ -581,7 +579,6 @@ async fn the_rules_are_evaluated_only_with_the_flag() {
                 confirm: false,
             },
             reach: net::Reach::Any,
-            rules,
         };
         let (sender, inbox) = crossbeam_channel::bounded(64);
         let usage = Counter::default();
@@ -596,20 +593,9 @@ async fn the_rules_are_evaluated_only_with_the_flag() {
         )
         .unwrap();
         let (_, task) = tasks.iter().find(|(name, _)| *name == "rules").unwrap();
-        if rules {
-            let answering = tokio::task::spawn_blocking(move || a_pass_of_the_rules_came(&inbox));
-            assert!(answering.await.unwrap());
-            assert!(!task.is_finished());
-        } else {
-            tokio::time::timeout(Duration::from_secs(30), async {
-                while !task.is_finished() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("the rules task ends at once");
-            drop(inbox);
-        }
+        let answering = tokio::task::spawn_blocking(move || a_pass_of_the_rules_came(&inbox));
+        assert!(answering.await.unwrap());
+        assert!(!task.is_finished());
         stop(tasks).await.unwrap();
         flusher.stop().await.unwrap();
         // The log and trace writers stop as `serve` stops them.

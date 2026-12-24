@@ -61,7 +61,7 @@ fn open_link(c: &Connection, token: &str, at: Timestamp) -> Outcome {
 }
 
 fn due_channels(c: &Connection, at: Timestamp) -> Vec<i64> {
-    store::due(c, at, &public_url(), false)
+    store::due(c, at, &public_url())
         .unwrap()
         .into_iter()
         .map(|d| d.channel)

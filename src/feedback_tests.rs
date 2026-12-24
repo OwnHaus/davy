@@ -151,7 +151,6 @@ fn feedback_neither_pushes_out_nor_holds_back_an_alert() {
         &c,
         1_000,
         &url::Url::parse("https://davy.example/").unwrap(),
-        false,
     )
     .unwrap();
     assert_eq!(due.iter().map(|d| d.id).collect::<Vec<_>>(), [2]);

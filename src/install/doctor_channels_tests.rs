@@ -136,7 +136,7 @@ fn a_pagerduty_channel_that_can_send_nothing_warns_before_the_other_warning() {
             ),
             format!(
                 "remove channel 2 with davy channel remove 2 --data /var/lib/davy, then add it again \
-                 with davy channel add pagerduty --project SLUG --key-file FILE --unstable-rules --data /var/lib/davy; {}",
+                 with davy channel add pagerduty --project SLUG --key-file FILE --data /var/lib/davy; {}",
                 waits().fix.unwrap()
             ),
         )

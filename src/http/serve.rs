@@ -66,7 +66,7 @@ fn admin_routes(
     token: Option<Token>,
     public_url: &url::Url,
     retention: crate::retention::Defaults,
-    (shared, status, rules): (crate::usage::Shared, Arc<StatusCache>, bool),
+    (shared, status): (crate::usage::Shared, Arc<StatusCache>),
 ) -> anyhow::Result<Router> {
     // `/mcp` answers agent tokens without an admin token too; the scrub
     // settings and the upload answer the admin token only.
@@ -77,7 +77,6 @@ fn admin_routes(
         public_url,
         retention,
         (shared, status),
-        rules,
     )?;
     let admin = match token {
         Some(token) => mcp
@@ -136,8 +135,6 @@ impl Flusher {
 struct Outbound {
     mailing: alert::confirm_task::Mailing,
     reach: net::Reach,
-    /// Whether rules' notices are sent, see `--unstable-rules`.
-    rules: bool,
 }
 
 impl Outbound {
@@ -145,7 +142,6 @@ impl Outbound {
         Self {
             mailing,
             reach: options.reach,
-            rules: options.rules,
         }
     }
 }
@@ -155,17 +151,13 @@ fn tasks(
     data: &std::path::Path,
     sender: &store::Sender,
     retention: crate::retention::Defaults,
-    Outbound {
-        mailing,
-        reach,
-        rules,
-    }: Outbound,
+    Outbound { mailing, reach }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
     (log_writer, traces, status): (&LogWriter, &TraceWriter, Arc<StatusCache>),
 ) -> anyhow::Result<(Tasks, Flusher)> {
     let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
-    self_report::info("serve", alert::deliver::reach_line(reach, rules));
+    self_report::info("serve", alert::deliver::reach_line(reach));
     let checker = monitor::check::run(
         store::open(data)?,
         monitor::check::readers(data)?,
@@ -178,7 +170,6 @@ fn tasks(
         alert::deliver::Transports::new(reach, mailing.smtp.clone(), public_url.clone())?,
         sender.clone(),
         NOTIFY_EVERY,
-        rules,
     );
     let confirmations = alert::confirm_task::run(
         store::open(data)?,
@@ -218,7 +209,7 @@ fn tasks(
             ("quotas", tokio::spawn(quotas)),
             ("status pages", tokio::spawn(super::status::keep(status))),
             ("rdap", rdap(data, sender, monitor::rdap_task::Task::new)?),
-            ("rules", crate::rules::evaluate::spawn(data, sender, rules)?),
+            ("rules", crate::rules::evaluate::spawn(data, sender)?),
         ],
         Flusher {
             stop,
@@ -402,9 +393,6 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
-    /// Whether the writer decides alert rules on events, see
-    /// src/rules/writer.rs. Off unless `--unstable-rules`.
-    pub rules: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -422,11 +410,8 @@ pub async fn serve(
     let Secrets { token, smtp, oidc } = secrets;
     let data = claim.data();
     let early = options.self_report.then(|| Early::install(data));
-    let issues = store::new_issues::NewIssues::new(options.new_issues_per_hour).with_rules(
-        options
-            .rules
-            .then(|| crate::rules::writer::OnEvents::new(public_url)),
-    );
+    let issues = store::new_issues::NewIssues::new(options.new_issues_per_hour)
+        .with_rules(crate::rules::writer::OnEvents::new(public_url));
     // Before the writer starts, so these writes are alone; status, the
     // doctor and davy compare read them in their own processes.
     {
@@ -457,7 +442,7 @@ pub async fn serve(
         public_url,
         retention,
         shared,
-        (status.clone(), options.rules),
+        status.clone(),
     )?;
     let health = health(data, &writer, &log_writer, &trace_writer)?;
     let routes = super::status::layer(router(app, reached.merge(health)), status.clone());
@@ -516,7 +501,7 @@ fn reached(
     public_url: &url::Url,
     retention: crate::retention::Defaults,
     shared: crate::usage::Shared,
-    (status, rules): (Arc<StatusCache>, bool),
+    status: Arc<StatusCache>,
 ) -> anyhow::Result<Router> {
     let ui = crate::ui::serve(
         data,
@@ -527,16 +512,8 @@ fn reached(
         shared.clone(),
         oidc,
         status.clone(),
-        rules,
     )?;
-    let admin = admin_routes(
-        data,
-        app,
-        token,
-        public_url,
-        retention,
-        (shared, status, rules),
-    )?;
+    let admin = admin_routes(data, app, token, public_url, retention, (shared, status))?;
     Ok(admin.merge(ui))
 }
 

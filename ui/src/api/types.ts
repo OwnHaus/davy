@@ -1,11 +1,7 @@
 // Made from the Rust types by `DAVY_WRITE_TYPES=1 cargo test ui::types`.
 // Do not edit.
 
-export type Me = { email: string, 
-/**
- * Whether alert rules are on, so the UI shows their pages.
- */
-rules: boolean, };
+export type Me = { email: string, };
 
 export type Login = { email: string, password: string, next?: string, };
 
@@ -85,13 +81,13 @@ days_from: string,
  */
 kept_from: string | null, releases: Array<ReleaseCount>, 
 /**
- * The issue's tickets, opening ones included, with alert rules on.
+ * The issue's tickets, opening ones included.
  */
-links?: Array<IssueLink>, 
+links: Array<IssueLink>, 
 /**
- * The tracker channels it has no ticket in yet, with alert rules on.
+ * The tracker channels it has no ticket in yet.
  */
-trackers?: Array<IssueTracker>, };
+trackers: Array<IssueTracker>, };
 
 export type EventItem = { event_id: string, timestamp: string, release: string | null, environment: string | null, 
 /**

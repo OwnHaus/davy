@@ -127,7 +127,7 @@ fn with_untrackable(check: Check, ids: &[i64], d: &str) -> Check {
     let mut fix = format!(
         "remove channel {first} with davy channel remove {first} --data {d}, then add it again \
          with davy channel add github OWNER/REPO, or linear TEAM, --project SLUG --key-file FILE \
-         --unstable-rules --data {d}"
+         --data {d}"
     );
     if check.status != Status::Ok {
         detail = format!("{detail}; {}", check.detail);
@@ -152,7 +152,7 @@ fn with_unsendable(check: Check, ids: &[i64], d: &str) -> Check {
     );
     let mut fix = format!(
         "remove channel {first} with davy channel remove {first} --data {d}, then add it again \
-         with davy channel add pagerduty --project SLUG --key-file FILE --unstable-rules --data {d}"
+         with davy channel add pagerduty --project SLUG --key-file FILE --data {d}"
     );
     if check.status != Status::Ok {
         detail = format!("{detail}; {}", check.detail);
