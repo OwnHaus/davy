@@ -267,3 +267,43 @@ fn a_window_of_every_kind_of_day_keeps_the_same_cohorts_on_each() {
         }
     }
 }
+
+/// A window of the day before [`DAY`] and [`DAY`], the first made before
+/// the fields when `old`.
+fn two_days(name: &str, old: bool) -> PathBuf {
+    let root = scratch(name);
+    std::fs::create_dir_all(&root).unwrap();
+    if old {
+        let yesterday = DAY.checked_sub(jiff::Span::new().days(1)).unwrap();
+        drop(open_day(&root, yesterday, rated_untagged()).unwrap());
+    }
+    let mut state = State::new(root.clone());
+    state
+        .add(before(1).into_iter().chain(spans()).collect())
+        .unwrap();
+    state.close_all().unwrap();
+    root
+}
+
+#[test]
+fn a_window_of_a_day_without_the_fields_and_one_with_them_answers_as_two_with_them() {
+    let mixed = two_days("span-stats-tags-two-mixed", true);
+    let new = two_days("span-stats-tags-two-new", false);
+    let cohorts = [
+        (By::Release, vec!["shop@1.5.0", "42"]),
+        (By::Release, vec!["shop@1.5.0", r#"["a",1]"#, "", "true"]),
+        (By::Environment, vec!["production", "1.5"]),
+        (By::Environment, vec!["production", ""]),
+    ];
+    for (by, values) in cohorts {
+        for text in [None, Some("segment:true"), Some("name:job")] {
+            let q = StatsQuery {
+                values: values.iter().map(|v| Key::Text((*v).into())).collect(),
+                ..query(by.clone(), text)
+            };
+            let want = answer(&new, &q);
+            assert_eq!(want.total, 2 * values.len() as u64, "{by:?} {values:?}");
+            assert_eq!(answer(&mixed, &q), want, "{by:?} {values:?} {text:?}");
+        }
+    }
+}

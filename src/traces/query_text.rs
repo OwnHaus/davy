@@ -130,7 +130,7 @@ impl Matcher {
             .map(AsRef::as_ref)
             .filter(|t| !t.trim().is_empty())
             .collect();
-        if parts.is_empty() && cohort.tree.is_none() && cohort.terms.is_none() {
+        if parts.is_empty() && cohort.tree.is_none() {
             return Ok(Self {
                 query: None,
                 untagged: None,
@@ -146,7 +146,7 @@ impl Matcher {
         let mut text = parts.join(" AND ");
         let tree = cohort.tree.map(rewrite).transpose();
         let tree = tree.map_err(|e| anyhow!("invalid cohorts: {e}"))?;
-        if tree.is_some() || cohort.terms.is_some() {
+        if tree.is_some() {
             text.push_str(if parts.is_empty() {
                 "cohorts"
             } else {
@@ -156,13 +156,12 @@ impl Matcher {
         let index = Index::create_in_ram(day.clone());
         let words = vec![fields.name, fields.service, fields.op, fields.attributes];
         let parser = QueryParser::for_index(&index, words.clone());
-        let old = joined(asts.clone(), tree.clone());
-        let (hints, whole) = old.as_ref().map_or((Hints::default(), true), hints);
+        let ast = joined(asts, tree);
+        let (hints, whole) = ast.as_ref().map_or((Hints::default(), true), hints);
         let unread = Unread::default();
         let built = (&parser, &fields, text.as_str());
-        let untagged = compile(built, old, &Kind::Untagged(&parser, &unread))?;
-        let tagged = joined(asts, cohort.terms.or(tree));
-        let query = compile(built, tagged, &Kind::Tagged(&day))?;
+        let untagged = compile(built, ast.clone(), &Kind::Untagged(&parser, &unread))?;
+        let query = compile(built, ast, &Kind::Tagged(&day))?;
         let needles = query
             .as_ref()
             .map_or_else(Vec::new, |q| needles(q.as_ref(), &words));

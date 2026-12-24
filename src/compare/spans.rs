@@ -110,8 +110,8 @@ pub fn read(root: &Path, ask: &Ask<'_>, budget: Duration) -> Result<Read> {
 /// What span stats group a dimension's spans by.
 fn by(dimension: &Dimension) -> By {
     match dimension {
-        Dimension::Release => By::Attribute("sentry.release".to_owned()),
-        Dimension::Environment => By::Attribute("sentry.environment".to_owned()),
+        Dimension::Release => By::Release,
+        Dimension::Environment => By::Environment,
         Dimension::Project => By::Project,
         Dimension::Service => By::Service,
         Dimension::Attribute(path) => By::Attribute(path.clone()),

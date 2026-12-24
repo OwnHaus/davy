@@ -79,10 +79,12 @@ fn a_release_or_environment_cohort_is_a_set_of_its_whole_values() {
     assert_eq!(terms(&By::Release, &values), Some(grammar(&text).unwrap()));
     let text = r#"environment: IN ["prod"]"#;
     let environment = cohort(&By::Environment, &texts(&["prod"]));
-    assert_eq!(environment.terms, Some(grammar(text).unwrap()));
-    assert!(environment.tree.is_some());
-    let release = cohort(&By::Release, &values);
-    assert_eq!((release.tree, release.terms.is_some()), (None, true));
+    assert_eq!(environment.tree, Some(grammar(text).unwrap()));
+    let set = cohort(&By::Release, &values);
+    assert_eq!(set.tree, terms(&By::Release, &values));
+    // The attribute's path keeps the tree of its words.
+    let words = cohort(&release(), &texts(&["1.5"])).tree;
+    assert_eq!(words, tree(&release(), &texts(&["1.5"])));
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! What span stats read when they keep groups for given values only, as
 //! a comparison's cohorts: for an attribute a tree of one quoted term per
-//! value, so the index finds the candidate spans, on a day with the
-//! release and environment fields a set of their whole values, and for
-//! projects the projects. The trees are built, never read from text, so
+//! value, so the index finds the candidate spans, for the release and the
+//! environment a set of their whole values, and for projects the
+//! projects. The trees are built, never read from text, so
 //! no character of a value is syntax. The tally then keeps the values
 //! byte for byte. See "Cost bounds" under "Comparing cohorts" and "Days
 //! and blocks without the fields" in docs/design.md.
@@ -23,19 +23,21 @@ use tantivy::{
 /// What a read keeping the groups of `values` only narrows the spans to.
 #[derive(Debug, Default)]
 pub(super) struct Cohort {
-    /// For a day without the fields of `by`, and for one with them when
-    /// `terms` is none.
+    /// Joined to the query text by `AND`, as a typed filter is.
     pub(super) tree: Option<UserInputAst>,
-    /// For a day with the fields of `by`, in place of `tree`.
-    pub(super) terms: Option<UserInputAst>,
 }
 
-/// The cohort of `values` of `by`.
+/// The cohort of `values` of `by`: for the release or the environment
+/// the set of [`terms`], which the matcher reads as a typed
+/// `release: IN [...]`, by term on a day with the fields, by `Exact`
+/// leaves on one without, and by the column, as a hint, on a cold block
+/// with `TAGS`; for an attribute the [`tree`] of its words.
 pub(super) fn cohort(by: &By, values: &[Key]) -> Cohort {
-    Cohort {
-        tree: tree(by, values),
-        terms: terms(by, values),
-    }
+    let tree = match by {
+        By::Release | By::Environment => terms(by, values),
+        _ => tree(by, values),
+    };
+    Cohort { tree }
 }
 
 /// A set of the whole `values` on the field of `by` in a day index, so

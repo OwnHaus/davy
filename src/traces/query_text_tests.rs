@@ -162,14 +162,16 @@ fn a_star_on_a_whole_value_or_an_attribute_is_refused_with_a_reason() {
 }
 
 #[test]
-fn a_day_with_the_fields_gets_the_terms_of_a_cohort_and_one_without_the_tree() {
+fn a_day_with_the_fields_gets_the_terms_of_a_cohort_and_one_without_one_exact_leaf() {
     let values = [Key::Text("shop@1.5.0".into()), Key::Text("42".into())];
     let m = Matcher::with(&["name:job"], cohort(&By::Release, &values)).unwrap();
     let tagged = format!("{:?}", m.query(&schema().0).unwrap());
     let untagged = format!("{:?}", m.query(&rated_untagged()).unwrap());
     assert!(tagged.contains(r#"Str, "shop@1.5.0""#), "{tagged}");
-    assert!(!tagged.contains("PhraseQuery"), "{tagged}");
-    assert!(untagged.contains("PhraseQuery"), "{untagged}");
+    assert!(!tagged.contains("Exact"), "{tagged}");
+    let leaf = r#"Exact { key: "sentry.release", values: ["42", "shop@1.5.0"]"#;
+    assert_eq!(untagged.matches("Exact").count(), 1, "{untagged}");
+    assert!(untagged.contains(leaf), "{untagged}");
     assert!(!untagged.contains(r#"Str, "shop@1.5.0""#), "{untagged}");
     // Without a field of its own in the query, both kinds of day get the
     // same query; with one, a day without it reads the attributes.
@@ -184,4 +186,24 @@ fn a_day_with_the_fields_gets_the_terms_of_a_cohort_and_one_without_the_tree() {
         "{}",
         both[1]
     );
+}
+
+#[test]
+fn a_cohort_of_release_or_environment_is_decided_by_the_columns_of_a_block_with_them() {
+    let values = [Key::Text("shop@1.5.0".into()), Key::Text("a b".into())];
+    for by in [By::Release, By::Environment] {
+        for text in [&[][..], &["segment:true"][..]] {
+            let m = Matcher::with(text, cohort(&by, &values)).unwrap();
+            assert!(m.decides(true), "{by:?} {text:?} on a block with TAGS");
+            assert!(!m.decides(false), "{by:?} {text:?} on a block without");
+        }
+        let m = Matcher::with(&["name:job"], cohort(&by, &values)).unwrap();
+        assert!(!m.decides(true), "{by:?} with a word");
+    }
+    // An attribute's cohort is a tree of words, which no column decides.
+    let m = Matcher::with(
+        &[] as &[&str],
+        cohort(&By::Attribute("sentry.release".into()), &values),
+    );
+    assert!(!m.unwrap().decides(true));
 }
