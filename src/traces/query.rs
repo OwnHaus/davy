@@ -225,5 +225,8 @@ mod kept_tests;
 #[path = "query_search_tests.rs"]
 mod search_tests;
 #[cfg(test)]
+#[path = "query_tags_tests.rs"]
+mod tags_tests;
+#[cfg(test)]
 #[path = "query_trace_tests.rs"]
 mod trace_tests;

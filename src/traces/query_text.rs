@@ -10,7 +10,7 @@
 
 use super::super::{
     super::{SpanKind, SpanStatus},
-    Fields, StoredSpan,
+    ENVIRONMENT, Fields, RELEASE, StoredSpan,
     cold::{Columns, format::Header},
     hex, schema,
 };
@@ -332,6 +332,7 @@ fn field_of(leaf: &UserInputLeaf) -> Option<&str> {
 fn rewrite_leaf(mut leaf: UserInputLeaf) -> Result<UserInputLeaf, String> {
     refuse(&leaf)?;
     escape_key(&mut leaf);
+    keep_as_attribute(&mut leaf);
     Ok(match leaf {
         UserInputLeaf::Literal(mut l) => {
             if let Some(field) = l.field_name.as_deref().and_then(Coded::of) {
@@ -413,15 +414,7 @@ fn refuse(leaf: &UserInputLeaf) -> Result<(), String> {
 /// key `http.route`, which the index, without `expand_dots`, reads as
 /// `attributes.http\.route`. A dot already escaped stays as it is.
 fn escape_key(leaf: &mut UserInputLeaf) {
-    let field = match leaf {
-        UserInputLeaf::Literal(l) => l.field_name.as_mut(),
-        UserInputLeaf::Range { field, .. }
-        | UserInputLeaf::Set { field, .. }
-        | UserInputLeaf::Regex { field, .. } => field.as_mut(),
-        UserInputLeaf::Exists { field } => Some(field),
-        UserInputLeaf::All => None,
-    };
-    let Some(field) = field else {
+    let Some(field) = field_mut(leaf) else {
         return;
     };
     let Some(key) = field.strip_prefix("attributes.") else {
@@ -438,6 +431,39 @@ fn escape_key(leaf: &mut UserInputLeaf) {
         out.push(c);
     }
     *field = out;
+}
+
+/// Keeps `release` and `environment`, and a path under either, naming
+/// the span's attributes, as they did before a new day had fields of
+/// those names: the parser reads a field the schema lacks as a key of
+/// `attributes`, its default JSON field. Without this, `release:blue`
+/// would be a term of the new field, which a day made before it lacks,
+/// and a cold row's document has not. See "Release and environment as
+/// span fast fields" in docs/design.md.
+fn keep_as_attribute(leaf: &mut UserInputLeaf) {
+    let Some(field) = field_mut(leaf) else {
+        return;
+    };
+    let tag = [RELEASE, ENVIRONMENT].into_iter().any(|name| {
+        field
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    });
+    if tag {
+        field.insert_str(0, "attributes.");
+    }
+}
+
+/// The field `leaf` names, to change, when it names one.
+fn field_mut(leaf: &mut UserInputLeaf) -> Option<&mut String> {
+    match leaf {
+        UserInputLeaf::Literal(l) => l.field_name.as_mut(),
+        UserInputLeaf::Range { field, .. }
+        | UserInputLeaf::Set { field, .. }
+        | UserInputLeaf::Regex { field, .. } => field.as_mut(),
+        UserInputLeaf::Exists { field } => Some(field),
+        UserInputLeaf::All => None,
+    }
 }
 
 /// A field whose values a query names and the index stores as numbers.

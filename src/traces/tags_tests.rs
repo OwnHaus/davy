@@ -1,10 +1,10 @@
-use super::{environment, release};
+use super::{environment, of_stored, release};
 use serde_json::{Value, json};
 use tantivy::{
     Index, IndexWriter, TantivyDocument, Term,
     collector::Count,
     query::TermQuery,
-    schema::{FAST, IndexRecordOption, STRING, Schema},
+    schema::{FAST, IndexRecordOption, OwnedValue, STRING, Schema},
 };
 
 #[test]
@@ -102,4 +102,24 @@ fn the_empty_string_is_indexed_and_found_as_the_empty_term() {
     assert_eq!(count(""), 2);
     assert_eq!(count("1.5.0"), 1);
     assert_eq!(count("1.5"), 0);
+}
+
+#[test]
+fn a_value_the_writer_holds_reads_as_its_stored_attribute_does() {
+    let long = "版".repeat(214);
+    let values = [
+        OwnedValue::Str("shop@1.5.0".to_owned()),
+        OwnedValue::Str(long.clone()),
+        OwnedValue::Str(String::new()),
+        OwnedValue::I64(42),
+        OwnedValue::U64(u64::MAX),
+        OwnedValue::F64(1.5),
+        OwnedValue::Bool(true),
+        OwnedValue::Array(vec![OwnedValue::Str(long), OwnedValue::I64(1)]),
+        OwnedValue::Null,
+    ];
+    for v in values {
+        let attributes = json!({"sentry.release": serde_json::to_value(&v).unwrap()});
+        assert_eq!(of_stored(&v), release(&attributes), "{v:?}");
+    }
 }

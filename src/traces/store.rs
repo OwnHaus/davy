@@ -103,10 +103,18 @@ struct Fields {
 /// kept it has none, so the writer and span stats look it up in the
 /// schema of the day they open.
 pub(super) const RATE: &str = "rate";
+/// The fields after [`RATE`]: a span's release and environment by
+/// [`super::tags`], whole values indexed and in a fast column, not stored.
+/// A day made before them has neither, so the writer looks them up in the
+/// schema of the day it opens, as it looks up [`RATE`]. See "Release and
+/// environment as span fast fields" in docs/design.md.
+pub(super) const RELEASE: &str = "release";
+pub(super) const ENVIRONMENT: &str = "environment";
 
 fn schema() -> (Schema, Fields) {
-    let (mut b, f) = builder();
-    b.add_f64_field(RATE, FAST);
+    let (mut b, f) = rated();
+    b.add_text_field(RELEASE, STRING | FAST);
+    b.add_text_field(ENVIRONMENT, STRING | FAST);
     (b.build(), f)
 }
 
@@ -114,6 +122,19 @@ fn schema() -> (Schema, Fields) {
 #[cfg(test)]
 pub(super) fn unrated() -> Schema {
     builder().0.build()
+}
+
+/// The schema of a day made before [`RELEASE`] and [`ENVIRONMENT`].
+#[cfg(test)]
+pub(crate) fn rated_untagged() -> Schema {
+    rated().0.build()
+}
+
+/// Every field up to [`RATE`].
+fn rated() -> (SchemaBuilder, Fields) {
+    let (mut b, f) = builder();
+    b.add_f64_field(RATE, FAST);
+    (b, f)
 }
 
 /// Every field but [`RATE`], in the order the day indexes hold them.
@@ -137,8 +158,45 @@ fn builder() -> (SchemaBuilder, Fields) {
     (b, f)
 }
 
-/// The document of `span`, with its rate in `rate` when its day has it.
-fn document(f: &Fields, span: Span, rate: Option<Field>) -> TantivyDocument {
+/// [`RELEASE`] and [`ENVIRONMENT`] in a day's own schema.
+#[derive(Clone, Copy)]
+struct Tags {
+    release: Field,
+    environment: Field,
+}
+
+impl Tags {
+    /// The fields in `schema`, none in a day made before them.
+    fn of(schema: &Schema) -> Option<Self> {
+        Some(Self {
+            release: schema.get_field(RELEASE).ok()?,
+            environment: schema.get_field(ENVIRONMENT).ok()?,
+        })
+    }
+
+    /// Adds the release and environment of the merged `attributes` to `d`,
+    /// as [`super::tags`] reads them from the span's stored attributes. A
+    /// stored value is never an object, so the key of each is found whole.
+    fn add(self, d: &mut TantivyDocument, attributes: &BTreeMap<String, OwnedValue>) {
+        let fields = [
+            (self.release, super::tags::RELEASE_KEY),
+            (self.environment, super::tags::ENVIRONMENT_KEY),
+        ];
+        for (field, key) in fields {
+            if let Some(text) = attributes.get(key).and_then(super::tags::of_stored) {
+                d.add_text(field, text);
+            }
+        }
+    }
+}
+
+/// The document of `span`, with its rate in `rate` and its release and
+/// environment in `tags` when its day has them.
+fn document(
+    f: &Fields,
+    span: Span,
+    (rate, tags): (Option<Field>, Option<Tags>),
+) -> TantivyDocument {
     let mut d = TantivyDocument::default();
     d.add_u64(f.project, span.project_id.cast_unsigned());
     d.add_i64(f.end, span.end);
@@ -171,6 +229,9 @@ fn document(f: &Fields, span: Span, rate: Option<Field>) -> TantivyDocument {
     }
     if let Some(field) = rate {
         d.add_f64(field, super::keep::kept_at(|k| number(attributes.get(k)?)));
+    }
+    if let Some(tags) = tags {
+        tags.add(&mut d, &attributes);
     }
     d.add_object(f.attributes, attributes);
     d
@@ -221,6 +282,8 @@ struct OpenDay {
     pipeline: Pipeline,
     /// [`RATE`] in the day's own schema, none in a day made before it.
     rate: Option<Field>,
+    /// [`Tags`] in the day's own schema, none in a day made before them.
+    tags: Option<Tags>,
     /// What the day stores per project since its last commit, by
     /// [`weight`], for `trace_days` once the commit holds.
     pending: HashMap<i64, crate::usage::Count>,
@@ -299,6 +362,7 @@ impl State {
                 dirty: false,
                 pipeline: Pipeline::default(),
                 rate: index.schema().get_field(RATE).ok(),
+                tags: Tags::of(&index.schema()),
                 pending: HashMap::new(),
             };
             self.open.insert(day, open);
@@ -348,7 +412,10 @@ impl State {
                     return;
                 }
             };
-            if let Err(e) = open.writer.add_document(document(&fields, span, open.rate)) {
+            if let Err(e) =
+                open.writer
+                    .add_document(document(&fields, span, (open.rate, open.tags)))
+            {
                 // As after a failed commit, the writer may have lost its
                 // indexing thread. The day opens again on its next span.
                 self.open.remove(&day);
@@ -550,3 +617,7 @@ mod tests;
 #[cfg(test)]
 #[path = "store_day_tests.rs"]
 mod day_tests;
+
+#[cfg(test)]
+#[path = "store_tags_tests.rs"]
+mod tags_tests;

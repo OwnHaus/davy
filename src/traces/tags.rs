@@ -7,6 +7,7 @@
 use crate::logs::store::aggregate::{attribute, cut};
 use serde_json::Value;
 use std::borrow::Cow;
+use tantivy::schema::OwnedValue;
 
 /// The attribute a span's release is in.
 pub const RELEASE_KEY: &str = "sentry.release";
@@ -29,6 +30,22 @@ pub fn environment(attributes: &Value) -> Option<Cow<'_, str>> {
 
 fn value<'v>(attributes: &'v Value, path: &str) -> Option<Cow<'v, str>> {
     attribute(attributes, path).map(shortened)
+}
+
+/// The text of the attribute `value` as the writer holds it before the
+/// day stores it, as [`release`] and [`environment`] read the stored
+/// value: a string borrowed, another value through its JSON. The writer
+/// takes a span's release and environment through it, so a string costs
+/// no copy.
+pub(crate) fn of_stored(value: &OwnedValue) -> Option<Cow<'_, str>> {
+    match value {
+        OwnedValue::Str(s) => Some(Cow::Borrowed(cut(s))),
+        other => match serde_json::to_value(other).ok()? {
+            Value::Null => None,
+            Value::String(s) => Some(shortened(Cow::Owned(s))),
+            json => Some(shortened(Cow::Owned(json.to_string()))),
+        },
+    }
 }
 
 /// `text` cut as [`cut`] cuts it, an owned one in place.
