@@ -132,9 +132,14 @@ const READY: &str = "SELECT r.id FROM removed_projects r JOIN projects p ON p.id
      AND NOT EXISTS(SELECT 1 FROM events WHERE project_id=r.id)
      AND NOT EXISTS(SELECT 1 FROM user_feedback WHERE project_id=r.id)
      ORDER BY r.id";
-/// The first monitor of project ?1, and the first channel.
+/// The first monitor of project ?1, and the first channel with no notice
+/// waiting to go out: a PagerDuty channel stays until it has sent the
+/// resolves the removal queued, or they failed for good, see
+/// `crate::alert::resolves::project_removed`.
 const MONITOR: &str = "SELECT id FROM monitors WHERE project_id=?1 LIMIT 1";
-const CHANNEL: &str = "SELECT id FROM channels WHERE project_id=?1 LIMIT 1";
+const CHANNEL: &str = "SELECT id FROM channels ch WHERE project_id=?1
+     AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.channel_id=ch.id
+       AND n.sent_at IS NULL AND n.failed_at IS NULL) LIMIT 1";
 /// A batch of each kind of row that points at monitor ?1, which its
 /// delete would cascade to in one go.
 const MONITOR_ROWS: [&str; 3] = [
@@ -404,8 +409,9 @@ fn monitor(c: &Connection, id: i64) -> Result<bool> {
     Ok(true)
 }
 
-/// Deletes a batch of the notifications of one channel of project `id`,
-/// and the channel once none is left. Whether there was a channel.
+/// Deletes a batch of the notifications of one channel of project `id`
+/// that has none waiting to go out, and the channel once none is left.
+/// Whether there was such a channel.
 fn channel(c: &Connection, id: i64) -> Result<bool> {
     let Some(ch) = c
         .prepare_cached(CHANNEL)?

@@ -348,7 +348,9 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::User { command } => davy::accounts::cli::run(&mut out.lock(), command)?,
         Command::Oidc { command } => davy::oidc::cli::run(&mut out.lock(), command)?,
         Command::Token { command } => davy::tokens::cli::run(&mut out.lock(), command)?,
-        Command::Issue { command } => davy::discard::run(&mut out.lock(), command)?,
+        Command::Issue { command } => {
+            davy::discard::run(&mut out.lock(), &mut std::io::stderr(), command)?;
+        }
         Command::Status(args) => davy::status::cli::main(&mut out.lock(), args)?,
         Command::Rule(args) => davy::rules::cli::main(&mut out.lock(), args)?,
         Command::Drop { command } => {

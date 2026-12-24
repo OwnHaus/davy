@@ -2,11 +2,13 @@
 //! project remove` marks the project in `removed_projects`, in one small
 //! transaction with its ledger row: that revokes its key, stops its
 //! monitors and channels, and drops the notices waiting to go out about
-//! it. The passes that delete expired data delete the rest: the error
-//! sweep counts every event and user feedback row of the project as
-//! expired, the log writer reads its retention as 0 days, and [`sweep`]
-//! deletes what is left in batches once the error sweep is done, its
-//! monitors and channels included. [`forget`] deletes the project's row,
+//! it but the PagerDuty resolves, which still close the incidents it
+//! opened (`crate::alert::resolves`). The passes that delete expired data
+//! delete the rest: the error sweep counts every event and user feedback
+//! row of the project as expired, the log writer reads its retention as 0
+//! days, and [`sweep`] deletes what is left in batches once the error sweep
+//! is done, its monitors and channels included, a channel once no notice
+//! waits on it. [`forget`] deletes the project's row,
 //! in a writer job of its own, once nothing is left and a full log
 //! retention pass proved its logs cut. Only a person removes a project, at
 //! the CLI: no MCP tool, route or page does.
@@ -93,7 +95,8 @@ pub struct Size {
 /// retention has not cut yet, and why its row could not go, when it could
 /// not. `logs_cut` is set once the project is being removed: whether a full
 /// log retention pass cut every log of it, counted or not. `traces_cut` is
-/// the same for spans.
+/// the same for spans. `resolves` are the PagerDuty resolves that still
+/// wait on its channels, which keep them until then.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Left {
     pub rows: BTreeMap<&'static str, i64>,
@@ -105,6 +108,8 @@ pub struct Left {
     pub traces_cut: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stuck: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolves: Option<crate::alert::resolves::Waiting>,
 }
 
 /// Where a slug stands.
@@ -132,7 +137,7 @@ pub fn run(
         Found::Unknown => bail!("unknown project {slug:?}"),
         Found::Removed(id) => return print(out, id, slug, "removed", None),
         Found::Removing(id) => {
-            let left = left(&c, &args.data, id)?;
+            let left = left(&c, &args.data, id, time::now_ms())?;
             show(
                 err,
                 &format!(
@@ -152,16 +157,20 @@ pub fn run(
             "project {slug:?} is Davy's own, where it records its warnings, errors and crashes: davy serve would make it again, and davy serve --no-self-report stops it from recording"
         );
     }
-    let left = left(&c, &args.data, id)?;
+    let left = left(&c, &args.data, id, time::now_ms())?;
     show(
         err,
         &format!("project {} (id {id}) holds:", shown(slug)),
         &left,
     )?;
     confirm(err, answer, args.yes, slug)?;
-    let lost = remove(&c, id, slug, time::now_ms())?.map_err(anyhow::Error::msg)?;
+    let now = time::now_ms();
+    let lost = remove(&c, id, slug, now)?.map_err(anyhow::Error::msg)?;
     if let Some(line) = crate::alert::resolves::dropped(lost) {
         writeln!(err, "{line}")?;
+    }
+    if let Some(waiting) = crate::alert::resolves::waiting(&c, id, now)? {
+        writeln!(err, "{}", resolves_line(&waiting))?;
     }
     print(out, id, slug, "removing", Some(&left))
 }
@@ -208,8 +217,9 @@ pub fn accepts(c: &Connection, project: i64) -> Result<bool> {
     )
 }
 
-/// What project `id` holds in the store and in the logs of `data`.
-pub fn left(c: &Connection, data: &Path, id: i64) -> Result<Left> {
+/// What project `id` holds in the store and in the logs of `data`, at
+/// `now`.
+pub fn left(c: &Connection, data: &Path, id: i64, now: i64) -> Result<Left> {
     let mut out = Left::default();
     for table in FIRST {
         let n: i64 = c.query_row(
@@ -237,6 +247,7 @@ pub fn left(c: &Connection, data: &Path, id: i64) -> Result<Left> {
     {
         out.stuck = stuck;
         out.logs_cut = Some(cut);
+        out.resolves = crate::alert::resolves::waiting(c, id, now)?;
         out.traces_cut = crate::traces::store::dir(data).is_dir().then_some(traces);
     }
     let cold: BTreeSet<Date> = crate::logs::store::cold::cold_days(&crate::logs::dir(data))?
@@ -264,6 +275,19 @@ pub fn left(c: &Connection, data: &Path, id: i64) -> Result<Left> {
     Ok(out)
 }
 
+/// Why the project's PagerDuty channels stay: the resolves that wait on
+/// them, and when the last is sent or failed for good at the latest.
+fn resolves_line(waiting: &crate::alert::resolves::Waiting) -> String {
+    let (n, resolves) = match waiting.count {
+        1 => (1, "resolve waits"),
+        n => (n, "resolves wait"),
+    };
+    format!(
+        "pagerduty: {n} {resolves} to go out, and keep its PagerDuty channels until sent or failed for good, by {} at the latest",
+        waiting.by
+    )
+}
+
 /// Writes `head` and what `left` counts, a line each, to `err`.
 fn show(err: &mut impl Write, head: &str, left: &Left) -> Result<()> {
     writeln!(err, "{head}")?;
@@ -289,6 +313,9 @@ fn show(err: &mut impl Write, head: &str, left: &Left) -> Result<()> {
             err,
             "  spans: cut by the first full trace retention pass after the removal"
         )?;
+    }
+    if let Some(waiting) = &left.resolves {
+        writeln!(err, "  {}", resolves_line(waiting))?;
     }
     if let Some(stuck) = &left.stuck {
         writeln!(err, "  stuck: {stuck}")?;
@@ -346,11 +373,12 @@ fn print(
 }
 
 /// Marks project `id` removed at `at_ms`, which revokes its key and stops
-/// its monitors and channels, queues for the PagerDuty channels of all
-/// projects the resolve of each incident it leaves open there, and gives
-/// how many of those a full outbox dropped, and deletes the notices waiting to go out
-/// about it or on its channels, those queued before migration 32 included,
-/// and its drop rules, in one transaction with its ledger row. The rest
+/// its monitors and channels, deletes the notices waiting to go out about
+/// it or on its channels, those queued before migration 32 included, but
+/// the PagerDuty resolves, queues for its PagerDuty channels and those of
+/// all projects the resolve of each incident it leaves open there, and
+/// gives how many of those a full outbox dropped, and deletes its drop
+/// rules, in one transaction with its ledger row. The rest
 /// waits for [`sweep`], so the transaction stays small at any size. A project another run marked first leaves no
 /// row, and a project gone meanwhile is refused.
 pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<usize, String>> {
@@ -373,15 +401,17 @@ pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<
         // Its monitors' components show no data from now, and their times
         // leave the pages' `updated`.
         crate::status::store::project_changed(tx, id, at_ms)?;
-        // The channels of all projects outlive it, so PagerDuty hears there
-        // of each incident it leaves open, before its waiting rows go.
-        let lost = crate::alert::resolves::project_removed(tx, id, at_ms)?;
+        // The resolves waiting on its PagerDuty channels and on those of all
+        // projects still go out, and then PagerDuty hears of each incident
+        // it leaves open, once its other waiting rows made room.
+        crate::alert::resolves::keep(tx, id)?;
         tx.execute(UNSENT, [id])?;
         let shown = format!("[{slug}] ");
         tx.execute(
             UNSENT_BEFORE,
             params![slug, shown, crate::alert::slack(&shown)],
         )?;
+        let lost = crate::alert::resolves::project_removed(tx, id, at_ms)?;
         tx.execute("DELETE FROM drop_rules WHERE project_id=?1", [id])?;
         let what = What {
             project: Some(slug.to_owned()),
@@ -397,11 +427,18 @@ pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<
 }
 
 /// Deletes the notices waiting to go out about project ?1, on any channel,
-/// and on its channels, feedback included. At most 100 of a class wait per
-/// channel, and 100 channels at most, so this stays small.
+/// and on its channels, feedback included, but the resolves on its
+/// PagerDuty channels that `crate::alert::resolves::keep` gave to no
+/// project: they close incidents that would stay open. At most 100 of a
+/// class wait per channel, and 100 channels at most, so this stays small.
 pub(crate) const UNSENT: &str =
     "DELETE FROM notifications WHERE sent_at IS NULL AND failed_at IS NULL
-     AND (project_id=?1 OR channel_id IN (SELECT id FROM channels WHERE project_id=?1))";
+     AND (project_id=?1 OR channel_id IN (SELECT id FROM channels WHERE project_id=?1))
+     AND NOT (project_id IS NULL
+       AND (type IN ('rule.resolved','monitor.up')
+         OR (type='test' AND json_extract(payload,'$.event_action')='resolve'))
+       AND channel_id IN (SELECT id FROM channels WHERE project_id=?1
+         AND kind='pagerduty' AND confirmed_at IS NOT NULL))";
 /// Deletes the notices waiting to go out about project ?1, by slug, that
 /// were queued before migration 32 gave a row its project: those of a
 /// channel of all projects. Their body names the project: the `project` of
@@ -416,6 +453,9 @@ const UNSENT_BEFORE: &str =
 #[cfg(test)]
 #[path = "removal/gate_tests.rs"]
 mod gate_tests;
+#[cfg(test)]
+#[path = "removal/resolves_tests.rs"]
+mod resolves_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]

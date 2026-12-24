@@ -88,6 +88,10 @@ pub struct Discarded {
     pub discarded: bool,
     /// When the issue was discarded, RFC 3339, null after `--undo`.
     pub discarded_at: Option<String>,
+    /// How many PagerDuty resolves of the firings of an issue `--undo`
+    /// forgot a full outbox dropped, said on stderr.
+    #[serde(skip)]
+    pub dropped: usize,
 }
 
 /// Discards issue `id` at `now_ms`, or with `undo` stores its events again.
@@ -115,9 +119,11 @@ pub fn set(c: &mut Connection, id: i64, undo: bool, now_ms: i64) -> Result<Disca
         [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
-    if undo && empty {
-        crate::retention::errors::forget(&tx, id)?;
-    }
+    let dropped = if undo && empty {
+        crate::retention::errors::forget(&tx, id, now_ms)?
+    } else {
+        0
+    };
     tx.commit()?;
     Ok(Discarded {
         issue: id,
@@ -125,6 +131,7 @@ pub fn set(c: &mut Connection, id: i64, undo: bool, now_ms: i64) -> Result<Disca
         title,
         discarded: at.is_some(),
         discarded_at: at.map(time::rfc3339_ms),
+        dropped,
     })
 }
 
@@ -147,7 +154,7 @@ pub enum Issue {
     },
 }
 
-pub fn run(out: &mut impl Write, command: Issue) -> Result<()> {
+pub fn run(out: &mut impl Write, err: &mut impl Write, command: Issue) -> Result<()> {
     match command {
         Issue::Discard {
             issue_id,
@@ -155,6 +162,9 @@ pub fn run(out: &mut impl Write, command: Issue) -> Result<()> {
             undo,
         } => {
             let done = set(&mut store::open(&data)?, issue_id, undo, time::now_ms())?;
+            if let Some(line) = crate::alert::resolves::dropped(done.dropped) {
+                writeln!(err, "{line}")?;
+            }
             writeln!(out, "{}", crate::text::json(&done, false)?)?;
         }
     }

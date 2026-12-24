@@ -310,7 +310,7 @@ fn a_row_that_holds_an_issue_keeps_the_project_and_says_so() {
         }),
         Ok(())
     );
-    let left = left(&s.c, &s.root, 1).unwrap();
+    let left = left(&s.c, &s.root, 1, 0).unwrap();
     assert_eq!(left.rows, BTreeMap::from([("issues", 1)]));
     assert_eq!(
         left.stuck.as_deref(),

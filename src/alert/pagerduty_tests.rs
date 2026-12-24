@@ -34,7 +34,7 @@ fn store_on(_fake: &fake::Server) -> (Connection, i64) {
 /// The transports of a server whose clients reach `fake`, the fixed one
 /// with the reach it always has, and whose PagerDuty events go to `fake`
 /// once the stored URL passed as an events host.
-fn through(fake: &fake::Server) -> Transports {
+pub(super) fn through(fake: &fake::Server) -> Transports {
     Transports::with(
         fake.client(net::Reach::Any),
         fake.client(net::Reach::Public),

@@ -233,6 +233,10 @@ impl Applied<'_> {
         let subject = match issue {
             Some(issue) => Subject::Frequent(issue),
             None if f.issue == 0 => Subject::Logs,
+            // An issue row gone while its firing is open: every delete of
+            // Davy's (error retention, `discard --undo`, project removal)
+            // takes the firings with the issue, so only a store edited by
+            // hand with foreign keys off gets here.
             None if f.sent => {
                 return self
                     .scope

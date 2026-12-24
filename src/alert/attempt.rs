@@ -16,7 +16,7 @@ use std::time::Duration;
 /// the notifier spin.
 const MIN_WAIT: Duration = Duration::from_secs(1);
 /// The longest, so a rate limit cannot hold a channel for a day.
-const MAX_WAIT: Duration = Duration::from_secs(3600);
+pub(super) const MAX_WAIT: Duration = Duration::from_secs(3600);
 
 /// The channel a row goes to, or why it cannot be sent, which fails that
 /// row alone and leaves every other channel's rows due.

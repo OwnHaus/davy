@@ -91,14 +91,18 @@ const PAGE: i64 = 4_096;
 /// feedback links of issues with no event left, as classes that take turns.
 /// The projects being removed are classes of their own, so a big removal
 /// takes half of the budget at most while live projects have expired rows.
-pub fn sweep(c: &Connection, at: i64, days: ErrorDays, budget: Duration) -> Result<()> {
+/// Gives how many PagerDuty resolves of the issues it deleted a full outbox
+/// dropped, see [`crate::alert::resolves::issue_gone`].
+pub fn sweep(c: &Connection, at: i64, days: ErrorDays, budget: Duration) -> Result<usize> {
+    let mut lost = 0;
     turns(5, budget, |class| match class {
-        0 => events(c, at, days, false),
-        1 => events(c, at, days, true),
-        2 => feedback(c, at, days, false),
-        3 => feedback(c, at, days, true),
-        _ => unlink(c),
-    })
+        0 => events(c, at, days, false, &mut lost),
+        1 => events(c, at, days, true, &mut lost),
+        2 => feedback(c, at, days, false, &mut lost),
+        3 => feedback(c, at, days, true, &mut lost),
+        _ => unlink(c, at, &mut lost),
+    })?;
+    Ok(lost)
 }
 
 /// One expired event, as the delete returns it.
@@ -156,8 +160,15 @@ struct Taken {
 
 /// Deletes one batch of expired events of the projects being removed, or
 /// of the others, see [`pick`], and fixes what counted them. Returns
-/// whether more may wait.
-fn events(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<bool> {
+/// whether more may wait, and adds the resolves a full outbox dropped to
+/// `lost`.
+fn events(
+    c: &Connection,
+    at: i64,
+    days: ErrorDays,
+    removed: bool,
+    lost: &mut usize,
+) -> Result<bool> {
     let (ids, more) = pick(c, at, days, removed)?;
     // One statement for the batch, not one per event: a delete that fires
     // the triggers on events keeps a statement journal, a copy of every
@@ -202,7 +213,7 @@ fn events(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<boo
         untag(c, key, value, issue, project, newest)?;
     }
     for (issue, taken) in issues {
-        recount(c, issue, &taken)?;
+        *lost += recount(c, issue, &taken, at)?;
     }
     Ok(more)
 }
@@ -267,8 +278,9 @@ fn untag(
 }
 
 /// Takes what one batch deleted out of `issue`'s counts, or deletes the
-/// issue when it has no event left.
-fn recount(c: &Connection, issue: i64, taken: &Taken) -> Result<()> {
+/// issue when it has no event left. Gives how many PagerDuty resolves of
+/// the issue a full outbox dropped.
+fn recount(c: &Connection, issue: i64, taken: &Taken, at: i64) -> Result<usize> {
     for (hour, n) in &taken.hours {
         c.prepare_cached("UPDATE issue_hourly SET count=count-?3 WHERE issue_id=?1 AND hour=?2")?
             .execute(params![issue, hour, n])?;
@@ -294,18 +306,20 @@ fn recount(c: &Connection, issue: i64, taken: &Taken) -> Result<()> {
                  WHERE id=?1",
             )?
             .execute(params![issue, taken.events, first_seen, last_seen])?;
+            Ok(0)
         }
-        None => forget(c, issue)?,
+        None => forget(c, issue, at),
     }
-    Ok(())
 }
 
-/// Deletes an issue that has no event left. While user feedback points at
-/// the issue it stays, with an `event_count` of 0, until [`unlink`] has
-/// unlinked the last or [`feedback`] has deleted it. A discarded issue
-/// stays the same way, and `--undo` forgets it, see src/discard.rs. A row of another table that points at it keeps it
-/// the same way rather than fail the writer's batch, ingest included.
-pub(crate) fn forget(c: &Connection, issue: i64) -> Result<()> {
+/// Deletes an issue that has no event left, at `at`. While user feedback
+/// points at the issue it stays, with an `event_count` of 0, until
+/// [`unlink`] has unlinked the last or [`feedback`] has deleted it. A
+/// discarded issue stays the same way, and `--undo` forgets it, see
+/// src/discard.rs. A row of another table that points at it keeps it the
+/// same way rather than fail the writer's batch, ingest included. Gives how
+/// many PagerDuty resolves of its open firings a full outbox dropped.
+pub(crate) fn forget(c: &Connection, issue: i64, at: i64) -> Result<usize> {
     c.prepare_cached("DELETE FROM issue_hourly WHERE issue_id=?1")?
         .execute([issue])?;
     c.prepare_cached("DELETE FROM issue_days WHERE issue_id=?1")?
@@ -320,63 +334,70 @@ pub(crate) fn forget(c: &Connection, issue: i64) -> Result<()> {
              OR EXISTS(SELECT 1 FROM issues WHERE id=?1 AND discarded_at IS NOT NULL)",
         )?
         .query_row([issue], |r| r.get(0))?;
-    let kept = linked
-        || match deleted(c, issue) {
-            Ok(_) => {
-                c.prepare_cached(
-                    "INSERT INTO id_floor(name, id) VALUES ('issues', ?1)
-                     ON CONFLICT DO UPDATE SET id=max(id, excluded.id)",
-                )?
-                .execute([issue])?;
-                false
-            }
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == ErrorCode::ConstraintViolation =>
-            {
-                true
-            }
-            Err(e) => return Err(e.into()),
-        };
-    if kept {
-        c.prepare_cached("UPDATE issues SET event_count=0 WHERE id=?1")?
-            .execute([issue])?;
+    if !linked && let Some(lost) = deleted(c, issue, at)? {
+        c.prepare_cached(
+            "INSERT INTO id_floor(name, id) VALUES ('issues', ?1)
+             ON CONFLICT DO UPDATE SET id=max(id, excluded.id)",
+        )?
+        .execute([issue])?;
+        return Ok(lost);
     }
-    Ok(())
+    c.prepare_cached("UPDATE issues SET event_count=0 WHERE id=?1")?
+        .execute([issue])?;
+    Ok(0)
 }
 
 /// Deletes issue `issue` with the firings of alert rules about it and the
 /// tracker issues linked to it, in a savepoint, so an issue another row
-/// keeps keeps its firings and links too.
-fn deleted(c: &Connection, issue: i64) -> rusqlite::Result<usize> {
+/// keeps keeps its firings and links too. The resolve of each open firing
+/// that was sent is queued at `at` first, see
+/// [`crate::alert::resolves::issue_gone`], and goes back with the rest
+/// when the issue stays. How many of those a full outbox dropped once the
+/// issue went, or `None` when a row of another table keeps it. Any other
+/// failure, of the resolves too, fails the sweep.
+fn deleted(c: &Connection, issue: i64, at: i64) -> Result<Option<usize>> {
+    const UNDO: &str = "ROLLBACK TO forget; RELEASE forget";
     c.execute_batch("SAVEPOINT forget")?;
-    let result = c
-        .prepare_cached("DELETE FROM rule_firings WHERE issue_id=?1")
-        .and_then(|mut q| q.execute([issue]))
-        .and_then(|_| {
-            c.prepare_cached("DELETE FROM issue_links WHERE issue_id=?1")?
-                .execute([issue])
-        })
-        .and_then(|_| {
-            c.prepare_cached("DELETE FROM issue_link_rounds WHERE issue_id=?1")?
-                .execute([issue])
-        })
-        .and_then(|_| {
-            c.prepare_cached("DELETE FROM issues WHERE id=?1")?
-                .execute([issue])
-        });
-    let end = if result.is_ok() {
-        "RELEASE forget"
-    } else {
-        "ROLLBACK TO forget; RELEASE forget"
+    let lost = match crate::alert::resolves::issue_gone(c, issue, at) {
+        Ok(lost) => lost,
+        Err(e) => {
+            c.execute_batch(UNDO)?;
+            return Err(e);
+        }
     };
-    c.execute_batch(end)?;
-    result
+    match removed(c, issue) {
+        Ok(()) => {
+            c.execute_batch("RELEASE forget")?;
+            Ok(Some(lost))
+        }
+        Err(rusqlite::Error::SqliteFailure(f, _)) if f.code == ErrorCode::ConstraintViolation => {
+            c.execute_batch(UNDO)?;
+            Ok(None)
+        }
+        Err(e) => {
+            c.execute_batch(UNDO)?;
+            Err(e.into())
+        }
+    }
+}
+
+/// The deletes of [`deleted`].
+fn removed(c: &Connection, issue: i64) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM rule_firings WHERE issue_id=?1",
+        "DELETE FROM issue_links WHERE issue_id=?1",
+        "DELETE FROM issue_link_rounds WHERE issue_id=?1",
+        "DELETE FROM issues WHERE id=?1",
+    ] {
+        c.prepare_cached(sql)?.execute([issue])?;
+    }
+    Ok(())
 }
 
 /// Unlinks up to [`UNLINK`] user feedback from issues with no event left,
 /// and deletes each such issue once none points at it. Returns whether the
-/// batch was full.
-fn unlink(c: &Connection) -> Result<bool> {
+/// batch was full, and adds the resolves a full outbox dropped to `lost`.
+fn unlink(c: &Connection, at: i64, lost: &mut usize) -> Result<bool> {
     let linked: Vec<(i64, i64)> = c
         .prepare_cached(LINKED)?
         .query_map([UNLINK], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -388,7 +409,7 @@ fn unlink(c: &Connection) -> Result<bool> {
         issues.insert(*issue);
     }
     for issue in issues {
-        forget(c, issue)?;
+        *lost += forget(c, issue, at)?;
     }
     Ok(i64::try_from(linked.len()).is_ok_and(|n| n >= UNLINK))
 }
@@ -396,8 +417,15 @@ fn unlink(c: &Connection) -> Result<bool> {
 /// Deletes up to [`BATCH`] expired user feedback of the projects being
 /// removed, all of which has expired, or of the others, and each issue
 /// with no event left that the feedback was the last to point at. Returns
-/// whether the batch was full.
-fn feedback(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<bool> {
+/// whether the batch was full, and adds the resolves a full outbox dropped
+/// to `lost`.
+fn feedback(
+    c: &Connection,
+    at: i64,
+    days: ErrorDays,
+    removed: bool,
+    lost: &mut usize,
+) -> Result<bool> {
     let linked: Vec<Option<i64>> = c
         .prepare_cached(
             "DELETE FROM user_feedback WHERE id IN (SELECT f.id FROM projects p CROSS JOIN user_feedback f
@@ -420,7 +448,7 @@ fn feedback(c: &Connection, at: i64, days: ErrorDays, removed: bool) -> Result<b
     )?;
     for issue in linked.into_iter().flatten().collect::<BTreeSet<i64>>() {
         if emptied.query_row([issue], |r| r.get(0))? {
-            forget(c, issue)?;
+            *lost += forget(c, issue, at)?;
         }
     }
     Ok(full)

@@ -515,7 +515,7 @@ fn an_issue_retention_deletes_takes_its_firings_and_links_and_a_kept_one_keeps_t
     )
     .unwrap();
     for issue in [1, 2, 3] {
-        crate::retention::errors::forget(&c, issue).unwrap();
+        crate::retention::errors::forget(&c, issue, NOW).unwrap();
     }
     assert_eq!(count(&c, "SELECT count(*) FROM issues"), 2);
     let kept = "SELECT count(*) FROM rule_firings WHERE issue_id IN (2, 3)";

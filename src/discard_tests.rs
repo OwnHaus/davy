@@ -58,6 +58,7 @@ fn a_discarded_issue_counts_its_new_events_and_stores_none() {
             title: "payment declined".into(),
             discarded: true,
             discarded_at: Some("2026-11-25T10:00:01Z".into()),
+            dropped: 0,
         }
     );
     store::insert(
@@ -182,7 +183,7 @@ fn the_cli_discards_and_undoes_and_prints_the_issue_as_json() {
             data: data.clone(),
             undo,
         };
-        run(&mut out, command).unwrap();
+        run(&mut out, &mut Vec::new(), command).unwrap();
         String::from_utf8(out).unwrap()
     };
     let discarded = run_it(false);

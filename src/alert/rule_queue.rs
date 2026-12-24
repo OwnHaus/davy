@@ -80,7 +80,9 @@ impl Scope {
     /// Queues the bare resolve of `firing`, a rule's, for each PagerDuty
     /// channel of `targets` in the scope: the close of a firing whose issue
     /// is gone, which no other kind can name, still closes the incident it
-    /// opened. A full outbox drops it and counts it in `dropped`.
+    /// opened. A full outbox drops it and counts it in `dropped`. Davy
+    /// deletes an issue's firings with the issue, so only a store edited by
+    /// hand with foreign keys off has such a firing.
     pub fn closed(
         &mut self,
         c: &Connection,

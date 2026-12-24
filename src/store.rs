@@ -462,7 +462,11 @@ pub struct Write {
 /// Alerts for late monitors, and deletes what expired by `at`.
 fn sweep(c: &Connection, at: Timestamp, error_days: crate::retention::ErrorDays) -> Result<()> {
     crate::monitor::store::sweep(c, at)?;
-    crate::retention::errors::sweep(c, at, error_days, crate::retention::errors::BUDGET)?;
+    let lost =
+        crate::retention::errors::sweep(c, at, error_days, crate::retention::errors::BUDGET)?;
+    if let Some(line) = alert::resolves::dropped(lost) {
+        crate::self_report::warn("sweep", format_args!("error retention: {line}"));
+    }
     crate::removal::sweep(c, at)?;
     crate::accounts::store::sweep(c, at)?;
     crate::items::client_report::prune(c, at)?;
