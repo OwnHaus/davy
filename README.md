@@ -38,10 +38,10 @@ Davy replaces Sentry and Better Stack for a team that wants to run its own. It i
 - **Logs.** Takes logs from Logtail shippers (pino, Vector, Fluent Bit), OpenTelemetry, Vercel Log Drains and Sentry's logger, with full-text search, a histogram and live tail. Logs next to an error show up on the error.
 - **Traces.** Takes the spans the Sentry SDKs send with a sample rate and what OpenTelemetry trace exporters send, links them to the errors and logs of the same request, and shows each trace as a waterfall. An agent sees which call threw and which one was slow.
 - **Uptime.** HTTP checks with any method, headers, body, expected statuses and keyword, TCP checks with or without TLS, DNS checks, and heartbeats for cron jobs, which also take the cron check-ins of the Sentry SDKs (`Sentry.withMonitor`) with their crontab schedule and time zone. A warning before a certificate or a domain expires. Maintenance windows hold the alerts of a planned restart and send the ones that outlast it.
-- **Alerts.** A notice when an issue is new or regressed, when a monitor goes down or comes back and before a certificate or domain expires, never on every event. To webhooks (signed), Slack and e-mail.
+- **Alerts.** A notice when an issue is new or regressed, when a monitor goes down or comes back and before a certificate or domain expires, never on every event. Alert rules add conditions of your own: an issue that floods, logs that match a query too often, new issues of one level, with a cap per hour and a resolve when it is over. To webhooks (signed), Slack, e-mail, Microsoft Teams and PagerDuty, and a rule opens one GitHub or Linear issue per Davy issue.
 - **Comparing.** Two to six releases, environments, projects, services or span attribute values side by side over one window: error events per hour and per 1,000 sessions, the issues only one of them has, crash-free sessions and users, and the median, p95 and p99 of the entry spans with their spread. An agent asks whether a release made things worse, a person opens Compare in the web UI or from the releases of an issue, and `davy compare` prints the same numbers.
 - **Status pages.** A public page over chosen monitors with 90 days of history, incidents and maintenance, JSON and an Atom feed, on a host of its own if you like. Agents draft notices; a person publishes them.
-- **Agents.** An MCP server with twenty-seven tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `compare_cohorts`, `issue_context`, `mark_fixed`, `monitors`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live`, `ledger`, `status_pages`, `status_draft`, `status_publish` and `status_discard`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
+- **Agents.** An MCP server with thirty-one tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `compare_cohorts`, `issue_context`, `mark_fixed`, `monitors`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `drop_rule_live`, `ledger`, `status_pages`, `status_draft`, `status_publish`, `status_discard`, `rules`, `rule_test`, `rule_draft` and `rule_remove`. Each agent gets a token of its own with a level, and the ledger records what each one changed. Every operator step is also a CLI command with `--json`.
 - **Web UI.** Triage issues from the keyboard, read stack traces and breadcrumbs, follow a trace, search logs, compare releases side by side. Light and dark.
 
 ## Quick start
@@ -145,6 +145,7 @@ Log search takes the same query as `davy logs`. Drag across the histogram to zoo
 - `submit_feedback`: tells whoever runs Davy that a tool was missing or wrong. Davy sends it nowhere else.
 - `ledger`: what agents and people changed through Davy, newest first, with who asked and how it ended.
 - `status_pages`, `status_draft`, `status_publish` and `status_discard`: read the status pages, draft an incident, update or maintenance, and publish a draft once a person unlocked the token for it. A person can publish any draft from the web UI or `davy status publish`.
+- `rules`, `rule_test`, `rule_draft` and `rule_remove`: read alert rules and why each fired, try a condition on the data as it is now, stage a draft that records what it would send and sends nothing, and remove a draft of its own. A person makes a draft live, as [Alert rules](#alert-rules) shows.
 
 The same is in the CLI:
 
@@ -203,6 +204,34 @@ davy compare attributes.resource.cloud.region eu-central-1 us-east-1 --project m
 ```
 
 In the web UI, Compare puts a card per cohort side by side, each with the change of every number against the first and a small histogram of its durations. An issue seen in more than one release links "Compare these releases" with its two newest.
+
+## Alert rules
+
+A rule is a condition on one project's issues or logs, the channels it tells and how many notices it may send in an hour. Nothing sends until a person adds a channel and makes a rule live: a server without rules sends what it sent before, and a draft only records what it would have sent.
+
+```sh
+davy channel add webhook https://hooks.example.com/davy --project shop --data ./data
+davy rule add --project shop --name 'checkout flood' --when issue.frequency --threshold 100 --window 10m --to 1 --data ./data
+davy rule add --project shop --name 'payment errors' --when log.count --query 'payment AND "card declined"' --threshold 50 --window 5m --severity critical --to 2 --data ./data
+davy rule add --project shop --name 'new fatal' --when issue.new --level fatal --to 3 --data ./data
+davy rule test 1 --data ./data
+davy rule show 1 --data ./data
+```
+
+`issue.new` and `issue.regressed` fire with the event that opens or reopens an issue. `issue.frequency` and `log.count` are read once a minute, fire once per issue or rule while the condition holds, and send `rule.resolved` once the count has stayed under the threshold for the window, 5 minutes at least, or the issue was resolved. `davy rule test` shows what a rule would read now, before it sends anything. A rule sends 20 notices an hour at most unless `--max-per-hour` says otherwise. `davy rule pause`, `resume` and `remove` change it later, and the Rules page shows each rule with its firings and what became of every notice.
+
+An agent tries a condition with `rule_test` and stages it with `rule_draft`. A draft sends nothing, and one made over MCP expires after 14 days. It prints the command a person runs to make it live, `davy rule live 7 --to 1`, which shows the rule and its channels and asks first; the Rules page has the same button. No tool names a channel or makes a rule live.
+
+A channel that should hear of issues through rules only, and no longer of every new issue, is set with `davy channel issues 1 rules`.
+
+Each new kind of channel needs a credential with the least it can be given:
+
+- **Microsoft Teams.** A workflow made from the Teams template "Send webhook alerts to a channel", then `davy channel add teams URL --project shop`. The URL is the credential: keep it as you keep a key.
+- **PagerDuty.** An Events API v2 integration on one service, then `davy channel add pagerduty --key-file KEY --project shop`, with `--region eu` for a service in the EU region. A rule's severity becomes the incident's, and its resolve closes the incident. Monitors page there too.
+- **GitHub.** A fine-grained token for the one repository with the repository permission Issues, read and write, then `davy channel add github OWNER/REPO --key-file TOKEN --project shop`, with `--label NAME` for labels. A rule opens one issue per Davy issue, never closes one, and the Davy issue links it.
+- **Linear.** A personal API key that can read and create issues, limited to the team where Linear allows it, then `davy channel add linear TEAM_UUID --key-file KEY --project shop`.
+
+`--key-file -` reads the key from standard input. `davy channel test ID` proves a channel: PagerDuty opens and resolves one test incident, and GitHub and Linear only read, so a test opens nothing. Notices to PagerDuty, GitHub and Linear go to their fixed public hosts only, whatever `--reach` says.
 
 ## What it does not do yet
 

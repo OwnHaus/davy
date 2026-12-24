@@ -53,7 +53,9 @@
       "id": "integrations",
       "title": "Alert rules and integrations",
       "what": "Conditions on issues and logs, issues opened in GitHub and Linear, and alerts to Microsoft Teams and PagerDuty.",
-      "status": "in progress"
+      "status": "shipped",
+      "version": "unreleased",
+      "date": "2026-12-24"
     },
     {
       "id": "cold-tier",

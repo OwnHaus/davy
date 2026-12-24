@@ -1,6 +1,6 @@
 # Connect a coding agent
 
-Davy serves MCP at `/mcp` of the public URL. Claude Code, Codex and Cursor connect with the admin token and get twenty tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `issue_context`, `mark_fixed`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove` and `ledger`.
+Davy serves MCP at `/mcp` of the public URL. Claude Code, Codex and Cursor connect with the admin token and get twenty-nine tools: `schema`, `sql`, `search_logs`, `count_logs`, `log_patterns`, `get_trace`, `search_spans`, `span_stats`, `release_health`, `compare_cohorts`, `issue_context`, `mark_fixed`, `monitors`, `submit_feedback`, `connect_project`, `project_status`, `set_retention`, `usage`, `drop_rules`, `drop_rule_shadow`, `drop_rule_remove`, `ledger`, `status_pages`, `status_draft`, `status_discard`, `rules`, `rule_test`, `rule_draft` and `rule_remove`.
 
 The token gives full read access to errors, traces and logs. It goes into a file only the person can read and reaches the client through the `DAVY_TOKEN` environment variable, never into a config file or a command line.
 
@@ -48,8 +48,8 @@ sudo runuser -u davy -- davy token add ci-triage --level triage --data /var/lib/
 
 It prints the secret once, as JSON. Put it in the file of step 1 instead of the admin token, so the agent's client reads it as `DAVY_TOKEN`. Never give it to `davy serve`: the server refuses a secret that starts with `davy_agent_` as its own token.
 
-- `read` reaches the tools that read, `triage` also `mark_fixed`, `submit_feedback` and the shadow drop rule tools, `full` also `set_retention` to keep data longer.
-- No level deletes data. A person unlocks destructive changes for one token of level `full`, with `davy token unlock NAME --data /var/lib/davy` or on the Tokens page of the web UI, and only then may its agent shorten a retention or make a drop rule live with `drop_rule_live`.
+- `read` reaches the tools that read, `triage` also `mark_fixed`, `submit_feedback`, the shadow drop rule tools, the status drafts and the alert rule drafts, `full` also `set_retention` to keep data longer.
+- No level deletes data. A person unlocks destructive changes for one token of level `full`, with `davy token unlock NAME --data /var/lib/davy` or on the Tokens page of the web UI, and only then may its agent shorten a retention or make a drop rule live with `drop_rule_live`. No token makes an alert rule live: an agent drafts one with `rule_draft`, and a person makes it live with `davy rule live` or on the Rules page.
 - `davy token list`, `level`, `lock` and `revoke` do the rest. A revoked token's next call answers `401`.
 
 ## What the agent can do
