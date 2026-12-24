@@ -517,7 +517,7 @@ fn the_migration_gives_old_heartbeats_their_due_time() {
         cert = crate::monitor::cert_store::UNDO,
         tcp = crate::monitor::tcp_store::UNDO,
         dns = crate::monitor::dns_store::UNDO,
-        rules = crate::rules::store::UNDO,
+        rules = crate::alert::tracker::undo_through_rules(),
         hourly = crate::compare::rollup::UNDO,
         days = crate::issues::days::UNDO,
         maintenance = crate::monitor::maintenance_store::UNDO,

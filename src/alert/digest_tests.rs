@@ -150,7 +150,7 @@ fn issue_notices_wait_30_s_from_the_first_and_go_out_as_one_digest() {
             r#"{"text":"2 new and 1 regressed issues in 2 projects\n\n[shop] New issue: TypeError: x\nhttps://davy.example/ui/issues/3\n\n[blog] New issue: RangeError: y\nhttps://davy.example/ui/issues/4\n\n[shop] Issue regressed: E\nhttps://davy.example/ui/issues/5","unfurl_links":false,"unfurl_media":false}"#.into()
         )]
     );
-    store::delivered(&c, &[1, 2, 3], 31_500, &Ok(())).unwrap();
+    store::delivered(&c, &[1, 2, 3], 31_500, &Ok(None)).unwrap();
     assert_eq!(due(&c, 60_999), []);
     assert_eq!(
         due(&c, 61_000),
@@ -177,7 +177,7 @@ fn a_monitor_notice_goes_out_at_once_past_waiting_issue_notices() {
                 .into()
         )]
     );
-    store::delivered(&c, &[2], 2_100, &Ok(())).unwrap();
+    store::delivered(&c, &[2], 2_100, &Ok(None)).unwrap();
     assert_eq!(due(&c, 30_999), []);
     assert_eq!(due(&c, 31_000)[0].0, 1);
 }
@@ -194,7 +194,7 @@ fn a_failed_digest_retries_with_its_rows_and_id_and_a_later_window_waits() {
     store::notify(&c, 1, &new_issue(5, "C"), 40_000).unwrap();
     assert_eq!(due(&c, 59_999), []);
     assert_eq!(due(&c, 60_000), first);
-    store::delivered(&c, &[1, 2], 60_000, &Ok(())).unwrap();
+    store::delivered(&c, &[1, 2], 60_000, &Ok(None)).unwrap();
     assert_eq!(due(&c, 69_999), []);
     assert_eq!(
         due(&c, 70_000),

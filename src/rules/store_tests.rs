@@ -81,6 +81,33 @@ fn a_rule_is_stored_and_read_back_as_given() {
 }
 
 #[test]
+fn a_tracker_takes_rules_about_issues_and_no_log_count() {
+    let c = memory();
+    c.execute_batch(
+        "INSERT INTO channels(id, project_id, kind, url, created_at, confirmed_at) VALUES
+           (5, 1, 'github', 'https://api.github.com/repos/acme/shop/issues', 1, 1),
+           (6, NULL, 'linear', 'https://api.linear.app/graphql', 1, 1);",
+    )
+    .unwrap();
+    for (id, name) in [(5, "GitHub"), (6, "Linear")] {
+        assert_eq!(
+            add(
+                &c,
+                "shop",
+                &rule("log.count", &[1, id], State::Live),
+                "cli",
+                NOW
+            )
+            .unwrap(),
+            Err(format!(
+                "channel {id} opens issues in {name}, so it takes rules about issues: log.count has no issue to open"
+            ))
+        );
+    }
+    assert!(add(&c, "shop", &live(&[5, 6]), "cli", NOW).unwrap().is_ok());
+}
+
+#[test]
 fn a_rule_tells_only_confirmed_channels_of_its_project_or_of_all() {
     let c = memory();
     let refused = |targets: &[i64]| add(&c, "shop", &live(targets), "cli", NOW).unwrap();
@@ -462,7 +489,7 @@ fn the_sweep_deletes_old_closed_firings_and_expired_drafts() {
 }
 
 #[test]
-fn an_issue_retention_deletes_takes_its_firings_and_a_kept_one_keeps_them() {
+fn an_issue_retention_deletes_takes_its_firings_and_links_and_a_kept_one_keeps_them() {
     let c = memory();
     let id = add(&c, "shop", &live(&[1]), "cli", NOW).unwrap().unwrap();
     c.execute_batch(&format!(
@@ -480,6 +507,12 @@ fn an_issue_retention_deletes_takes_its_firings_and_a_kept_one_keeps_them() {
          INSERT INTO rule_firings(rule_id, issue_id, opened_at, closed_at, value, outcome) VALUES ({id}, 3, 1, 1, 1, 'sent');"
     ))
     .unwrap();
+    c.execute_batch(
+        "INSERT INTO issue_links(issue_id,channel_id,kind,state,url,external_id,created_at,created_by) VALUES
+           (1, 1, 'github', 'open', NULL, '#1', 1, 'rule 1'), (2, 1, 'github', 'open', NULL, '#2', 1, 'rule 1'),
+           (3, 1, 'github', 'opening', NULL, NULL, 1, 'rule 1');",
+    )
+    .unwrap();
     for issue in [1, 2, 3] {
         crate::retention::errors::forget(&c, issue).unwrap();
     }
@@ -487,6 +520,9 @@ fn an_issue_retention_deletes_takes_its_firings_and_a_kept_one_keeps_them() {
     let kept = "SELECT count(*) FROM rule_firings WHERE issue_id IN (2, 3)";
     assert_eq!(count(&c, "SELECT count(*) FROM rule_firings"), 2);
     assert_eq!(count(&c, kept), 2);
+    let links = "SELECT count(*) FROM issue_links WHERE issue_id IN (2, 3)";
+    assert_eq!(count(&c, "SELECT count(*) FROM issue_links"), 2);
+    assert_eq!(count(&c, links), 2);
 }
 
 #[test]
@@ -528,7 +564,8 @@ fn a_channel_hears_of_issues_by_its_setting() {
 fn the_migration_runs_on_a_database_of_schema_42() {
     let mut c = memory();
     c.execute_batch(&format!(
-        "DELETE FROM rule_targets; DELETE FROM rules; {UNDO} PRAGMA user_version=42;"
+        "DELETE FROM rule_targets; DELETE FROM rules; {} {UNDO} PRAGMA user_version=42;",
+        crate::alert::tracker::UNDO
     ))
     .unwrap();
     c.execute_batch(
@@ -536,7 +573,7 @@ fn the_migration_runs_on_a_database_of_schema_42() {
     )
     .unwrap();
     db::init(&mut c).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 43);
+    assert_eq!(count(&c, "PRAGMA user_version"), 44);
     // Every channel hears of issues as before, and no notice is of a firing.
     assert_eq!(
         count(&c, "SELECT count(*) FROM channels WHERE issues='all'"),
@@ -553,7 +590,8 @@ fn the_migration_runs_on_a_database_of_schema_42() {
     assert_eq!(add(&c, "shop", &live(&[1]), "cli", NOW).unwrap(), Ok(1));
     // And it runs again after its undo.
     c.execute_batch(&format!(
-        "DELETE FROM rule_targets; DELETE FROM rules; {UNDO} PRAGMA user_version=42;"
+        "DELETE FROM rule_targets; DELETE FROM rules; {} {UNDO} PRAGMA user_version=42;",
+        crate::alert::tracker::UNDO
     ))
     .unwrap();
     db::init(&mut c).unwrap();

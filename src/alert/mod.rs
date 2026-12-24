@@ -1,5 +1,6 @@
 //! Alert channels: where notices about issues and incidents go.
 
+mod attempt;
 pub mod cli;
 #[cfg(test)]
 mod cli_tests;
@@ -18,7 +19,13 @@ mod fake;
 pub mod fired;
 #[cfg(test)]
 mod fired_tests;
+pub mod github;
+#[cfg(test)]
+mod github_tests;
 pub mod key;
+pub mod linear;
+#[cfg(test)]
+mod linear_tests;
 pub mod mail;
 #[cfg(test)]
 mod mail_tests;
@@ -37,6 +44,10 @@ mod teams;
 mod teams_tests;
 #[cfg(test)]
 mod tests;
+pub mod tracker;
+mod tracker_send;
+#[cfg(test)]
+mod tracker_tests;
 
 pub(crate) use notice::slack;
 pub use notice::{
@@ -54,8 +65,9 @@ const MAX_ADDRESS: usize = 254;
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A webhook gets a signed JSON body, Slack an incoming webhook message, an
-/// e-mail channel a plain text message, Teams an Adaptive Card and
-/// PagerDuty an event of its Events API v2.
+/// e-mail channel a plain text message, Teams an Adaptive Card,
+/// PagerDuty an event of its Events API v2, and GitHub and Linear an
+/// issue opened in the tracker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -66,6 +78,9 @@ pub enum Kind {
     Teams,
     #[serde(rename = "pagerduty")]
     PagerDuty,
+    #[serde(rename = "github")]
+    GitHub,
+    Linear,
 }
 
 impl Kind {
@@ -77,27 +92,42 @@ impl Kind {
             Self::Email => "email",
             Self::Teams => "teams",
             Self::PagerDuty => "pagerduty",
+            Self::GitHub => "github",
+            Self::Linear => "linear",
         }
+    }
+
+    /// Whether a channel of this kind opens issues in a tracker.
+    #[must_use]
+    pub fn tracker(self) -> bool {
+        matches!(self, Self::GitHub | Self::Linear)
     }
 
     /// Whether a channel of this kind gets the rows stored under `lane`, a
     /// notice's type or `monitor.digest`. PagerDuty gets only what opens
     /// or closes an incident, and the test: no issue notice, digest, quota
-    /// notice, expiry warning, cap notice or feedback.
+    /// notice, expiry warning, cap notice or feedback. A tracker gets only
+    /// `tracker.open` and the test, and no other kind gets `tracker.open`.
     #[must_use]
     pub fn takes(self, lane: &str) -> bool {
-        self != Self::PagerDuty
-            || matches!(
+        match self {
+            Self::PagerDuty => matches!(
                 lane,
                 "monitor.down" | "monitor.up" | "rule.fired" | "rule.resolved" | "test"
-            )
+            ),
+            Self::GitHub | Self::Linear => matches!(lane, "tracker.open" | "test"),
+            Self::Webhook | Self::Slack | Self::Email | Self::Teams => lane != "tracker.open",
+        }
     }
 
     /// The kinds that come with alert rules, which a server sends to only
     /// with `--unstable-rules`, and `davy channel add` adds only with it.
     #[must_use]
     pub fn unstable(self) -> bool {
-        matches!(self, Self::Teams | Self::PagerDuty)
+        matches!(
+            self,
+            Self::Teams | Self::PagerDuty | Self::GitHub | Self::Linear
+        )
     }
 }
 
@@ -135,6 +165,18 @@ pub enum Destination {
         region: pagerduty::Region,
         key: Secret,
     },
+    /// A GitHub repository, opened issues in with a token, with the labels
+    /// each issue gets.
+    GitHub {
+        repo: tracker::Repo,
+        labels: Vec<String>,
+        token: Secret,
+    },
+    /// A Linear team by its UUID, opened issues in with an API key.
+    Linear {
+        team: tracker::Team,
+        key: Secret,
+    },
 }
 
 impl Destination {
@@ -146,6 +188,8 @@ impl Destination {
             Self::Email(_) => Kind::Email,
             Self::Teams(_) => Kind::Teams,
             Self::PagerDuty { .. } => Kind::PagerDuty,
+            Self::GitHub { .. } => Kind::GitHub,
+            Self::Linear { .. } => Kind::Linear,
         }
     }
 
@@ -156,27 +200,71 @@ impl Destination {
             Self::Webhook(url) | Self::Slack(url) | Self::Teams(url) => url.as_str().to_owned(),
             Self::Email(address) => format!("mailto:{}", address.as_str()),
             Self::PagerDuty { region, .. } => region.url().to_owned(),
+            Self::GitHub { repo, .. } => repo.url(),
+            Self::Linear { .. } => tracker::LINEAR_URL.to_owned(),
         }
+    }
+
+    /// The `config` column of the channel row, JSON that holds no secret.
+    fn config(&self) -> serde_json::Result<Option<String>> {
+        let config = match self {
+            Self::GitHub { labels, .. } => tracker::Config {
+                labels: labels.clone(),
+                team: None,
+            },
+            Self::Linear { team, .. } => tracker::Config {
+                labels: Vec::new(),
+                team: Some(team.as_str().to_owned()),
+            },
+            _ => return Ok(None),
+        };
+        serde_json::to_string(&config).map(Some)
     }
 }
 
 /// Where a notification goes. The URLs of a webhook, Slack and Teams are
-/// credentials, and so is a PagerDuty key. An address is not.
+/// credentials, and so are a PagerDuty key, a GitHub token and a Linear
+/// key. An address is not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Channel {
-    Webhook { url: String, secret: Secret },
-    Slack { url: String },
-    Email { to: String },
-    Teams { url: String },
-    PagerDuty { url: String, key: Secret },
+    Webhook {
+        url: String,
+        secret: Secret,
+    },
+    Slack {
+        url: String,
+    },
+    Email {
+        to: String,
+    },
+    Teams {
+        url: String,
+    },
+    PagerDuty {
+        url: String,
+        key: Secret,
+    },
+    GitHub {
+        url: String,
+        token: Secret,
+        labels: Vec<String>,
+    },
+    Linear {
+        url: String,
+        key: Secret,
+        team: String,
+    },
 }
 
 /// Why a send failed, in words that hold no credential, and whether the
-/// row is tried again on the retry schedule or fails at once.
+/// row is tried again on the retry schedule or fails at once. `wait`,
+/// which a tracker's rate limit sets, replaces the schedule's wait before
+/// the next try.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failed {
     pub error: String,
     pub again: bool,
+    pub wait: Option<Duration>,
 }
 
 impl Failed {
@@ -186,13 +274,28 @@ impl Failed {
         Self {
             error: error.into(),
             again: false,
+            wait: None,
+        }
+    }
+
+    /// A failure to try again after `wait`, which a rate limit named.
+    #[must_use]
+    pub fn after(error: impl Into<String>, wait: Duration) -> Self {
+        Self {
+            error: error.into(),
+            again: true,
+            wait: Some(wait),
         }
     }
 }
 
 impl From<String> for Failed {
     fn from(error: String) -> Self {
-        Self { error, again: true }
+        Self {
+            error,
+            again: true,
+            wait: None,
+        }
     }
 }
 
@@ -202,8 +305,8 @@ impl From<&str> for Failed {
     }
 }
 
-/// The result of one send.
-pub type Sent = Result<(), Failed>;
+/// The result of one send: for a tracker, the issue it opened or found.
+pub type Sent = Result<Option<tracker::Link>, Failed>;
 
 /// 32 random bytes as 64 lowercase hex characters. A webhook receiver checks
 /// the signature of each delivery with it. A PagerDuty integration key is

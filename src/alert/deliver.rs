@@ -22,7 +22,8 @@ const NOT_HTTPS: &str = "the stored URL is not https, so the card was not sent";
 pub struct Transports {
     /// The client of the URLs operators type, with the server's reach.
     http: net::Client,
-    /// The client of PagerDuty's fixed hosts: public addresses only, through
+    /// The client of the fixed hosts of PagerDuty, GitHub and Linear:
+    /// public addresses only, through
     /// no proxy and no redirect, whatever `--reach` says, or why there is
     /// none.
     fixed: Result<net::Client, String>,
@@ -33,6 +34,9 @@ pub struct Transports {
     /// Where PagerDuty events go instead of the stored events host, which
     /// is still checked first: a fake of it that only a test sets.
     events: Option<String>,
+    /// The port of a fake that stands for GitHub's or Linear's API host,
+    /// which only a test sets.
+    trackers: Option<u16>,
 }
 
 impl Transports {
@@ -43,13 +47,14 @@ impl Transports {
             http: net::Client::new(reach, 0)?,
             fixed: net::Client::new(net::Reach::Public, 0).map_err(|e| {
                 format!(
-                    "PagerDuty is reached only at public addresses, and the addresses of this host were not read: {}",
+                    "PagerDuty, GitHub and Linear are reached only at public addresses, and the addresses of this host were not read: {}",
                     e.root_cause()
                 )
             }),
             smtp,
             public_url,
             events: None,
+            trackers: None,
         })
     }
 
@@ -62,6 +67,7 @@ impl Transports {
             smtp: None,
             public_url,
             events: None,
+            trackers: None,
         }
     }
 
@@ -70,6 +76,14 @@ impl Transports {
     #[cfg(test)]
     pub(crate) fn sending_events_to(mut self, url: String) -> Self {
         self.events = Some(url);
+        self
+    }
+
+    /// These transports with each tracker request, once its stored URL
+    /// passed the check, sent to `port` of 127.0.0.1, a fake of the host.
+    #[cfg(test)]
+    pub(crate) fn sending_trackers_to(mut self, port: u16) -> Self {
+        self.trackers = Some(port);
         self
     }
 
@@ -112,7 +126,18 @@ pub async fn send(transports: &Transports, due: &Due, now: Timestamp) -> Sent {
         }
         Channel::Email { to } => {
             let smtp = transports.smtp.as_ref().ok_or(NO_SMTP)?;
-            return smtp.send(to, &due.payload).await.map_err(Failed::from);
+            return smtp
+                .send(to, &due.payload)
+                .await
+                .map(|()| None)
+                .map_err(Failed::from);
+        }
+        Channel::GitHub { .. } | Channel::Linear { .. } => {
+            let reach = super::tracker_send::Reach {
+                client: transports.fixed.as_ref().map_err(String::as_str)?,
+                port: transports.trackers,
+            };
+            return super::tracker_send::send(&reach, to, due, now).await;
         }
     };
     let mut request = client
@@ -139,7 +164,7 @@ pub async fn send(transports: &Transports, due: &Due, now: Timestamp) -> Sent {
     let status = response.status().as_u16();
     match to {
         Channel::PagerDuty { .. } => pagerduty::answered(status),
-        _ if response.status().is_success() => Ok(()),
+        _ if response.status().is_success() => Ok(None),
         _ => Err(format!("HTTP {status}").into()),
     }
 }
@@ -148,7 +173,8 @@ pub async fn send(transports: &Transports, due: &Due, now: Timestamp) -> Sent {
 /// and marks each through `writer`. A channel stays busy until its result is
 /// stored, so a row is not sent twice by one server. A digest links to the
 /// web UI at the public URL of `transports`. Rules' notices, and every row
-/// of a Teams or PagerDuty channel, go out only with `rules`. Runs until
+/// of a Teams, PagerDuty, GitHub or Linear channel, go out only with
+/// `rules`. Runs until
 /// aborted.
 pub async fn run(
     c: Connection,
@@ -191,10 +217,10 @@ pub fn reach_line(reach: net::Reach, rules: bool) -> &'static str {
             "--reach public: checks, webhooks and Slack channels connect only to public addresses that are not this host's own"
         }
         (net::Reach::Any, true) => {
-            "--reach any: checks, webhooks, Slack and Teams channels may connect to any address; PagerDuty only to public addresses"
+            "--reach any: checks, webhooks, Slack and Teams channels may connect to any address; PagerDuty, GitHub and Linear only to public addresses"
         }
         (net::Reach::Public, true) => {
-            "--reach public: checks, webhooks, Slack and Teams channels connect only to public addresses that are not this host's own; PagerDuty too"
+            "--reach public: checks, webhooks, Slack and Teams channels connect only to public addresses that are not this host's own; PagerDuty, GitHub and Linear too"
         }
     }
 }

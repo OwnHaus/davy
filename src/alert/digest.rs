@@ -92,8 +92,8 @@ impl Digest {
                 message_id: format!("{}.{}", self.id, self.at),
             }),
             Kind::Teams => self.card(base).render(),
-            Kind::PagerDuty => Err(serde::ser::Error::custom(
-                "a PagerDuty channel takes no issue digest",
+            Kind::PagerDuty | Kind::GitHub | Kind::Linear => Err(serde::ser::Error::custom(
+                "a PagerDuty, GitHub or Linear channel takes no issue digest",
             )),
         }
     }

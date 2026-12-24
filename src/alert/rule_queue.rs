@@ -50,7 +50,8 @@ impl Scope {
 
     /// Queues `notice`, a rule's, for each of `targets` in the scope. A
     /// channel whose rule notices fill their class drops it, and so still
-    /// gets the built-in notice.
+    /// gets the built-in notice. A tracker gets a ticket for the issue of a
+    /// firing instead, once per issue, see [`super::tracker::open`].
     pub fn fired(
         &mut self,
         c: &Connection,
@@ -60,10 +61,16 @@ impl Scope {
     ) -> Result<()> {
         let slug = self.slug(c)?;
         for &(id, kind, _) in &self.channels {
-            if targets.contains(&id)
-                && queue(c, id, kind, Some((self.project, &slug)), notice, at)?
-                && !self.told.contains(&id)
-            {
+            if !targets.contains(&id) {
+                continue;
+            }
+            let about = (self.project, slug.as_str());
+            let queued = if kind.tracker() {
+                super::tracker::open(c, id, kind, about, notice, at)?
+            } else {
+                queue(c, id, kind, Some(about), notice, at)?
+            };
+            if queued && !self.told.contains(&id) {
                 self.told.push(id);
             }
         }

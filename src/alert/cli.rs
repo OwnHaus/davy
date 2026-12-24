@@ -96,15 +96,19 @@ pub struct ChannelAdd {
     feedback: bool,
     #[arg(long)]
     data: PathBuf,
-    /// The file that holds the integration key of a PagerDuty channel, or -
-    /// for standard input.
+    /// The file that holds the integration key of a PagerDuty channel, the
+    /// token of a GitHub one or the API key of a Linear one, or - for
+    /// standard input.
     #[arg(long, hide = true)]
     key_file: Option<PathBuf>,
     /// The PagerDuty region of the service: us, the default, or eu.
     #[arg(long, hide = true)]
     region: Option<RegionArg>,
-    /// Turns on the kinds teams and pagerduty, which come with alert rules
-    /// and are not finished.
+    /// A label each issue a GitHub channel opens carries, up to 10.
+    #[arg(long = "label", hide = true)]
+    labels: Vec<String>,
+    /// Turns on the kinds teams, pagerduty, github and linear, which come
+    /// with alert rules and are not finished.
     #[arg(long, hide = true)]
     unstable_rules: bool,
 }
@@ -127,6 +131,10 @@ enum ChannelKind {
     Teams,
     #[value(name = "pagerduty", hide = true)]
     PagerDuty,
+    #[value(name = "github", hide = true)]
+    GitHub,
+    #[value(hide = true)]
+    Linear,
 }
 
 /// The `--region` of a PagerDuty channel.
@@ -187,7 +195,8 @@ pub fn run(out: &mut impl Write, command: Channel) -> anyhow::Result<()> {
 /// rule left without a channel is paused, and that leaves a row in the
 /// ledger, as `davy rule pause` does. A PagerDuty channel's outbox goes
 /// with it, resolves included, so the command says that incidents it
-/// opened stay open in PagerDuty.
+/// opened stay open in PagerDuty, and a tracker channel's that the issues
+/// it opened stay open in the tracker.
 pub fn remove(
     out: &mut impl Write,
     data: &std::path::Path,
@@ -231,12 +240,22 @@ pub fn remove(
             writeln!(out, "rule {} {name} no longer tells channel {id}", rule.id)?;
         }
     }
-    if kind == Some(Kind::PagerDuty) {
-        writeln!(
+    match kind {
+        Some(Kind::PagerDuty) => writeln!(
             out,
             "incidents channel {id} opened in PagerDuty stay open there, as Davy no longer \
              sends their resolves: resolve them in PagerDuty"
-        )?;
+        )?,
+        Some(tracker @ (Kind::GitHub | Kind::Linear)) => writeln!(
+            out,
+            "issues channel {id} opened in {} stay open there: Davy never closes them",
+            if tracker == Kind::GitHub {
+                "GitHub"
+            } else {
+                "Linear"
+            }
+        )?,
+        _ => {}
     }
     Ok(())
 }
@@ -269,14 +288,25 @@ fn destination(args: &ChannelAdd) -> anyhow::Result<Destination> {
         .to_possible_value()
         .map(|v| v.get_name().to_owned());
     let kind = kind.as_deref().unwrap_or("this");
-    let pagerduty = matches!(args.kind, ChannelKind::PagerDuty);
+    let keyed = matches!(
+        args.kind,
+        ChannelKind::PagerDuty | ChannelKind::GitHub | ChannelKind::Linear
+    );
     anyhow::ensure!(
-        args.unstable_rules || !matches!(args.kind, ChannelKind::Teams | ChannelKind::PagerDuty),
+        args.unstable_rules || !keyed && !matches!(args.kind, ChannelKind::Teams),
         "a {kind} channel comes with alert rules, which are not finished, so it is off in this release"
     );
     anyhow::ensure!(
-        pagerduty || (args.key_file.is_none() && args.region.is_none()),
-        "--key-file and --region are for a pagerduty channel, and a {kind} channel takes neither"
+        keyed || args.key_file.is_none(),
+        "--key-file is for a pagerduty, github or linear channel, and a {kind} channel takes none"
+    );
+    anyhow::ensure!(
+        matches!(args.kind, ChannelKind::PagerDuty) || args.region.is_none(),
+        "--region is for a pagerduty channel, and a {kind} channel takes none"
+    );
+    anyhow::ensure!(
+        matches!(args.kind, ChannelKind::GitHub) || args.labels.is_empty(),
+        "--label is for a github channel, and a {kind} channel takes none"
     );
     let to = || {
         args.to
@@ -299,7 +329,55 @@ fn destination(args: &ChannelAdd) -> anyhow::Result<Destination> {
             Destination::Teams(url)
         }
         ChannelKind::PagerDuty => pagerduty_key(args)?,
+        ChannelKind::GitHub | ChannelKind::Linear => tracker(args, kind)?,
     })
+}
+
+/// The destination of a GitHub or Linear channel. Every refusal comes
+/// before the token is read.
+fn tracker(args: &ChannelAdd, kind: &str) -> anyhow::Result<Destination> {
+    let github = matches!(args.kind, ChannelKind::GitHub);
+    let what = if github {
+        "OWNER/REPO"
+    } else {
+        "the UUID of the team"
+    };
+    let to = args
+        .to
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("a {kind} channel needs {what}"))?;
+    anyhow::ensure!(
+        !args.feedback,
+        "a {kind} channel takes no --feedback: it opens an issue for the issues alert rules fire on"
+    );
+    let token = |kind_of: Kind, what: &str| -> anyhow::Result<super::Secret> {
+        let path = args.key_file.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "a {kind} channel needs --key-file, the file that holds its {what}, or - for standard input"
+            )
+        })?;
+        let (token, warning) = super::key::read_for(path, kind_of)?;
+        if let Some(warning) = warning {
+            // Standard output holds the channel's id alone, for scripts.
+            writeln!(std::io::stderr(), "{warning}")?;
+        }
+        Ok(token)
+    };
+    if github {
+        let repo = super::tracker::Repo::parse(to).map_err(anyhow::Error::msg)?;
+        let labels = super::tracker::labels(&args.labels).map_err(anyhow::Error::msg)?;
+        Ok(Destination::GitHub {
+            repo,
+            labels,
+            token: token(Kind::GitHub, "token")?,
+        })
+    } else {
+        let team = super::tracker::Team::parse(to).map_err(anyhow::Error::msg)?;
+        Ok(Destination::Linear {
+            team,
+            key: token(Kind::Linear, "API key")?,
+        })
+    }
 }
 
 /// The destination of a PagerDuty channel. Every refusal comes before the

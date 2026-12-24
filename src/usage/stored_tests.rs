@@ -342,7 +342,7 @@ fn the_migration_adds_both_tables_to_a_store_of_version_19() {
         crate::vercel::UNDO,
         tcp = crate::monitor::tcp_store::UNDO,
         dns = crate::monitor::dns_store::UNDO,
-        rules = crate::rules::store::UNDO,
+        rules = crate::alert::tracker::undo_through_rules(),
         hourly = crate::compare::rollup::UNDO,
         days = crate::issues::days::UNDO,
         maintenance = crate::monitor::maintenance_store::UNDO,

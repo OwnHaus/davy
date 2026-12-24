@@ -145,7 +145,7 @@ async fn a_card_is_posted_to_the_workflow_and_a_429_is_tried_again() {
     store::notify(&c, 1, &Notice::MonitorUp(incident()), AT).unwrap();
     assert_eq!(
         flush(&c, &transports, AT).await,
-        [Ok(()), Err("HTTP 429".into())]
+        [Ok(None), Err("HTTP 429".into())]
     );
     let (next, failed): (Timestamp, Option<Timestamp>) = c
         .query_row(
@@ -155,7 +155,7 @@ async fn a_card_is_posted_to_the_workflow_and_a_429_is_tried_again() {
         )
         .unwrap();
     assert!(next > AT && failed.is_none(), "{next} {failed:?}");
-    assert_eq!(flush(&c, &transports, next).await, [Ok(())]);
+    assert_eq!(flush(&c, &transports, next).await, [Ok(None)]);
     let seen = fake.seen();
     let bodies: Vec<&str> = seen.iter().map(|r| r.body.as_str()).collect();
     assert_eq!(

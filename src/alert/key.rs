@@ -1,13 +1,16 @@
-//! A PagerDuty integration key, read from a file or from standard input so
-//! it never lands in a shell history or a process list. No message names
-//! a character of it. See "Secrets" in docs/design.md.
+//! A PagerDuty integration key, a GitHub token or a Linear API key, read
+//! from a file or from standard input so it never lands in a shell history
+//! or a process list. No message names a character of it. See "Secrets"
+//! in docs/design.md.
 
-use super::Secret;
+use super::{Kind, Secret};
 use anyhow::{Context as _, Result};
 use std::{fs::File, io::Read as _, path::Path};
 
 /// The characters of an integration key, each a letter or a digit.
 const LENGTH: usize = 32;
+/// The fewest and the most characters of a tracker's token.
+const TOKEN: std::ops::RangeInclusive<usize> = 20..=255;
 /// The most bytes read, so a wrong path, such as a log, is not read whole.
 const MAX_READ: u64 = 4096;
 
@@ -17,6 +20,12 @@ const MAX_READ: u64 = 4096;
 /// regular one, such as a pipe, a device or a directory, is refused, and
 /// opening it waits for no writer.
 pub fn read(path: &Path) -> Result<(Secret, Option<String>)> {
+    read_for(path, Kind::PagerDuty)
+}
+
+/// The credential of a channel of `kind` in the file at `path`, as
+/// [`read`] reads it.
+pub fn read_for(path: &Path, kind: Kind) -> Result<(Secret, Option<String>)> {
     let (mut bytes, source) = (Vec::new(), source(path));
     let context = || format!("could not read {source}");
     let mut warning = None;
@@ -41,7 +50,10 @@ pub fn read(path: &Path) -> Result<(Secret, Option<String>)> {
             .read_to_end(&mut bytes)
             .with_context(context)?;
     }
-    Ok((parse(&bytes, source).map_err(anyhow::Error::msg)?, warning))
+    Ok((
+        parse_for(&bytes, source, kind).map_err(anyhow::Error::msg)?,
+        warning,
+    ))
 }
 
 /// What `davy channel add` says of a key file every user can read.
@@ -79,7 +91,17 @@ fn source(path: &Path) -> &'static str {
 /// The key in `bytes`, read from `source`, or why it is none. A byte order
 /// mark before it, which some editors write, is not part of it.
 pub fn parse(bytes: &[u8], source: &str) -> Result<Secret, String> {
+    parse_for(bytes, source, Kind::PagerDuty)
+}
+
+/// The credential of a channel of `kind` in `bytes`, read from `source`,
+/// or why it is none: an integration key for PagerDuty, a token for GitHub
+/// and Linear.
+pub fn parse_for(bytes: &[u8], source: &str, kind: Kind) -> Result<Secret, String> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if kind.tracker() {
+        return token(bytes, source, kind);
+    }
     let want = format!("a PagerDuty integration key has {LENGTH} characters");
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_READ {
         return Err(format!(
@@ -100,4 +122,36 @@ pub fn parse(bytes: &[u8], source: &str) -> Result<Secret, String> {
         ));
     }
     Ok(Secret::load(key.to_owned()))
+}
+
+/// A GitHub token or a Linear API key in `bytes`: the characters both
+/// make them of, so no byte can end a header or start another.
+fn token(bytes: &[u8], source: &str, kind: Kind) -> Result<Secret, String> {
+    let want = match kind {
+        Kind::GitHub => "a GitHub token",
+        _ => "a Linear API key",
+    };
+    let want = format!("{want} has {} to {} characters", TOKEN.start(), TOKEN.end());
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_READ {
+        return Err(format!(
+            "{want}, and {source} has more than {MAX_READ} bytes"
+        ));
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err(format!("{want}, and {source} is not text"));
+    };
+    let token = text.trim();
+    let count = token.chars().count();
+    if !TOKEN.contains(&count) {
+        return Err(format!("{want}, and {source} has {count}"));
+    }
+    if !token
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(format!(
+            "{want}, each a letter, a digit, _ or -, and {source} has others"
+        ));
+    }
+    Ok(Secret::load(token.to_owned()))
 }

@@ -13,9 +13,9 @@ pub(in crate::alert) async fn start() -> Server {
     Server::start(HOST, answer).await
 }
 
-fn answer(status: u16, _: &Request) -> (String, String) {
+fn answer(status: u16, _: &Request, _: &[(u16, Request)]) -> (u16, String, String) {
     match status {
-        429 => ("retry-after: 1\r\n".to_owned(), String::new()),
-        _ => (String::new(), String::new()),
+        429 => (status, "retry-after: 1\r\n".to_owned(), String::new()),
+        _ => (status, String::new(), String::new()),
     }
 }

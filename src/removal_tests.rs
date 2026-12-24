@@ -253,6 +253,7 @@ fn every_table_of_a_project_is_swept() {
             "events",
             "issue_days",
             "issue_hourly",
+            "issue_links",
             "issue_tags",
             "latest_payloads",
             "rule_firings",

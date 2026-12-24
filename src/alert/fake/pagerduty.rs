@@ -12,7 +12,12 @@ pub(in crate::alert) async fn start() -> Server {
     Server::start(HOST, answer).await
 }
 
-fn answer(status: u16, request: &Request) -> (String, String) {
+fn answer(status: u16, request: &Request, _: &[(u16, Request)]) -> (u16, String, String) {
+    let (headers, body) = reply(status, request);
+    (status, headers, body)
+}
+
+fn reply(status: u16, request: &Request) -> (String, String) {
     let json = "content-type: application/json\r\n".to_owned();
     match status {
         202 => {

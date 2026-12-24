@@ -216,7 +216,7 @@ fn sdk_flapping_is_bounded_and_legitimate_alerts_pass() {
                 }
             }
             let ids: Vec<_> = std::iter::once(due.id).chain(due.merged).collect();
-            alert::store::delivered(&c, &ids, now, &Ok(())).unwrap();
+            alert::store::delivered(&c, &ids, now, &Ok(None)).unwrap();
         }
     }
     // At 30, 60 and 90 s: one digest per 30 s window, never two.
@@ -240,7 +240,7 @@ fn completed_notifications_expire_but_pending_remain() {
     for t in 0..3 {
         alert::store::notify(&c, 1, &Notice::Test, t).unwrap();
     }
-    alert::store::delivered(&c, &[1], 1, &Ok(())).unwrap();
+    alert::store::delivered(&c, &[1], 1, &Ok(None)).unwrap();
     for _ in 0..6 {
         alert::store::delivered(&c, &[2], 2, &Err("down".into())).unwrap();
     }

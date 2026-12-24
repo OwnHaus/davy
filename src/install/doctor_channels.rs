@@ -4,7 +4,8 @@
 //! operator confirms it. One that waits on a server that never asked, from
 //! a database written before that rule, is confirmed by the server. And
 //! each PagerDuty channel that can send nothing, as its stored URL is not
-//! an events host of PagerDuty or its key is not a key.
+//! an events host of PagerDuty or its key is not a key, and each GitHub or
+//! Linear channel whose repository, team or token is not one.
 
 use super::{Check, Status, not_ok, ok};
 use crate::alert::{
@@ -29,11 +30,13 @@ pub(super) fn channels(data: &Path, d: &str) -> Check {
             store::list(&c)?,
             crate::alert::confirm::asks(&c)?,
             unsendable(&c)?,
+            untrackable(&c)?,
         ))
     }) {
-        Ok((channels, asks, unsendable)) => {
+        Ok((channels, asks, unsendable, untrackable)) => {
             let mails = data.join(super::SMTP_FILE).exists();
-            with_unsendable(check(&channels, asks, mails, d), &unsendable, d)
+            let check = with_unsendable(check(&channels, asks, mails, d), &unsendable, d);
+            with_untrackable(check, &untrackable, d)
         }
         Err(e) => not_ok(
             NAME,
@@ -67,6 +70,72 @@ fn unsendable(c: &rusqlite::Connection) -> rusqlite::Result<Vec<i64>> {
         }
     }
     Ok(ids)
+}
+
+/// The ids of the GitHub and Linear channels that can send nothing: one
+/// whose stored URL is not a repository of the GitHub API or the Linear
+/// API, whose token is not one, or a Linear one without its team. Davy
+/// stores none of these; a hand edit of the store can.
+fn untrackable(c: &rusqlite::Connection) -> rusqlite::Result<Vec<i64>> {
+    let mut q = c.prepare(
+        "SELECT id,kind,url,secret,config FROM channels WHERE kind IN ('github','linear') ORDER BY id",
+    )?;
+    let rows = q.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, crate::alert::Kind>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let mut ids = vec![];
+    for row in rows {
+        let (id, kind, url, token, config) = row?;
+        let token =
+            token.is_some_and(|t| crate::alert::key::parse_for(t.as_bytes(), "it", kind).is_ok());
+        let config = crate::alert::tracker::Config::read(config.as_deref());
+        let to = if kind == crate::alert::Kind::GitHub {
+            crate::alert::tracker::Repo::of_url(&url).is_some() && config.is_ok()
+        } else {
+            url == crate::alert::tracker::LINEAR_URL
+                && config.is_ok_and(|c| {
+                    c.team
+                        .as_deref()
+                        .is_some_and(|t| crate::alert::tracker::Team::parse(t).is_ok())
+                })
+        };
+        if !token || !to {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// `check`, or a warning naming the GitHub and Linear channels `ids`,
+/// followed by what `check` says and its fix when it is not ok.
+fn with_untrackable(check: Check, ids: &[i64], d: &str) -> Check {
+    let Some(first) = ids.first() else {
+        return check;
+    };
+    let names: Vec<String> = ids.iter().map(i64::to_string).collect();
+    let mut detail = format!(
+        "github and linear channels that send nothing, as the stored repository, team or token \
+         is not one: {}",
+        names.join(", ")
+    );
+    let mut fix = format!(
+        "remove channel {first} with davy channel remove {first} --data {d}, then add it again \
+         with davy channel add github OWNER/REPO, or linear TEAM, --project SLUG --key-file FILE \
+         --unstable-rules --data {d}"
+    );
+    if check.status != Status::Ok {
+        detail = format!("{detail}; {}", check.detail);
+        if let Some(then) = check.fix {
+            fix = format!("{fix}; {then}");
+        }
+    }
+    not_ok(NAME, Status::Warn, detail, fix)
 }
 
 /// `check`, or a warning naming the PagerDuty channels `ids`, followed by

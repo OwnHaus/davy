@@ -202,7 +202,7 @@ pub fn add(
     ) {
         return Ok(Err(why));
     }
-    if let Err(why) = tellable(c, project, slug, rule.targets.ids())? {
+    if let Err(why) = tellable(c, (project, slug), kind, rule.targets.ids())? {
         return Ok(Err(why));
     }
     c.prepare_cached(
@@ -225,31 +225,45 @@ pub fn add(
     Ok(Ok(id))
 }
 
-/// Whether a rule of `project`, whose slug is `slug`, may tell each of
-/// `ids`: a confirmed channel of that project or of every project.
+/// Whether a rule of `kind` of `project`, whose slug is `slug`, may tell
+/// each of `ids`: a confirmed channel of that project or of every project,
+/// and no tracker for a rule without an issue to open.
 pub fn tellable(
     c: &Connection,
-    project: i64,
-    slug: &str,
+    (project, slug): (i64, &str),
+    kind: super::condition::Kind,
     ids: &[i64],
 ) -> Result<std::result::Result<(), String>> {
     for &id in ids {
-        let owner: Option<(Option<i64>, Option<String>, bool)> = c
+        let owner: Option<(Option<i64>, Option<String>, bool, String)> = c
             .prepare_cached(
-                "SELECT ch.project_id, p.slug, ch.confirmed_at IS NOT NULL FROM channels ch
+                "SELECT ch.project_id, p.slug, ch.confirmed_at IS NOT NULL, ch.kind FROM channels ch
                  LEFT JOIN projects p ON p.id=ch.project_id WHERE ch.id=?1",
             )?
-            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .optional()?;
         match owner {
             None => return Ok(Err(format!("no channel {id}"))),
-            Some((Some(of), other, _)) if of != project => {
+            Some((.., tracker))
+                if kind == super::condition::Kind::LogCount
+                    && (tracker == "github" || tracker == "linear") =>
+            {
+                let name = if tracker == "github" {
+                    "GitHub"
+                } else {
+                    "Linear"
+                };
+                return Ok(Err(format!(
+                    "channel {id} opens issues in {name}, so it takes rules about issues: log.count has no issue to open"
+                )));
+            }
+            Some((Some(of), other, ..)) if of != project => {
                 let other = other.unwrap_or_else(|| format!("project {of}"));
                 return Ok(Err(format!(
                     "channel {id} belongs to {other}, and the rule to {slug}"
                 )));
             }
-            Some((_, _, false)) => {
+            Some((_, _, false, _)) => {
                 return Ok(Err(format!(
                     "channel {id} waits for its recipient to confirm it: davy channel confirm {id} confirms it"
                 )));
@@ -292,7 +306,12 @@ pub fn live_targets(
             "rule {id} tells no channel: name one with --to CHANNEL"
         )));
     }
-    if let Err(why) = tellable(c, found.project, &found.slug, targets.ids())? {
+    if let Err(why) = tellable(
+        c,
+        (found.project, &found.slug),
+        found.rule.condition.kind(),
+        targets.ids(),
+    )? {
         return Ok(Err(why));
     }
     Ok(Ok((found, targets)))

@@ -300,6 +300,15 @@ pub(super) fn channel(c: &rusqlite::Connection, project: Option<i64>, kind: Kind
             region: pagerduty::Region::Us,
             key: Secret::load("0123456789abcdefABCDEF0123456789".to_owned()),
         },
+        Kind::GitHub => Destination::GitHub {
+            repo: tracker::Repo::parse("acme/shop").unwrap(),
+            labels: vec!["davy".to_owned()],
+            token: Secret::load("github_pat_0123456789abcdef".to_owned()),
+        },
+        Kind::Linear => Destination::Linear {
+            team: tracker::Team::parse("9cfb482a-81e3-4154-b5b9-2c805e70a02d").unwrap(),
+            key: Secret::load("lin_api_0123456789abcdef0123".to_owned()),
+        },
     };
     store::add(c, project, &to, false, 0).unwrap().id
 }
@@ -483,6 +492,8 @@ fn only_the_oldest_unsent_row_of_each_channel_is_due() {
                     Channel::Email { .. } => "email",
                     Channel::Teams { .. } => "teams",
                     Channel::PagerDuty { .. } => "pagerduty",
+                    Channel::GitHub { .. } => "github",
+                    Channel::Linear { .. } => "linear",
                 };
                 (d.id, d.channel, kind)
             })
@@ -490,7 +501,7 @@ fn only_the_oldest_unsent_row_of_each_channel_is_due() {
     };
     assert_eq!(due(3_000), [(1, hook, "webhook")]);
     assert_eq!(due(5_000), [(1, hook, "webhook"), (2, slack, "slack")]);
-    store::delivered(&c, &[1], 5_000, &Ok(())).unwrap();
+    store::delivered(&c, &[1], 5_000, &Ok(None)).unwrap();
     assert_eq!(due(5_000), [(2, slack, "slack"), (3, hook, "webhook")]);
 }
 
@@ -521,7 +532,7 @@ fn a_failed_row_waits_longer_each_time_then_fails_and_a_sent_row_stays_sent() {
     store::notify(&c, 1, &Notice::Test, 0).unwrap();
     store::delivered(&c, &[2], 1_000, &Err("x".repeat(300).into())).unwrap();
     assert_eq!(row(&c, 2).4.unwrap().len(), 200);
-    store::delivered(&c, &[2], 2_000, &Ok(())).unwrap();
+    store::delivered(&c, &[2], 2_000, &Ok(None)).unwrap();
     assert_eq!(row(&c, 2).0, 2);
     assert_eq!(row(&c, 2).2, Some(2_000));
     store::delivered(&c, &[99], 2_000, &Err("gone".into())).unwrap();

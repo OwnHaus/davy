@@ -31,6 +31,7 @@ fn base() -> url::Url {
 
 fn webhook(url: &str) -> Due {
     Due {
+        attempts: 0,
         id: 18,
         merged: Vec::new(),
         channel: 1,
@@ -55,7 +56,7 @@ async fn a_webhook_gets_the_body_with_its_delivery_id_and_signature() {
         1_795_164_121_999,
     )
     .await;
-    assert_eq!(sent, Ok(()));
+    assert_eq!(sent, Ok(None));
     let (headers, body) = seen.recv().await.unwrap();
     assert_eq!(body, r#"{"id":18,"type":"test"}"#);
     assert_eq!(header(&headers, "content-type"), Some("application/json"));
@@ -71,6 +72,7 @@ async fn a_webhook_gets_the_body_with_its_delivery_id_and_signature() {
 async fn slack_gets_no_signature_and_an_error_status_or_redirect_fails_the_send() {
     let (url, mut seen) = receiver(StatusCode::INTERNAL_SERVER_ERROR).await;
     let slack = Due {
+        attempts: 0,
         to: Ok(Channel::Slack { url }),
         ..webhook("")
     };
@@ -120,6 +122,7 @@ async fn a_public_reach_sends_nothing_to_a_local_address() {
     let port = url.split(':').nth(2).unwrap().split('/').next().unwrap();
     let by_name = format!("http://localhost:{port}/hook/secret-path");
     let slack = |url: &str| Due {
+        attempts: 0,
         to: Ok(Channel::Slack {
             url: url.to_owned(),
         }),
@@ -215,14 +218,14 @@ async fn waiting_issue_notices_survive_a_restart_and_reach_a_webhook_as_one_dige
     let due = store::due(&c, 31_000, &public, false).unwrap();
     assert_eq!((due[0].id, due[0].merged.clone()), (1, vec![2]));
     let transports = Transports::new(Reach::Any, None, base()).unwrap();
-    assert_eq!(send(&transports, &due[0], 31_000).await, Ok(()));
+    assert_eq!(send(&transports, &due[0], 31_000).await, Ok(None));
     let (headers, body) = seen.recv().await.unwrap();
     assert_eq!(header(&headers, "davy-delivery"), Some("1"));
     assert_eq!(
         body,
         r#"{"id":1,"type":"issue.digest","project":"shop","at":"1970-01-01T00:00:01Z","issues":[{"type":"issue.new","project":"shop","url":"https://davy.example/ui/issues/3","issue":{"id":3,"title":"TypeError: x","culprit":null,"level":"error","release":null}},{"type":"issue.new","project":"shop","url":"https://davy.example/ui/issues/4","issue":{"id":4,"title":"RangeError: y","culprit":null,"level":"error","release":null}}]}"#
     );
-    store::delivered(&c, &[1, 2], 31_100, &Ok(())).unwrap();
+    store::delivered(&c, &[1, 2], 31_100, &Ok(None)).unwrap();
     let listed = store::list(&c).unwrap();
     assert_eq!((listed[0].unsent, listed[0].failed), (0, 0));
     drop(c);

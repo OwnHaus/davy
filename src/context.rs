@@ -47,6 +47,11 @@ pub struct IssueContext {
     /// The newest event's trace in brief, when the event has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<TraceSummary>,
+    /// The tickets GitHub and Linear channels opened for this issue, left
+    /// out when there is none, so the answer without alert rules stays
+    /// as it was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<crate::alert::tracker::Opened>,
 }
 
 /// How long `trace` may read spans, so a trace cut short costs the rest
@@ -139,6 +144,7 @@ pub fn with_trace(
         logs_cold: found.cold.as_ref().map(ColdNote::from),
         feedback: user_feedback::of_issue(c, id, FEEDBACK)?,
         trace,
+        links: crate::alert::tracker::links(c, id)?,
     }))
 }
 
@@ -247,6 +253,29 @@ mod tests {
             "trace f9e1079522134d8194d62046d471f90c, one hour either side of the event"
         );
         assert_eq!(ctx["logs"], json!([]));
+    }
+
+    #[test]
+    fn context_names_the_open_tickets_of_the_issue_and_no_key_when_there_is_none() {
+        let (data, c) = store_with(fixture_event());
+        let ctx = serde_json::to_value(issue_context(&c, &data, 1).unwrap().unwrap()).unwrap();
+        assert_eq!(ctx.get("links"), None);
+        c.execute_batch(
+            "INSERT INTO issue_links(issue_id,channel_id,kind,state,url,external_id,created_at,created_by) VALUES
+               (1,1,'github','open','https://github.com/acme/shop/issues/482','#482',1795164121000,'rule 7'),
+               (1,2,'linear','opening',NULL,NULL,1795164121000,'rule 7');",
+        )
+        .unwrap();
+        let ctx = serde_json::to_value(issue_context(&c, &data, 1).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            ctx["links"],
+            json!([{
+                "tracker": "github",
+                "url": "https://github.com/acme/shop/issues/482",
+                "id": "#482",
+                "opened_at": "2026-11-20T08:42:01Z",
+            }])
+        );
     }
 
     #[test]

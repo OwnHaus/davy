@@ -43,6 +43,7 @@ async fn server(rcpt: &'static str) -> (String, mpsc::UnboundedReceiver<String>)
 
 fn email(payload: String) -> Due {
     Due {
+        attempts: 0,
         id: 19,
         merged: Vec::new(),
         channel: 1,
@@ -79,7 +80,7 @@ fn transports(url: &str) -> Transports {
 #[tokio::test]
 async fn an_email_row_goes_to_its_address_as_plain_text_with_a_stable_message_id() {
     let (url, mut seen) = server("250 ok\r\n").await;
-    assert_eq!(send(&transports(&url), &email(down()), 0).await, Ok(()));
+    assert_eq!(send(&transports(&url), &email(down()), 0).await, Ok(None));
     let mut lines = Vec::new();
     while let Some(line) = seen.recv().await {
         lines.push(line);

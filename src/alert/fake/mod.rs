@@ -5,6 +5,8 @@
 //! and its client resolves that host to 127.0.0.1 and trusts that root at
 //! a time the test sets, so no test reads the clock.
 
+pub(super) mod github;
+pub(super) mod linear;
 pub(super) mod pagerduty;
 pub(super) mod teams;
 
@@ -32,15 +34,21 @@ pub(super) struct Request {
     pub body: String,
 }
 
-/// What a fake answers with a status to a request: header lines, each
-/// ending in CRLF, and a body. The fake adds the status line,
-/// `content-length` and `connection`.
-type Answer = fn(u16, &Request) -> (String, String);
+/// What a fake answers to a request, given the status a test queued and
+/// the requests before it with the status each was given: the status it
+/// sends, header lines, each ending in CRLF, and a body. The fake adds the
+/// status line, `content-length` and `connection`.
+type Answer = fn(u16, &Request, &[(u16, Request)]) -> (u16, String, String);
+
+/// The status a test queues for an answer that is lost: the fake keeps the
+/// request and closes the connection without a word, as a timeout or a
+/// broken connection leaves a sender.
+pub(super) const LOST: u16 = 0;
 
 #[derive(Default)]
 struct Shared {
     statuses: VecDeque<u16>,
-    seen: Vec<Request>,
+    seen: Vec<(u16, Request)>,
 }
 
 /// A running fake of `host`.
@@ -97,7 +105,8 @@ impl Server {
 
     /// Every request seen so far, the oldest first.
     pub(super) fn seen(&self) -> Vec<Request> {
-        self.shared.lock().unwrap().seen.clone()
+        let shared = self.shared.lock().unwrap();
+        shared.seen.iter().map(|(_, r)| r.clone()).collect()
     }
 
     /// The URL of `path` on this fake.
@@ -127,12 +136,16 @@ async fn serve(
     let Some(request) = read(stream).await else {
         return;
     };
-    let status = {
+    let (status, headers, body) = {
         let mut shared = shared.lock().unwrap();
-        shared.seen.push(request.clone());
-        shared.statuses.pop_front().unwrap_or(202)
+        let queued = shared.statuses.pop_front().unwrap_or(202);
+        let answered = answer(queued, &request, &shared.seen);
+        shared.seen.push((queued, request));
+        answered
     };
-    let (headers, body) = answer(status, &request);
+    if status == LOST {
+        return;
+    }
     let reply = format!(
         "HTTP/1.1 {status} Fake\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()

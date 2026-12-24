@@ -217,6 +217,14 @@ pub enum Notice {
     RuleClosed {
         firing: i64,
     },
+    /// A rule fired for an issue, and a tracker channel among its targets
+    /// opens one ticket for it. `id` is the ticket's id of the issue and
+    /// channel, see `tracker::ticket_id`: a Linear channel sends it as the
+    /// issue's own id, and a GitHub channel puts it in its marker.
+    TrackerOpen {
+        fired: Box<super::fired::Fired>,
+        id: String,
+    },
 }
 
 /// The payload of an e-mail row: what the notifier puts in the message.
@@ -306,6 +314,7 @@ impl Notice {
             Self::Test | Self::TestResolved { .. } => "test",
             Self::RuleFired(_) => "rule.fired",
             Self::RuleResolved(_) | Self::RuleClosed { .. } => "rule.resolved",
+            Self::TrackerOpen { .. } => "tracker.open",
         }
     }
 
@@ -328,6 +337,7 @@ impl Notice {
             Kind::Email => serde_json::to_string(&self.mail(id, project, at)),
             Kind::Teams => super::teams::notice(self, project, at),
             Kind::PagerDuty => super::pagerduty::stored(self, id, project, at),
+            Kind::GitHub | Kind::Linear => super::tracker::stored(self, kind, project, at),
         }
     }
 
@@ -338,7 +348,9 @@ impl Notice {
         let line = text::printable(&self.line(project, at), ' ').into_owned();
         let hint = match self {
             Self::MonitorExpiring(e) => e.hint().map(str::to_owned),
-            Self::RuleFired(f) | Self::RuleResolved(f) => Some(f.below()),
+            Self::RuleFired(f) | Self::RuleResolved(f) | Self::TrackerOpen { fired: f, .. } => {
+                Some(f.below())
+            }
             _ => None,
         };
         match hint {
@@ -425,7 +437,9 @@ impl Notice {
             ],
             Self::Test => Vec::new(),
             Self::TestResolved { trigger } => vec![("test_id", trigger.to_string())],
-            Self::RuleFired(f) | Self::RuleResolved(f) => f.details(),
+            Self::RuleFired(f) | Self::RuleResolved(f) | Self::TrackerOpen { fired: f, .. } => {
+                f.details()
+            }
             Self::RuleClosed { firing } => vec![("firing_id", firing.to_string())],
         };
         lines.push(("at", time::rfc3339_ms(at)));
@@ -435,7 +449,9 @@ impl Notice {
     fn webhook<'a>(&'a self, id: i64, project: Option<&'a str>, at: Timestamp) -> Webhook<'a> {
         let (issue, incident) = match self {
             Self::IssueNew(issue) | Self::IssueRegressed(issue) => (Some(issue), None),
-            Self::RuleFired(f) | Self::RuleResolved(f) => (f.subject.issue(), None),
+            Self::RuleFired(f) | Self::RuleResolved(f) | Self::TrackerOpen { fired: f, .. } => {
+                (f.subject.issue(), None)
+            }
             Self::MonitorDown(incident) | Self::MonitorUp(incident) => (None, Some(incident)),
             Self::Feedback { .. }
             | Self::MonitorExpiring(_)
@@ -459,7 +475,9 @@ impl Notice {
             _ => None,
         };
         let fired = match self {
-            Self::RuleFired(f) | Self::RuleResolved(f) => Some(f.as_ref()),
+            Self::RuleFired(f) | Self::RuleResolved(f) | Self::TrackerOpen { fired: f, .. } => {
+                Some(f.as_ref())
+            }
             _ => None,
         };
         let monitor = incident
@@ -500,7 +518,9 @@ impl Notice {
     #[must_use]
     pub fn firing(&self) -> Option<i64> {
         match self {
-            Self::RuleFired(f) | Self::RuleResolved(f) => Some(f.firing.id),
+            Self::RuleFired(f) | Self::RuleResolved(f) | Self::TrackerOpen { fired: f, .. } => {
+                Some(f.firing.id)
+            }
             Self::RuleClosed { firing } => Some(*firing),
             _ => None,
         }
@@ -521,7 +541,9 @@ impl Notice {
     pub(super) fn line(&self, project: Option<&str>, at: Timestamp) -> String {
         let text = match self {
             // Said as the design says it, `shop: "name" fired: ...`.
-            Self::RuleFired(f) => return f.line(project, false),
+            Self::RuleFired(f) | Self::TrackerOpen { fired: f, .. } => {
+                return f.line(project, false);
+            }
             Self::RuleResolved(f) => return f.line(project, true),
             Self::IssueNew(issue) => format!("New issue: {}", cut(&issue.title)),
             Self::IssueRegressed(issue) => format!("Issue regressed: {}", cut(&issue.title)),

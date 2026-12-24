@@ -126,7 +126,10 @@ async fn a_monitor_down_triggers_and_its_up_resolves_the_same_incident() {
             ),
         ]
     );
-    assert_eq!(flush(&c, &through(&fake), AT + 1).await, [Ok(()), Ok(())]);
+    assert_eq!(
+        flush(&c, &through(&fake), AT + 1).await,
+        [Ok(None), Ok(None)]
+    );
     let seen = fake.seen();
     let bodies: Vec<&str> = seen.iter().map(|r| r.body.as_str()).collect();
     assert_eq!(
@@ -169,7 +172,7 @@ async fn a_rule_firing_triggers_with_its_severity_and_link_and_its_end_resolves_
         AT,
     )
     .unwrap();
-    assert_eq!(flush(&c, &through(&fake), AT).await, [Ok(()), Ok(())]);
+    assert_eq!(flush(&c, &through(&fake), AT).await, [Ok(None), Ok(None)]);
     let bodies: Vec<String> = fake.seen().into_iter().map(|r| r.body).collect();
     assert_eq!(
         bodies,
@@ -232,7 +235,7 @@ async fn a_400_fails_the_row_at_once_and_a_429_or_500_is_tried_again() {
     let refused = "PagerDuty answered 400: it refused the event, which no retry can change";
     assert_eq!(
         flush(&c, &transports, next).await,
-        [Err(Failed::for_good(refused)), Ok(())],
+        [Err(Failed::for_good(refused)), Ok(None)],
         "the resolve goes out once the trigger failed"
     );
     assert_eq!(row(&c, 1), (next, Some(next), 3, Some(refused.to_owned())));
@@ -255,8 +258,8 @@ async fn a_send_whose_answer_was_lost_is_sent_again_as_the_same_incident() {
     store::notify(&c, 1, &Notice::MonitorDown(incident()), AT).unwrap();
     // PagerDuty takes the event, and Davy stops before it stores that.
     let due = store::due(&c, AT, &public_url(), true).unwrap();
-    assert_eq!(send(&transports, &due[0], AT).await, Ok(()));
-    assert_eq!(flush(&c, &transports, AT).await, [Ok(())]);
+    assert_eq!(send(&transports, &due[0], AT).await, Ok(None));
+    assert_eq!(flush(&c, &transports, AT).await, [Ok(None)]);
     let events: Vec<(String, String)> = fake
         .seen()
         .iter()
@@ -344,7 +347,7 @@ async fn a_channel_with_no_key_fails_its_row_and_the_other_channels_still_send()
     let bad = Failed::for_good(format!("pagerduty channel {edited} has no valid key"));
     assert_eq!(
         flush(&c, &through(&fake), AT).await,
-        [Err(no_key.clone()), Err(bad.clone()), Ok(())]
+        [Err(no_key.clone()), Err(bad.clone()), Ok(None)]
     );
     assert_eq!(row(&c, 1), (AT, Some(AT), 1, Some(no_key.error)));
     assert_eq!(row(&c, 2), (AT, Some(AT), 1, Some(bad.error)));
@@ -370,7 +373,7 @@ async fn a_channel_test_opens_one_incident_and_closes_it() {
             ),
         ]
     );
-    assert_eq!(flush(&c, &through(&fake), AT).await, [Ok(()), Ok(())]);
+    assert_eq!(flush(&c, &through(&fake), AT).await, [Ok(None), Ok(None)]);
     let bodies: Vec<String> = fake.seen().into_iter().map(|r| r.body).collect();
     assert_eq!(
         bodies,

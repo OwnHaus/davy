@@ -57,7 +57,9 @@ pub fn render(c: &Connection, due: &mut Due, kind: Kind, now: i64) -> Result<()>
             card.words(&line);
             card.render()?
         }
-        Kind::PagerDuty => anyhow::bail!("a PagerDuty channel takes no monitor digest"),
+        Kind::PagerDuty | Kind::GitHub | Kind::Linear => {
+            anyhow::bail!("a PagerDuty, GitHub or Linear channel takes no monitor digest")
+        }
     };
     Ok(())
 }

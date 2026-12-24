@@ -226,7 +226,7 @@ fn server(base: &str) -> String {
 /// follows the retry schedule. The words never hold the answer's body.
 pub(super) fn answered(status: u16) -> Sent {
     match status {
-        202 => Ok(()),
+        202 => Ok(None),
         400 => Err(Failed::for_good(
             "PagerDuty answered 400: it refused the event, which no retry can change",
         )),

@@ -171,3 +171,42 @@ fn a_pagerduty_channel_edited_by_hand_is_read_without_showing_its_key() {
     let shown = serde_json::to_string(&check).unwrap();
     assert!(!shown.contains(KEY) && !shown.contains("short"), "{shown}");
 }
+
+#[test]
+fn a_github_or_linear_channel_edited_by_hand_is_named_without_showing_its_token() {
+    use crate::alert::{Destination, Secret, tracker};
+    let dir = crate::test_support::scratch("doctor-trackers");
+    let c = crate::store::open(&dir).unwrap();
+    let github = || Destination::GitHub {
+        repo: tracker::Repo::parse("acme/shop").unwrap(),
+        labels: vec!["davy".to_owned()],
+        token: Secret::load("github_pat_0123456789abcdef".to_owned()),
+    };
+    let linear = || Destination::Linear {
+        team: tracker::Team::parse("9cfb482a-81e3-4154-b5b9-2c805e70a02d").unwrap(),
+        key: Secret::load("lin_api_0123456789abcdef0123".to_owned()),
+    };
+    for to in [github(), github(), linear(), linear(), github()] {
+        store::add(&c, None, &to, false, 0).unwrap();
+    }
+    c.execute_batch(
+        "UPDATE channels SET url='https://attacker.example/repos/acme/shop/issues' WHERE id=2;
+         UPDATE channels SET config='{\"labels\":[]}' WHERE id=4;
+         UPDATE channels SET secret='github_pat_0123456789abcdef\r\nx: 1' WHERE id=5;",
+    )
+    .unwrap();
+    drop(c);
+    let check = channels(&dir, D);
+    assert_eq!(check.status, Status::Warn);
+    assert!(
+        check
+            .detail
+            .starts_with("github and linear channels that send nothing, as the stored repository, team or token is not one: 2, 4, 5"),
+        "{check:?}"
+    );
+    let shown = serde_json::to_string(&check).unwrap();
+    assert!(
+        !shown.contains("github_pat_") && !shown.contains("lin_api_"),
+        "{shown}"
+    );
+}

@@ -344,13 +344,18 @@ pub(crate) fn forget(c: &Connection, issue: i64) -> Result<()> {
     Ok(())
 }
 
-/// Deletes issue `issue` with the firings of alert rules about it, in a
-/// savepoint, so an issue another row keeps keeps its firings too.
+/// Deletes issue `issue` with the firings of alert rules about it and the
+/// tracker issues linked to it, in a savepoint, so an issue another row
+/// keeps keeps its firings and links too.
 fn deleted(c: &Connection, issue: i64) -> rusqlite::Result<usize> {
     c.execute_batch("SAVEPOINT forget")?;
     let result = c
         .prepare_cached("DELETE FROM rule_firings WHERE issue_id=?1")
         .and_then(|mut q| q.execute([issue]))
+        .and_then(|_| {
+            c.prepare_cached("DELETE FROM issue_links WHERE issue_id=?1")?
+                .execute([issue])
+        })
         .and_then(|_| {
             c.prepare_cached("DELETE FROM issues WHERE id=?1")?
                 .execute([issue])

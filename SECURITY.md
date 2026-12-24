@@ -16,6 +16,8 @@ Before 1.0 only the latest release gets security fixes. See `RELEASING.md`.
 
 Davy stores error events, logs and source maps. Ingest scrubs sensitive keys, credential patterns, issuer-prefixed Luhn-valid cards and standalone IP addresses by default. Scrubbing runs before queueing, grouping, storage or indexing. E-mail and personal identity filtering are opt-in. Each project can add sensitive keys, which apply even with the built-in key class off, and the operator can disable individual classes with the CLI. Keys are compared after look-alike letters fold to ASCII. Existing records and admin-uploaded source maps are not rewritten. Pattern filtering cannot recognize arbitrary encodings or natural-language personal information. Davy assumes its operator controls the machine and the data directory. It defends the network side.
 
+What leaves the server to a GitHub or Linear channel, once a person adds one and a rule names it: for each issue that fires the rule, one ticket with the issue's title and culprit, its id, level and release, the project's slug, the rule's name and numbers, a link to the issue in Davy, and for GitHub a marker that is a hash of ids. No stack, event payload, user id or log line goes, and the token or API key goes only to `api.github.com` or `api.linear.app`. The ticket is as visible as the repository or team is, so a public repository makes those fields public. Details are in `docs/design.md` under "Alert rules and integrations".
+
 ## Threat model
 
 Every byte that arrives over the network is hostile until a parser accepts it. Davy defends against:
