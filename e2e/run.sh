@@ -821,6 +821,51 @@ node "$ROOT/e2e/compare.mjs" check "$BIN" "$CP" "$URL" "$TOKEN" || { cat "$SCRAT
 (cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$CP" pnpm exec playwright test compare.spec.ts --reporter=line --output "$SCRATCH/playwright-compare") || { cat "$SCRATCH/compare.log"; exit 1; }
 kill "$PID"; wait "$PID" || true; PID=''
 echo 'compare: verified two releases side by side with their changes against the baseline, the two newest picked, environments, projects, services and a span attribute, a value given twice, a cohort that matched nothing, a refusal, a cut and a 429, errored and crashed users, the note of cold spans read and of their stop, the navigation link and the link from an issue to its two newest releases, and axe in both schemes'
+# The rules pages with --unstable-rules: shop has two webhook channels to a
+# closed local port and a GitHub one, which nothing here sends to, a draft
+# that fires on shop's two new issues, a paused rule and a draft log.count
+# rule; kiosk has none. rules.spec.ts reads and changes them in a browser,
+# then checks the same server without the flag has no page, link or API.
+RL="$SCRATCH/rules"
+"$BIN" setup --data "$RL" --public-url "$URL" --listen "127.0.0.1:$PORT" >/dev/null
+RL_DSN=$("$BIN" project create shop --data "$RL" --public-url "$URL")
+"$BIN" project create kiosk --data "$RL" --public-url "$URL" >/dev/null
+RL_KEY=$(printf '%s' "$RL_DSN" | sed -E 's#^http://([0-9a-f]+)@.*#\1#')
+"$BIN" channel add webhook http://127.0.0.1:9/first --project shop --data "$RL" >/dev/null
+"$BIN" channel add webhook http://127.0.0.1:9/second --project shop --data "$RL" >/dev/null
+umask 077; printf 'github_pat_0123456789abcdef\n' >"$SCRATCH/github.key"; umask 022
+"$BIN" channel add github acme/shop --key-file "$SCRATCH/github.key" --project shop --unstable-rules --data "$RL" >/dev/null
+"$BIN" rule add --unstable-rules --data "$RL" --project shop --name 'new errors' --when issue.new --level error --draft >/dev/null
+"$BIN" rule add --unstable-rules --data "$RL" --project shop --name 'checkout storm' --when issue.frequency --threshold 3 --window 10m --to 1 >/dev/null
+"$BIN" rule pause --unstable-rules --data "$RL" 2 >/dev/null
+"$BIN" rule add --unstable-rules --data "$RL" --project shop --name 'timeouts in logs' --when log.count --query timeout --threshold 50 --window 5m --draft >/dev/null
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$RL" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-rules --no-self-report >"$SCRATCH/rules.log" 2>&1 &
+PID=$!
+for i in {1..100}; do
+  if curl -s -o /dev/null "$URL/"; then break; fi
+  sleep 0.1
+done
+for message in 'TypeError: cart is undefined' 'Timeout reading orders'; do
+  curl -fsS -o /dev/null -H 'Content-Type: application/json' -H "X-Sentry-Auth: Sentry sentry_key=$RL_KEY, sentry_version=7" \
+    --data-binary "{\"level\":\"error\",\"message\":\"$message\",\"culprit\":\"checkout\"}" "$URL/api/1/store/"
+done
+# The draft records a firing per new issue once the writer commits it.
+for i in {1..100}; do
+  "$BIN" rule show --unstable-rules --data "$RL" 1 2>/dev/null | grep -q 'fired 2 in 24 h' && break
+  if [ "$i" = 100 ]; then echo 'rules: the draft did not fire on the two new issues in 20 s' >&2; cat "$SCRATCH/rules.log" >&2; exit 1; fi
+  sleep 0.2
+done
+(cd "$ROOT/e2e" && DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$RL" pnpm exec playwright test rules.spec.ts --reporter=line --output "$SCRATCH/playwright-rules") || { cat "$SCRATCH/rules.log"; exit 1; }
+kill "$PID"; wait "$PID" || true; PID=''
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$RL" --listen "127.0.0.1:$PORT" --public-url "$URL" --no-self-report >>"$SCRATCH/rules.log" 2>&1 &
+PID=$!
+for i in {1..100}; do
+  if curl -s -o /dev/null "$URL/"; then break; fi
+  sleep 0.1
+done
+(cd "$ROOT/e2e" && DAVY_RULES=off DAVY_BIN="$BIN" DAVY_URL="$URL" DAVY_DATA="$RL" pnpm exec playwright test rules.spec.ts --reporter=line --output "$SCRATCH/playwright-rules-off") || { cat "$SCRATCH/rules.log"; exit 1; }
+kill "$PID"; wait "$PID" || true; PID=''
+echo 'rules: verified the list of every project'"'"'s rules and an empty project, a draft with what it would have sent, Make live with its channels and focus back on Cancel, Escape and success, a log count offered no tracker, a draft whose removal stopped half way, Pause and Resume with a ledger row each, a ticket opened by hand after a question and one forgotten, a ticket that failed for good, a refusal in the ledger, no page, link or API without --unstable-rules, and axe in both schemes'
 # Traces end to end: an app with the Sentry SDK serves a request that
 # fails in its database span, with a log line inside, and an OTLP exporter
 # sends a trace two days old. traces.mjs reads them over MCP, the CLI and
