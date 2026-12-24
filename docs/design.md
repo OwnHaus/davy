@@ -4407,7 +4407,128 @@ No test sleeps or waits on wall time: the clock is a parameter of the window and
 
 ## Release and environment as span fast fields
 
-Planned, not yet designed. Step 4 of "Comparing cohorts" measured a release cohort on a hot day of 5M spans at 1.2 s, as each candidate span's stored document is read for its attribute, and cold days slower with the cohorts' terms than without them ("Cost bounds" there). `sentry.release` and `sentry.environment`, which every span carries by contract ("Field mapping"), become fast fields of the day index and columns of the cold frame, as `service` is, so a comparison, `span_stats` by either and a filter on either read ordinals and no stored document. The design settles the change of the day schema and what reads the days written before it, the cardinality a release field holds, and the numbers measured again with `examples/span_query.rs`.
+Step 4 of "Comparing cohorts" measured a release cohort on a hot day of 5M spans at 1.2 s, as each candidate span's stored document is read for its attribute, and cold days slower with the cohorts' terms than without them ("Cost bounds" there). `sentry.release` and `sentry.environment`, which every span carries by contract ("Field mapping"), become fast fields of the day index and columns of the cold frame, as `service` is, so a comparison, `span_stats` by either and a filter on either read ordinals and no stored document. Days written before the change are read as they are today, never rewritten, and answer the same.
+
+### What an operator gets
+
+- `compare_cohorts` by release or environment over a hot day written after the upgrade answers in about a tenth of the time, and a release given as a commit hash no longer reads every span of the window. Its answers do not change: the tally already keeps a cohort's spans byte for byte, so matching cohorts exactly by term finds the same spans.
+- `span_stats` takes `by: "release"` and `by: "environment"`, and `attributes.sentry.release` and `attributes.sentry.environment` give the same answer at the same speed, so an agent that knows only the attribute path is not slowed.
+- The span query language takes `release:` and `environment:` as it takes `service:`, a whole value in exact case, in `search_spans`, `span_stats` and `davy traces` alike.
+- Nothing to run at the upgrade. Days written before it are read through the attributes as today, with the same answers, until they turn cold or leave retention.
+
+### The value
+
+`traces::tags::release(attrs)` and `traces::tags::environment(attrs)` give the text a span's group has today in `span_stats` by `attributes.sentry.release`. They take `logs::aggregate::attribute` of the merged span and resource attributes, a string as it is and a number, a bool or an array as its JSON text, and cut it themselves to `MAX_VALUE_CHARS` (200 characters) on a character boundary, as `query_stats_tally::cut` does, since `attribute` returns the value uncut. No trimming and no case folding, as a release is an identifier and `1.5.0` and `1.5.0 ` are two deploys to the SDK that sent them. An absent attribute or a JSON `null` gives no value, and the span has no term in the field, so `missing` and a filter agree. The empty string is a value, the empty term, as `span_stats` groups it today. One function feeds the writer, the cold conversion and every read of a day or block without the fields, so none can disagree on a value.
+
+Ingest already cuts an attribute's text to `MAX_TEXT` (8 KiB). The 200-character cut is applied on top for the fields only, so the stored attributes keep the whole value and `get_trace` shows it. Two releases that share their first 200 characters are one group, as they are in `span_stats` today.
+
+### The day schema
+
+Two fields are appended to `traces::store::schema()` after `rate`, so the field ids of every day written before keep their meaning:
+
+| Field | Type | Options |
+|---|---|---|
+| `release` | text | `STRING \| FAST`, raw tokenizer |
+| `environment` | text | `STRING \| FAST`, raw tokenizer |
+
+- `STRING` indexes the whole value as one term, so a filter is a `TermQuery` and a cohort a set of terms. `FAST` gives a column of ordinals into a sorted dictionary per segment, read by `query_stats_read::texts` as `service` is, with its `Slots` cache of 4,096 ordinals.
+- Not `STORED`: the stored attributes hold the value, and a second copy would add an estimated 10 bytes per span to the doc store for nothing a read needs.
+- The writer looks the fields up per day as it looks up `rate` (`index.schema().get_field(RELEASE).ok()`), and `traces::store::document` adds them only when the day's schema has them. `open_day` opens an existing day with the schema on disk, so a server upgraded at 15:00 keeps writing today's day without the fields, and the fields start at the next UTC day. A test asserts a day created by the old schema takes spans after the upgrade and is read through the attributes.
+- `traces::store::rated_untagged()`, the schema up to `rate`, writes a day without the fields for `examples/span_query.rs` and the tests, beside `unrated()`, the schema before `rate`, which the tests keep.
+
+### The cold frame
+
+`cold_format::VERSION` goes to 3, and a block header gains the bit `TAGS` (8). A block with it holds two more columns in its columns frame after `rate`: `release` and `environment`, each a list of `Option<String>` encoded as `service` is, a varint of the length plus one per row, 0 for none, then the bytes. `cold_block::Columns` gains `releases` and `environments`, both `Option<Vec<Option<String>>>`, `None` for a block without the bit.
+
+- `TAGS`, like `RATES`, is a bit of any kind of block, so `BlockKind::allows` and `Columns::check` mask it as they mask `RATES`. `ROW_FIXED` counts five string lengths in place of three, `Builder::columns_raw` the two new columns, and `fits` the two values in its strings, so a block of the longest values still fits `MAX_FRAME_BYTES`.
+- The cold conversion fills both columns from `traces::tags` of each row's stored attributes, for every hot day it converts, whatever schema the day had. So once a day written before the upgrade turns cold, it reads as fast as one written after, and the mixed period of hot days ends after `--hot-days` days.
+- The reader takes versions 1 to 3. A v1 or v2 file is read as today. An older Davy refuses a v3 file by its head, as v1 Davy refuses v2.
+- A typical release is one of a few values per block, so zstd brings the two columns to well under a byte per span. Estimated, to be measured in the last step but one.
+
+### Days and blocks without the fields
+
+No day is rewritten. A read decides per hot day and per cold block what it holds, never once per call.
+
+- **Hot days.** tantivy 0.27 looks a field up by its id in the schema's list (`Schema::get_field_entry`), so a query naming a field past a day's last one panics with an index out of bounds rather than matching nothing. `query_text::Matcher` therefore compiles two queries from the one text, one for a day with the fields and one for a day without, and each read takes the one for `searcher.schema().get_field(RELEASE)`, where `query_search::day_query` and the `span_stats` hot read take `m.query()` today. A day with the fields reads them. On a day without, `release:X` is a `traces::tags::Exact` query, a tantivy `Query` whose `Weight` gives a scorer over the documents of the leaf's quoted phrase `attributes.sentry\.release:"X"`, or over every document of the segment when `X` has no word the analyzer keeps (`query_cohort::phrase` returns `None`), and which yields a document only when `traces::tags` of its stored attributes equals `X`. The scorer is exact, so the leaf stays correct under `NOT` and `OR`, as a matching row and only it is yielded, and `search_spans` ranks it in `Top` under the limit and `query_deadline::each` cuts it by the budget like any other query. A group on such a day reads `query_stats_read::attributes` as today.
+- **Cold blocks.** A block with `TAGS` reads the columns. A block without has no column to read, so a `span_stats` by release or environment over it reads its rows, as `By::Attribute` does today, where the column path is chosen per block and not once per call (`query_stats_read::cold`). `Hints` cannot decide `release` or `environment` for its rows, so `has_hints` lets them through and the block is not `whole`: its rows go through the index in memory, where `stored_document` adds both fields from `traces::tags` of the row's attributes, so `release:X` matches there as on a block with the columns. A filter that is no hint, such as `release:A OR release:B`, reads the same way on both kinds of block.
+- **A hot day downgraded and upgraded again.** A day the new Davy created keeps both fields on disk. An older Davy run on it writes its spans without the terms, as it knows only its own schema. After the upgrade back, those spans have no release or environment in the fields: a filter misses them and a group counts them as `missing`, until the day turns cold and the conversion fills the columns from the stored attributes. The upgrade note says so, and that downgrading a day back to the previous release costs it the fields of what was written meanwhile, while it is hot. Reads do not try to detect such spans, as no per-document mark tells them apart.
+- So every answer is the same whether a day is without the fields, with them, cold or from the store, which a test asserts for `span_stats`, `search_spans` and `compare_cohorts` over a window of all four.
+
+Rewriting the old days was considered and rejected. A hot day turns cold within `--hot-days`, which fills the columns for free, and a rewrite would hold the trace gate for minutes per day of 5M spans while the backup and the retention sweep wait on it. Old cold files leave by retention, which removes whole files and stubs and rewrites no block (`cold_retention::cut_cold`). An optional `davy traces reindex` command is out of scope until a deployment shows days that stay without the fields for longer than its retention.
+
+### Cardinality
+
+- A release is expected to hold tens to thousands of values a day, and an environment a handful. Neither field is capped at write: the cost of a value is its bytes in the term dictionary and the column dictionary of each segment it is in, once per segment, and the span quota (5M spans a day by default) and the 200-character cut bound the worst case, a distinct value per span, to about 1 GB of dictionary a day, an estimate (5M spans of 200 bytes). Today the same span already holds the value up to 8 KiB in its stored attributes and its JSON index, which cost more.
+- The measuring step writes a day of 1M spans each with its own 40-character release. The design holds if it costs no more than 100 bytes per span over a day of 4 releases and ingest slows by no more than the 5% of "Measuring". If it misses either, the writer gains a per-day cap on distinct values: past it a span gets no term, and a read of the field on that day goes through the attributes as a day without the fields does, so answers stay the same and only that day is slow.
+- Reads are bounded as they are today. `span_stats` keeps at most 1,000 groups (`MAX_GROUPS`) by Space-Saving and says `capped` past them, `Slots` caches at most 4,096 ordinals per segment and looks up the rest, the comparison holds 6 values and the builder lists 50.
+- A sentinel value past N distinct releases a day was considered and rejected: the quota already bounds the abuse, a sentinel would make `span_stats` disagree with the stored attributes, and a project with thousands of releases a day is a real shape (a release per pull request preview).
+
+### Queries
+
+- **`compare_cohorts`.** `compare::spans::by` maps `release` and `environment` to `By::Release` and `By::Environment` in place of `By::Attribute`. The cohort filter is a set of terms on the field, built by `query_cohort::tree` from the same list as the groups, so a commit hash finds its spans by term. On a day without the fields it is the `Exact` leaf per value, and the tally stays as it is.
+- **`span_stats` by.** `By::parse` takes `release` and `environment`, and routes `attributes.sentry.release`, `attributes.sentry\.release` and the environment's two spellings to the same `By`, as `parse` reads `\.` as `.`, so every spelling answers byte for byte the same. The hot read goes through `texts(seg, w, field, tally)`, the cold read through `Column::Release` and `Column::Environment` beside `Column::Service` on a block with `TAGS`.
+- **Filters.** `query_text::Matcher` takes `release:` and `environment:` as fields of whole values in exact case, as it takes `service:`. `refuse` refuses `*` in them and a value of more than 200 characters, naming the limit, as `compare_cohorts` refuses a release past `MAX_RELEASE`: a value that long matches no term. `Hints` gains `release` and `environment`, from the top-level `AND` leaves only, as every hint is, so a cold block with `TAGS` narrows its rows by the column before any row goes through the index in memory, and a query of hints alone stays `whole` on such a block.
+- **`search_spans` and `get_trace`.** `search_spans` takes the filters in its query. `get_trace` and the stored spans are unchanged: the fields are not stored, and the attributes still show the whole value.
+- **`compare/values`.** The service list stays as it is. Release and environment lists keep reading SQLite, which knows the releases first seen in errors and sessions.
+
+### MCP tools and CLI
+
+- `span_stats` lists `release` and `environment` among the forms of `by`, and its refusal for a bad `by` names them. The query text of `search_spans`, `span_stats` and `davy traces` carries the filters, so no tool or flag gains an argument.
+- `schema` lists the two fields and says a day written before the upgrade answers the same, slower.
+- `compare_cohorts` keeps its arguments and answer. Only its speed changes.
+
+### Backup, restore and cold upload
+
+Backups, the uploader and stubs copy files as they are, so the fields go with them, a stub (`.dsr`) of a v3 file says v3 by the head and footer it copies, and a restore from before the upgrade gives days without the fields, read through the attributes.
+
+### Measuring
+
+`examples/span_query.rs` gains a mode that writes the corpus with `rated_untagged()`, and its `cohorts()` reads through `By::Release`, so one build measures the old path and the new one on the same data. Each run prints the table of "Cost bounds" in "Comparing cohorts", and `examples/span_ingest.rs` measures the writer. The numbers the change must hit are estimates from the measured times of today's paths, on the same M2 Max:
+
+| Read | Today, measured | Target, estimated |
+|---|---|---|
+| yesterday hot, two releases | 1,185 ms | 100 ms or less |
+| yesterday hot, a release and a hash | 1,631 ms | 100 ms or less |
+| all 8 hot, either | 2,844 and 3,907 ms | 250 ms or less |
+| all 8 hot, yesterday without the fields, either | 2,844 and 3,907 ms | yesterday as today, the 7 others within 150 ms |
+| the week cold on disk, either | 2,356 and 332 ms | 400 ms or less |
+| days without the fields, any read | as above | the same answers, no slower |
+
+- The hot targets are of days written with the fields. The hot target follows from `span_stats` by name over the hot day's 500,000 segments, 93 ms through the same `texts` path, as a cohort read is a term set narrowing the same segments and a fast-field lookup per span. The mixed row is the window of the upgrade's first week, where the day without the fields reads as today.
+- The cold target follows from the 332 ms of the hash case. That case builds no tree, so it reads every row of the week with its attributes frame and groups by `By::Attribute` without the index in memory. Reading the columns frame alone, without the attributes frame, does no more for either cohort.
+- The hot index may grow by at most 4 bytes per span, about 3% of 116.7, and the cold files by at most 0.5 bytes per span of 20.7. Ingest may slow by at most 5%.
+
+### Out of scope
+
+- Other attributes as fast fields, such as `http.route` or a field a project chooses. Each would be a schema change like this one, and none has a measured need.
+- `release` and `environment` arguments on `search_spans` and `span_stats`, and `--release` and `--environment` on `davy traces`. The query language covers them, and they can follow without a schema change.
+- Rewriting days without the fields, and a `davy traces reindex` command.
+- Fast fields for logs. A log line has no release by contract.
+
+### Implementation plan
+
+Each step is one commit and ends in a check that passes. No flag gates the steps: a day written with the fields reads the same as one without through every reader, which each step's tests assert, so `main` stays releasable between them. The code goes in `src/traces/tags.rs` and the files named per step, each with its test file.
+
+1. **The value.** `traces::tags::release` and `traces::tags::environment` with their own cut. Ends in table-driven tests of a string, a number, a bool, an array, a `null`, an absent key, the empty string, a resource attribute, and a value of 214 characters cut to 200 on a character boundary in a multi-byte script, and a test that the empty string is indexed and found as the empty term under the raw tokenizer.
+2. **The day schema.** The two fields after `rate`, `rated_untagged()` for tests, and the writer adding them only to a day that has them. Ends in tests that a new day holds the terms and the columns, that a day without them opened after the upgrade takes spans without them, and that the field ids of every field up to `rate` are unchanged.
+3. **The cold frame.** Version 3 with `TAGS`, `allows` and `Columns::check` masking it, `ROW_FIXED`, `columns_raw` and `fits` counting the two strings, the conversion filling the columns from stored attributes, v1 and v2 still read. Ends in tests of a round trip, of a block of 200-character values filled to `MAX_FRAME_BYTES`, of a day without the fields converted with its columns filled, of a v2 file read as before, and of a stub of a v3 file read from a store.
+4. **Span stats by release and environment.** `By::Release` and `By::Environment`, hot by the field or the attributes per day and cold by the column or the rows per block, and the attribute paths routed to them. Ends in tests that the four kinds of day give byte-for-byte the same answer for every spelling, `attributes.sentry\.release` included, with numbers, bools and arrays as values, `capped` past 1,000 releases, and the empty release as its own group.
+5. **A matcher per kind of day.** `Matcher` compiles a query for days with the fields and one for days without, and `day_query`, the `span_stats` hot read and the cohort read take the one each searcher's schema asks for. Ends in a test of a window holding a day of each kind, which panics without the choice.
+6. **Filters.** `release:` and `environment:` in the query language, the refusals, `Hints`, the `Exact` query on days without the fields, and the fields in `stored_document`. Ends in tests, on a hot day with the fields, one without, a v2 cold block and a v3 one, that `release:"1.5"` finds no `1.5.0`, that `NOT release:"1.5"` keeps `1.5.0`, that `release:A OR name:B` finds both, that a value with no word is found, that a v2 block answers a `release:` hint and `release:A OR release:B`, and that `search_spans` keeps its limit and order; that a hash is found by term on a day with the fields, that `*` and 201 characters are refused, that a block with `TAGS` is narrowed before the index in memory, and that an unsealed day both hot with the fields and cold in a v2 file answers as one day.
+7. **Cohorts.** `compare::spans::by` maps to the new `By`, and `query_cohort::tree` builds the term set or the `Exact` leaves per day. Ends in the "Comparing cohorts" step 4 tests passing unchanged, and a test of a window of a day without the fields and one with them answering as one of two days with them.
+8. **MCP.** The forms of `by` and their refusal in `span_stats`, and the fields in `schema`. Ends in a test per form and refusal, and the calls in `e2e/mcp.mjs`.
+9. **Measure.** The `rated_untagged()` mode of `examples/span_query.rs`, the run before and after, `examples/span_ingest.rs`, and the day of 1M distinct releases, with the measured numbers written into "Measuring" in place of the targets, and the spans row of "Cost bounds" in "Comparing cohorts" updated. A number that misses its target is written as measured, and the step says what was changed or why the target was wrong. A day of distinct releases that misses its bound adds the per-day cap of "Cardinality" in this step.
+10. **Docs.** README, CHANGELOG with the upgrade note on cold format 3, a downgrade after a cold conversion (the cold files of the days after the upgrade removed or restored from a backup taken before) and a downgrade on a hot day, and "Storage" in "Traces" with the two fields. Ends in `e2e/run.sh` passing.
+
+### Settled questions
+
+- Two fields, `release` and `environment`, `STRING | FAST`, not stored, appended after `rate`. The value is the text `span_stats` groups today, cut to 200 characters by `traces::tags`, never trimmed or folded.
+- Old days are not rewritten. Each hot day and cold block is read by what it holds, through a query compiled for its kind, and one without the fields answers the same through the attributes, exactly, under `NOT` and `OR` too. The mixed period of hot days ends with `--hot-days`, as the cold conversion fills the columns.
+- Cold format 3 with the header bit `TAGS`. An older Davy refuses it, as it refuses any newer format.
+- No write cap on distinct values unless the measuring step shows one is needed. The quota and the cut bound the cost, and reads keep their caps.
+- `attributes.sentry.release` and `attributes.sentry.environment` route to the fields, so there is one answer and one speed for every spelling.
+- A filter on either is a whole value in exact case, as `service` is, and a value past 200 characters is refused. Word search inside a release stays available through the attribute.
+- The targets are estimates until the measuring step measures them.
 
 ## Alert rules and integrations
 
