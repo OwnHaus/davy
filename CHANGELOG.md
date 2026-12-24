@@ -8,6 +8,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 - Schema version 43 adds `rules`, `rule_targets` and `rule_firings`, and the columns `notifications.firing_id` and `channels.issues`, which alert rules will use. They stay empty until alert rules are finished, and the `sql` tool can read them. The upgrade adds empty tables and columns with defaults, so it reads no stored row and takes no time.
 - Schema version 44 adds `issue_links` and the column `channels.config`, which alert rules will use. They stay empty until alert rules are finished, and the `sql` tool can read them. The upgrade adds an empty table and a nullable column, so it reads no stored row and takes no time.
+- Schema version 45 adds `issue_link_rounds`, which alert rules will use. It stays empty until alert rules are finished, and the `sql` tool can read it. The upgrade adds an empty table, so it reads no stored row and takes no time.
 
 ### Fixed
 

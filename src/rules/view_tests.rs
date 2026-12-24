@@ -9,6 +9,26 @@ fn condition(kind: &str, v: serde_json::Value) -> Condition {
     Condition::parse(kind, serde_json::from_value(v).unwrap()).unwrap()
 }
 
+/// The deliveries of the firing in the example: both sent.
+fn sent_to_slack_and_linear() -> Vec<Delivery> {
+    vec![
+        Delivery {
+            channel: 3,
+            kind: "slack",
+            state: Delivered::Sent,
+            attempts: 1,
+            last_error: None,
+        },
+        Delivery {
+            channel: 7,
+            kind: "linear",
+            state: Delivered::Sent,
+            attempts: 1,
+            last_error: None,
+        },
+    ]
+}
+
 #[test]
 fn the_answer_of_rules_reads_as_the_design_shows_it() {
     let frequency = condition(
@@ -57,24 +77,10 @@ fn the_answer_of_rules_reads_as_the_design_shows_it() {
                 title: "TypeError: cart is undefined".into(),
             }),
             read: Read::of(&frequency, OPENED),
-            deliveries: vec![
-                Delivery {
-                    channel: 3,
-                    kind: "slack",
-                    state: Delivered::Sent,
-                    attempts: 1,
-                    last_error: None,
-                },
-                Delivery {
-                    channel: 7,
-                    kind: "linear",
-                    state: Delivered::Sent,
-                    attempts: 1,
-                    last_error: None,
-                },
-            ],
+            deliveries: sent_to_slack_and_linear(),
             link: Some("https://linear.app/acme/issue/ENG-482".into()),
         }],
+        firings_shown: 20,
     };
     assert_eq!(
         serde_json::to_value(&detail).unwrap(),
@@ -89,7 +95,8 @@ fn the_answer_of_rules_reads_as_the_design_shows_it() {
            "read": {"since": "2026-12-18T10:22:00Z", "until": "2026-12-18T10:32:00Z"},
            "deliveries": [{"channel": 3, "kind": "slack", "state": "sent", "attempts": 1},
                           {"channel": 7, "kind": "linear", "state": "sent", "attempts": 1}],
-           "link": "https://linear.app/acme/issue/ENG-482"}]})
+           "link": "https://linear.app/acme/issue/ENG-482"}],
+         "firings_shown": 20})
     );
 }
 

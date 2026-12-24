@@ -418,6 +418,9 @@ pub enum Job {
     Rules(crate::rules::apply::Found),
     /// An agent's change to alert rules over MCP.
     RuleAgent(crate::rules::agent::Job),
+    /// A person's change to an alert rule or an issue's ticket from the
+    /// web UI, always inside [`Job::Recorded`].
+    RulePerson(crate::rules::person::Job),
 }
 impl Job {
     /// The project a job from a client writes to, which the writer skips
@@ -534,8 +537,10 @@ fn recorded<'a>(
     let outcome = apply(c, job, latest, issues)?;
     let mut row = found.of_result(&outcome);
     row.destructive &= outcome.is_ok();
-    if let Job::RuleAgent(job) = job {
-        crate::rules::agent::noted(job, &mut row);
+    match job {
+        Job::RuleAgent(job) => crate::rules::agent::noted(job, &mut row),
+        Job::RulePerson(job) => crate::rules::person::noted(job, &mut row),
+        _ => {}
     }
     crate::ledger::add(c, &row)?;
     Ok(outcome)
@@ -590,6 +595,7 @@ fn run<'a>(
         Job::Quota(flush) => Ok(Ok(crate::quota::write(c, flush)?)),
         Job::Rules(found) => Ok(Ok(rules::apply(c, found, issues.rules.as_ref())?)),
         Job::RuleAgent(job) => crate::rules::agent::apply(c, job),
+        Job::RulePerson(job) => crate::rules::person::apply(c, job, crate::time::now_ms()),
         Job::Check {
             monitor,
             at,

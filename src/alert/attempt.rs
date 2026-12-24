@@ -127,7 +127,7 @@ fn attempted(c: &Connection, id: i64, at: Timestamp, result: &Sent) -> Result<()
             params![id, attempts, at.saturating_add(wait), error],
         )?;
     } else {
-        tracker::abandoned(c, id)?;
+        tracker::abandoned(c, id, at, &error)?;
         c.execute(
             "UPDATE notifications SET attempts=?2,failed_at=?3,last_error=?4 WHERE id=?1",
             params![id, attempts, at, error],

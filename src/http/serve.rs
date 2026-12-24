@@ -527,6 +527,7 @@ fn reached(
         shared.clone(),
         oidc,
         status.clone(),
+        rules,
     )?;
     let admin = admin_routes(
         data,

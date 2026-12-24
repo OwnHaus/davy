@@ -155,10 +155,11 @@ const RULE_GONE: [&str; 2] = [
 ];
 const ISSUES: &str = "SELECT id FROM issues WHERE project_id=?1 LIMIT ?2";
 /// What goes with issue ?1 before the issue: [`issues`] runs these in turn.
-const ISSUE_ROWS: [&str; 7] = [
+const ISSUE_ROWS: [&str; 8] = [
     "UPDATE user_feedback SET issue_id=NULL WHERE issue_id=?1",
     "DELETE FROM rule_firings WHERE issue_id=?1",
     "DELETE FROM issue_links WHERE issue_id=?1",
+    "DELETE FROM issue_link_rounds WHERE issue_id=?1",
     "DELETE FROM issue_hourly WHERE issue_id=?1",
     "DELETE FROM issue_days WHERE issue_id=?1",
     "DELETE FROM issue_tags WHERE issue_id=?1",

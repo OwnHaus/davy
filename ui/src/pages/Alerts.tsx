@@ -13,7 +13,8 @@ const route = getRouteApi("/alerts");
 
 const KEYS: KeyHint[] = [];
 
-const KINDS: Record<Kind, string> = { webhook: "Webhook", slack: "Slack", email: "E-mail", teams: "Teams", pagerduty: "PagerDuty", github: "GitHub", linear: "Linear" };
+/** A channel kind as people name it. */
+export const KINDS: Record<Kind, string> = { webhook: "Webhook", slack: "Slack", email: "E-mail", teams: "Teams", pagerduty: "PagerDuty", github: "GitHub", linear: "Linear" };
 
 export function Alerts() {
   const { channel } = route.useSearch();

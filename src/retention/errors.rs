@@ -357,6 +357,10 @@ fn deleted(c: &Connection, issue: i64) -> rusqlite::Result<usize> {
                 .execute([issue])
         })
         .and_then(|_| {
+            c.prepare_cached("DELETE FROM issue_link_rounds WHERE issue_id=?1")?
+                .execute([issue])
+        })
+        .and_then(|_| {
             c.prepare_cached("DELETE FROM issues WHERE id=?1")?
                 .execute([issue])
         });

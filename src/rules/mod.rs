@@ -10,6 +10,7 @@ pub mod condition;
 pub mod evaluate;
 pub mod frequency;
 pub mod log_count;
+pub mod person;
 pub mod read;
 pub mod store;
 pub mod trial;
@@ -150,6 +151,7 @@ impl Targets {
 /// How bad a firing is: shown in its text, and PagerDuty's
 /// `payload.severity`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RuleSeverity"))]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Critical,
@@ -186,6 +188,7 @@ impl Severity {
 
 /// Where a rule is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RuleState"))]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// Evaluated, and records its firings, but sends nothing.
@@ -238,6 +241,7 @@ pub fn room(project: &str, rules: usize, log_counts: usize, kind: Kind) -> Resul
 /// What became of a firing, stored in `rule_firings.outcome` by these
 /// names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FiringOutcome"))]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
     /// Queued to the rule's targets.

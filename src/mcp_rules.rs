@@ -8,7 +8,7 @@
 use super::{Reply, Tools, access::Recorder, json};
 use crate::{
     access::Actor,
-    compare, query,
+    query,
     rules::{
         Condition, Name, Params, Rule, Severity, State, Targets,
         agent::{self, Applied, Change, Done, Job as AgentJob},
@@ -36,10 +36,6 @@ pub(super) const NOTE: &str = "A draft sends nothing: a person makes it live, wi
 const SCHEMA_NOTE: &str = "
 Use rules, rule_test and rule_draft to read, test and change alert rules; sql reads their tables but changes nothing. A rule's kind is issue.new, issue.regressed, issue.frequency or log.count, and its condition takes threshold, window, level, environment, query and pattern as rule_draft describes them. A draft an agent made over MCP expires after 14 days; a project holds 10 such drafts at most, of every token together.";
 
-/// Rules `rules` lists at most.
-const LISTED: usize = 100;
-/// Why `rules` gave nothing: its read ran past its budget.
-const SLOW: &str = "reading the rules took longer than 1 s: give project, state or id";
 /// Tests that run at once at most, of every token together. Each reads
 /// within the evaluator's budgets.
 pub(super) const TESTS: usize = 2;
@@ -123,18 +119,10 @@ impl Tools {
         }
         let state = req.state.as_deref().map(State::parse).transpose()?;
         self.blocking(move |data| {
-            let mut c = query::open(data)?;
             let now = time::now_ms();
-            let passed = compare::sqlite::deadline(compare::sqlite::BUDGET);
-            let read = compare::sqlite::within(&mut c, passed, |c| {
-                Ok(listed(c, (req.id, req.project, state), now))
-            })?;
-            let answer = match read {
-                Some(Err(e)) if !interrupted(&e) => return Err(e),
-                Some(Ok(answer)) => answer,
-                Some(Err(_)) | None => anyhow::bail!(SLOW),
-            };
-            json(&answer)
+            json(&read::bounded(data, |c| {
+                listed(c, (req.id, req.project, state), now)
+            })?)
         })
         .await
     }
@@ -331,35 +319,22 @@ impl Tools {
 }
 
 /// The rules `(id, project, state)` asks for at `now`: one with its
-/// firings, or at most [`LISTED`] with whether there were more.
+/// firings, or at most [`read::LISTED`] with whether there were more.
 fn listed(
     c: &rusqlite::Connection,
     (id, project, state): (Option<i64>, Option<String>, Option<State>),
     now: i64,
 ) -> anyhow::Result<serde_json::Value> {
     if let Some(id) = id {
-        let rule = read::detail(c, id, now)?.ok_or_else(|| anyhow::anyhow!("no rule {id}"))?;
+        let rule = read::detail(c, id, now, read::SHOWN_FIRINGS)?
+            .ok_or_else(|| anyhow::anyhow!("no rule {id}"))?;
         return Ok(json!({"rule": rule, "note": NOTE}));
     }
     let project = project
         .map(|slug| store::project_by_slug(c, &slug))
         .transpose()?;
-    let limit = i64::try_from(LISTED + 1)?;
-    let found = rule_store::some(c, (project, state), now, limit)?;
-    let rules = found
-        .iter()
-        .take(LISTED)
-        .map(|s| read::view(c, s, now))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let more = found.len() > LISTED;
+    let (rules, more) = read::some(c, (project, state), now)?;
     Ok(json!({"rules": rules, "more": more, "note": NOTE}))
-}
-
-/// Whether `e` is a statement SQLite stopped at the deadline.
-fn interrupted(e: &anyhow::Error) -> bool {
-    e.chain()
-        .filter_map(|e| e.downcast_ref::<rusqlite::Error>())
-        .any(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted))
 }
 
 /// The caller of this request.

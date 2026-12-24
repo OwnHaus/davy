@@ -333,6 +333,12 @@ pub fn live_targets(
     if found.rule.state == State::Live {
         return Ok(Err(format!("rule {id} is live already")));
     }
+    // A paused rule with an expiry is a draft whose removal stopped half
+    // way, see [`resume`]: some of its firings may be gone, so it goes on
+    // being removed rather than live with a part of its history.
+    if found.rule.state == State::Paused && found.expires_at.is_some() {
+        return Ok(Err(half_removed(id)));
+    }
     if found.expires_at.is_some() {
         let project = (found.project, found.slug.as_str());
         if let Err(why) = room(c, project, found.rule.condition.kind())? {
@@ -431,9 +437,7 @@ pub fn resume(c: &Connection, id: i64, now: i64) -> Result<std::result::Result<S
         // Only a draft made over MCP has an expiry, so this is one whose removal
         // stopped half way: live, it would expire and its agent could
         // take it back.
-        State::Paused if found.expires_at.is_some() => Ok(Err(format!(
-            "rule {id} is a draft whose removal stopped half way: davy rule remove {id} goes on"
-        ))),
+        State::Paused if found.expires_at.is_some() => Ok(Err(half_removed(id))),
         State::Paused if found.rule.targets.ids().is_empty() => Ok(Err(format!(
             "rule {id} tells no channel: davy rule live {id} --to CHANNEL makes it live"
         ))),
@@ -447,6 +451,12 @@ pub fn resume(c: &Connection, id: i64, now: i64) -> Result<std::result::Result<S
             "rule {id} is a draft: davy rule live {id} makes it live"
         ))),
     }
+}
+
+/// Why a draft whose removal stopped half way is neither resumed nor made
+/// live.
+fn half_removed(id: i64) -> String {
+    format!("rule {id} is a draft whose removal stopped half way: davy rule remove {id} goes on")
 }
 
 /// Starts to remove rule `id`: pauses it, so no pass adds a firing while

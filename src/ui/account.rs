@@ -40,6 +40,8 @@ const LINK_GONE: &str = "this link was used or is older than 24 hours, ask for a
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Me {
     pub email: String,
+    /// Whether alert rules are on, so the UI shows their pages.
+    pub rules: bool,
 }
 
 /// Who a welcome link logged in.

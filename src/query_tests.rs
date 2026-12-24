@@ -300,6 +300,9 @@ fn schema_lists_tables_and_notes() {
     assert!(s.contains("notifications.firing_id is the firing a notice is of."));
     assert!(s.contains("CREATE TABLE issue_links("));
     assert!(s.contains("channels.config is the labels of a github channel"));
+    assert!(
+        s.contains("issue_link_rounds counts, per issue and channel, the tickets a person forgot")
+    );
 }
 
 /// The notes name each column the uptime checks added, so an agent's SQL

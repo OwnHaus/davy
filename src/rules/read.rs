@@ -4,17 +4,37 @@
 //! rule's id.
 
 use super::{
-    Outcome,
+    Outcome, State,
     store::{self, Stored},
     view::{Delivered, Delivery, FiringView, IssueRef, Read, RuleDetail, RuleView, Target},
     words,
 };
-use crate::{alert, time::rfc3339_ms};
+use crate::{alert, compare::sqlite, query, time::rfc3339_ms};
 use anyhow::Result;
 use rusqlite::{Connection, params};
+use std::{fmt, path::Path, time::Duration};
 
-/// The newest firings `show` and [`detail`] give of a rule.
+/// The newest firings `show` and the MCP tool `rules` give of a rule.
 pub const SHOWN_FIRINGS: i64 = 20;
+/// The newest firings the web UI gives of a rule.
+pub const RULE_FIRINGS: i64 = 50;
+/// Rules [`some`] gives at most.
+pub const LISTED: usize = 100;
+/// Why a [`bounded`] read gave nothing: it ran past its budget.
+pub const SLOW: &str = "reading the rules took longer than 1 s: give project, state or id";
+
+/// The error of a [`bounded`] read that ran past its budget; it says
+/// [`SLOW`]. The web UI answers it with a `503`.
+#[derive(Debug)]
+pub struct Slow;
+
+impl fmt::Display for Slow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(SLOW)
+    }
+}
+
+impl std::error::Error for Slow {}
 const DAY_MS: i64 = 86_400_000;
 /// The open firings of rule ?1, counted in `rule_firings_open`, which
 /// holds open firings only. `INDEXED BY` keeps the count there whatever
@@ -22,6 +42,13 @@ const DAY_MS: i64 = 86_400_000;
 /// of the rule's last 30 days.
 pub(super) const OPEN: &str = "SELECT count(*) FROM rule_firings INDEXED BY rule_firings_open
      WHERE rule_id=?1 AND closed_at IS NULL";
+/// The web address of the open ticket of issue ?1 in a channel firing ?2
+/// told, of the lowest channel id. A ticket opened by hand in a channel
+/// the firing did not tell is not its ticket.
+pub(super) const TICKET: &str = "SELECT l.url FROM notifications n
+     JOIN issue_links l ON l.issue_id=?1 AND l.channel_id=n.channel_id
+     WHERE n.firing_id=?2 AND l.state='open' AND l.url LIKE 'https://%'
+     ORDER BY l.channel_id LIMIT 1";
 
 /// The rules shown at `now` of `project`, or of every project, by id.
 pub fn list(c: &Connection, project: Option<i64>, now: i64) -> Result<Vec<RuleView>> {
@@ -31,14 +58,63 @@ pub fn list(c: &Connection, project: Option<i64>, now: i64) -> Result<Vec<RuleVi
         .collect()
 }
 
-/// Rule `id` with its newest firings, unless it is not shown at `now`.
-pub fn detail(c: &Connection, id: i64, now: i64) -> Result<Option<RuleDetail>> {
+/// At most [`LISTED`] of the rules shown at `now` of `project`, or of
+/// every project, in `state` or in any, by id, with whether there were
+/// more.
+pub fn some(
+    c: &Connection,
+    (project, state): (Option<i64>, Option<State>),
+    now: i64,
+) -> Result<(Vec<RuleView>, bool)> {
+    let limit = i64::try_from(LISTED.saturating_add(1))?;
+    let found = store::some(c, (project, state), now, limit)?;
+    let rules = found
+        .iter()
+        .take(LISTED)
+        .map(|s| view(c, s, now))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((rules, found.len() > LISTED))
+}
+
+/// What `f` reads on a fresh read connection of `data` within
+/// [`sqlite::BUDGET`]; past it, the error [`Slow`]. The MCP tool `rules`
+/// and the web UI read through here, so a slow read never holds a
+/// connection for long.
+pub fn bounded<T>(data: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    bounded_by(data, sqlite::BUDGET, f)
+}
+
+/// [`bounded`] within `budget`; a test gives zero to see [`Slow`].
+pub fn bounded_by<T>(
+    data: &Path,
+    budget: Duration,
+    f: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    let mut c = query::open(data)?;
+    match sqlite::within(&mut c, sqlite::deadline(budget), |c| Ok(f(c)))? {
+        Some(Ok(read)) => Ok(read),
+        Some(Err(e)) if !interrupted(&e) => Err(e),
+        Some(Err(_)) | None => Err(Slow.into()),
+    }
+}
+
+/// Whether `e` is a statement SQLite stopped at the deadline.
+fn interrupted(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|e| e.downcast_ref::<rusqlite::Error>())
+        .any(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted))
+}
+
+/// Rule `id` with its newest `shown` firings, unless it is not shown at
+/// `now`.
+pub fn detail(c: &Connection, id: i64, now: i64, shown: i64) -> Result<Option<RuleDetail>> {
     let Some(stored) = store::get(c, id, now)? else {
         return Ok(None);
     };
     Ok(Some(RuleDetail {
         rule: view(c, &stored, now)?,
-        firings: firings(c, &stored)?,
+        firings: firings(c, &stored, shown)?,
+        firings_shown: shown,
     }))
 }
 
@@ -122,8 +198,8 @@ fn numbers(c: &Connection, id: i64, now: i64) -> Result<Numbers> {
     Ok(n)
 }
 
-/// The newest [`SHOWN_FIRINGS`] firings of `stored`, newest first.
-fn firings(c: &Connection, stored: &Stored) -> Result<Vec<FiringView>> {
+/// The newest `shown` firings of `stored`, newest first.
+fn firings(c: &Connection, stored: &Stored, shown: i64) -> Result<Vec<FiringView>> {
     type Row = (
         i64,
         i64,
@@ -139,7 +215,7 @@ fn firings(c: &Connection, stored: &Stored) -> Result<Vec<FiringView>> {
              FROM rule_firings f LEFT JOIN issues i ON i.id=f.issue_id
              WHERE f.rule_id=?1 ORDER BY f.id DESC LIMIT ?2",
         )?
-        .query_map(params![stored.id, SHOWN_FIRINGS], |r| {
+        .query_map(params![stored.id, shown], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -153,6 +229,10 @@ fn firings(c: &Connection, stored: &Stored) -> Result<Vec<FiringView>> {
         .collect::<rusqlite::Result<_>>()?;
     rows.into_iter()
         .map(|(id, opened, closed, outcome, value, issue, title)| {
+            let link = match issue {
+                Some(issue) => ticket(c, issue, id)?,
+                None => None,
+            };
             Ok(FiringView {
                 id,
                 opened_at: rfc3339_ms(opened),
@@ -165,10 +245,18 @@ fn firings(c: &Connection, stored: &Stored) -> Result<Vec<FiringView>> {
                 }),
                 read: Read::of(&stored.rule.condition, opened),
                 deliveries: deliveries(c, id)?,
-                link: None,
+                link,
             })
         })
         .collect()
+}
+
+/// [`TICKET`] of `issue` for firing `firing`.
+fn ticket(c: &Connection, issue: i64, firing: i64) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(c.prepare_cached(TICKET)?
+        .query_row([issue, firing], |r| r.get(0))
+        .optional()?)
 }
 
 /// The outbox rows of firing `id`, oldest first.
@@ -196,3 +284,7 @@ fn deliveries(c: &Connection, id: i64) -> Result<Vec<Delivery>> {
     })?
     .collect::<rusqlite::Result<_>>()?)
 }
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod tests;

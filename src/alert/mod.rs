@@ -44,6 +44,9 @@ mod teams;
 mod teams_tests;
 #[cfg(test)]
 mod tests;
+pub mod ticket;
+#[cfg(test)]
+mod ticket_tests;
 pub mod tracker;
 mod tracker_send;
 #[cfg(test)]

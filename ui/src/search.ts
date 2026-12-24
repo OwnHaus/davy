@@ -91,6 +91,10 @@ export function logsSearch(s: Record<string, unknown>): LogsSearch {
 export type MonitorsSearch = { project?: string | undefined };
 export const monitorsSearch = (s: Record<string, unknown>): MonitorsSearch => ({ project: text(s.project) });
 
+/** The rules of one project, or of every project. */
+export type RulesSearch = { project?: string | undefined };
+export const rulesSearch = (s: Record<string, unknown>): RulesSearch => ({ project: text(s.project) });
+
 export type AlertsSearch = { channel?: string | undefined };
 export const alertsSearch = (s: Record<string, unknown>): AlertsSearch => ({
   channel: typeof s.channel === "string" && /^\d{1,18}$/.test(s.channel) ? s.channel : undefined,

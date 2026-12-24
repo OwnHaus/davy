@@ -12,6 +12,7 @@ use super::{
     logs::{ColdCut, LogHistogram, LogPage},
     monitors::{Check, Hour, Incident, MonitorDetail, MonitorKind, MonitorPage, MonitorRow},
     oidc::SignInOptions,
+    rules::{IssueLinkChange, RuleChanged, RuleList, RuleStateChange, Wanted},
     status::{
         StatusComponent, StatusConflict, StatusNewer, StatusNotice, StatusPage, StatusPages,
         StatusPublish, StatusPublished,
@@ -59,6 +60,17 @@ const HEADER: &str =
 
 fn decl<T: TS>(config: &Config) -> String {
     format!("\nexport {}\n", T::decl(config))
+}
+
+/// The trace pages' types.
+fn traces(c: &Config) -> [String; 5] {
+    [
+        decl::<Shown>(c),
+        decl::<Truncated>(c),
+        decl::<TraceError>(c),
+        decl::<TracePage>(c),
+        decl::<SpanPage>(c),
+    ]
 }
 
 /// Every type the browser sends or reads, in the order of the file.
@@ -130,20 +142,55 @@ fn file() -> String {
         decl::<Outcome>(&c),
         decl::<Row>(&c),
         decl::<LedgerPage>(&c),
-        decl::<Shown>(&c),
-        decl::<Truncated>(&c),
-        decl::<TraceError>(&c),
-        decl::<TracePage>(&c),
-        decl::<SpanPage>(&c),
     ];
     format!(
-        "{HEADER}{}{}{}{}{}",
+        "{HEADER}{}{}{}{}{}{}{}",
         decls.concat(),
         uptime(&c).concat(),
         after.concat(),
+        traces(&c).concat(),
         status(&c).concat(),
-        compare(&c).concat()
+        compare(&c).concat(),
+        rules(&c).concat()
     )
+}
+
+/// The types of the Rules pages and an issue's tickets, with alert rules
+/// on, after the Compare page's.
+fn rules(c: &Config) -> [String; 20] {
+    use crate::{
+        alert::ticket::{Link, Tracker},
+        rules::{
+            Outcome as FiringOutcome, Params, Severity, State as RuleState,
+            condition::Kind as RuleKind,
+            view::{
+                Delivered, Delivery as RuleDelivery, FiringView, IssueRef, Read, RuleDetail,
+                RuleView, Target,
+            },
+        },
+    };
+    [
+        decl::<RuleKind>(c),
+        decl::<RuleState>(c),
+        decl::<Severity>(c),
+        decl::<Params>(c),
+        decl::<Target>(c),
+        decl::<RuleView>(c),
+        decl::<RuleList>(c),
+        decl::<FiringOutcome>(c),
+        decl::<IssueRef>(c),
+        decl::<Read>(c),
+        decl::<Delivered>(c),
+        decl::<RuleDelivery>(c),
+        decl::<FiringView>(c),
+        decl::<RuleDetail>(c),
+        decl::<Wanted>(c),
+        decl::<RuleStateChange>(c),
+        decl::<RuleChanged>(c),
+        decl::<Link>(c),
+        decl::<Tracker>(c),
+        decl::<IssueLinkChange>(c),
+    ]
 }
 
 /// The types of the Uptime page, after the Logs page's.

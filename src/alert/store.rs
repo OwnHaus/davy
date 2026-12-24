@@ -14,7 +14,7 @@ use url::Url;
 pub const MAX_CHANNELS: i64 = 100;
 /// A channel that is down for a day fills up, and its oldest notices are the
 /// ones a team needs, so new ones are counted and dropped.
-const MAX_UNSENT: i64 = 100;
+pub(super) const MAX_UNSENT: i64 = 100;
 /// Feedback has a few places of its own on top of those, so a flood of it
 /// cannot push out the alerts.
 const MAX_UNSENT_FEEDBACK: i64 = 5;
@@ -378,7 +378,7 @@ fn lane(c: &Connection, notice: &Notice) -> Result<&'static str> {
 
 /// The rows of `class` that wait on `channel`. Feedback counts every row
 /// but the SDK ones, so it never pushes out an alert.
-fn unsent(c: &Connection, channel: i64, class: &str) -> Result<i64> {
+pub(super) fn unsent(c: &Connection, channel: i64, class: &str) -> Result<i64> {
     Ok(c.query_row(
         "SELECT count(*) FROM notifications WHERE channel_id=?1 AND sent_at IS NULL AND failed_at IS NULL
            AND CASE WHEN type='monitor.digest' THEN 'sdk' WHEN type IN ('issue.new','issue.regressed','issue.cap') THEN 'issue'

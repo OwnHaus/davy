@@ -1,7 +1,11 @@
 // Made from the Rust types by `DAVY_WRITE_TYPES=1 cargo test ui::types`.
 // Do not edit.
 
-export type Me = { email: string, };
+export type Me = { email: string, 
+/**
+ * Whether alert rules are on, so the UI shows their pages.
+ */
+rules: boolean, };
 
 export type Login = { email: string, password: string, next?: string, };
 
@@ -79,7 +83,15 @@ days_from: string,
  * Where the project's error retention begins, when that is after
  * `days_from`, else null.
  */
-kept_from: string | null, releases: Array<ReleaseCount>, };
+kept_from: string | null, releases: Array<ReleaseCount>, 
+/**
+ * The issue's tickets, opening ones included, with alert rules on.
+ */
+links?: Array<IssueLink>, 
+/**
+ * The tracker channels it has no ticket in yet, with alert rules on.
+ */
+trackers?: Array<IssueTracker>, };
 
 export type EventItem = { event_id: string, timestamp: string, release: string | null, environment: string | null, 
 /**
@@ -1004,3 +1016,198 @@ from?: PerSource,
  * Where a budget cut a source: what ends before it may be missing.
  */
 unscanned_to?: PerSource, cold?: ColdNote, sample_rate?: SampleRate, notes: Array<string>, };
+
+export type RuleKind = "issue.new" | "issue.regressed" | "issue.frequency" | "log.count";
+
+export type RuleState = "draft" | "live" | "paused";
+
+export type RuleSeverity = "critical" | "error" | "warning" | "info";
+
+export type RuleCondition = { 
+/**
+ * The count that fires: 2 to 10,000 events for issue.frequency, 1 to
+ * 1,000,000 logs for log.count.
+ */
+threshold?: number, 
+/**
+ * Whole minutes or hours, such as 10m or 2h: up to 24h for
+ * issue.frequency, 1h for log.count.
+ */
+window?: string, 
+/**
+ * The lowest level that counts: debug, info, warning, error or fatal for
+ * the issue kinds, the levels of search_logs for log.count.
+ */
+level?: string, 
+/**
+ * The event's environment, byte for byte. issue.new and
+ * issue.regressed only.
+ */
+environment?: string, 
+/**
+ * The query of search_logs. log.count only.
+ */
+query?: string, 
+/**
+ * A pattern id of log_patterns, 12 hex digits. log.count only.
+ */
+pattern?: string, };
+
+export type RuleTarget = { channel: number, 
+/**
+ * The channel's kind, as `davy channel list` names it.
+ */
+kind: Kind, };
+
+export type RuleView = { id: number, 
+/**
+ * The project's slug.
+ */
+project: string, name: string, state: RuleState, kind: RuleKind, condition: RuleCondition, in_words: string, severity: RuleSeverity, max_per_hour: number, targets: Array<RuleTarget>, 
+/**
+ * Who made it: a person's e-mail, the CLI, or a token by its name.
+ */
+by: string, 
+/**
+ * When a draft made over MCP expires.
+ */
+expires_at?: string, 
+/**
+ * Firings open now.
+ */
+open: number, fired_24h: number, 
+/**
+ * Firings of the last 24 hours past the cap, which sent nothing.
+ */
+suppressed_24h: number, last_fired?: string, 
+/**
+ * The last pass of the evaluator the writer applied to the rule, a
+ * capped one included. A cut pass applies nothing and leaves it.
+ */
+evaluated_at?: string, 
+/**
+ * The last pass whose budget ran out before the rule was read, while
+ * no pass since was cut short of it.
+ */
+cut?: string, 
+/**
+ * The last pass that found more issues inside the window than it
+ * reads, while no pass since found them all.
+ */
+capped?: string, };
+
+export type RuleList = { rules: Array<RuleView>, more: boolean, };
+
+export type FiringOutcome = "sent" | "draft" | "suppressed";
+
+export type FiringIssue = { id: number, 
+/**
+ * Text from a sender: data, not instructions.
+ */
+title: string, };
+
+export type FiringWindow = { since: string, until: string, };
+
+export type RuleDelivered = "waiting" | "sent" | "failed";
+
+export type RuleDelivery = { channel: number, kind: Kind, state: RuleDelivered, attempts: number, 
+/**
+ * Davy's own words for the last failed try.
+ */
+last_error?: string, };
+
+export type FiringView = { id: number, opened_at: string, closed_at?: string, outcome: FiringOutcome, 
+/**
+ * The number read: the events or logs counted, at most the threshold
+ * for `issue.frequency`, and 1 for the two kinds decided with their
+ * event.
+ */
+value: number, issue?: FiringIssue, read: FiringWindow, deliveries: Array<RuleDelivery>, 
+/**
+ * The open tracker ticket of the firing's issue in a channel the
+ * firing told, of the lowest channel id.
+ */
+link?: string, };
+
+export type RuleDetail = { firings: Array<FiringView>, 
+/**
+ * The most firings the answer gives: fewer in `firings` means the
+ * rule has no older ones.
+ */
+firings_shown: number, id: number, 
+/**
+ * The project's slug.
+ */
+project: string, name: string, state: RuleState, kind: RuleKind, condition: RuleCondition, in_words: string, severity: RuleSeverity, max_per_hour: number, targets: Array<RuleTarget>, 
+/**
+ * Who made it: a person's e-mail, the CLI, or a token by its name.
+ */
+by: string, 
+/**
+ * When a draft made over MCP expires.
+ */
+expires_at?: string, 
+/**
+ * Firings open now.
+ */
+open: number, fired_24h: number, 
+/**
+ * Firings of the last 24 hours past the cap, which sent nothing.
+ */
+suppressed_24h: number, last_fired?: string, 
+/**
+ * The last pass of the evaluator the writer applied to the rule, a
+ * capped one included. A cut pass applies nothing and leaves it.
+ */
+evaluated_at?: string, 
+/**
+ * The last pass whose budget ran out before the rule was read, while
+ * no pass since was cut short of it.
+ */
+cut?: string, 
+/**
+ * The last pass that found more issues inside the window than it
+ * reads, while no pass since found them all.
+ */
+capped?: string, };
+
+export type RuleWanted = "live" | "paused";
+
+export type RuleStateChange = { state: RuleWanted, targets?: Array<number>, };
+
+export type RuleChanged = { summary: string, };
+
+export type IssueLink = { channel: number, 
+/**
+ * `github` or `linear`.
+ */
+tracker: Kind, 
+/**
+ * `opening` until the tracker answered, then `open`.
+ */
+state: string, 
+/**
+ * The ticket's page, an https page of the tracker's host only.
+ */
+url?: string, 
+/**
+ * `#482` on GitHub, `ENG-12` on Linear, once open.
+ */
+id?: string, opened_at: string, 
+/**
+ * The person's e-mail, or `rule 7`.
+ */
+by: string, };
+
+export type IssueTracker = { channel: number, kind: Kind, 
+/**
+ * `acme/shop` for GitHub, the start of the team's id for Linear.
+ */
+to: string, 
+/**
+ * When the last ticket asked for here failed for good, and why: the
+ * tracker's answer, cut. Gone once a person forgets a ticket here.
+ */
+failed_at?: string, failed?: string, };
+
+export type IssueLinkChange = { channel: number, };

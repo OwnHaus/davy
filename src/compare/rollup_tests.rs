@@ -173,7 +173,7 @@ fn the_migration_counts_the_events_stored_before_it() {
         c,
         ids: Cell::new(9),
     };
-    assert_eq!(s.number("PRAGMA user_version"), 44);
+    assert_eq!(s.number("PRAGMA user_version"), 45);
     let mut rows = seeded();
     rows[0] = counts(row(1, HOUR, "", "", 1), 3, 2);
     rows.insert(0, counts(row(1, -H, "", "", 1), 1, 1));

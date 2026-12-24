@@ -15,6 +15,7 @@ import { Axis, Strip, StripTable, peakWords } from "../parts/HeatStrip";
 import { IssueDays } from "../parts/IssueDays";
 import { Icon } from "../parts/Icon";
 import { Discarded, Level, Regressed, StatusMark } from "../parts/Marks";
+import { Tickets } from "../parts/Tickets";
 import { lastList, savedSort } from "../search";
 import { IssuesRail, Shell, type KeyHint } from "./Shell";
 
@@ -162,7 +163,7 @@ export function Issue() {
                 ) : null}
               </div>
             </header>
-            <Summary view={view.data} />
+            <Summary view={view.data} id={id} />
             <div className="evbar">
               <h2>Event</h2>
               <div className="stepper">
@@ -202,7 +203,7 @@ function stepWords(at: number, kept: number, more: boolean): string {
   return `Event ${at + 1} of ${kept}${more ? "+" : ""}${at === 0 ? ", latest" : ""}`;
 }
 
-function Summary({ view }: { view: IssueView }) {
+function Summary({ view, id }: { view: IssueView; id: string }) {
   const issue: IssueDetail = view.issue;
   const total = view.hourly.reduce((a, b) => a + b, 0);
   const peak = peakWords(view.hourly, view.hours_from);
@@ -248,6 +249,7 @@ function Summary({ view }: { view: IssueView }) {
               <dd className="mono">{issue.resolved_in_release === null ? "no release set" : shown(issue.resolved_in_release)}</dd>
             </>
           ) : null}
+          {view.links === undefined || view.trackers === undefined ? null : <Tickets issue={id} links={view.links} trackers={view.trackers} />}
         </dl>
       </div>
       <IssueDays view={view} />

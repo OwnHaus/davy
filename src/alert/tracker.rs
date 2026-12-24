@@ -35,11 +35,47 @@ CREATE INDEX issue_links_channel ON issue_links(channel_id);";
 pub const UNDO: &str = "DROP INDEX issue_links_channel; DROP TABLE issue_links; \
 ALTER TABLE channels DROP COLUMN config;";
 
-/// What takes migrations 44 and 43 back, for the tests that build a store
+/// Migration 45. The round of an issue and a tracker channel counts the
+/// tickets a person forgot there, so the next one gets another id, see
+/// [`ticket_id`]; `failed_at` and `failed` say why the last try failed for
+/// good, until a person forgets a ticket there. No foreign key names the
+/// channel, as in `issue_links`.
+pub const ROUNDS: &str =
+    "CREATE TABLE issue_link_rounds(issue_id INTEGER NOT NULL REFERENCES issues(id),
+  channel_id INTEGER NOT NULL, round INTEGER NOT NULL DEFAULT 0, failed_at INTEGER, failed TEXT,
+  PRIMARY KEY(issue_id, channel_id)) WITHOUT ROWID;";
+
+/// What takes migration 45 back.
+pub const ROUNDS_UNDO: &str = "DROP TABLE issue_link_rounds;";
+
+/// What takes migrations 45 to 43 back, for the tests that build a store
 /// from before alert rules.
 #[cfg(test)]
 pub fn undo_through_rules() -> String {
-    format!("{UNDO} {}", crate::rules::store::UNDO)
+    format!("{ROUNDS_UNDO} {UNDO} {}", crate::rules::store::UNDO)
+}
+
+/// The round of an issue and channel, 0 before any.
+pub(super) const ROUND: &str =
+    "SELECT round FROM issue_link_rounds WHERE issue_id=?1 AND channel_id=?2";
+/// Starts the next round after a person forgot the ticket, and drops an
+/// older failure, which a ticket that opened since answered.
+pub(super) const NEXT_ROUND: &str = "INSERT INTO issue_link_rounds(issue_id,channel_id,round)
+     VALUES (?1,?2,1) ON CONFLICT DO UPDATE SET round=round+1,failed_at=NULL,failed=NULL";
+/// Keeps why the last try failed for good, for the issue's page, unless
+/// the issue is gone.
+pub(super) const FAILED: &str =
+    "INSERT INTO issue_link_rounds(issue_id,channel_id,failed_at,failed)
+     SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM issues WHERE id=?1)
+     ON CONFLICT DO UPDATE SET failed_at=excluded.failed_at,failed=excluded.failed";
+
+/// The round of `issue` on `channel`: how many of its tickets there a
+/// person forgot.
+pub(super) fn round(c: &Connection, issue: i64, channel: i64) -> Result<i64> {
+    Ok(c.prepare_cached(ROUND)?
+        .query_row([issue, channel], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0))
 }
 
 /// A GitHub repository, `OWNER/REPO`, as GitHub allows the names.
@@ -301,7 +337,7 @@ pub(super) fn body(fired: &Fired, project: Option<&str>, marker: Option<&str>) -
 }
 
 /// The most `c` in a row in `s`.
-fn longest_run(s: &str, c: char) -> usize {
+pub(super) fn longest_run(s: &str, c: char) -> usize {
     let (mut most, mut run) = (0, 0);
     for ch in s.chars() {
         run = if ch == c { run + 1 } else { 0 };
@@ -317,12 +353,20 @@ pub(super) fn marked(body: &str, marker: &str) -> bool {
 }
 
 /// The id of the one ticket of `issue` on `channel`, which was added at
-/// `added`: a UUID v4 from a hash of the three, so every row of the pair,
-/// one queued after an earlier row failed included, sends the same Linear
-/// id and GitHub marker and finds a ticket an earlier try opened unseen.
-/// Channel ids are never reused, and `added` keeps two servers apart.
-pub(super) fn ticket_id(issue: i64, channel: i64, added: Timestamp) -> String {
-    let hash = blake3::hash(format!("davy ticket {issue} {channel} {added}").as_bytes());
+/// `added`, in round `round`: a UUID v4 from a hash of the four, so every
+/// row of the pair in a round, one queued after an earlier row failed
+/// included, sends the same Linear id and GitHub marker and finds a ticket
+/// an earlier try opened unseen. A ticket a person forgot starts the next
+/// round, so the next one is a new ticket, not the forgotten one found
+/// again. Round 0 hashes what it did before rounds. Channel ids are never
+/// reused, and `added` keeps two servers apart.
+pub(super) fn ticket_id(issue: i64, channel: i64, added: Timestamp, round: i64) -> String {
+    let text = if round == 0 {
+        format!("davy ticket {issue} {channel} {added}")
+    } else {
+        format!("davy ticket {issue} {channel} {added} {round}")
+    };
+    let hash = blake3::hash(text.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&hash.as_bytes()[..16]);
     uuid::Builder::from_random_bytes(bytes)
@@ -370,7 +414,7 @@ pub(super) fn open(
         .query_row([channel], |r| r.get(0))?;
     let ticket = Notice::TrackerOpen {
         fired: fired.clone(),
-        id: ticket_id(issue.id, channel, added),
+        id: ticket_id(issue.id, channel, added, round(c, issue.id, channel)?),
     };
     let queued = super::store::queue(c, channel, kind, Some(about), &ticket, at)?;
     if !queued {
@@ -418,11 +462,14 @@ pub(super) fn linked(c: &Connection, row: i64, link: &Link) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the `opening` link of row `row`, which failed for good, so a
-/// later firing can try again.
-pub(super) fn abandoned(c: &Connection, row: i64) -> Result<()> {
+/// Deletes the `opening` link of row `row`, which failed for good at `at`
+/// with `error`, so a later firing can try again in the same round, and
+/// keeps why for the issue's page.
+pub(super) fn abandoned(c: &Connection, row: i64, at: Timestamp, error: &str) -> Result<()> {
     if let Some((channel, issue)) = ticket_row(c, row)? {
         forget(c, issue, channel)?;
+        c.prepare_cached(FAILED)?
+            .execute(params![issue, channel, at, error])?;
     }
     Ok(())
 }

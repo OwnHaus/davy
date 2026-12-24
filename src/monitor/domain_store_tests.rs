@@ -44,7 +44,7 @@ fn migration_39_adds_the_domain_of_a_monitor_and_the_rdap_tables() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 44);
+    assert_eq!(version, 45);
     assert_eq!(
         rows(
             &c,
@@ -113,7 +113,7 @@ fn a_store_of_version_38_takes_migration_39_and_keeps_its_monitors() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 44);
+    assert_eq!(version, 45);
     let m = store::one(&c, id).unwrap().unwrap();
     assert_eq!(
         (m.target.as_str(), m.domain),

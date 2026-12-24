@@ -148,7 +148,7 @@ pub(super) fn remove(out: &mut impl Write, data: &Path, id: i64, now: i64) -> Re
 
 /// What the ledger adds to a change whose PagerDuty resolves a full outbox
 /// dropped some of: nothing when it dropped none.
-fn lost(dropped: usize) -> String {
+pub(in crate::rules) fn lost(dropped: usize) -> String {
     if dropped == 0 {
         String::new()
     } else {

@@ -92,13 +92,24 @@ fn status_cache(data: &std::path::Path) -> Arc<crate::status::cache::StatusCache
 }
 
 /// [`build`] on the data directory `data`, with the server's `retention`,
-/// its status pages' cache `status` and the compare routes on.
+/// its status pages' cache `status` and the compare and rules routes on.
 fn build_on(
     data: &std::path::Path,
     hash_wait: Duration,
     sso: Option<crate::oidc::Provider>,
     retention: Defaults,
     status: Arc<crate::status::cache::StatusCache>,
+) -> Ui {
+    build_with(data, (hash_wait, sso), retention, status, true)
+}
+
+/// [`build_on`] with the rules routes on when `rules` is.
+fn build_with(
+    data: &std::path::Path,
+    (hash_wait, sso): (Duration, Option<crate::oidc::Provider>),
+    retention: Defaults,
+    status: Arc<crate::status::cache::StatusCache>,
+    rules: bool,
 ) -> Ui {
     let db = store::open(data).unwrap();
     let writer = store::Writer::start(store::open(data).unwrap(), 1).unwrap();
@@ -136,7 +147,8 @@ fn build_on(
         ingest.clone(),
         writer.ui.clone(),
         status,
-    );
+    )
+    .with_rules(rules);
     let reads = Arc::new(reads);
     let routes = super::router(
         Arc::clone(&local),
@@ -275,7 +287,7 @@ async fn every_protected_route_needs_a_live_session() {
     let me = s.get("/ui/api/me", &[("cookie", &live)]).await;
     assert_eq!(
         (me.status, me.body),
-        (200, json!({ "email": "ann@example.com" }))
+        (200, json!({ "email": "ann@example.com", "rules": true }))
     );
     let bearer = "Bearer a-test-token-that-is-long-enough!";
     let refused: [&[(&str, &str)]; 5] = [
@@ -558,3 +570,6 @@ mod status;
 
 #[path = "compare_tests.rs"]
 mod compare;
+
+#[path = "rules_tests.rs"]
+mod rules;

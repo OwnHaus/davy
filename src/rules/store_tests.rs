@@ -510,7 +510,8 @@ fn an_issue_retention_deletes_takes_its_firings_and_links_and_a_kept_one_keeps_t
     c.execute_batch(
         "INSERT INTO issue_links(issue_id,channel_id,kind,state,url,external_id,created_at,created_by) VALUES
            (1, 1, 'github', 'open', NULL, '#1', 1, 'rule 1'), (2, 1, 'github', 'open', NULL, '#2', 1, 'rule 1'),
-           (3, 1, 'github', 'opening', NULL, NULL, 1, 'rule 1');",
+           (3, 1, 'github', 'opening', NULL, NULL, 1, 'rule 1');
+         INSERT INTO issue_link_rounds(issue_id,channel_id,round) VALUES (1, 1, 1), (3, 1, 2);",
     )
     .unwrap();
     for issue in [1, 2, 3] {
@@ -523,6 +524,7 @@ fn an_issue_retention_deletes_takes_its_firings_and_links_and_a_kept_one_keeps_t
     let links = "SELECT count(*) FROM issue_links WHERE issue_id IN (2, 3)";
     assert_eq!(count(&c, "SELECT count(*) FROM issue_links"), 2);
     assert_eq!(count(&c, links), 2);
+    assert_eq!(count(&c, "SELECT sum(issue_id) FROM issue_link_rounds"), 3);
 }
 
 #[test]
@@ -564,7 +566,8 @@ fn a_channel_hears_of_issues_by_its_setting() {
 fn the_migration_runs_on_a_database_of_schema_42() {
     let mut c = memory();
     c.execute_batch(&format!(
-        "DELETE FROM rule_targets; DELETE FROM rules; {} {UNDO} PRAGMA user_version=42;",
+        "DELETE FROM rule_targets; DELETE FROM rules; {} {} {UNDO} PRAGMA user_version=42;",
+        crate::alert::tracker::ROUNDS_UNDO,
         crate::alert::tracker::UNDO
     ))
     .unwrap();
@@ -573,7 +576,7 @@ fn the_migration_runs_on_a_database_of_schema_42() {
     )
     .unwrap();
     db::init(&mut c).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 44);
+    assert_eq!(count(&c, "PRAGMA user_version"), 45);
     // Every channel hears of issues as before, and no notice is of a firing.
     assert_eq!(
         count(&c, "SELECT count(*) FROM channels WHERE issues='all'"),
@@ -590,7 +593,8 @@ fn the_migration_runs_on_a_database_of_schema_42() {
     assert_eq!(add(&c, "shop", &live(&[1]), "cli", NOW).unwrap(), Ok(1));
     // And it runs again after its undo.
     c.execute_batch(&format!(
-        "DELETE FROM rule_targets; DELETE FROM rules; {} {UNDO} PRAGMA user_version=42;",
+        "DELETE FROM rule_targets; DELETE FROM rules; {} {} {UNDO} PRAGMA user_version=42;",
+        crate::alert::tracker::ROUNDS_UNDO,
         crate::alert::tracker::UNDO
     ))
     .unwrap();
@@ -627,7 +631,7 @@ fn the_rules_read_in_id_order_without_a_sort_so_their_limit_stops_it() {
 }
 
 #[test]
-fn a_draft_whose_removal_stopped_half_way_is_not_resumed() {
+fn a_draft_whose_removal_stopped_half_way_is_not_resumed_or_made_live() {
     let c = memory();
     let id = add(
         &c,
@@ -643,11 +647,16 @@ fn a_draft_whose_removal_stopped_half_way_is_not_resumed() {
         [id, NOW + DAY],
     )
     .unwrap();
-    assert_eq!(
-        resume(&c, id, NOW).unwrap(),
-        Err(format!(
-            "rule {id} is a draft whose removal stopped half way: davy rule remove {id} goes on"
-        ))
+    let why = format!(
+        "rule {id} is a draft whose removal stopped half way: davy rule remove {id} goes on"
     );
-    assert_eq!(get(&c, id, NOW).unwrap().unwrap().rule.state, State::Paused);
+    assert_eq!(resume(&c, id, NOW).unwrap(), Err(why.clone()));
+    assert_eq!(make_live(&c, id, None, NOW).unwrap(), Err(why.clone()));
+    let to = Targets::parse(vec![1]).unwrap();
+    assert_eq!(make_live(&c, id, Some(&to), NOW).unwrap(), Err(why));
+    let stored = get(&c, id, NOW).unwrap().unwrap();
+    assert_eq!(
+        (stored.rule.state, stored.expires_at),
+        (State::Paused, Some(NOW + DAY))
+    );
 }

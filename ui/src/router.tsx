@@ -1,5 +1,6 @@
-import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect } from "@tanstack/react-router";
+import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect } from "@tanstack/react-router";
 import { queries } from "./api/client";
+import { meQuery } from "./api/me";
 import { AccountPage } from "./pages/Account";
 import { Alerts } from "./pages/Alerts";
 import { Issue } from "./pages/Issue";
@@ -10,6 +11,7 @@ import { Logs } from "./pages/Logs";
 import { Monitor } from "./pages/Monitor";
 import { Monitors } from "./pages/Monitors";
 import { Projects } from "./pages/Projects";
+import { Rule, Rules } from "./pages/Rules";
 import { SetupPage } from "./pages/Setup";
 import { StatusPages } from "./pages/StatusPages";
 import { Tokens } from "./pages/Tokens";
@@ -27,10 +29,20 @@ import {
   monitorsSearch,
   parseSearch,
   projectsSearch,
+  rulesSearch,
   stringifySearch,
   traceSearch,
   usageSearch,
 } from "./search";
+
+/**
+ * Alert rules are a server's to turn on: without them their pages are not found, as their API is not.
+ * When /me cannot be read the page loads all the same and shows why its own read failed.
+ */
+const rulesOn = async () => {
+  const me = await queries.fetchQuery(meQuery).catch(() => null);
+  if (me && !me.rules) throw notFound();
+};
 
 const root = createRootRoute({ component: Outlet, notFoundComponent: NotFound });
 
@@ -53,6 +65,8 @@ const routes = [
   createRoute({ getParentRoute: () => root, path: "/monitors", validateSearch: monitorsSearch, component: Monitors }),
   createRoute({ getParentRoute: () => root, path: "/monitors/$id", component: Monitor }),
   createRoute({ getParentRoute: () => root, path: "/alerts", validateSearch: alertsSearch, component: Alerts }),
+  createRoute({ getParentRoute: () => root, path: "/rules", validateSearch: rulesSearch, beforeLoad: rulesOn, component: Rules }),
+  createRoute({ getParentRoute: () => root, path: "/rules/$id", beforeLoad: rulesOn, component: Rule }),
   createRoute({ getParentRoute: () => root, path: "/projects", validateSearch: projectsSearch, component: Projects }),
   createRoute({ getParentRoute: () => root, path: "/status", component: StatusPages }),
   createRoute({ getParentRoute: () => root, path: "/tokens", component: Tokens }),

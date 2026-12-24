@@ -260,8 +260,8 @@ pub fn run(
         Rule::Show { id, json, data } => {
             let mut c = crate::query::open_snapshot(&data)?;
             let c = c.transaction()?;
-            let shown =
-                read::detail(&c, id, now)?.ok_or_else(|| anyhow::anyhow!("no rule {id}"))?;
+            let shown = read::detail(&c, id, now, read::SHOWN_FIRINGS)?
+                .ok_or_else(|| anyhow::anyhow!("no rule {id}"))?;
             print_detail(out, &shown, json)?;
         }
         Rule::Live { id, to, yes, data } => {
@@ -293,7 +293,7 @@ fn entry(action: &str, project: Option<&str>, id: Option<i64>, summary: String, 
 }
 
 /// `channel 3`, or `channel 3, 7` for several.
-fn channels(targets: &Targets) -> String {
+pub(super) fn channels(targets: &Targets) -> String {
     let ids: Vec<String> = targets.ids().iter().map(i64::to_string).collect();
     match ids.len() {
         0 => "no channel".to_owned(),
@@ -574,6 +574,7 @@ fn print_detail(out: &mut impl Write, shown: &RuleDetail, json: bool) -> Result<
 
 #[path = "cli_change.rs"]
 mod change;
+pub(super) use change::lost;
 
 #[cfg(test)]
 #[path = "cli_tests.rs"]

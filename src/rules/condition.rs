@@ -27,6 +27,7 @@ pub const MAX_LOG_COUNT_WINDOW: u32 = 60;
 
 /// The four kinds of condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RuleKind"))]
 pub enum Kind {
     #[serde(rename = "issue.new")]
     IssueNew,
@@ -78,29 +79,36 @@ impl Kind {
 /// a kind takes and their limits are checked by [`Condition::parse`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RuleCondition"))]
 #[serde(deny_unknown_fields)]
 pub struct Params {
     /// The count that fires: 2 to 10,000 events for issue.frequency, 1 to
     /// 1,000,000 logs for log.count.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub threshold: Option<i64>,
     /// Whole minutes or hours, such as 10m or 2h: up to 24h for
     /// issue.frequency, 1h for log.count.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub window: Option<String>,
     /// The lowest level that counts: debug, info, warning, error or fatal for
     /// the issue kinds, the levels of search_logs for log.count.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub level: Option<String>,
     /// The event's environment, byte for byte. issue.new and
     /// issue.regressed only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub environment: Option<String>,
     /// The query of search_logs. log.count only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub query: Option<String>,
     /// A pattern id of log_patterns, 12 hex digits. log.count only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub pattern: Option<String>,
 }
 

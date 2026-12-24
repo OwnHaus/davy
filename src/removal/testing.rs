@@ -171,7 +171,10 @@ pub fn seed(c: &Connection, id: i64) {
          INSERT INTO issue_links(issue_id, channel_id, kind, state, url, external_id, created_at, created_by)
            VALUES ((SELECT min(id) FROM issues WHERE project_id={id}),
              (SELECT max(id) FROM channels WHERE project_id={id}), 'github', 'open',
-             'https://github.com/acme/shop/issues/1', '#1', 1, 'rule 1');"
+             'https://github.com/acme/shop/issues/1', '#1', 1, 'rule 1');
+         INSERT INTO issue_link_rounds(issue_id, channel_id, round)
+           VALUES ((SELECT min(id) FROM issues WHERE project_id={id}),
+             (SELECT max(id) FROM channels WHERE project_id={id}), 1);"
     ))
     .unwrap();
 }
@@ -270,6 +273,7 @@ pub fn held(c: &Connection, id: i64) -> BTreeMap<String, i64> {
         ("issue_tags", "issue_id", "issues"),
         ("latest_payloads", "issue_id", "issues"),
         ("issue_links", "issue_id", "issues"),
+        ("issue_link_rounds", "issue_id", "issues"),
         ("rule_targets", "rule_id", "rules"),
         ("rule_firings", "rule_id", "rules"),
     ] {
@@ -310,6 +314,7 @@ pub fn seeded() -> BTreeMap<String, i64> {
         "notifications of channels",
         "latest_payloads",
         "issue_links",
+        "issue_link_rounds",
         "rules",
         "rule_targets",
         "rule_firings",

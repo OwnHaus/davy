@@ -828,3 +828,28 @@ table.otable td, table.otable tbody th { height: auto; padding-top: 5px; padding
 .dlegend span { display: inline-flex; align-items: center; gap: 6px; }
 .weeks .kept { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .fcast .dot { fill: var(--accent); }
+
+/* Alert rules: rows that wrap, the rule's facts, and the dialog that makes a draft live. */
+table.rules td, table.rules tbody th, table.firings td { height: auto; padding-top: 6px; padding-bottom: 6px; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+table.rules td.words { color: var(--muted); }
+.rstack { display: flex; flex-direction: column; gap: 2px; }
+.w-rname { width: 200px; } .w-rstate { width: 180px; } .w-fout { width: 170px; } .w-fwin { width: 210px; }
+.page .tscroll table.iss.rules { min-width: 1080px; }
+.page .tscroll table.iss.firings { min-width: 1040px; }
+.page table.iss a { text-decoration: underline; text-underline-offset: 2px; }
+.page table.iss a:hover { color: var(--accent); }
+.acts.racts { margin: 0 0 16px; }
+.kv.rkv { max-width: 760px; margin-bottom: 22px; }
+.dlv + .dlv { margin-top: 4px; }
+.dlg { border: 0; padding: 18px 20px; border-radius: var(--r-card); background: var(--panel); color: var(--ink); width: min(560px, calc(100vw - 32px)); box-shadow: var(--lift); }
+.dlg::backdrop { background: rgb(20 16 10 / .45); }
+.dlg h2 { margin: 0 0 12px; font-family: var(--font-display); font-size: 17px; font-weight: 600; }
+.dlg .kv { margin-bottom: 14px; }
+.dlg dd.full { white-space: pre-wrap; }
+.dlg fieldset { border: 0; margin: 0 0 10px; padding: 0; }
+.dlg legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.dlg label.ck { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; }
+.dlg label.ck input { accent-color: var(--accent); margin: 0; }
+.dlg .row { display: flex; gap: 8px; margin-top: 14px; }
+.tickets .tk { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 26px; }
+.tickets a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }

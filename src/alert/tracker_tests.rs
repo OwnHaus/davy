@@ -175,7 +175,7 @@ fn the_ticket_holds_the_title_the_link_and_the_details_fenced_and_github_the_mar
                 severity: critical\nfiring_id: 812\ntitle: TypeError: x is undefined\nissue_id: 3\n\
                 level: error\nculprit: parseOrder(src/app.js)\nrelease: shop@2.0.0\n```\n";
     let github = payload(&c, 1);
-    let marker = format!("davy:{}", tracker::ticket_id(3, gh, 0));
+    let marker = format!("davy:{}", tracker::ticket_id(3, gh, 0, 0));
     assert_eq!(
         github,
         serde_json::json!({
@@ -189,7 +189,7 @@ fn the_ticket_holds_the_title_the_link_and_the_details_fenced_and_github_the_mar
     );
     let linear = payload(&c, 2);
     let id = linear["id"].as_str().unwrap();
-    assert_eq!(id, tracker::ticket_id(3, lin, 0));
+    assert_eq!(id, tracker::ticket_id(3, lin, 0, 0));
     assert_eq!(uuid::Uuid::try_parse(id).unwrap().get_version_num(), 4);
     assert_eq!(
         linear,
@@ -211,10 +211,24 @@ fn every_row_of_an_issue_and_channel_names_the_same_ticket_and_no_other_does() {
     failed(&c, 1, Failed::for_good("GitHub answered 404"));
     assert!(fire(&c, gh, Kind::GitHub, AT + 60_000));
     assert_eq!(payload(&c, 1)["marker"], payload(&c, 2)["marker"]);
-    let id = tracker::ticket_id(3, gh, 0);
-    assert_ne!(id, tracker::ticket_id(4, gh, 0));
-    assert_ne!(id, tracker::ticket_id(3, gh + 1, 0));
-    assert_ne!(id, tracker::ticket_id(3, gh, 1), "another server's channel");
+    let id = tracker::ticket_id(3, gh, 0, 0);
+    assert_ne!(id, tracker::ticket_id(4, gh, 0, 0));
+    assert_ne!(id, tracker::ticket_id(3, gh + 1, 0, 0));
+    assert_ne!(
+        id,
+        tracker::ticket_id(3, gh, 1, 0),
+        "another server's channel"
+    );
+    assert_ne!(
+        id,
+        tracker::ticket_id(3, gh, 0, 1),
+        "a ticket forgotten before"
+    );
+    assert_eq!(
+        tracker::ticket_id(3, 4, 0, 0),
+        "42fb0c2e-182f-44ac-a6e3-c6473bfc0ded",
+        "a ticket never forgotten keeps the id it had before migration 45"
+    );
 }
 
 #[test]
@@ -383,6 +397,21 @@ fn a_try_that_fails_for_good_takes_the_opening_link_so_a_later_firing_opens_agai
         Failed::for_good("GitHub answered 404: no such repository"),
     );
     assert_eq!(links_of(&c), []);
+    let why: (Option<Timestamp>, Option<String>) = c
+        .query_row(
+            "SELECT failed_at,failed FROM issue_link_rounds WHERE issue_id=3 AND channel_id=?1",
+            [gh],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        why,
+        (
+            Some(AT),
+            Some("GitHub answered 404: no such repository".to_owned())
+        ),
+        "kept for the issue's page"
+    );
     assert!(fire(&c, gh, Kind::GitHub, AT + 1));
 }
 
@@ -476,5 +505,20 @@ fn the_link_statements_use_the_primary_key_or_the_channel_index() {
     assert_eq!(
         plan("DELETE FROM issue_links WHERE channel_id=?1 AND state='opening'"),
         ["SEARCH issue_links USING INDEX issue_links_channel (channel_id=?)"]
+    );
+    let rounds = "SEARCH issue_link_rounds USING PRIMARY KEY (issue_id=? AND channel_id=?)";
+    assert_eq!(plan(tracker::ROUND), [rounds]);
+    assert_eq!(
+        plan(tracker::NEXT_ROUND),
+        Vec::<String>::new(),
+        "an upsert by the key"
+    );
+    assert_eq!(
+        plan(tracker::FAILED),
+        ["SEARCH issues EXISTS USING INTEGER PRIMARY KEY (rowid=?)"]
+    );
+    assert_eq!(
+        plan("DELETE FROM issue_link_rounds WHERE issue_id=?1"),
+        ["SEARCH issue_link_rounds USING PRIMARY KEY (issue_id=?)"]
     );
 }
