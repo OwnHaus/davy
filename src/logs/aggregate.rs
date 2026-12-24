@@ -300,8 +300,8 @@ fn find<'v>(mut v: &'v Value, mut path: &str) -> Option<&'v Value> {
     }
 }
 
-/// `text` cut to [`MAX_VALUE_CHARS`] characters.
-fn cut(text: &str) -> &str {
+/// `text` cut to [`MAX_VALUE_CHARS`] characters, on a character boundary.
+pub(crate) fn cut(text: &str) -> &str {
     text.char_indices()
         .nth(MAX_VALUE_CHARS)
         .map_or(text, |(at, _)| &text[..at])
