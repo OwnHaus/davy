@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.10.0 (2026-12-24)
+
 ### Added
 
 - Alert rules. A rule is a condition on one project's issues or logs, `issue.new`, `issue.regressed`, `issue.frequency` or `log.count`, with the channels it tells, a severity and a cap of notices per hour, 20 unless `--max-per-hour` says otherwise. The first two fire with the event that opens or reopens an issue; the counting kinds are read once a minute within a time budget, fire once per issue or rule while the condition holds, and send `rule.resolved` once the count has stayed under the threshold for the window and 5 minutes at least, or the issue was resolved or ignored. A rule is a `draft`, which records what it would send and sends nothing, `live` or `paused`. `davy rule add`, `list`, `show`, `live`, `pause`, `resume`, `test` and `remove` manage them, each with a ledger row. A webhook gets `rule.fired` and `rule.resolved` with `rule` and `firing` objects beside the issue, and Slack and e-mail get them in Davy's words.

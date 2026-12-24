@@ -54,7 +54,7 @@
       "title": "Alert rules and integrations",
       "what": "Conditions on issues and logs, issues opened in GitHub and Linear, and alerts to Microsoft Teams and PagerDuty.",
       "status": "shipped",
-      "version": "unreleased",
+      "version": "0.10.0",
       "date": "2026-12-24"
     },
     {
