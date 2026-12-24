@@ -590,6 +590,10 @@ assert ctx['issue']['title'].startswith('TypeError: Cannot read properties of un
 print('source maps: sentry-cli upload, symbolicated top frame parseOrder at ../src/app.js:5')
 PY
 node "$ROOT/e2e/alerts.mjs" "$BIN" "$SCRATCH/alerts"
+# Alert rules from an agent's draft over MCP to a person's live rule, a
+# signed webhook to a local receiver and its resolve, on a server of their
+# own. See "Testing" under "Alert rules and integrations" in docs/design.md.
+node "$ROOT/e2e/rules.mjs" "$BIN" "$SCRATCH/rules-flow"
 # Uptime checks of every kind, and a maintenance window, against local
 # servers, on a server of their own. See "More kinds of uptime checks" in
 # docs/design.md.
