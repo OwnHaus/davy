@@ -9,7 +9,7 @@ use super::{
     days, retrying,
 };
 use anyhow::{Result, ensure};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{
     borrow::Cow,
     path::Path,
@@ -275,26 +275,30 @@ fn group_once(
 /// remaining parts that is a key wins, so a flat key such as
 /// `http.status_code` and a nested one are both found.
 pub(crate) fn attribute<'v>(attributes: &'v Value, path: &str) -> Option<Cow<'v, str>> {
-    match find(attributes, path)? {
+    attribute_in(attributes.as_object()?, path)
+}
+
+/// [`attribute`] in the object `map`.
+pub(crate) fn attribute_in<'v>(map: &'v Map<String, Value>, path: &str) -> Option<Cow<'v, str>> {
+    match find(map, path)? {
         Value::Null => None,
         Value::String(s) => Some(Cow::Borrowed(s)),
         other => Some(Cow::Owned(other.to_string())),
     }
 }
 
-/// The value at `path`, which is not empty, in the object `v`. At each
+/// The value at `path`, which is not empty, in the object `map`. At each
 /// object the longest leading run of parts that is a key wins, and the
 /// rest is looked up in its value, with no going back: each key tried is a
 /// slice of `path`, so an object costs at most one lookup per part.
-fn find<'v>(mut v: &'v Value, mut path: &str) -> Option<&'v Value> {
+fn find<'v>(mut map: &'v Map<String, Value>, mut path: &str) -> Option<&'v Value> {
     loop {
-        let map = v.as_object()?;
         let dots = path.rmatch_indices('.').map(|(at, _)| at);
         let (end, inner) = std::iter::once(path.len())
             .chain(dots)
             .find_map(|end| Some((end, map.get(&path[..end])?)))?;
         match path.get(end + 1..) {
-            Some(rest) => (v, path) = (inner, rest),
+            Some(rest) => (map, path) = (inner.as_object()?, rest),
             None => return Some(inner),
         }
     }

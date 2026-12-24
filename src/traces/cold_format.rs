@@ -11,7 +11,7 @@
 //! Every number is little endian. A block holds spans of one
 //! [`BlockKind`]. Its header holds the kind, its rows, the size of each
 //! frame, its oldest and newest end, its longest duration and the bits
-//! [`ERROR`], [`SEGMENT`] and [`RATES`]. A footer entry holds a block's offset,
+//! [`ERROR`], [`SEGMENT`], [`RATES`] and [`TAGS`]. A footer entry holds a block's offset,
 //! length, a checksum per frame, the same header and the bloom filter of
 //! the block's trace ids, so a reader that has the footer skips a block
 //! by its header or its bloom and fetches the columns of one without its
@@ -29,8 +29,9 @@ use anyhow::{Context, Result, ensure};
 
 pub(crate) const MAGIC: [u8; 8] = *b"DAVYSPAN";
 /// The version written. Version 1, whose blocks have no rate column,
-/// is read too.
-pub(crate) const VERSION: u32 = 2;
+/// and version 2, whose blocks have no release and environment columns,
+/// are read too.
+pub(crate) const VERSION: u32 = 3;
 /// Magic and version at the start of the file.
 pub(crate) const HEAD_LEN: usize = 12;
 pub(crate) const HEAD: u64 = HEAD_LEN as u64;
@@ -70,6 +71,11 @@ pub(crate) const SEGMENT: u8 = 2;
 /// The block's columns frame ends in the rate each span was kept at.
 /// The writer sets it on every block since version 2.
 pub(crate) const RATES: u8 = 4;
+/// The block's columns frame ends in each span's release and environment
+/// after the rates. The writer sets it on every block since version 3.
+pub(crate) const TAGS: u8 = 8;
+/// The bits any kind of block may have.
+pub(crate) const COLUMNS: u8 = RATES | TAGS;
 
 /// The three kinds of block. A span is an error span when its status is
 /// Error, segment or not; a segment when it is one without an error; and
@@ -99,7 +105,7 @@ impl BlockKind {
 
     /// Whether `bits` may be the header bits of a block of this kind.
     fn allows(self, bits: u8) -> bool {
-        let bits = bits & !RATES;
+        let bits = bits & !COLUMNS;
         match self {
             Self::Errors => bits & ERROR != 0 && bits <= ERROR | SEGMENT,
             Self::Segments => bits == SEGMENT,
@@ -131,7 +137,7 @@ pub(crate) struct Header {
     pub(crate) min_end: i64,
     pub(crate) max_end: i64,
     pub(crate) max_duration: u64,
-    /// [`ERROR`], [`SEGMENT`] and [`RATES`].
+    /// [`ERROR`], [`SEGMENT`], [`RATES`] and [`TAGS`].
     pub(crate) bits: u8,
 }
 
@@ -162,7 +168,9 @@ pub(crate) fn head() -> [u8; HEAD_LEN] {
     b
 }
 
-pub(crate) fn check_head(b: &[u8]) -> Result<()> {
+/// The version in the head `b`, if `b` is the head of a cold span file
+/// this build reads.
+pub(crate) fn check_head(b: &[u8]) -> Result<u32> {
     ensure!(
         b.len() == HEAD_LEN && b[..8] == MAGIC,
         "not a cold span file"
@@ -172,7 +180,18 @@ pub(crate) fn check_head(b: &[u8]) -> Result<()> {
         (1..=VERSION).contains(&version),
         "cold span file version {version}, not 1 to {VERSION}"
     );
-    Ok(())
+    Ok(version)
+}
+
+/// The column bits a block of a file of `version` may carry: none in
+/// version 1, the rate column from 2, the release and environment
+/// columns from 3.
+fn columns_in(version: u32) -> u8 {
+    match version {
+        ..=1 => 0,
+        2 => RATES,
+        _ => COLUMNS,
+    }
 }
 
 impl Header {
@@ -338,6 +357,22 @@ impl Footer {
             "a block's ends lie outside the file's"
         );
         Ok(self)
+    }
+}
+
+impl Footer {
+    /// Refuses a block with a column its file's `version` has no room
+    /// for, so a file is read as the version it says it is.
+    pub(crate) fn check_version(&self, version: u32) -> Result<()> {
+        let allowed = columns_in(version);
+        for e in &self.blocks {
+            let bits = e.header.bits;
+            ensure!(
+                bits & COLUMNS & !allowed == 0,
+                "a block with bits {bits:#b} in a file of version {version}"
+            );
+        }
+        Ok(())
     }
 }
 

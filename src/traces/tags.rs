@@ -4,8 +4,8 @@
 //! the fields, so none can disagree on a value. See "Release and
 //! environment as span fast fields" in docs/design.md.
 
-use crate::logs::store::aggregate::{attribute, cut};
-use serde_json::Value;
+use crate::logs::store::aggregate::{attribute_in, cut};
+use serde_json::{Map, Value};
 use std::borrow::Cow;
 use tantivy::schema::OwnedValue;
 
@@ -19,17 +19,17 @@ pub const ENVIRONMENT_KEY: &str = "sentry.environment";
 /// it is, another value as its JSON text, cut to
 /// [`MAX_VALUE_CHARS`](crate::logs::store::aggregate::MAX_VALUE_CHARS)
 /// characters, never trimmed or folded. `None` when absent or null.
-pub fn release(attributes: &Value) -> Option<Cow<'_, str>> {
+pub fn release(attributes: &Map<String, Value>) -> Option<Cow<'_, str>> {
     value(attributes, RELEASE_KEY)
 }
 
 /// The environment of a span, as [`release`] reads the release.
-pub fn environment(attributes: &Value) -> Option<Cow<'_, str>> {
+pub fn environment(attributes: &Map<String, Value>) -> Option<Cow<'_, str>> {
     value(attributes, ENVIRONMENT_KEY)
 }
 
-fn value<'v>(attributes: &'v Value, path: &str) -> Option<Cow<'v, str>> {
-    attribute(attributes, path).map(shortened)
+fn value<'v>(attributes: &'v Map<String, Value>, path: &str) -> Option<Cow<'v, str>> {
+    attribute_in(attributes, path).map(shortened)
 }
 
 /// The text of the attribute `value` as the writer holds it before the

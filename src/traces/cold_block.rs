@@ -10,6 +10,8 @@
 //!             op*         the same
 //!             name*       varint length, then its bytes
 //!             rate*       f64, the rate the span was kept at, in a block with the bit RATES only
+//!             release*    as service, the span's release by `traces::tags`, in a block with the bit TAGS only
+//!             environment* the same, its environment
 //! attributes  per row: varint length, then a JSON object, length 0 for none
 //! ```
 //!
@@ -17,17 +19,20 @@
 //! together and compress well, and stats read the columns frame alone.
 
 use super::super::StoredSpan;
-use super::format::{BlockKind, ERROR, Header, MAX_BLOCK_ROWS, MAX_FRAME_BYTES, RATES, SEGMENT};
+use super::format::{
+    BlockKind, COLUMNS, ERROR, Header, MAX_BLOCK_ROWS, MAX_FRAME_BYTES, RATES, SEGMENT, TAGS,
+};
 use crate::logs::store::cold::format::{Reader, put_varint, unzigzag, zigzag};
-use crate::traces::{SpanKind, SpanStatus};
+use crate::traces::{SpanKind, SpanStatus, tags};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 
 const PARENT: u8 = 1 << 6;
 const SEGMENT_FLAG: u8 = 1 << 5;
 /// The most a row's columns take besides its strings: two varints, the
-/// flags, three ids, three string lengths and the rate.
-const ROW_FIXED: usize = 10 + 10 + 1 + 16 + 8 + 8 + 3 * 10 + 8;
+/// flags, three ids, five string lengths and the rate.
+const ROW_FIXED: usize = 10 + 10 + 1 + 16 + 8 + 8 + 5 * 10 + 8;
 
 /// The rows of a block of one kind, as they are added.
 #[derive(Default)]
@@ -47,6 +52,8 @@ pub(crate) struct Builder {
     ops: Vec<u8>,
     names: Vec<u8>,
     rates: Vec<u8>,
+    releases: Vec<u8>,
+    environments: Vec<u8>,
     attributes: Vec<u8>,
     pub(crate) trace_ids: Vec<[u8; 16]>,
 }
@@ -67,6 +74,8 @@ impl Builder {
             &self.ops,
             &self.names,
             &self.rates,
+            &self.releases,
+            &self.environments,
         ]
         .iter()
         .map(|c| c.len())
@@ -78,20 +87,22 @@ impl Builder {
         self.columns_raw() + self.attributes.len()
     }
 
-    /// Whether a row of `span` with `attributes` of JSON fits beside the
-    /// rows already in.
-    pub(crate) fn fits(&self, span: &StoredSpan, attributes: &[u8]) -> bool {
+    /// Whether a row of `span` with `attributes` of JSON and `tags` fits
+    /// beside the rows already in.
+    pub(crate) fn fits(&self, span: &StoredSpan, attributes: &[u8], tags: &RowTags<'_>) -> bool {
         let strings = span.name.len()
             + span.op.as_ref().map_or(0, String::len)
-            + span.service.as_ref().map_or(0, String::len);
+            + span.service.as_ref().map_or(0, String::len)
+            + tags.len();
         let max = MAX_FRAME_BYTES as usize;
         self.rows < MAX_BLOCK_ROWS
             && self.columns_raw() + ROW_FIXED + strings <= max
             && self.attributes.len() + 10 + attributes.len() <= max
     }
 
-    /// Adds a row; `attributes` is its attributes as JSON, empty for none.
-    pub(crate) fn push(&mut self, span: &StoredSpan, attributes: &[u8]) {
+    /// Adds a row; `attributes` is its attributes as JSON, empty for none,
+    /// and `tags` its release and environment.
+    pub(crate) fn push(&mut self, span: &StoredSpan, attributes: &[u8], tags: &RowTags<'_>) {
         if self.rows == 0 {
             (self.min_end, self.max_end) = (span.end, span.end);
         }
@@ -102,7 +113,7 @@ impl Builder {
         put_varint(&mut self.durations, span.duration);
         self.max_duration = self.max_duration.max(span.duration);
         self.flags.push(flags(span));
-        self.bits |= bits(span) | RATES;
+        self.bits |= bits(span) | COLUMNS;
         self.ids.extend_from_slice(&span.trace_id);
         self.ids.extend_from_slice(&span.span_id);
         if let Some(p) = span.parent_span_id {
@@ -113,6 +124,8 @@ impl Builder {
         put_varint(&mut self.names, span.name.len() as u64);
         self.names.extend_from_slice(span.name.as_bytes());
         self.rates.extend_from_slice(&span.kept_at().to_le_bytes());
+        put_text(&mut self.releases, tags.release.as_deref());
+        put_text(&mut self.environments, tags.environment.as_deref());
         put_varint(&mut self.attributes, attributes.len() as u64);
         self.attributes.extend_from_slice(attributes);
         self.trace_ids.push(span.trace_id);
@@ -145,10 +158,36 @@ impl Builder {
             b.ops,
             b.names,
             b.rates,
+            b.releases,
+            b.environments,
         ] {
             columns.extend_from_slice(&c);
         }
         (header, columns, b.attributes)
+    }
+}
+
+/// A row's release and environment by [`tags`], read once for
+/// [`Builder::fits`] and [`Builder::push`].
+pub(crate) struct RowTags<'a> {
+    release: Option<Cow<'a, str>>,
+    environment: Option<Cow<'a, str>>,
+}
+
+impl<'a> RowTags<'a> {
+    pub(crate) fn of(span: &'a StoredSpan) -> Self {
+        Self {
+            release: tags::release(&span.attributes),
+            environment: tags::environment(&span.attributes),
+        }
+    }
+
+    /// The bytes of both values.
+    fn len(&self) -> usize {
+        [&self.release, &self.environment]
+            .iter()
+            .map(|t| t.as_ref().map_or(0, |t| t.len()))
+            .sum()
     }
 }
 
@@ -198,6 +237,61 @@ pub(crate) struct Columns {
     pub(crate) names: Vec<String>,
     /// The rate each span was kept at, none in a block without [`RATES`].
     pub(crate) rates: Option<Vec<f64>>,
+    /// Each span's release by [`tags::release`], none in a block without
+    /// [`TAGS`].
+    pub(crate) releases: Option<Texts>,
+    /// Each span's environment by [`tags::environment`], none in a block
+    /// without [`TAGS`].
+    pub(crate) environments: Option<Texts>,
+}
+
+/// A column of one optional string per row, all of them in one buffer,
+/// so a block's read makes two allocations for the column, not one per
+/// row, and a read that takes no value of it pays no more.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Texts {
+    all: String,
+    /// Each row's value as its start and end in `all`.
+    rows: Vec<Option<(u32, u32)>>,
+}
+
+impl Texts {
+    /// Row `i`'s value, none when it has none. Only tests read the
+    /// columns until queries do.
+    #[cfg(test)]
+    pub(crate) fn get(&self, i: usize) -> Option<&str> {
+        let (start, end) = self.rows[i]?;
+        Some(&self.all[start as usize..end as usize])
+    }
+
+    /// Every row's value, owned.
+    #[cfg(test)]
+    pub(crate) fn owned(&self) -> Vec<Option<String>> {
+        (0..self.rows.len())
+            .map(|i| self.get(i).map(str::to_owned))
+            .collect()
+    }
+
+    /// Reads a column of `rows` strings as [`put_text`] writes them.
+    fn read(r: &mut Reader<'_>, rows: usize) -> Result<Self> {
+        let mut t = Self {
+            all: String::new(),
+            rows: Vec::with_capacity(rows),
+        };
+        for _ in 0..rows {
+            let len = r.varint()?;
+            if len == 0 {
+                t.rows.push(None);
+                continue;
+            }
+            let bytes = r.take(usize::try_from(len - 1)?)?;
+            let text = std::str::from_utf8(bytes).context("a string not UTF-8")?;
+            let start = u32::try_from(t.all.len())?;
+            t.all.push_str(text);
+            t.rows.push(Some((start, u32::try_from(t.all.len())?)));
+        }
+        Ok(t)
+    }
 }
 
 impl Columns {
@@ -236,6 +330,9 @@ impl Columns {
         let rates = (header.bits & RATES != 0)
             .then(|| (0..rows).map(|_| rate(&mut r)).collect::<Result<Vec<_>>>())
             .transpose()?;
+        let tagged = header.bits & TAGS != 0;
+        let releases = tagged.then(|| Texts::read(&mut r, rows)).transpose()?;
+        let environments = tagged.then(|| Texts::read(&mut r, rows)).transpose()?;
         ensure!(r.left() == 0, "{} bytes after the columns", r.left());
         let c = Self {
             ends,
@@ -248,6 +345,8 @@ impl Columns {
             ops,
             names,
             rates,
+            releases,
+            environments,
         };
         c.check(header)?;
         Ok(c)
@@ -278,7 +377,7 @@ impl Columns {
             bits |= if error { ERROR } else { 0 } | if segment { SEGMENT } else { 0 };
         }
         ensure!(
-            bits == h.bits & !RATES,
+            bits == h.bits & !COLUMNS,
             "rows of bits {bits:#b}, header {:#b}",
             h.bits
         );

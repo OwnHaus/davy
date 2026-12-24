@@ -1,11 +1,16 @@
 use super::super::{
     super::{Retention, State, StoredSpan, lock_dir, read_trace, tests::span},
-    SpanFile,
-    format::{Entry, Footer, HEADER, Header, RATES, head},
+    Columns, SpanFile,
+    format::{Entry, Footer, HEADER, Header, RATES, TAGS, head},
     read::Blocks,
 };
 use crate::{
-    logs::store::cold::{Kind, format::checksum, layout, turn::Step},
+    logs::store::cold::{
+        Kind,
+        format::{checksum, put_varint},
+        layout,
+        turn::Step,
+    },
     retention::TraceLock,
     test_support::scratch,
     time::{DAY_NS, day_of, midnight, now_ns},
@@ -63,16 +68,17 @@ pub(in crate::traces::store) fn read(root: &Path, day: Date) -> Vec<Vec<StoredSp
     all
 }
 
-/// Rewrites each cold span file of `day` as version 1 wrote it: the head
-/// and trailer of version 1, and blocks without [`RATES`] or the rate
-/// column. How many files it rewrote.
-pub(in crate::traces::store) fn as_version_1(root: &Path, day: Date) -> usize {
+/// Rewrites each cold span file of `day` as `version` 1 or 2 wrote it:
+/// the head and trailer of that version, and blocks without the columns it
+/// did not write, [`TAGS`] and before version 2 [`RATES`] too. How many
+/// files it rewrote.
+pub(in crate::traces::store) fn as_version(root: &Path, day: Date, version: u32) -> usize {
     let mut n = 0;
     for seq in layout::segments(root, day).unwrap() {
         let dir = layout::segment_dir(root, day, seq);
         for (_, path) in layout::local_files(Kind::Spans, &dir).unwrap() {
-            let old = path.with_extension("v1");
-            std::fs::write(&old, version_1(&path)).unwrap();
+            let old = path.with_extension("old");
+            std::fs::write(&old, older(&path, version)).unwrap();
             std::fs::rename(&old, &path).unwrap();
             n += 1;
         }
@@ -80,22 +86,23 @@ pub(in crate::traces::store) fn as_version_1(root: &Path, day: Date) -> usize {
     n
 }
 
-/// The bytes of the file at `path` as version 1 would have written them.
-fn version_1(path: &Path) -> Vec<u8> {
+/// The bytes of the file at `path` as `version` would have written them.
+pub(in crate::traces::store) fn older(path: &Path, version: u32) -> Vec<u8> {
     let f = SpanFile::open(path).unwrap();
-    let mut v1 = head();
-    v1[8..].copy_from_slice(&1_u32.to_le_bytes());
-    let mut out = v1.to_vec();
+    let mut head = head();
+    head[8..].copy_from_slice(&version.to_le_bytes());
+    let mut out = head.to_vec();
     let mut blocks = Vec::new();
     for (i, e) in f.footer.blocks.iter().enumerate() {
         let bytes = f.checked(i).unwrap();
         let (h, at) = (e.header, e.header.attributes_at());
         let mut columns =
             zstd::bulk::decompress(&bytes[HEADER..at], h.columns_raw as usize).unwrap();
-        columns.truncate(columns.len() - 8 * h.rows as usize);
+        let (cut, bits) = cut(&Columns::decode(&columns, &h).unwrap(), version);
+        columns.truncate(columns.len() - cut);
         let frame = zstd::bulk::compress(&columns, 3).unwrap();
         let header = Header {
-            bits: h.bits & !RATES,
+            bits: h.bits & !bits,
             columns_raw: u32::try_from(columns.len()).unwrap(),
             columns_len: u32::try_from(frame.len()).unwrap(),
             ..h
@@ -118,9 +125,31 @@ fn version_1(path: &Path) -> Vec<u8> {
     }
     .encode();
     out.extend_from_slice(&footer);
-    out.extend_from_slice(&v1);
+    out.extend_from_slice(&head);
     out.extend_from_slice(&u32::try_from(footer.len()).unwrap().to_le_bytes());
     out
+}
+
+/// How many bytes at the end of the columns `c` `version` did not write,
+/// and the bits of those columns.
+fn cut(c: &Columns, version: u32) -> (usize, u8) {
+    let mut text = Vec::new();
+    for t in [&c.releases, &c.environments] {
+        for t in t.as_ref().unwrap().owned() {
+            match t {
+                None => put_varint(&mut text, 0),
+                Some(t) => {
+                    put_varint(&mut text, t.len() as u64 + 1);
+                    text.extend_from_slice(t.as_bytes());
+                }
+            }
+        }
+    }
+    match version {
+        1 => (text.len() + 8 * c.len(), RATES | TAGS),
+        2 => (text.len(), TAGS),
+        _ => panic!("version {version}"),
+    }
 }
 
 /// The span ids `read` finds, trace by trace.

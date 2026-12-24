@@ -33,6 +33,10 @@ pub fn verify(root: &std::path::Path) -> anyhow::Result<Verified> {
     verify_with::<SpanFile<Seg>>(root, Kind::Spans)
 }
 
+#[cfg(test)]
+#[path = "cold_tags_tests.rs"]
+mod tags_tests;
+
 #[doc(hidden)]
 #[path = "cold_bench.rs"]
 pub mod bench;

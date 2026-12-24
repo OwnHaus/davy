@@ -1,11 +1,22 @@
-use super::{environment, of_stored, release};
+use super::of_stored;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use tantivy::{
     Index, IndexWriter, TantivyDocument, Term,
     collector::Count,
     query::TermQuery,
     schema::{FAST, IndexRecordOption, OwnedValue, STRING, Schema},
 };
+
+/// [`super::release`] of the object `v`.
+fn release(v: &Value) -> Option<Cow<'_, str>> {
+    super::release(v.as_object().unwrap())
+}
+
+/// [`super::environment`] of the object `v`.
+fn environment(v: &Value) -> Option<Cow<'_, str>> {
+    super::environment(v.as_object().unwrap())
+}
 
 #[test]
 fn a_value_is_the_text_span_stats_groups_it_by() {

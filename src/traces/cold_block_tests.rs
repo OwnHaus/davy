@@ -1,4 +1,4 @@
-use super::{Builder, Columns, attributes, attributes_of};
+use super::{Builder, Columns, RowTags, attributes, attributes_of};
 use crate::traces::{
     SpanKind, SpanStatus,
     store::{StoredSpan, cold::format::BlockKind},
@@ -27,8 +27,9 @@ fn built(spans: &[StoredSpan]) -> (super::Header, Vec<u8>, Vec<u8>) {
     let mut b = Builder::default();
     for s in spans {
         let a = serde_json::to_vec(&s.attributes).unwrap();
-        assert!(b.fits(s, &a));
-        b.push(s, &a);
+        let tags = RowTags::of(s);
+        assert!(b.fits(s, &a, &tags));
+        b.push(s, &a, &tags);
     }
     let (mut h, columns, attrs) = b.take(BlockKind::Other);
     h.columns_raw = u32::try_from(columns.len()).unwrap();
@@ -42,18 +43,23 @@ fn a_block_of_spans_round_trips_column_by_column() {
     let (h, columns, attrs) = built(&spans);
     assert_eq!(
         (h.rows, h.min_end, h.max_end, h.max_duration, h.bits),
-        (3, 900, 1_500, 3_000, super::RATES)
+        (3, 900, 1_500, 3_000, super::RATES | super::TAGS)
     );
     // Ends from 0: 1,000, then -100 and +600 as zigzag varints; three
     // durations, three flags, three pairs of ids, one parent, then the
-    // services, the ops, the names and three rates.
+    // services, the ops, the names, three rates, three releases and three
+    // environments, none of them set.
     assert_eq!(&columns[..6], [0xd0, 0x0f, 0xc7, 0x01, 0xb0, 0x09]);
     assert_eq!(
         columns.len(),
-        6 + 6 + 3 + 3 * 24 + 8 + (4 + 4 + 1) + (1 + 1 + 12) + 3 * 7 + 3 * 8
+        6 + 6 + 3 + 3 * 24 + 8 + (4 + 4 + 1) + (1 + 1 + 12) + 3 * 7 + 3 * 8 + 3 + 3
     );
     let c = Columns::decode(&columns, &h).unwrap();
     assert_eq!(c.rates, Some(vec![1.0; 3]));
+    assert_eq!(
+        [&c.releases, &c.environments].map(|t| t.as_ref().map(super::Texts::owned)),
+        [Some(vec![None, None, None]), Some(vec![None, None, None])]
+    );
     let a = attributes(&attrs, 3).unwrap();
     let back: Vec<_> = a
         .into_iter()
@@ -147,14 +153,14 @@ fn each_row_keeps_the_sdk_rate_times_the_keep_rate() {
 #[test]
 fn a_block_from_before_the_rates_reads_without_them() {
     let (h, mut columns, _) = built(&[span(1, 1_000), span(2, 900)]);
-    columns.truncate(columns.len() - 2 * 8);
+    columns.truncate(columns.len() - 2 * 8 - 2 - 2);
     let old = super::Header {
-        bits: h.bits & !super::RATES,
+        bits: h.bits & !(super::RATES | super::TAGS),
         columns_raw: u32::try_from(columns.len()).unwrap(),
         ..h
     };
     let c = Columns::decode(&columns, &old).unwrap();
-    assert_eq!((c.len(), c.rates), (2, None));
+    assert_eq!((c.len(), c.rates, c.releases), (2, None, None));
 }
 
 #[test]
@@ -162,8 +168,9 @@ fn a_rate_out_of_range_is_refused() {
     let (h, columns, _) = built(&[span(1, 1_000)]);
     for bad in [0.0, -0.5, 1.5, f64::NAN, f64::INFINITY] {
         let mut lie = columns.clone();
-        let at = lie.len() - 8;
-        lie[at..].copy_from_slice(&f64::to_le_bytes(bad));
+        // The rate, then a release and an environment of none.
+        let at = lie.len() - 8 - 2;
+        lie[at..at + 8].copy_from_slice(&f64::to_le_bytes(bad));
         let e = format!("{:#}", Columns::decode(&lie, &h).unwrap_err());
         assert!(e.contains("a rate of"), "{bad}: {e}");
     }

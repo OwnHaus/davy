@@ -2,7 +2,7 @@
 
 use super::{
     super::StoredSpan,
-    block::{Builder, Columns, attributes, attributes_of},
+    block::{Builder, Columns, RowTags, attributes, attributes_of},
     bloom,
     format::{
         BlockKind, Entry, Footer, HEAD, HEAD_LEN, HEADER, Header, MAX_FOOTER, Meta, TRAILER,
@@ -76,17 +76,18 @@ impl Writer {
         } else {
             serde_json::to_vec(&span.attributes)?
         };
+        let tags = RowTags::of(span);
         let b = &self.open[kind as usize];
-        if b.rows() > 0 && (b.raw() >= self.block_bytes || !b.fits(span, &attributes)) {
+        if b.rows() > 0 && (b.raw() >= self.block_bytes || !b.fits(span, &attributes, &tags)) {
             self.flush(kind)?;
         }
         let b = &mut self.open[kind as usize];
         ensure!(
-            b.fits(span, &attributes),
+            b.fits(span, &attributes, &tags),
             "a span of {} bytes of attributes does not fit in a block",
             attributes.len()
         );
-        b.push(span, &attributes);
+        b.push(span, &attributes, &tags);
         self.rows += 1;
         self.min_end = self.min_end.min(span.end);
         self.max_end = self.max_end.max(span.end);
@@ -192,10 +193,13 @@ impl<S: Source> SpanFile<S> {
         ensure!(len >= HEAD + TRAILER, "a cold span file of {len} bytes");
         let mut start = [0; HEAD_LEN];
         source.read_at(&mut start, 0)?;
-        check_head(&start)?;
+        let version = check_head(&start)?;
         let mut trailer = [0; TRAILER_LEN];
         source.read_at(&mut trailer, len - TRAILER)?;
-        check_head(&trailer[..HEAD_LEN])?;
+        ensure!(
+            check_head(&trailer[..HEAD_LEN])? == version,
+            "a head and a trailer of different versions"
+        );
         let footer_len = footer_len(&trailer);
         ensure!(
             footer_len <= MAX_FOOTER && footer_len <= len - HEAD - TRAILER,
@@ -205,6 +209,7 @@ impl<S: Source> SpanFile<S> {
         let mut bytes = vec![0; usize::try_from(footer_len)?];
         source.read_at(&mut bytes, end)?;
         let footer = Footer::decode(&bytes, end)?;
+        footer.check_version(version)?;
         Ok(Self {
             source,
             footer,

@@ -5,7 +5,7 @@ use super::{
     super::{
         super::{
             State,
-            cold::turn::tests::{as_version_1, nth, retention},
+            cold::turn::tests::{as_version, nth, retention},
             unrated,
         },
         search_tests::upload,
@@ -148,7 +148,7 @@ fn a_day_made_before_the_rate_leaves_it_out_until_it_turns_cold() {
 fn a_cold_file_of_version_1_gives_rates_only_when_read_by_rows() {
     let (root, mut state, day) = state("span-stats-version-1", |_, _| {});
     state.turn_cold(day, &mut retention(&root)).unwrap();
-    assert_eq!(as_version_1(&root, day), 2, "a file per project");
+    assert_eq!(as_version(&root, day, 1), 2, "a file per project");
     // Grouped from a block's columns the spans have no rate; read by rows
     // they take it from their stored attributes.
     assert_eq!(

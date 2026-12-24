@@ -12,7 +12,6 @@ use crate::{
     traces::{AttrValue, Span, tags},
 };
 use jiff::civil::{Date, date};
-use serde_json::Value;
 use std::path::Path;
 use tantivy::{
     DocAddress, Index, Term, collector::Count, query::TermQuery, schema::IndexRecordOption,
@@ -32,7 +31,7 @@ fn tagged(n: u8, attributes: &[(&str, AttrValue)]) -> Span {
 
 /// The spans of the tests: a string, a number, a bool, an array, the empty
 /// string, and none.
-fn spans() -> Vec<Span> {
+pub(in crate::traces::store) fn spans() -> Vec<Span> {
     let (r, e) = (tags::RELEASE_KEY, tags::ENVIRONMENT_KEY);
     vec![
         tagged(1, &[(r, "shop@1.5.0".into()), (e, "production".into())]),
@@ -72,8 +71,10 @@ fn read(root: &Path) -> Vec<Read> {
         for doc in 0..seg.max_doc() {
             let at = DocAddress::new(u32::try_from(ord).unwrap(), doc);
             let s = stored(&searcher, &schema().1, at).unwrap();
-            let attributes = Value::Object(s.attributes);
-            let attrs = [tags::release(&attributes), tags::environment(&attributes)];
+            let attrs = [
+                tags::release(&s.attributes),
+                tags::environment(&s.attributes),
+            ];
             let held = columns.as_ref().map(|cs| {
                 cs.each_ref().map(|c| {
                     let ord = c.term_ords(doc).next()?;
@@ -107,7 +108,7 @@ fn some(release: Option<&str>, environment: Option<&str>) -> [Option<String>; 2]
 }
 
 /// What the spans of [`spans`] hold, by their stored attributes.
-fn want() -> [(u8, [Option<String>; 2]); 6] {
+pub(in crate::traces::store) fn want() -> [(u8, [Option<String>; 2]); 6] {
     [
         (1, some(Some("shop@1.5.0"), Some("production"))),
         (2, some(Some("42"), Some("1.5"))),

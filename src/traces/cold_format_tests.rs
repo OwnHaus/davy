@@ -1,6 +1,6 @@
 use super::{
-    BlockKind, ERROR, Entry, Footer, HEAD, HEADER, Header, MAX_BLOCK_ROWS, Meta, RATES, SEGMENT,
-    check_head, head,
+    BlockKind, COLUMNS, ERROR, Entry, Footer, HEAD, HEADER, Header, MAX_BLOCK_ROWS, Meta, RATES,
+    SEGMENT, TAGS, check_head, head,
 };
 use crate::logs::store::cold::format::Reader;
 
@@ -35,6 +35,10 @@ fn a_header_round_trips_with_the_bits_its_kind_allows() {
         (BlockKind::Segments, SEGMENT | RATES),
         (BlockKind::Errors, ERROR | SEGMENT | RATES),
         (BlockKind::Other, RATES),
+        (BlockKind::Segments, SEGMENT | RATES | TAGS),
+        (BlockKind::Errors, ERROR | RATES | TAGS),
+        (BlockKind::Other, RATES | TAGS),
+        (BlockKind::Other, TAGS),
     ] {
         let h = header(kind, bits, 3);
         assert_eq!(decoded(&h).unwrap(), h);
@@ -50,8 +54,10 @@ fn a_header_whose_bits_or_sizes_lie_is_refused() {
         (BlockKind::Errors, SEGMENT),
         (BlockKind::Other, SEGMENT),
         (BlockKind::Other, ERROR),
-        (BlockKind::Errors, 8 | ERROR),
+        (BlockKind::Errors, 16 | ERROR),
         (BlockKind::Other, RATES | ERROR),
+        (BlockKind::Other, TAGS | SEGMENT),
+        (BlockKind::Segments, 16 | SEGMENT | COLUMNS),
     ] {
         assert!(decoded(&header(kind, bits, 3)).is_err(), "{kind:?} {bits}");
     }
@@ -168,10 +174,34 @@ fn a_head_of_a_cold_log_file_is_not_a_span_file() {
     let mut log = head();
     log[..8].copy_from_slice(b"DAVYCOLD");
     assert!(check_head(&log).is_err());
-    for (version, ok) in [(0, false), (1, true), (2, true), (3, false)] {
+    for (version, ok) in [(0, false), (1, true), (2, true), (3, true), (4, false)] {
         let mut h = head();
         h[8] = version;
         assert_eq!(check_head(&h).is_ok(), ok, "version {version}");
     }
-    assert_eq!(head()[8], 2, "the version written");
+    assert_eq!(head()[8], 3, "the version written");
+}
+
+#[test]
+fn a_block_with_columns_newer_than_its_file_is_refused() {
+    let with = |bits: u8| {
+        let mut f = footer();
+        f.blocks[0].header.bits |= bits;
+        f
+    };
+    for (version, bits, ok) in [
+        (1, 0, true),
+        (1, RATES, false),
+        (1, TAGS, false),
+        (2, RATES, true),
+        (2, TAGS, false),
+        (2, COLUMNS, false),
+        (3, COLUMNS, true),
+    ] {
+        assert_eq!(
+            with(bits).check_version(version).is_ok(),
+            ok,
+            "version {version}, bits {bits:#b}"
+        );
+    }
 }

@@ -9,6 +9,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 - Removing a project resolves the PagerDuty incidents its rules and monitors opened through its own PagerDuty channels too. Those channels stay until the resolves are sent or have failed for good, after 6 tries, about 15 minutes, longer when PagerDuty asks to wait, also across a restart, and then go with the project; `davy project remove` says how many wait and until when at the latest. Tickets in GitHub or Linear stay open. Before, they went with the project and the incidents stayed open.
 - Error retention that deletes an issue with an open rule firing sent to PagerDuty queues the firing's resolve, so the incident closes. Before, the firing went with the issue and the incident stayed open. Resolves a full outbox dropped there are reported as a warning in Davy's own project, and by `davy discard --undo` on stderr.
 
+### Upgrade notes
+
+- Cold span files are version 3, with the release and environment of each span. 0.10.0 and older refuse to read them, so after a day of spans turned cold, going back to 0.10.0 loses access to those days of spans until you upgrade again. Days that turned cold before the upgrade stay version 1 or 2 and are read as before. Errors and logs are unaffected.
+
 ## 0.10.0 (2026-12-24)
 
 ### Added
