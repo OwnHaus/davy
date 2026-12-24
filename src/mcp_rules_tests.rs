@@ -461,10 +461,11 @@ async fn a_draft_answer_says_how_a_person_makes_it_live() {
         (v["project"].as_str(), v["in_words"].as_str()),
         (Some("api"), Some("a new issue opens"))
     );
-    let expires = v["expires_at"].as_str().unwrap();
-    let days = |at: i64| time::rfc3339_ms(at + 14 * 86_400_000);
+    // As instants: the text drops trailing zeros, so `.31Z` sorts after `.310Z`.
+    let expires = time::parse(v["expires_at"].as_str().unwrap()).and_then(time::nanos);
+    let days = |at: i64| Some((at + 14 * 86_400_000) * 1_000_000);
     assert!(
-        *days(before) <= *expires && *expires <= *days(time::now_ms()),
+        days(before) <= expires && expires <= days(time::now_ms()),
         "{text}"
     );
     let (text, _) = s.call(&triage, "rules", json!({"id": id})).await;
