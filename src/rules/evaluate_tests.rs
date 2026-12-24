@@ -566,3 +566,30 @@ async fn without_the_flag_no_pass_runs() {
     assert_eq!(inbox.try_iter().count(), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn drafts_are_read_after_the_live_rules_and_never_take_their_turn() {
+    let (dir, c) = data("rules-drafts-last");
+    let drafts: Vec<i64> = (0..5)
+        .map(|_| {
+            rule(
+                &c,
+                "issue.frequency",
+                frequency(3, "10m"),
+                &[],
+                State::Draft,
+            )
+        })
+        .collect();
+    let live = frequent(&c, 1)[0];
+    let mut ev = evaluator(&dir);
+    // The budget fits one read: the live rule's, though every draft is
+    // older.
+    let found = ev.pass(NOW, &fits(1)).unwrap();
+    let cut: Vec<(i64, bool)> = drafts.iter().map(|&id| (id, true)).collect();
+    assert_eq!(order(&found), [vec![(live, false)], cut].concat());
+    // The drafts turn among themselves with what the live rules leave.
+    let found = ev.pass(NOW + MINUTE, &fits(2)).unwrap();
+    assert_eq!(order(&found)[..2], [(live, false), (drafts[1], false)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

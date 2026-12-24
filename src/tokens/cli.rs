@@ -127,17 +127,25 @@ pub fn run(out: &mut impl Write, command: Token) -> anyhow::Result<()> {
         Token::Lock { name, data, .. } => (data, name.clone(), Change::Lock { name }),
     };
     let c = crate::store::open_current(&data)?;
+    let mut drafts = 0;
     ledger::recorded_as(&c, |c| {
         let what = describe::token_now(c, &change)?;
         let entry = Entry::of(Who::Cli, describe::token_action(&change), what);
+        if matches!(change, Change::Revoke { .. }) {
+            drafts = crate::rules::agent::drafts_of(c, &name, now)?;
+        }
         Ok((apply(c, &change)?, Some(entry)))
     })?
     .map_err(anyhow::Error::msg)?;
     let token = one(&c, &name)?.context("token vanished")?;
-    let v = if matches!(change, Change::UnlockPublish { .. }) {
-        serde_json::json!({ "token": token, "note": PUBLISH_NOTE })
-    } else {
-        serde_json::json!({ "token": token })
+    let v = match change {
+        Change::UnlockPublish { .. } => serde_json::json!({ "token": token, "note": PUBLISH_NOTE }),
+        Change::Revoke { .. } if drafts > 0 => serde_json::json!({
+            "token": token,
+            "drafts_expired": drafts,
+            "note": format!("its {drafts} alert rule drafts made over MCP expired with it: they no longer show or count, and the running server deletes them"),
+        }),
+        _ => serde_json::json!({ "token": token }),
     };
     writeln!(out, "{v}")?;
     Ok(())

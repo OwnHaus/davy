@@ -7,7 +7,10 @@ use crate::{
     ledger::{self, Entry, Outcome, Who, describe},
     query,
 };
-use rmcp::{handler::server::wrapper::Parameters, schemars::JsonSchema, tool, tool_router};
+use rmcp::{
+    RoleServer, handler::server::wrapper::Parameters, schemars::JsonSchema,
+    service::RequestContext, tool, tool_router,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -63,4 +66,19 @@ pub(super) fn entry(
         client,
         ..Entry::of(who, tool, describe::tool(tool, args)).ended(outcome, note)
     }
+}
+
+/// The client's name from the request metadata, or its `User-Agent`. The
+/// server keeps no sessions, so the name from `initialize` is gone and rmcp
+/// fills in its own default.
+pub(super) fn client_name(ctx: &RequestContext<RoleServer>) -> Option<String> {
+    let placeholder = rmcp::model::Implementation::default().name;
+    ctx.client_info()
+        .map(|info| info.name)
+        .filter(|name| !name.is_empty() && *name != placeholder)
+        .or_else(|| {
+            let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
+            let agent = parts.headers.get(axum::http::header::USER_AGENT)?;
+            agent.to_str().ok().map(str::to_owned)
+        })
 }

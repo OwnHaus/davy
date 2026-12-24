@@ -4,7 +4,10 @@
 //! above it. Both ask [`access::need`], the one table of what each tool
 //! needs. See "Agent tokens" in docs/design.md.
 
-use super::{INSTRUCTIONS, Tools, client_name, ledger_rows};
+use super::{
+    INSTRUCTIONS, Tools,
+    ledger_rows::{self, client_name},
+};
 use crate::{
     access::{self, Actor, Caller, DESTRUCTIVE, Level, Need},
     ledger::{self, Outcome},

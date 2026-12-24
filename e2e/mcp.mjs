@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
-const [url, token, noisy] = process.argv.slice(2)
+// With the mode rules, against a server started with --unstable-rules,
+// it calls the alert rule tools only; person is the id of a rule the CLI
+// added.
+const [url, token, noisy, mode, person] = process.argv.slice(2)
 const transport = new StreamableHTTPClientTransport(new URL('/mcp', url), {
   requestInit: { headers: { Authorization: `Bearer ${token}` } },
 })
@@ -15,11 +18,52 @@ const { tools } = await client.listTools()
 // savings view and the drop tools only show the command for a person to
 // run. drop_rule_live and status_publish are for an agent token a person
 // unlocked, see src/mcp_status_tests.rs. status.mjs calls the status tools.
-assert.deepEqual(tools.map(t => t.name).sort(), ['compare_cohorts', 'connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage'])
+const listed = ['compare_cohorts', 'connect_project', 'count_logs', 'drop_rule_remove', 'drop_rule_shadow', 'drop_rules', 'get_trace', 'issue_context', 'ledger', 'log_patterns', 'mark_fixed', 'monitors', 'project_status', 'release_health', 'schema', 'search_logs', 'search_spans', 'set_retention', 'span_stats', 'sql', 'status_discard', 'status_draft', 'status_pages', 'submit_feedback', 'usage']
+if (mode === 'rules') {
+  assert.deepEqual(tools.map(t => t.name).sort(), [...listed, 'rule_draft', 'rule_remove', 'rule_test', 'rules'].sort())
+  await rules(Number(person))
+  await client.close()
+  process.exit(0)
+}
+assert.deepEqual(tools.map(t => t.name).sort(), listed)
 
 async function call(name, args) {
   const result = await client.callTool({ name, arguments: args })
   return { text: result.content[0].text, isError: result.isError === true }
+}
+
+// An agent drafts a rule, finds it in the list, tests it and a condition,
+// cannot name a channel or remove a person's rule, removes its own draft,
+// and the ledger holds a row of each change.
+async function rules(person) {
+  const draft = JSON.parse((await call('rule_draft', { project: 'health', name: 'e2e checkout', kind: 'issue.frequency', condition: { threshold: 5, window: '10m' } })).text)
+  assert.equal(draft.in_words, 'one issue has at least 5 events within 10 min')
+  assert.match(draft.make_live, new RegExp(`^a person can run: davy rule live --unstable-rules --data DATA ${draft.id} --to CHANNEL$`))
+  assert.match(draft.expires_at, /^\d{4}-\d\d-\d\dT/)
+  assert.match(draft.note, /^A draft sends nothing/)
+  const listed = JSON.parse((await call('rules', { project: 'health', state: 'draft' })).text)
+  assert.deepEqual(listed.rules.map(r => [r.id, r.by, r.targets.length, r.expires_at != null]).sort(), [[draft.id, 'admin token', 0, true], [person, 'cli', 0, false]].sort())
+  assert.equal(listed.more, false)
+  const tried = JSON.parse((await call('rule_test', { id: draft.id })).text).test
+  assert.equal(tried.in_words, draft.in_words)
+  assert.equal(typeof tried.would_fire, 'boolean')
+  const fresh = JSON.parse((await call('rule_test', { project: 'health', kind: 'issue.new' })).text).test
+  assert.ok(Array.isArray(fresh.issues), JSON.stringify(fresh))
+  const sneaked = await call('rule_draft', { project: 'health', name: 'loud', kind: 'issue.new', condition: {}, targets: [1] })
+  assert.equal(sneaked.isError, true)
+  assert.match(sneaked.text, /unknown field `targets`/)
+  assert.deepEqual(await call('rule_remove', { id: person }), { text: `rule ${person} is not a draft this token made over MCP: a person removes it with davy rule remove ${person}`, isError: true })
+  const removed = await call('rule_remove', { id: draft.id })
+  assert.equal(removed.isError, false, removed.text)
+  assert.deepEqual(JSON.parse(removed.text), { id: draft.id, note: draft.note, removed: true })
+  const rows = JSON.parse((await call('ledger', { limit: 4 })).text).rows
+  assert.deepEqual(rows.map(r => [r.action, r.target, r.outcome]), [
+    ['rule_remove', `alert rule ${draft.id}`, 'done'],
+    ['rule_remove', `alert rule ${person}`, 'error'],
+    ['rule_draft', null, 'error'],
+    ['rule_draft', `alert rule ${draft.id}`, 'done'],
+  ])
+  console.log(`mcp: verified 29 tools with --unstable-rules, rule_draft ${draft.id} listed, tested and removed, a person's rule ${person} and a channel refused, and 4 ledger rows`)
 }
 
 // A heartbeat shows its schedule and slug, never its ping URL, whose token

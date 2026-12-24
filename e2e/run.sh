@@ -679,6 +679,18 @@ PY
 # earlier run stays where it is, the log writer's warning about a stray file
 # goes to stderr only, and the store holds no project and no log line.
 kill "$PID"; wait "$PID" || true; PID=''
+# The alert rule tools are on /mcp only with --unstable-rules. An agent
+# drafts, tests and removes its own draft, and a person's rule stays.
+PERSON=$("$BIN" rule add --unstable-rules --project health --name 'person rule' --when issue.new --draft --data "$SCRATCH/data" | cut -f1)
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --unstable-rules --no-self-report >>"$SCRATCH/server.log" 2>&1 &
+PID=$!
+for i in {1..100}; do
+  if curl -s -o /dev/null "$URL/"; then break; fi
+  sleep 0.1
+done
+node "$ROOT/e2e/mcp.mjs" "$URL" "$TOKEN" "" rules "$PERSON"
+"$BIN" rule remove --unstable-rules "$PERSON" --data "$SCRATCH/data" > /dev/null
+kill "$PID"; wait "$PID" || true; PID=''
 QUIET="$SCRATCH/quiet"
 (cd "$SCRATCH" && "$BIN" crash --data "$QUIET") 2>/dev/null || true
 (umask 077; mkdir -p "$QUIET/logs"; : > "$QUIET/logs/2020-01-01")

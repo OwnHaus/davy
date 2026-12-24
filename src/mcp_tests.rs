@@ -52,8 +52,8 @@ fn server_at(public: &str, usage: usage::Shared) -> Server {
             Some(Token::new(SECRET)),
             &public,
             Defaults::default(),
-            usage,
-            status,
+            (usage, status),
+            false,
         )
         .unwrap(),
         writes,

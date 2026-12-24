@@ -3,6 +3,7 @@
 //! integrations" in docs/design.md. This module holds a rule as a person
 //! or an agent gives it, checked, with the limits every rule keeps.
 
+pub mod agent;
 pub mod apply;
 pub mod cli;
 pub mod condition;

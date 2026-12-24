@@ -48,6 +48,11 @@ pub(in crate::mcp) const TRIAGE_TOOLS: [&str; 4] = [
     "submit_feedback",
 ];
 
+/// The alert rule tools, on a server with `--unstable-rules` only: two
+/// reads, then two changes.
+pub(in crate::mcp) const RULE_TOOLS: [&str; 4] =
+    ["rules", "rule_test", "rule_draft", "rule_remove"];
+
 /// The status page tools.
 pub(in crate::mcp) const STATUS_TOOLS: [&str; 4] = [
     "status_discard",
@@ -68,6 +73,12 @@ pub(in crate::mcp) struct Server {
 /// A store with project `api` and a writer, and `/mcp` with the admin
 /// token `admin`.
 pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
+    server_with(admin, false)
+}
+
+/// [`server`] with the alert rule tools when `rules`, as
+/// `--unstable-rules` starts it.
+pub(in crate::mcp) fn server_with(admin: Option<&str>, rules: bool) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -81,8 +92,8 @@ pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
         admin.map(Token::new),
         &public,
         Defaults::default(),
-        usage::Shared::default(),
-        status.clone(),
+        (usage::Shared::default(), status.clone()),
+        rules,
     )
     .unwrap();
     Server {
@@ -203,7 +214,8 @@ fn the_table_classifies_every_tool_and_no_other_name() {
         + Tools::trace_router()
         + Tools::status_router()
         + Tools::monitor_router()
-        + Tools::compare_router())
+        + Tools::compare_router()
+        + Tools::rule_router())
     .list_all()
     .into_iter()
     .map(|t| t.name.to_string())
@@ -214,6 +226,7 @@ fn the_table_classifies_every_tool_and_no_other_name() {
         &TRIAGE_TOOLS,
         &["set_retention", "drop_rule_live"],
         &STATUS_TOOLS,
+        &RULE_TOOLS,
     ]);
     assert_eq!(names, all);
     for name in &names {

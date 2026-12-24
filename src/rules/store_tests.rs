@@ -597,3 +597,57 @@ fn the_migration_runs_on_a_database_of_schema_42() {
     db::init(&mut c).unwrap();
     assert_eq!(add(&c, "shop", &live(&[1]), "cli", NOW).unwrap(), Ok(1));
 }
+
+#[test]
+fn the_rules_read_in_id_order_without_a_sort_so_their_limit_stops_it() {
+    let c = memory();
+    for sql in [format!("{SHOWN} {SOME}"), COUNTED.to_owned()] {
+        let plan = super::super::fixture::plan(&c, &sql);
+        assert!(
+            !plan.iter().any(|l| l.contains("TEMP B-TREE")),
+            "{sql}: {plan:?}"
+        );
+        if sql == COUNTED {
+            assert!(plan.iter().any(|l| l.contains("rules_project")), "{plan:?}");
+        }
+    }
+    for n in 0..3 {
+        let state = if n == 1 { State::Draft } else { State::Live };
+        add(&c, "shop", &rule("issue.new", &[1], state), "cli", NOW)
+            .unwrap()
+            .unwrap();
+    }
+    let ids = |found: Vec<Stored>| found.iter().map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(ids(some(&c, (None, None), NOW, 2).unwrap()), [1, 2]);
+    assert_eq!(
+        ids(some(&c, (Some(1), Some(State::Live)), NOW, 5).unwrap()),
+        [1, 3]
+    );
+    assert_eq!(ids(some(&c, (Some(2), None), NOW, 5).unwrap()), [0_i64; 0]);
+}
+
+#[test]
+fn a_draft_whose_removal_stopped_half_way_is_not_resumed() {
+    let c = memory();
+    let id = add(
+        &c,
+        "shop",
+        &rule("issue.new", &[1], State::Live),
+        "cli",
+        NOW,
+    )
+    .unwrap()
+    .unwrap();
+    c.execute(
+        "UPDATE rules SET state='paused', expires_at=?2 WHERE id=?1",
+        [id, NOW + DAY],
+    )
+    .unwrap();
+    assert_eq!(
+        resume(&c, id, NOW).unwrap(),
+        Err(format!(
+            "rule {id} is a draft whose removal stopped half way: davy rule remove {id} goes on"
+        ))
+    );
+    assert_eq!(get(&c, id, NOW).unwrap().unwrap().rule.state, State::Paused);
+}

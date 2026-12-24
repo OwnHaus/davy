@@ -166,8 +166,8 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         Some(Token::new(MCP_TOKEN)),
         &public,
         crate::retention::Defaults::default(),
-        crate::usage::Shared::default(),
-        status,
+        (crate::usage::Shared::default(), status),
+        false,
     )
     .unwrap();
     let early = mcp_tool(
@@ -296,8 +296,8 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
         Some(Token::new(MCP_TOKEN)),
         &public,
         crate::retention::Defaults::default(),
-        crate::usage::Shared::default(),
-        status,
+        (crate::usage::Shared::default(), status),
+        false,
     )
     .unwrap();
     let found = mcp_tool(
@@ -509,7 +509,7 @@ fn reached_on(data: &std::path::Path) -> (Router, store::Writer) {
         &public,
         crate::retention::Defaults::default(),
         crate::usage::Shared::default(),
-        crate::http::status::cache(data, &public).unwrap(),
+        (crate::http::status::cache(data, &public).unwrap(), false),
     )
     .unwrap();
     (routes, writer)

@@ -53,6 +53,18 @@ pub fn tool(tool: &str, args: &Map<String, Value>) -> What {
             ..What::default()
         },
         "drop_rule_live" => rule.map_or_else(|| said("made a rule live"), rule_live),
+        "rule_draft" => said(&format!(
+            "drafted {}",
+            crate::rules::words::quoted(&cut(&text("name").unwrap_or_default(), MAX_WORD))
+        )),
+        "rule_remove" => {
+            let id = args.get("id").and_then(Value::as_i64);
+            What {
+                target: id.map(|id| format!("alert rule {id}")),
+                summary: "removed a draft".to_owned(),
+                ..What::default()
+            }
+        }
         "set_retention" => serde_json::from_value(Value::Object(args.clone()))
             .map_or_else(|_| said("changed retention"), |c| retention(&c)),
         "status_draft" => status_draft(args, &text),

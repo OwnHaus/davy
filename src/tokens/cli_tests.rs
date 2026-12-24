@@ -200,3 +200,48 @@ fn the_publish_unlock_is_set_and_cleared_apart_from_the_destructive_one() {
         ]
     );
 }
+
+#[test]
+fn revoking_a_token_expires_its_drafts_and_says_how_many() {
+    let data = crate::test_support::scratch("token-cli-drafts");
+    for name in ["bot", "other"] {
+        let add = Token::Add {
+            name: name.into(),
+            level: "triage".into(),
+            data: data.clone(),
+        };
+        out(add).unwrap();
+    }
+    let c = crate::store::open(&data).unwrap();
+    crate::store::create_project(&c, "shop").unwrap();
+    let far = crate::time::now_ms() + 86_400_000;
+    c.execute(
+        "INSERT INTO rules(project_id, name, state, kind, condition, severity, max_per_hour, created_at, created_by, token_id, expires_at)
+         SELECT 1, 'd' || n, 'draft', 'issue.new', '{}', 'error', 20, 1, 'x', t, ?1
+         FROM (SELECT 1 AS n, 1 AS t UNION ALL SELECT 2, 1 UNION ALL SELECT 3, 2)",
+        [far],
+    )
+    .unwrap();
+    let revoke = |name: &str| Token::Revoke {
+        name: name.into(),
+        data: data.clone(),
+    };
+    let printed: Value = serde_json::from_str(&out(revoke("bot")).unwrap()).unwrap();
+    assert_eq!(printed["drafts_expired"], 2);
+    assert_eq!(
+        printed["note"],
+        "its 2 alert rule drafts made over MCP expired with it: they no longer show or count, and the running server deletes them"
+    );
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM rules WHERE expires_at>?1",
+            [crate::time::now_ms()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 1, "the other token's draft is kept");
+    c.execute("UPDATE rules SET expires_at=1 WHERE token_id=2", [])
+        .unwrap();
+    let printed: Value = serde_json::from_str(&out(revoke("other")).unwrap()).unwrap();
+    assert!(printed.get("drafts_expired").is_none(), "{printed}");
+}

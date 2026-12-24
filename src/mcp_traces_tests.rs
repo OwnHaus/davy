@@ -50,8 +50,8 @@ fn server(name: &str) -> Server {
         Some(Token::new(ADMIN)),
         &public,
         defaults,
-        usage::Shared::default(),
-        status,
+        (usage::Shared::default(), status),
+        false,
     )
     .unwrap();
     Server {

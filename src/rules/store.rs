@@ -94,11 +94,28 @@ pub fn get(c: &Connection, id: i64, now: i64) -> Result<Option<Stored>> {
 
 /// The rules shown at `now` of `project`, or of every project, by id.
 pub fn load(c: &Connection, project: Option<i64>, now: i64) -> Result<Vec<Stored>> {
+    some(c, (project, None), now, -1)
+}
+
+/// The rules [`some`] reads: of project ?1 or of every project when it is
+/// null, in state ?3 or in any when it is null, by id, at most ?4.
+pub(super) const SOME: &str = "AND (?1 IS NULL OR r.project_id=?1) AND (?3 IS NULL OR r.state=?3)
+     ORDER BY r.id LIMIT ?4";
+
+/// The first `limit` rules shown at `now`, by id, of `project` or of
+/// every project and in `state` or in any; a negative `limit` reads all.
+pub fn some(
+    c: &Connection,
+    (project, state): (Option<i64>, Option<State>),
+    now: i64,
+    limit: i64,
+) -> Result<Vec<Stored>> {
     let rows: Vec<Columns> = c
-        .prepare_cached(&format!(
-            "{SHOWN} AND (?1 IS NULL OR r.project_id=?1) ORDER BY r.id"
-        ))?
-        .query_map(params![project, now], columns)?
+        .prepare_cached(&format!("{SHOWN} {SOME}"))?
+        .query_map(
+            params![project, now, state.map(State::as_str), limit],
+            columns,
+        )?
         .collect::<rusqlite::Result<_>>()?;
     rows.into_iter().map(|row| stored(c, row)).collect()
 }
@@ -187,19 +204,8 @@ pub fn add(
         Ok(project) => project,
         Err(why) => return Ok(Err(why)),
     };
-    let (rules, log_counts): (i64, i64) = c
-        .prepare_cached(
-            "SELECT count(*), count(CASE WHEN kind='log.count' THEN 1 END) FROM rules
-             WHERE project_id=?1 AND (expires_at IS NULL OR expires_at>?2)",
-        )?
-        .query_row(params![project, now], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let kind = rule.condition.kind();
-    if let Err(why) = super::room(
-        slug,
-        usize::try_from(rules)?,
-        usize::try_from(log_counts)?,
-        kind,
-    ) {
+    if let Err(why) = room(c, (project, slug), kind)? {
         return Ok(Err(why));
     }
     if let Err(why) = tellable(c, (project, slug), kind, rule.targets.ids())? {
@@ -223,6 +229,33 @@ pub fn add(
     let id = c.last_insert_rowid();
     set_targets(c, id, rule.targets.ids())?;
     Ok(Ok(id))
+}
+
+/// The rules of project ?1 that count toward its limits, and the
+/// `log.count` rules among them, through `rules_project`: every rule but
+/// a draft made over MCP, which only such a draft has an expiry. Those
+/// drafts have a limit of their own, so an agent never takes a person's
+/// room.
+pub(super) const COUNTED: &str =
+    "SELECT count(*), count(CASE WHEN kind='log.count' THEN 1 END) FROM rules
+     WHERE project_id=?1 AND expires_at IS NULL";
+
+/// Whether `project`, whose slug is `slug`, has room for one more rule of
+/// `kind` that counts, see [`COUNTED`].
+fn room(
+    c: &Connection,
+    (project, slug): (i64, &str),
+    kind: super::condition::Kind,
+) -> Result<std::result::Result<(), String>> {
+    let (rules, log_counts): (i64, i64) = c
+        .prepare_cached(COUNTED)?
+        .query_row([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(super::room(
+        slug,
+        usize::try_from(rules)?,
+        usize::try_from(log_counts)?,
+        kind,
+    ))
 }
 
 /// Whether a rule of `kind` of `project`, whose slug is `slug`, may tell
@@ -299,6 +332,12 @@ pub fn live_targets(
     };
     if found.rule.state == State::Live {
         return Ok(Err(format!("rule {id} is live already")));
+    }
+    if found.expires_at.is_some() {
+        let project = (found.project, found.slug.as_str());
+        if let Err(why) = room(c, project, found.rule.condition.kind())? {
+            return Ok(Err(why));
+        }
     }
     let targets = to.cloned().unwrap_or_else(|| found.rule.targets.clone());
     if targets.ids().is_empty() {
@@ -389,6 +428,12 @@ pub fn resume(c: &Connection, id: i64, now: i64) -> Result<std::result::Result<S
         return Ok(Err(format!("no rule {id}")));
     };
     match found.rule.state {
+        // Only a draft made over MCP has an expiry, so this is one whose removal
+        // stopped half way: live, it would expire and its agent could
+        // take it back.
+        State::Paused if found.expires_at.is_some() => Ok(Err(format!(
+            "rule {id} is a draft whose removal stopped half way: davy rule remove {id} goes on"
+        ))),
         State::Paused if found.rule.targets.ids().is_empty() => Ok(Err(format!(
             "rule {id} tells no channel: davy rule live {id} --to CHANNEL makes it live"
         ))),

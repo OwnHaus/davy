@@ -416,6 +416,8 @@ pub enum Job {
     Quota(crate::quota::Flush),
     /// What a pass of the rule evaluator read, applied alone.
     Rules(crate::rules::apply::Found),
+    /// An agent's change to alert rules over MCP.
+    RuleAgent(crate::rules::agent::Job),
 }
 impl Job {
     /// The project a job from a client writes to, which the writer skips
@@ -519,6 +521,26 @@ fn ingest<'a>(
 /// the inner one a problem with this job alone. A client's job for a project
 /// being removed or gone, queued before its key was revoked, is skipped, see
 /// src/removal.rs.
+/// Applies `job` and adds its ledger row `entry`, with how it ended, in
+/// the same transaction.
+fn recorded<'a>(
+    c: &Connection,
+    job: &'a Job,
+    entry: &crate::ledger::Entry,
+    latest: &mut Latest<'a>,
+    issues: &mut NewIssues,
+) -> Result<Outcome> {
+    let found = found(c, job, entry)?;
+    let outcome = apply(c, job, latest, issues)?;
+    let mut row = found.of_result(&outcome);
+    row.destructive &= outcome.is_ok();
+    if let Job::RuleAgent(job) = job {
+        crate::rules::agent::noted(job, &mut row);
+    }
+    crate::ledger::add(c, &row)?;
+    Ok(outcome)
+}
+
 fn apply<'a>(
     c: &Connection,
     job: &'a Job,
@@ -567,6 +589,7 @@ fn run<'a>(
         Job::Drop(change) => crate::drops::apply(c, change),
         Job::Quota(flush) => Ok(Ok(crate::quota::write(c, flush)?)),
         Job::Rules(found) => Ok(Ok(rules::apply(c, found, issues.rules.as_ref())?)),
+        Job::RuleAgent(job) => crate::rules::agent::apply(c, job),
         Job::Check {
             monitor,
             at,
@@ -599,14 +622,7 @@ fn run<'a>(
         Job::Token(change) => crate::tokens::apply(c, change),
         Job::Status(job) => crate::status::job::apply(c, job),
         Job::Ledger(entry) => Ok(Ok(crate::ledger::add(c, entry)?)),
-        Job::Recorded { job, entry } => {
-            let found = found(c, job, entry)?;
-            let outcome = apply(c, job, latest, issues)?;
-            let mut row = found.of_result(&outcome);
-            row.destructive &= outcome.is_ok();
-            crate::ledger::add(c, &row)?;
-            Ok(outcome)
-        }
+        Job::Recorded { job, entry } => recorded(c, job, entry, latest, issues),
         Job::SetRetention(change, by) => Ok(crate::retention::set(c, change, *by)?.map(drop)),
         Job::First { what, at } => {
             crate::firsts::record(c, *what, *at)?;

@@ -59,6 +59,8 @@ pub struct Due {
     pub id: i64,
     pub project: i64,
     pub condition: Condition,
+    /// A draft, read after the live rules of its turn.
+    pub draft: bool,
 }
 
 /// The budget a rule's read spends: SQLite for `issue.frequency`, the
@@ -66,8 +68,8 @@ pub struct Due {
 /// cannot push the rules of the other out of their turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
-    Sqlite = 0,
-    Logs = 1,
+    Sqlite,
+    Logs,
 }
 
 impl Class {
@@ -80,12 +82,12 @@ impl Class {
 }
 
 /// The evaluator's state between passes: its connection, where the logs
-/// are, for each [`Class`] the rule its turn starts after, and each rule's
-/// cuts in a row.
+/// are, for each [`Class`] the live rule and the draft its turns start
+/// after, and each rule's cuts in a row.
 pub struct Evaluator {
     c: Connection,
     logs: PathBuf,
-    after: [Option<i64>; 2],
+    after: [Option<i64>; 4],
     cuts: HashMap<i64, u32>,
 }
 
@@ -97,14 +99,16 @@ impl Evaluator {
         Self {
             c,
             logs,
-            after: [None; 2],
+            after: [None; 4],
             cuts: HashMap::new(),
         }
     }
 
     /// One pass at `now`: each rule due, read within `budgets`, first the
-    /// rules read in SQLite, then the rules read in the logs. Each of the
-    /// two starts after the rule its turn last stopped at.
+    /// rules read in SQLite, then the rules read in the logs. In each of
+    /// the two the live rules go first and the drafts get what they left,
+    /// so drafts never delay or cut a live rule. Live rules and drafts
+    /// each start after the rule their turn last stopped at.
     pub fn pass(&mut self, now: Timestamp, budgets: &Budgets) -> Result<Found> {
         let due = due(&self.c, now)?;
         let mut found = Found {
@@ -112,33 +116,42 @@ impl Evaluator {
             rules: Vec::with_capacity(due.len()),
         };
         for class in [Class::Sqlite, Class::Logs] {
-            let rules: Vec<&Due> = due
-                .iter()
-                .filter(|r| Class::of(&r.condition) == class)
-                .collect();
-            self.turn(class, &rules, (now, budgets), &mut found);
+            let started = Instant::now();
+            for draft in [false, true] {
+                let rules: Vec<&Due> = due
+                    .iter()
+                    .filter(|r| Class::of(&r.condition) == class && r.draft == draft)
+                    .collect();
+                let turn = match (class, draft) {
+                    (Class::Sqlite, false) => 0,
+                    (Class::Sqlite, true) => 1,
+                    (Class::Logs, false) => 2,
+                    (Class::Logs, true) => 3,
+                };
+                self.turn(turn, &rules, (now, budgets, started), &mut found);
+            }
         }
         self.cuts.retain(|id, _| due.iter().any(|r| r.id == *id));
         Ok(found)
     }
 
-    /// Reads `rules`, all of `class`, by id, starting after the rule the
-    /// turn of the pass before stopped at. The next turn starts after the
-    /// last rule read before the first cut, or after the first rule tried
-    /// when that one is cut, so a rule whose read alone does not fit the
-    /// budget cannot hold every turn at itself. A log read starts its
-    /// budget with the first of the turn. A rule whose read failed is
-    /// left out of what the pass found, with a warning.
+    /// Reads `rules`, all of one class and either live or drafts, by id,
+    /// starting after the rule turn `turn` of the pass before stopped at.
+    /// The next turn starts after the last rule read before the first
+    /// cut, or after the first rule tried when that one is cut, so a rule
+    /// whose read alone does not fit the budget cannot hold every turn at
+    /// itself. A log read gets what is left of the budget since
+    /// `started`, the start of the class's live turn. A rule whose read
+    /// failed is left out of what the pass found, with a warning.
     fn turn(
         &mut self,
-        class: Class,
+        turn: usize,
         rules: &[&Due],
-        (now, budgets): (Timestamp, &Budgets),
+        (now, budgets, started): (Timestamp, &Budgets, Instant),
         found: &mut Found,
     ) {
-        let after = self.after[class as usize];
+        let after = self.after[turn];
         let start = rules.iter().position(|r| Some(r.id) > after).unwrap_or(0);
-        let started = Instant::now();
         let mut cut = false;
         for (n, rule) in rules[start..].iter().chain(&rules[..start]).enumerate() {
             let logs = budgets.logs.saturating_sub(started.elapsed());
@@ -153,20 +166,20 @@ impl Evaluator {
                         ),
                     );
                     if !cut {
-                        self.after[class as usize] = Some(rule.id);
+                        self.after[turn] = Some(rule.id);
                     }
                     continue;
                 }
             };
             if reading == Reading::Cut {
                 if !cut && n == 0 {
-                    self.after[class as usize] = Some(rule.id);
+                    self.after[turn] = Some(rule.id);
                 }
                 cut = true;
                 self.cut(rule.id);
             } else {
                 if !cut {
-                    self.after[class as usize] = Some(rule.id);
+                    self.after[turn] = Some(rule.id);
                 }
                 self.cuts.remove(&rule.id);
             }
@@ -260,14 +273,14 @@ pub fn log_count(condition: &Condition) -> Option<LogCount> {
 /// removed. A rule whose stored text Davy cannot read is left out with a
 /// warning, as the writer leaves it out.
 pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
-    let rows: Vec<(i64, i64, String, String)> = c
+    let rows: Vec<(i64, i64, String, String, bool)> = c
         .prepare_cached(DUE)?
         .query_map(params![now], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut due = Vec::with_capacity(rows.len());
-    for (id, project, kind, condition) in rows {
+    for (id, project, kind, condition, draft) in rows {
         let parsed = serde_json::from_str::<Params>(&condition)
             .map_err(|e| e.to_string())
             .and_then(|p| Condition::parse(&kind, p));
@@ -276,6 +289,7 @@ pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
                 id,
                 project,
                 condition,
+                draft,
             }),
             Err(why) => crate::self_report::warn(
                 "rules",
@@ -287,7 +301,7 @@ pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
 }
 
 /// The rules [`due`] reads.
-pub(crate) const DUE: &str = "SELECT id, project_id, kind, condition FROM rules
+pub(crate) const DUE: &str = "SELECT id, project_id, kind, condition, state='draft' FROM rules
      WHERE kind IN ('issue.frequency', 'log.count') AND state IN ('draft', 'live')
        AND (expires_at IS NULL OR expires_at>?1)
        AND project_id NOT IN (SELECT id FROM removed_projects)

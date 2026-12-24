@@ -386,11 +386,15 @@ pub fn apply(c: &Connection, change: &Change) -> Result<Result<(), String>> {
     let mut all: Vec<rusqlite::types::Value> = vec![name.to_owned().into()];
     all.extend(args);
     let changed = c.execute(sql, rusqlite::params_from_iter(all))?;
-    Ok(if changed == 1 {
-        Ok(())
-    } else {
-        Err(unknown(name))
-    })
+    if changed != 1 {
+        return Ok(Err(unknown(name)));
+    }
+    if let Change::Revoke { name, at } = change {
+        // Its drafts would otherwise hold the project's room for drafts
+        // until they expire, with no token left that can remove them.
+        crate::rules::agent::revoked(c, name, *at)?;
+    }
+    Ok(Ok(()))
 }
 
 /// Why `name` cannot be unlocked for `what`, when it cannot.
