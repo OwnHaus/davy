@@ -7,6 +7,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Added
 
 - `span_stats` and `davy traces --stats` group spans by `release` and `environment`, a span's `sentry.release` and `sentry.environment`. `attributes.sentry.release` and `attributes.sentry.environment` give the same groups the same way. On a day of spans written by this version the values come from fields of their own, so no span's stored attributes are read. Its cold files read them from columns of their own too when there is no query or one of `status`, `kind`, `segment` and `duration` terms joined by `AND` alone; another query reads the block's rows, as before. Older days answer the same through the attributes.
+- The MCP `schema` lists `release` and `environment` among the fields of the span query and the groups of `span_stats`, and says that a day of spans written before this version answers the same, slower. `search_spans` and `span_stats` name them in their descriptions.
 
 ### Changed
 

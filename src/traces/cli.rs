@@ -40,8 +40,9 @@ pub struct Trace {
     reason = "independent command-line switches"
 )]
 pub struct Traces {
-    /// Span query over name, op, service, status, kind, segment, duration
-    /// and attributes.<key>, e.g. `status:error AND duration:>200ms`.
+    /// Span query over name, op, service, release, environment, status,
+    /// kind, segment, duration and attributes.<key>, e.g.
+    /// `status:error AND release:"shop@1.5.0"`.
     /// Without it every span matches.
     pub query: Option<String>,
     #[arg(long)]

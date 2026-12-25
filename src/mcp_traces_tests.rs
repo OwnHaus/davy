@@ -8,7 +8,7 @@ use crate::{
     token::Token,
     tokens::{self, Name},
     traces::{
-        hex,
+        AttrValue, Span, SpanKind, SpanSource, SpanStatus, hex,
         view::fixture::{self, CHECKOUT, LONE, REMOTE, ROOT, SELECT, STOCK},
     },
     usage,
@@ -35,8 +35,17 @@ struct Server {
 
 /// `/mcp` over the fixture, its checkout ending an hour back.
 fn server(name: &str) -> Server {
+    server_with(name, |_| Vec::new())
+}
+
+/// `/mcp` over the fixture and the spans `more` gives for its `end`.
+fn server_with(name: &str, more: impl FnOnce(i64) -> Vec<Span>) -> Server {
     let end = time::now_ns() - HOUR_NS;
     let data = fixture::data(name, end);
+    let more = more(end);
+    if !more.is_empty() {
+        fixture::write(&data, more);
+    }
     let writer = store::Writer::start(store::open(&data).unwrap(), 64).unwrap();
     let defaults = Defaults {
         traces: Days::new(30).unwrap(),
@@ -163,6 +172,9 @@ async fn schema_and_project_status_tell_of_spans() {
     let schema = schema.as_str().unwrap();
     assert!(schema.contains("Spans are not in SQL"), "{schema}");
     assert!(schema.contains("duration:>200ms"), "{schema}");
+    assert!(schema.contains("- release, environment (a span's sentry.release and sentry.environment, the whole value"), "{schema}");
+    assert!(schema.contains("span_stats groups by name, service, op, project, release, environment or attributes.<path>"), "{schema}");
+    assert!(schema.contains("written before this Davy kept release and environment as fields answers the same, slower"), "{schema}");
     let status = s.ok("project_status", json!({"slug": "api"})).await;
     assert_eq!(status["last_span"], json!(s.end));
     let traces = &status["retention"]["traces"];
@@ -364,4 +376,134 @@ async fn get_trace_leaves_out_an_error_span_that_is_no_span_id() {
         .map(|e| &e["span"])
         .collect();
     assert_eq!(spans, [&json!(hex(&SELECT)), &Value::Null, &Value::Null]);
+}
+
+/// The three tagged segments of [`tagged`], their trace ids.
+const TAGGED: [[u8; 16]; 3] = [[0x71; 16], [0x72; 16], [0x73; 16]];
+
+/// Segments of `api` ending before `end`, two of release `shop@1.5.0` in
+/// production and one of `shop@1.5.1` in staging.
+fn tagged(end: i64) -> Vec<Span> {
+    let tags = [
+        ("shop@1.5.0", "production"),
+        ("shop@1.5.0", "production"),
+        ("shop@1.5.1", "staging"),
+    ];
+    TAGGED
+        .iter()
+        .zip(tags)
+        .zip(1_u8..)
+        .map(|((trace, (release, environment)), n)| Span {
+            project_id: 1,
+            trace_id: *trace,
+            span_id: [0x70 + n; 8],
+            parent_span_id: None,
+            end: end - i64::from(n) * 60_000_000_000,
+            duration: 20_000_000,
+            name: "GET /cart".into(),
+            op: None,
+            service: Some("api".into()),
+            kind: SpanKind::Server,
+            status: SpanStatus::Ok,
+            segment: true,
+            source: SpanSource::SpanV2,
+            attributes: vec![
+                ("sentry.release".into(), AttrValue::from(release)),
+                ("sentry.environment".into(), AttrValue::from(environment)),
+            ],
+            resource: None,
+        })
+        .collect()
+}
+
+/// The value and count of each group, and the spans without one.
+fn groups(st: &Value) -> (Vec<(String, u64)>, u64) {
+    let groups = st["groups"].as_array().unwrap().iter();
+    let groups = groups.map(|g| {
+        (
+            g["value"].as_str().unwrap().to_owned(),
+            g["count"].as_u64().unwrap(),
+        )
+    });
+    (groups.collect(), st["missing"].as_u64().unwrap())
+}
+
+/// The spellings of one `by` and the groups each answers.
+type Spellings = (&'static [&'static str], [(&'static str, u64); 2]);
+
+#[tokio::test]
+async fn span_stats_group_by_release_and_environment_in_every_spelling() {
+    let s = server_with("mcp-span-tags-by", tagged);
+    let since = time::rfc3339(s.end - HOUR_NS);
+    let cases: [Spellings; 2] = [
+        (
+            &[
+                "release",
+                "attributes.sentry.release",
+                r"attributes.sentry\.release",
+            ],
+            [("shop@1.5.0", 2), ("shop@1.5.1", 1)],
+        ),
+        (
+            &[
+                "environment",
+                "attributes.sentry.environment",
+                r"attributes.sentry\.environment",
+            ],
+            [("production", 2), ("staging", 1)],
+        ),
+    ];
+    for (spellings, want) in cases {
+        let mut answers = Vec::new();
+        for by in spellings {
+            let call = json!({"since": since, "by": by, "sort": "count"});
+            answers.push(s.ok("span_stats", call).await);
+        }
+        let want = want.map(|(v, n)| (v.to_owned(), n)).to_vec();
+        // The fixture's three segments carry neither attribute.
+        assert_eq!(groups(&answers[0]), (want, 3), "{}", answers[0]);
+        assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    }
+}
+
+#[tokio::test]
+async fn span_stats_refuses_a_by_it_does_not_take_and_names_the_forms() {
+    let s = server("mcp-span-tags-refused");
+    for by in ["releases", "sentry.release", "attributes."] {
+        let bad = s.refused("span_stats", json!({"by": by})).await;
+        assert_eq!(
+            bad,
+            format!(
+                "cannot group by {by:?}: by takes name, service, op, project, release, environment or attributes.<path>, such as attributes.http.route"
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_spans_filters_by_release_and_environment() {
+    let s = server_with("mcp-span-tags-filter", tagged);
+    let since = time::rfc3339(s.end - HOUR_NS);
+    let cases = [
+        (r#"release:"shop@1.5.1""#, vec![[0x73; 8]]),
+        ("environment:production", vec![[0x71; 8], [0x72; 8]]),
+        (
+            r#"NOT release:"shop@1.5.0" AND service:api"#,
+            vec![ROOT, [0x73; 8]],
+        ),
+        (r#"release:"shop@1.5""#, vec![]),
+    ];
+    for (query, want) in cases {
+        let call = json!({"query": query, "since": since, "segment": true});
+        let found = s.ok("search_spans", call).await;
+        let want: Vec<String> = want.iter().map(|id| hex(id)).collect();
+        assert_eq!(ids(&found["spans"]), want, "{query}");
+    }
+    let star = s
+        .refused("search_spans", json!({"query": "release:shop*"}))
+        .await;
+    assert!(
+        star.starts_with(r#"invalid query "release:shop*": release matches the whole value"#),
+        "{star}"
+    );
 }

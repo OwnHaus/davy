@@ -251,6 +251,26 @@ if (compared.unscanned_to?.spans == null) {
 const read = usersCut || compared.unscanned_to != null ? ' in what was read before a budget ran out' : ''
 assert.ok(compared.notes.includes(`nothing in any source matched "e2e@1"${read}: a value matches byte for byte, case included, so check its spelling against what your apps send.`), compared.notes.join('\n'))
 
+// span_stats takes a span's release and environment as by, and the
+// attribute paths of both answer the same.
+for (const [field, paths] of [['release', ['attributes.sentry.release', 'attributes.sentry\\.release']], ['environment', ['attributes.sentry.environment', 'attributes.sentry\\.environment']]]) {
+  const stats = async (by) => {
+    const r = await call('span_stats', { by, since: '1d', segment: false })
+    assert.equal(r.isError, false, r.text)
+    const { unscanned_to, total, groups, other, missing } = JSON.parse(r.text)
+    return unscanned_to == null ? { total, groups, other, missing } : null
+  }
+  const answers = [await stats(field), ...await Promise.all(paths.map(stats))].filter(a => a != null)
+  for (const a of answers) assert.deepEqual(a, answers[0], `span_stats by ${field}`)
+}
+assert.deepEqual(await call('span_stats', { by: 'releases' }), { text: 'cannot group by "releases": by takes name, service, op, project, release, environment or attributes.<path>, such as attributes.http.route', isError: true })
+const filtered = await call('search_spans', { query: 'release:"e2e@2" OR environment: IN [production]', since: '1d' })
+assert.equal(filtered.isError, false, filtered.text)
+assert.match((await call('search_spans', { query: 'release:e2e*' })).text, /^invalid query "release:e2e\*": release matches the whole value, exact case, so it takes no \*/)
+const schemaText = (await call('schema', {})).text
+assert.match(schemaText, /- release, environment \(a span's sentry\.release and sentry\.environment/)
+console.log('PASS span_stats by release and environment in every spelling, their refusal, the filters in search_spans and the fields in schema')
+
 const fixed = await call('mark_fixed', { issue_id: issue, release: 'e2e@2' })
 assert.deepEqual(fixed, { text: `issue ${issue} resolved in release e2e@2`, isError: false })
 const status = JSON.parse((await call('sql', { query: `SELECT status, resolved_in_release FROM issues WHERE id = ${issue}` })).text)
