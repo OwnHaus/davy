@@ -1,10 +1,7 @@
 use super::{super::cohort::cohort, super::stats::By, Hints, Matcher, check};
 use crate::{
     logs::store::aggregate::Key,
-    traces::{
-        SpanKind, SpanStatus,
-        store::{rated_untagged, schema},
-    },
+    traces::{SpanKind, SpanStatus},
 };
 
 #[test]
@@ -78,11 +75,7 @@ fn terms_side_by_side_or_negated_give_no_hints() {
     );
     let none = Matcher::new(Some("  ")).unwrap();
     assert_eq!(
-        (
-            none.hints.clone(),
-            none.whole,
-            none.query(&schema().0).is_none()
-        ),
+        (none.hints.clone(), none.whole, none.query(true).is_none()),
         (Hints::default(), true, true)
     );
 }
@@ -162,24 +155,31 @@ fn a_star_on_a_whole_value_or_an_attribute_is_refused_with_a_reason() {
 }
 
 #[test]
-fn a_day_with_the_fields_gets_the_terms_of_a_cohort_and_one_without_one_exact_leaf() {
+fn a_day_with_the_fields_gets_the_terms_of_a_cohort_and_one_without_its_candidates() {
     let values = [Key::Text("shop@1.5.0".into()), Key::Text("42".into())];
     let m = Matcher::with(&["name:job"], cohort(&By::Release, &values)).unwrap();
-    let tagged = format!("{:?}", m.query(&schema().0).unwrap());
-    let untagged = format!("{:?}", m.query(&rated_untagged()).unwrap());
+    let tagged = format!("{:?}", m.query(true).unwrap());
+    let untagged = format!("{:?}", m.query(false).unwrap());
     assert!(tagged.contains(r#"Str, "shop@1.5.0""#), "{tagged}");
     assert!(!tagged.contains("Exact"), "{tagged}");
-    let leaf = r#"Exact { key: "sentry.release", values: ["42", "shop@1.5.0"]"#;
+    // The tally keeps a cohort's values byte for byte, so a day without
+    // the fields finds the candidates by their words and reads each once.
+    assert!(!untagged.contains("Exact"), "{untagged}");
+    assert!(untagged.contains(r#"Str, "shop""#), "{untagged}");
+    assert!(!untagged.contains(r#"Str, "shop@1.5.0""#), "{untagged}");
+    // A typed filter beside a cohort stays exact.
+    let typed = Matcher::with(&[r#"release:"1.5""#], cohort(&By::Release, &values)).unwrap();
+    let untagged = format!("{:?}", typed.query(false).unwrap());
+    let leaf = r#"Exact { key: "sentry.release", values: ["1.5"]"#;
     assert_eq!(untagged.matches("Exact").count(), 1, "{untagged}");
     assert!(untagged.contains(leaf), "{untagged}");
-    assert!(!untagged.contains(r#"Str, "shop@1.5.0""#), "{untagged}");
     // Without a field of its own in the query, both kinds of day get the
     // same query; with one, a day without it reads the attributes.
     let m = Matcher::new(Some("name:job")).unwrap();
-    let both = [schema().0, rated_untagged()].map(|s| format!("{:?}", m.query(&s)));
+    let both = [true, false].map(|t| format!("{:?}", m.query(t)));
     assert_eq!(both[0], both[1]);
     let m = Matcher::new(Some(r#"name:job AND release:"1.5""#)).unwrap();
-    let both = [schema().0, rated_untagged()].map(|s| format!("{:?}", m.query(&s)));
+    let both = [true, false].map(|t| format!("{:?}", m.query(t)));
     assert!(both[0].contains(r#"Str, "1.5""#), "{}", both[0]);
     assert!(
         both[1].contains(r#"Exact { key: "sentry.release", values: ["1.5"]"#),

@@ -29,8 +29,9 @@ pub(super) struct Cohort {
 
 /// The cohort of `values` of `by`: for the release or the environment
 /// the set of [`terms`], which the matcher reads as a typed
-/// `release: IN [...]`, by term on a day with the fields, by `Exact`
-/// leaves on one without, and by the column, as a hint, on a cold block
+/// `release: IN [...]`, by term on a day with the fields, by the phrases
+/// of its words on one without, where the tally keeps the values byte
+/// for byte, and by the column, as a hint, on a cold block
 /// with `TAGS`; for an attribute the [`tree`] of its words.
 pub(super) fn cohort(by: &By, values: &[Key]) -> Cohort {
     let tree = match by {

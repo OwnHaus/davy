@@ -1,6 +1,9 @@
 //! Trace retention.
 
-use super::{super::State, Retention};
+use super::{
+    super::{State, cap},
+    Retention,
+};
 use crate::{
     logs::store::log_days::{Flush, Mark},
     retention::TraceLock,
@@ -12,6 +15,7 @@ use crate::{
             lock_dir, read_trace,
             tests::{MIDNIGHT, TRACE, span},
         },
+        tags,
     },
 };
 use jiff::civil::{Date, date};
@@ -21,6 +25,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tantivy::Index;
 
 /// 2026-12-04T12:00:00Z.
 const NOON: i64 = MIDNIGHT + DAY_NS / 2;
@@ -131,6 +136,32 @@ fn a_change_of_retention_is_read_before_each_day_and_a_new_span_is_swept_again()
         (ids(&root(&state), d2, 1), ids(&root(&state), d2, 2)),
         (vec![], vec![2])
     );
+}
+
+#[test]
+fn a_capped_day_stays_capped_when_a_project_is_cut_from_it() {
+    let (mut r, mut state, _) = retention("trace-retention-capped", 30, &[(1, 1)]);
+    state.max_tags = 1;
+    let d2 = date(2026, 12, 2);
+    let end = MIDNIGHT - 2 * DAY_NS + 1;
+    let tagged = |project, id, release: &str| Span {
+        attributes: vec![(tags::RELEASE_KEY.to_owned(), release.into())],
+        ..of(project, id, end)
+    };
+    state
+        .add(vec![tagged(1, 1, "a"), tagged(2, 2, "b")])
+        .unwrap();
+    state.close_all().unwrap();
+    let capped = |root: &Path| {
+        let index = Index::open_in_dir(root.join(d2.to_string())).unwrap();
+        cap::capped(&index.load_metas().unwrap())
+    };
+    assert!(capped(&root(&state)));
+    r.pass(&mut state, NOON, BUDGET).unwrap();
+    let root = root(&state);
+    assert_eq!((ids(&root, d2, 1), ids(&root, d2, 2)), (vec![], vec![2]));
+    // The commit of the cut and the merge after it keep the mark.
+    assert!(capped(&root));
 }
 
 #[test]

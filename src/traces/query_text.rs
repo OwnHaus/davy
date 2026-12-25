@@ -14,7 +14,7 @@ use super::{
         super::SpanStatus,
         Fields, StoredSpan, Tags,
         cold::{Columns, format::Header},
-        has_tags, hex, schema,
+        hex, schema,
     },
     cohort::Cohort,
     hints::hints,
@@ -39,19 +39,25 @@ use tantivy::{
     schema::{OwnedValue, Schema},
 };
 
-/// `ast` built by `parser`, with each `release:` and `environment:` leaf
-/// put back as `kind` asks; an error names the query `text`.
+/// The parts `asts` and the cohort `tree` built by `parser` as one query
+/// matching each, with each `release:` and `environment:` leaf put back
+/// as `kind` asks; an error names the query `text`.
 fn compile(
     (parser, fields, text): (&QueryParser, &Fields, &str),
-    ast: Option<UserInputAst>,
+    (asts, tree): (Vec<UserInputAst>, Option<UserInputAst>),
     kind: &Kind<'_>,
 ) -> Result<Option<Box<dyn Query>>> {
     let invalid = |e: &dyn std::fmt::Display| anyhow!("invalid query {text:?}: {e}");
-    let Some(ast) = ast else {
+    let mut tags = Vec::new();
+    let asts = asts.into_iter().map(|a| take(a, &mut tags)).collect();
+    let typed = tags.len();
+    let tree = tree.map(|t| take(t, &mut tags));
+    for tag in &mut tags[typed..] {
+        tag.cohort = true;
+    }
+    let Some(ast) = joined(asts, tree) else {
         return Ok(None);
     };
-    let mut tags = Vec::new();
-    let ast = take(ast, &mut tags);
     let q = parse_ast(parser, ast).map_err(|e| invalid(&e))?;
     if tags.is_empty() {
         return Ok(Some(q));
@@ -156,12 +162,14 @@ impl Matcher {
         let index = Index::create_in_ram(day.clone());
         let words = vec![fields.name, fields.service, fields.op, fields.attributes];
         let parser = QueryParser::for_index(&index, words.clone());
-        let ast = joined(asts, tree);
-        let (hints, whole) = ast.as_ref().map_or((Hints::default(), true), hints);
+        let (hints, whole) = joined(asts.clone(), tree.clone())
+            .as_ref()
+            .map_or((Hints::default(), true), hints);
         let unread = Unread::default();
         let built = (&parser, &fields, text.as_str());
-        let untagged = compile(built, ast.clone(), &Kind::Untagged(&parser, &unread))?;
-        let query = compile(built, ast, &Kind::Tagged(&day))?;
+        let parts = (asts.clone(), tree.clone());
+        let untagged = compile(built, parts, &Kind::Untagged(&parser, &unread))?;
+        let query = compile(built, (asts, tree), &Kind::Tagged(&day))?;
         let needles = query
             .as_ref()
             .map_or_else(Vec::new, |q| needles(q.as_ref(), &words));
@@ -183,15 +191,11 @@ impl Matcher {
         self.unread.check()
     }
 
-    /// The query for a day index of `schema`, none when every span
-    /// matches. A day with the release and environment fields gets the
-    /// query naming them.
-    pub(super) fn query(&self, schema: &Schema) -> Option<Box<dyn Query>> {
-        let query = if has_tags(schema) {
-            &self.query
-        } else {
-            &self.untagged
-        };
+    /// The query for a day index, none when every span matches. A day
+    /// whose release and environment fields a read takes (`tagged`) gets
+    /// the query naming them.
+    pub(super) fn query(&self, tagged: bool) -> Option<Box<dyn Query>> {
+        let query = if tagged { &self.query } else { &self.untagged };
         query.as_ref().map(|q| q.box_clone())
     }
 

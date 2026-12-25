@@ -299,7 +299,8 @@ impl Retention {
         writer.set_merge_policy(Box::new(NoMergePolicy));
         if marked {
             writer.delete_query(query)?;
-            writer.commit()?;
+            // A capped day stays capped: a commit without the mark ends it.
+            super::cap::commit(&mut writer, super::cap::capped(&index.load_metas()?))?;
         }
         Ok(Deleted::Marked {
             index,

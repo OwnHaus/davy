@@ -1,11 +1,13 @@
 //! Span stats by a span's release or environment give the same answer,
 //! byte for byte, on a day with the fields, a day made before them, a
-//! cold block with the columns and one without, for every spelling.
+//! capped day, a cold block with the columns and one without, for every
+//! spelling.
 
 use super::{
     super::{
         super::{
             State,
+            cap::{MAX_TAG_VALUES, capped},
             cold::turn::tests::as_version,
             rated_untagged,
             tags_tests::{DAY, spans},
@@ -24,18 +26,28 @@ use crate::{
 use std::path::{Path, PathBuf};
 
 /// The kinds of day, each holding `spans`: made after the upgrade, made
-/// before it, turned cold in a file of version 3 and in one of version 2.
+/// before it, capped at its second release or environment, turned cold
+/// in a file of version 3 and in one of version 2.
 pub(in crate::traces::store) fn days(
     name: &str,
     spans: &dyn Fn() -> Vec<Span>,
-) -> [(&'static str, PathBuf); 4] {
-    let hot = |kind: &str, before: &dyn Fn(&Path)| {
+) -> [(&'static str, PathBuf); 5] {
+    let hot = |kind: &str, max: usize, before: &dyn Fn(&Path)| {
         let root = scratch(&format!("{name}-{kind}"));
         std::fs::create_dir_all(&root).unwrap();
         before(&root);
         let mut state = State::new(root.clone());
+        state.max_tags = max;
         state.add(spans()).unwrap();
         state.close_all().unwrap();
+        // Capped when the spans hold a second release.
+        let releases: std::collections::HashSet<String> = (spans().iter())
+            .flat_map(|s| s.attributes.iter().filter(|(k, _)| k == tags::RELEASE_KEY))
+            .map(|(_, v)| format!("{v:?}"))
+            .collect();
+        let index = tantivy::Index::open_in_dir(root.join(DAY.to_string())).unwrap();
+        let want = max == 1 && releases.len() > 1;
+        assert_eq!(capped(&index.load_metas().unwrap()), want, "{kind}");
         root
     };
     let cold = |kind: &str, version: Option<u32>| {
@@ -47,13 +59,14 @@ pub(in crate::traces::store) fn days(
         root
     };
     [
-        ("a day with the fields", hot("new", &|_| {})),
+        ("a day with the fields", hot("new", MAX_TAG_VALUES, &|_| {})),
         (
             "a day made before the fields",
-            hot("old", &|root| {
+            hot("old", MAX_TAG_VALUES, &|root| {
                 drop(open_day(root, DAY, rated_untagged()).unwrap());
             }),
         ),
+        ("a capped day", hot("capped", 1, &|_| {})),
         ("a cold file of version 3", cold("v3", None)),
         ("a cold file of version 2", cold("v2", Some(2))),
     ]
@@ -232,10 +245,16 @@ fn a_window_of_every_kind_of_day_keeps_the_same_cohorts_on_each() {
     // A cohort of release or environment is a set of terms on the field
     // for the days with it, which tantivy would look up past the last
     // field of the day made before it and panic, so each day takes the
-    // query of its own schema.
+    // query of its own schema; a capped day takes the one without.
     let root = scratch("span-stats-tags-window");
     std::fs::create_dir_all(&root).unwrap();
     let day = |back: i8| DAY.checked_sub(jiff::Span::new().days(back)).unwrap();
+    let mut capped_day = State::new(root.clone());
+    capped_day.max_tags = 1;
+    capped_day.add(before(4)).unwrap();
+    capped_day.close_all().unwrap();
+    let index = tantivy::Index::open_in_dir(root.join(day(4).to_string())).unwrap();
+    assert!(capped(&index.load_metas().unwrap()));
     write_cold(&root, before(3), day(3));
     assert!(as_version(&root, day(3), 2) > 0);
     write_cold(&root, before(2), day(2));
@@ -259,11 +278,11 @@ fn a_window_of_every_kind_of_day_keeps_the_same_cohorts_on_each() {
                 ..query(by.clone(), text)
             };
             let s = answer(&root, &q);
-            let want: Vec<(String, u64)> = (values.iter()).map(|v| ((*v).to_owned(), 4)).collect();
+            let want: Vec<(String, u64)> = (values.iter()).map(|v| ((*v).to_owned(), 5)).collect();
             let mut want = (want, 0);
             want.0.sort();
             assert_eq!(groups(&s), want, "{by:?} {values:?} {text:?}");
-            assert_eq!(s.total, 4 * values.len() as u64, "{by:?} {values:?}");
+            assert_eq!(s.total, 5 * values.len() as u64, "{by:?} {values:?}");
         }
     }
 }

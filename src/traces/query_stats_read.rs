@@ -15,7 +15,7 @@ use super::{
             Columns, SpanFile,
             format::{Header, TAGS},
         },
-        has_tags, schema, stored,
+        schema, stored,
     },
     Only,
     cold::{Pass, Read},
@@ -58,15 +58,14 @@ pub(super) fn hot(
     tally: &mut Tally,
     deadline: Deadline,
 ) -> Result<bool> {
-    let Some(searcher) = super::searcher(root, day)? else {
+    let Some((searcher, tagged)) = super::searcher(root, day)? else {
         return Ok(true);
     };
-    let query = day_query(window, m, searcher.schema());
+    let query = day_query(window, m, tagged);
     let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
-    // A day made before the fields reads its spans' attributes, decided
-    // by its schema: a segment of a day with them has no column when no
-    // span of it has a value.
-    let tagged = has_tags(searcher.schema());
+    // A day made before the fields, or capped, reads its spans'
+    // attributes, decided by its schema and its commit: a segment of a
+    // day with them has no column when no span of it has a value.
     let field = match by {
         By::Name => Some("name"),
         By::Service => Some("service"),

@@ -29,6 +29,10 @@ use tantivy::{
 pub(super) struct Tag {
     pub(super) field: &'static str,
     pub(super) values: Vec<String>,
+    /// A cohort's set, whose tally keeps its values byte for byte, so on
+    /// a day without the fields its candidates need no [`Exact`]: reading
+    /// each stored document there and again for the group cost twice.
+    pub(super) cohort: bool,
 }
 
 impl Tag {
@@ -76,7 +80,11 @@ pub(super) fn take(ast: UserInputAst, tags: &mut Vec<Tag>) -> UserInputAst {
 /// The placeholder of the next leaf, `field` of `values`, which it takes.
 fn placeholder(field: &'static str, values: Vec<String>, tags: &mut Vec<Tag>) -> UserInputAst {
     let at = tags.len();
-    tags.push(Tag { field, values });
+    tags.push(Tag {
+        field,
+        values,
+        cohort: false,
+    });
     UserInputAst::Leaf(Box::new(UserInputLeaf::Literal(UserInputLiteral {
         field_name: Some("trace_id".to_owned()),
         phrase: at.to_string(),
@@ -91,7 +99,8 @@ pub(super) enum Kind<'s> {
     /// A day with the fields, or a cold row's document: the term.
     Tagged(&'s Schema),
     /// A day without them: [`Exact`] among what the values' phrases
-    /// find, built by the parser, telling `unread` what it cannot read.
+    /// find, built by the parser, telling `unread` what it cannot read;
+    /// for a cohort's set, the phrases alone.
     Untagged(&'s QueryParser, &'s Unread),
 }
 
@@ -133,6 +142,7 @@ fn leaf(tag: &Tag, kind: &Kind<'_>) -> Result<Box<dyn Query>> {
                 many => Box::new(BooleanQuery::union(many.iter().map(term).collect())),
             }
         }
+        Kind::Untagged(parser, _) if tag.cohort => among(tag, parser)?,
         Kind::Untagged(parser, unread) => Box::new(Exact::new(
             tag.key(),
             tag.values.clone(),

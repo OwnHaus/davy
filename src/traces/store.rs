@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result};
 use jiff::civil::Date;
 use serde_json::{Map, Value};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -36,6 +37,10 @@ pub use retention::Retention;
 
 #[path = "cold.rs"]
 pub mod cold;
+
+#[path = "store_cap.rs"]
+mod cap;
+use cap::DayTags;
 
 #[path = "query.rs"]
 pub mod query;
@@ -125,9 +130,19 @@ pub(super) fn unrated() -> Schema {
 }
 
 /// The schema of a day made before [`RELEASE`] and [`ENVIRONMENT`].
-#[cfg(test)]
 pub(crate) fn rated_untagged() -> Schema {
     rated().0.build()
+}
+
+/// Makes the index of `day` under the trace directory `root` without
+/// [`RELEASE`] and [`ENVIRONMENT`], as a Davy before them made it, so a
+/// writer started after keeps writing the day without them. Public only
+/// for `examples/span_query.rs` and `examples/span_ingest.rs`, which
+/// measure such days; not an API.
+#[doc(hidden)]
+pub fn untagged_day(root: &Path, day: Date) -> Result<()> {
+    drop(open_day(root, day, rated_untagged())?);
+    Ok(())
 }
 
 /// Every field up to [`RATE`].
@@ -172,6 +187,9 @@ pub(super) fn has_tags(schema: &Schema) -> bool {
 }
 
 impl Tags {
+    /// The attributes of [`Self::add`], in the order of its fields.
+    const KEYS: [&str; 2] = [super::tags::RELEASE_KEY, super::tags::ENVIRONMENT_KEY];
+
     /// The fields in `schema`, none in a day made before them.
     pub(super) fn of(schema: &Schema) -> Option<Self> {
         Some(Self {
@@ -184,12 +202,19 @@ impl Tags {
     /// as [`super::tags`] reads them from the span's stored attributes. A
     /// stored value is never an object, so the key of each is found whole.
     pub(super) fn add(self, d: &mut TantivyDocument, attributes: &BTreeMap<String, OwnedValue>) {
-        let fields = [
-            (self.release, super::tags::RELEASE_KEY),
-            (self.environment, super::tags::ENVIRONMENT_KEY),
-        ];
-        for (field, key) in fields {
-            if let Some(text) = attributes.get(key).and_then(super::tags::of_stored) {
+        self.put(d, &Self::values(attributes));
+    }
+
+    /// The release and environment of the merged `attributes`, in the
+    /// order of the fields.
+    pub(super) fn values(attributes: &BTreeMap<String, OwnedValue>) -> [Option<Cow<'_, str>>; 2] {
+        Self::KEYS.map(|key| attributes.get(key).and_then(super::tags::of_stored))
+    }
+
+    /// Adds `values`, as [`Self::values`] gives them, to `d`.
+    pub(super) fn put(self, d: &mut TantivyDocument, values: &[Option<Cow<'_, str>>; 2]) {
+        for (field, text) in [self.release, self.environment].into_iter().zip(values) {
+            if let Some(text) = text {
                 d.add_text(field, text);
             }
         }
@@ -197,11 +222,11 @@ impl Tags {
 }
 
 /// The document of `span`, with its rate in `rate` and its release and
-/// environment in `tags` when its day has them.
+/// environment by `tags`, the day's.
 fn document(
     f: &Fields,
     span: Span,
-    (rate, tags): (Option<Field>, Option<Tags>),
+    (rate, tags): (Option<Field>, &mut DayTags),
 ) -> TantivyDocument {
     let mut d = TantivyDocument::default();
     d.add_u64(f.project, span.project_id.cast_unsigned());
@@ -236,9 +261,7 @@ fn document(
     if let Some(field) = rate {
         d.add_f64(field, super::keep::kept_at(|k| number(attributes.get(k)?)));
     }
-    if let Some(tags) = tags {
-        tags.add(&mut d, &attributes);
-    }
+    tags.add(&mut d, &attributes);
     d.add_object(f.attributes, attributes);
     d
 }
@@ -288,8 +311,8 @@ struct OpenDay {
     pipeline: Pipeline,
     /// [`RATE`] in the day's own schema, none in a day made before it.
     rate: Option<Field>,
-    /// [`Tags`] in the day's own schema, none in a day made before them.
-    tags: Option<Tags>,
+    /// [`Tags`] in the day's own schema, under the cap of distinct values.
+    tags: DayTags,
     /// What the day stores per project since its last commit, by
     /// [`weight`], for `trace_days` once the commit holds.
     pending: HashMap<i64, crate::usage::Count>,
@@ -306,6 +329,8 @@ pub(super) struct State {
     commit_at_heap: usize,
     commit_at_spans: usize,
     idle_close: Duration,
+    /// [`cap::MAX_TAG_VALUES`], lower in tests.
+    max_tags: usize,
     /// The days written to since retention last looked.
     written: HashSet<Date>,
     /// What the commits stored and retention cut, for `trace_days`.
@@ -324,6 +349,7 @@ impl State {
             commit_at_heap: COMMIT_AT_HEAP,
             commit_at_spans: COMMIT_AT_SPANS,
             idle_close: IDLE_CLOSE,
+            max_tags: cap::MAX_TAG_VALUES,
             written: HashSet::new(),
             days: LogDays::new(crate::time::now_ms()),
             cold: cold::Cold::new(),
@@ -368,7 +394,7 @@ impl State {
                 dirty: false,
                 pipeline: Pipeline::default(),
                 rate: index.schema().get_field(RATE).ok(),
-                tags: Tags::of(&index.schema()),
+                tags: DayTags::open(&index, day, self.max_tags)?,
                 pending: HashMap::new(),
             };
             self.open.insert(day, open);
@@ -420,7 +446,7 @@ impl State {
             };
             if let Err(e) =
                 open.writer
-                    .add_document(document(&fields, span, (open.rate, open.tags)))
+                    .add_document(document(&fields, span, (open.rate, &mut open.tags)))
             {
                 // As after a failed commit, the writer may have lost its
                 // indexing thread. The day opens again on its next span.
@@ -445,7 +471,7 @@ impl State {
     pub(super) fn commit(&mut self) -> Result<()> {
         let mut failed = Vec::new();
         for (day, open) in self.open.iter_mut().filter(|(_, o)| o.dirty) {
-            match open.writer.commit() {
+            match open.tags.commit(&mut open.writer) {
                 Ok(_) => {
                     open.dirty = false;
                     open.pipeline.clear();
@@ -470,7 +496,7 @@ impl State {
         let Some(mut open) = self.open.remove(&day) else {
             return Ok(());
         };
-        open.writer.commit()?;
+        open.tags.commit(&mut open.writer)?;
         settle(&self.days, day, &mut open.pending);
         open.writer.wait_merging_threads()?;
         Ok(())

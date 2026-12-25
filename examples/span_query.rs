@@ -2,7 +2,7 @@
 //! large day and a week of cold days. See "Queries" under "Traces" in
 //! docs/design.md.
 //!
-//! cargo run --release --features fake-store --example span_query -- DATA [HOT] [DAY] [LATENCY_MS]
+//! cargo run --release --features fake-store --example span_query -- DATA [HOT] [DAY] [LATENCY_MS] [MODE]
 //!
 //! HOT spans (5,000,000 by default) in traces of ten, of two projects, go
 //! through a trace writer to yesterday, and DAY spans (1,000,000 by
@@ -16,6 +16,14 @@
 //! yesterday or the week and over all eight days. Each line says
 //! when a call took longer than its budget. DATA, which must not exist,
 //! gets a few GB; remove it after.
+//!
+//! MODE is `tagged` (the default), `untagged` or `mixed`. `untagged`
+//! makes every day's index first as a Davy before the release and
+//! environment fields made it, and `mixed` yesterday only, so the writer
+//! keeps writing those days without them. Both measure the hot tier
+//! only: the cold files take the fields from the stored attributes,
+//! whatever the hot index held, so their cold and store tiers are the
+//! ones `tagged` measures.
 
 use anyhow::{Result, bail};
 use davy::{
@@ -118,7 +126,7 @@ fn out(line: &str) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(data) = args.first().map(PathBuf::from) else {
-        bail!("usage: span_query DATA [HOT] [DAY] [LATENCY_MS]");
+        bail!("usage: span_query DATA [HOT] [DAY] [LATENCY_MS] [tagged|untagged|mixed]");
     };
     if data.exists() {
         bail!("{} exists", data.display());
@@ -132,18 +140,39 @@ fn main() -> Result<()> {
         days: [1, 4, 5, 6, 7, 8, 9, 10].map(back).to_vec(),
         spans: [hot, day, day, day, day, day, day, day].to_vec(),
     };
+    let untagged = match args.get(4).map_or("tagged", String::as_str) {
+        "tagged" => 0,
+        "mixed" => 1,
+        "untagged" => days.days.len(),
+        other => bail!("{other}: MODE is tagged, untagged or mixed"),
+    };
+    for day in &days.days[..untagged] {
+        davy::traces::store::untagged_day(&root, *day)?;
+    }
     let start = Instant::now();
     fill(&root, &days)?;
+    let spans = days.spans.iter().sum::<u64>();
+    let bytes = size(&root)?;
     out(&format!(
-        "wrote {} spans to {} days in {:.1} s, {} on disk",
-        days.spans.iter().sum::<u64>(),
+        "wrote {spans} spans to {} days in {:.1} s, {} on disk, {:.1} B/span",
         days.days.len(),
         start.elapsed().as_secs_f64(),
-        davy::text::size(size(&root)?)
+        davy::text::size(bytes),
+        per(bytes, spans),
     ))?;
     measure(&root, &days, Tier::Hot, None, latency)?;
+    if untagged > 0 {
+        return Ok(());
+    }
     turn_cold(&root, &days)?;
-    out(&format!("cold: {} on disk", davy::text::size(size(&root)?)))?;
+    let cold = size(&root.join("cold"))?;
+    let week: u64 = days.spans[1..].iter().sum();
+    out(&format!(
+        "cold: {} on disk, the week's cold files {} ({:.1} B/span)",
+        davy::text::size(size(&root)?),
+        davy::text::size(cold),
+        per(cold, week),
+    ))?;
     measure(&root, &days, Tier::Cold, None, latency)?;
     let fake = Fake::start();
     let remote = Remote::new(
@@ -334,6 +363,11 @@ fn size(dir: &Path) -> Result<u64> {
         };
     }
     Ok(bytes)
+}
+
+#[expect(clippy::cast_precision_loss, reason = "bytes a span to 1 digit")]
+fn per(bytes: u64, spans: u64) -> f64 {
+    bytes as f64 / spans.max(1) as f64
 }
 
 #[expect(clippy::cast_precision_loss, reason = "ratios to 1 digit")]
@@ -557,8 +591,10 @@ fn span_stats(
 
 /// The segments of project 1 in two release cohorts over `window`, by
 /// the span stats read a comparison makes (`compare::spans`): two
-/// releases the index finds by their words, then one it finds and the
-/// commit hash, which makes the read take every segment.
+/// releases of one minor version, then a third and a full commit hash.
+/// A day with the release field reads both cohorts by its terms; a day
+/// without it finds the first by the words of `sentry.release`, and the
+/// hash, which holds no word the index keeps, makes it read every segment.
 fn cohorts(
     root: &Path,
     (since, until): (i64, i64),
@@ -571,7 +607,7 @@ fn cohorts(
             since,
             until,
             text: vec!["segment:true".into()],
-            by: By::Attribute("sentry.release".into()),
+            by: By::Release,
             sort: Sort::Count,
             top: values.len(),
             values: values.iter().map(|v| Key::Text((*v).into())).collect(),

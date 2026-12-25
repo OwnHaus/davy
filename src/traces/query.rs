@@ -198,9 +198,10 @@ fn days(root: &Path) -> Result<(Vec<Date>, Vec<Date>)> {
     Ok((all, hot))
 }
 
-/// The searcher of the hot index of `day`, none when the day has no
-/// commit yet.
-fn searcher(root: &Path, day: Date) -> Result<Option<Searcher>> {
+/// The searcher of the hot index of `day` and whether a read takes the
+/// release and environment from their fields: when the day has them and
+/// is not capped (`cap`). None when the day has no commit yet.
+fn searcher(root: &Path, day: Date) -> Result<Option<(Searcher, bool)>> {
     let dir = root.join(day.to_string());
     if !dir.join("meta.json").exists() {
         return Ok(None);
@@ -210,7 +211,13 @@ fn searcher(root: &Path, day: Date) -> Result<Option<Searcher>> {
         .reader_builder()
         .reload_policy(ReloadPolicy::Manual)
         .try_into()?;
-    Ok(Some(reader.searcher()))
+    let searcher = reader.searcher();
+    // Read after the searcher: a day caps once and stays capped, so a
+    // newer commit can only send the read to the attributes, which every
+    // span of the searcher has.
+    let capped = super::cap::capped(&index.load_metas()?);
+    let tagged = super::has_tags(searcher.schema()) && !capped;
+    Ok(Some((searcher, tagged)))
 }
 
 /// The first and last nanosecond of `day`.

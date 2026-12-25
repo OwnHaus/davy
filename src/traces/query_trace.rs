@@ -323,7 +323,7 @@ fn hot(
     how: How,
     keeper: &mut Keeper<StoredSpan>,
 ) -> Result<bool> {
-    let Some(searcher) = searcher(root, day)? else {
+    let Some((searcher, _)) = searcher(root, day)? else {
         return Ok(true);
     };
     let f = schema().1;

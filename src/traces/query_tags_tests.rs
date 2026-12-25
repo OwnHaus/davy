@@ -1,11 +1,11 @@
 //! `release:` and `environment:` in a span query match a span's release
 //! and environment, a whole value in exact case, the same on a hot day
-//! with the fields, one without, a cold block of version 3 and one of
-//! version 2.
+//! with the fields, one without, a capped one, a cold block of version 3
+//! and one of version 2.
 
 use super::{
     super::{
-        State, rated_untagged, schema,
+        State, rated_untagged,
         tags_tests::DAY,
         tests::{MIDNIGHT, span},
     },
@@ -16,7 +16,7 @@ use super::{
     text::{Matcher, check},
 };
 use crate::{
-    logs::store::open_day,
+    logs::store::{aggregate::Key, open_day},
     test_support::scratch,
     traces::{AttrValue, Span, tags},
 };
@@ -150,10 +150,10 @@ fn search_spans_keeps_its_limit_and_order_on_every_kind_of_day() {
 #[test]
 fn a_hash_is_a_term_on_a_day_with_the_fields_and_exact_on_one_without() {
     let m = Matcher::new(Some(&format!("release:{HASH}"))).unwrap();
-    let with = format!("{:?}", m.query(&schema().0).unwrap());
+    let with = format!("{:?}", m.query(true).unwrap());
     assert!(with.contains(&format!("Str, \"{HASH}\"")), "{with}");
     assert!(!with.contains("Exact"), "{with}");
-    let without = format!("{:?}", m.query(&rated_untagged()).unwrap());
+    let without = format!("{:?}", m.query(false).unwrap());
     assert!(
         without.contains(&format!(
             "Exact {{ key: \"sentry.release\", values: [\"{HASH}\"]"
@@ -269,4 +269,53 @@ fn a_hash_no_span_holds_stops_at_the_deadline_on_a_day_without_the_fields() {
     let cut = Some(bounds(DAY).1);
     assert_eq!(read(Some(1)), (cut, cut));
     assert_eq!(read(None), (None, None));
+}
+
+/// A day of [`State`] capped past `max` values, its spans the release
+/// `a` before the cap and after it, and `b`, which caps it at 1.
+fn around_the_cap(name: &str, max: usize) -> std::path::PathBuf {
+    let root = scratch(name);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut state = State::new(root.clone());
+    state.max_tags = max;
+    let spans = vec![
+        tagged(1, "job", Some("a"), Some("production")),
+        tagged(2, "job", Some("b"), Some("production")),
+        tagged(3, "job", Some("a"), Some("production")),
+    ];
+    state.add(spans).unwrap();
+    state.close_all().unwrap();
+    let index = tantivy::Index::open_in_dir(root.join(DAY.to_string())).unwrap();
+    let capped = super::super::cap::capped(&index.load_metas().unwrap());
+    assert_eq!(capped, max == 1, "{name}");
+    root
+}
+
+#[test]
+fn a_release_on_spans_before_and_after_the_cap_is_found_once_each() {
+    let capped = around_the_cap("span-query-tags-around-cap", 1);
+    let uncapped = around_the_cap("span-query-tags-around-uncapped", 2);
+    for root in [&capped, &uncapped] {
+        assert_eq!(found(root, "release:a"), [1, 3]);
+        assert_eq!(found(root, "release:b"), [2]);
+        assert_eq!(found(root, "NOT release:a"), [2]);
+        assert_eq!(counted(root, "release:a"), 2);
+        assert_eq!(counted(root, "environment:production"), 3);
+    }
+    let cohorts = StatsQuery {
+        by: By::Release,
+        values: ["a", "b"].map(|v| Key::Text(v.into())).to_vec(),
+        text: Vec::new(),
+        ..stats_query("")
+    };
+    let groups = |root: &Path| {
+        let s = stats(root, &cohorts).unwrap();
+        let g: Vec<(String, u64)> = (s.groups.iter())
+            .map(|g| (format!("{:?}", g.key), g.count))
+            .collect();
+        (g, s.total, s.missing)
+    };
+    let want = groups(&uncapped);
+    assert_eq!(want.1, 3);
+    assert_eq!(groups(&capped), want);
 }

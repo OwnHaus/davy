@@ -2,12 +2,19 @@
 //! resident memory of both writers at their limits. See "Memory" and
 //! "Storage" under "Traces" in docs/design.md.
 //!
-//! cargo run --release --example span_ingest -- ingest DATA [SPANS]
+//! cargo run --release --example span_ingest -- ingest DATA [SPANS [MODE]]
 //! cargo run --release --example span_ingest -- limits DATA [SECONDS [both|spans|logs|shared]]
 //!
 //! `ingest`: SPANS (300,000 by default) spans of a web backend, made before
 //! the clock starts, are written through the trace queue as fast as the
 //! trace writer takes them, while a log writer takes 10,000 logs a second.
+//! The run prints the bytes a span of the trace indexes after. `untagged`
+//! makes today's and yesterday's index first as a Davy before the release
+//! and environment fields made it, so the writer keeps writing them
+//! without; `four` gives every span one of four releases of 40 characters
+//! and `distinct` every span a release of its own, which `tagged` (the
+//! default) leaves to the Sentry segments; `four+untagged` and
+//! `distinct+untagged` do both.
 //! `limits`: for SECONDS (20 by default) both writers are flooded with rows
 //! as heavy as the limits let them be, spans over the 2 days the trace
 //! writer keeps open and logs over the 3 the log writer does, so both
@@ -28,13 +35,14 @@ use davy::{
         LogLevel, LogRecord, LogSource,
         store::{LogWriter, QueueError, no_overrides},
     },
-    time::now_ns,
+    time::{DAY_NS, day_of, now_ns},
     traces::{
         AttrValue, Batch, Span, SpanKind, SpanSource, SpanStatus,
-        store::{TraceWriter, floor},
+        store::{TraceWriter, floor, untagged_day},
     },
 };
 use heavy::{Texts, heavy_logs, heavy_spans, shared_spans};
+use releases::{MODES, releases, size};
 use serde_json::{Map, json};
 use std::{
     io::Write,
@@ -49,6 +57,8 @@ use std::{
 
 #[path = "span_ingest/heavy.rs"]
 mod heavy;
+#[path = "span_ingest/releases.rs"]
+mod releases;
 
 struct Rng(u64);
 impl Rng {
@@ -471,9 +481,20 @@ fn mib(bytes: impl TryInto<u64>) -> f64 {
 
 /// Spans of a web backend as fast as the trace writer takes them, with
 /// 10,000 logs a second beside them.
-fn ingest(data: &Path, total: usize, sampler: &Sampler, out: &mut impl Write) -> Result<()> {
+fn ingest(
+    data: &Path,
+    (total, mode): (usize, &str),
+    sampler: &Sampler,
+    out: &mut impl Write,
+) -> Result<()> {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let batches = web_batches(&mut rng, total, 500);
+    let mut batches = web_batches(&mut rng, total, 500);
+    releases(&mut batches, mode, &mut rng);
+    if mode.ends_with("untagged") {
+        for day in [day_of(now_ns()), day_of(now_ns() - DAY_NS)] {
+            untagged_day(&data.join("traces"), day)?;
+        }
+    }
     let base = sampler.take();
     let traces = TraceWriter::start_on(data.join("traces"), floor::roomy)?;
     let logs = LogWriter::start(data.join("logs"), 30, no_overrides())?;
@@ -515,6 +536,14 @@ fn ingest(data: &Path, total: usize, sampler: &Sampler, out: &mut impl Write) ->
         logged.rows,
     )?;
     writeln!(out, "ingest: {base} with the spans made; peak {peak}")?;
+    let bytes = size(&data.join("traces"))?;
+    #[expect(clippy::cast_precision_loss, reason = "bytes a span to 1 digit")]
+    let each = bytes as f64 / total as f64;
+    writeln!(
+        out,
+        "ingest: {mode}, the trace indexes {:.1} MiB, {each:.1} B a span",
+        mib(bytes)
+    )?;
     Ok(())
 }
 
@@ -587,7 +616,7 @@ fn limits(
 }
 
 fn main() -> Result<()> {
-    let usage = "usage: span_ingest ingest DATA [SPANS] | span_ingest limits DATA [SECONDS [both|spans|logs|shared]]";
+    let usage = "usage: span_ingest ingest DATA [SPANS [MODE]] | span_ingest limits DATA [SECONDS [both|spans|logs|shared]]";
     let mut args = std::env::args().skip(1);
     let part = args.next().context(usage)?;
     let data = PathBuf::from(args.next().context(usage)?);
@@ -605,7 +634,11 @@ fn main() -> Result<()> {
     match part.as_str() {
         "ingest" => {
             let total = usize::try_from(number.unwrap_or(300_000))?;
-            ingest(&data, total, &sampler, &mut out)?;
+            let mode = args.next().unwrap_or_else(|| "tagged".into());
+            if !MODES.contains(&mode.as_str()) {
+                bail!(usage);
+            }
+            ingest(&data, (total, &mode), &sampler, &mut out)?;
         }
         "limits" => {
             let flood = args.next().unwrap_or_else(|| "both".into());

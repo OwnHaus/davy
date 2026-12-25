@@ -12,6 +12,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Changed
 
 - `release:` and `environment:` in a span query, in `search_spans`, `span_stats` and `davy traces`, match a span's release and environment, its `sentry.release` and `sentry.environment`, as a whole value in exact case, as `service:` does: `release:"1.5"` no longer finds `1.5.0`, and `environment:Production` no longer finds `production`. A commit hash or a value with no letter or digit is found too. They take no `*`, `~`, range or pattern and no value over 200 characters, and the refusal says what to write instead. Before, they searched the words of an attribute keyed `release` or `environment`, which spans from Sentry SDKs and OpenTelemetry do not have; `attributes.release:` still does, and `attributes.sentry.release:` searches the words of a span's release. A day of spans written by this version reads the filter from fields of its own; an older day answers the same, reading the stored attributes of the spans whose release has the words of the value.
+- A day of spans holding more than 10,000 distinct releases or environments, of all projects together, stops giving later spans the release and environment fields, and from then on reads both through the spans' stored attributes, as a day written before this version does: the same answers, slower. Without the cap a release per span slowed ingest by about a quarter.
 
 ### Fixed
 
@@ -21,6 +22,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Upgrade notes
 
 - Cold span files are version 3, with the release and environment of each span. 0.10.0 and older refuse to read them, so after a day of spans turned cold, going back to 0.10.0 loses access to those days of spans until you upgrade again. Days that turned cold before the upgrade stay version 1 or 2 and are read as before. Errors and logs are unaffected.
+- Going back to 0.10.0 while a day of spans is hot also drops that day's mark of the cap of 10,000 distinct releases or environments with its next commit. After the upgrade again, the day reads release and environment from their fields, which the spans written past the cap lack: a `release:` or `environment:` filter misses them and a group by either counts them as missing, until the day turns cold and is read from the stored attributes.
 
 ## 0.10.0 (2026-12-24)
 

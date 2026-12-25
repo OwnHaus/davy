@@ -175,6 +175,11 @@ async fn schema_and_project_status_tell_of_spans() {
     assert!(schema.contains("- release, environment (a span's sentry.release and sentry.environment, the whole value"), "{schema}");
     assert!(schema.contains("span_stats groups by name, service, op, project, release, environment or attributes.<path>"), "{schema}");
     assert!(schema.contains("written before this Davy kept release and environment as fields answers the same, slower"), "{schema}");
+    assert!(
+        schema
+            .contains("so does a day that held more than 10,000 distinct releases or environments"),
+        "{schema}"
+    );
     let status = s.ok("project_status", json!({"slug": "api"})).await;
     assert_eq!(status["last_span"], json!(s.end));
     let traces = &status["retention"]["traces"];
