@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.11.0 (2026-12-25)
+
 ### Added
 
 - `span_stats` and `davy traces --stats` group spans by `release` and `environment`, a span's `sentry.release` and `sentry.environment`. `attributes.sentry.release` and `attributes.sentry.environment` give the same groups at the same speed. A day of spans begun by this version keeps both in fields of their own, so these groups read no span's stored attributes. Its cold files keep them in columns of their own, read alone when the query is empty or holds only `status`, `kind`, `segment`, `duration`, `release` and `environment` terms joined by `AND`; another query reads the block's rows, as before. Older days answer the same through the attributes, slower.
