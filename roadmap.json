@@ -61,7 +61,7 @@
       "id": "metrics",
       "title": "Metrics",
       "what": "Counters, gauges and histograms from Sentry SDKs and OpenTelemetry, by the minute for 30 days and the hour for 400, with agent tools, a chart and rules.",
-      "status": "next"
+      "status": "in progress"
     },
     {
       "id": "cold-tier",

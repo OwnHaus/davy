@@ -25,6 +25,7 @@ pub mod items;
 pub mod ledger;
 pub mod logs;
 pub mod mcp;
+pub mod metrics;
 pub mod monitor;
 pub mod net;
 #[cfg(test)]
