@@ -58,6 +58,12 @@
       "date": "2026-12-24"
     },
     {
+      "id": "metrics",
+      "title": "Metrics",
+      "what": "Counters, gauges and histograms from Sentry SDKs and OpenTelemetry, by the minute for 30 days and the hour for 400, with agent tools, a chart and rules.",
+      "status": "next"
+    },
+    {
       "id": "cold-tier",
       "title": "A cold tier for old logs",
       "what": "Old days of logs become compressed files that stay searchable, on the local disk or in an S3-compatible bucket.",
