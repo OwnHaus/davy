@@ -176,7 +176,7 @@ Over MCP, an agent gets three more tools:
 
 - `get_trace`: one trace as a tree, with its error events and log lines, or one span with every attribute.
 - `search_spans`: spans by text, service, name, status, duration and time, newest or slowest first.
-- `span_stats`: span counts, error rates and durations per name, service, op, project or attribute, to see which call got slow and since when.
+- `span_stats`: span counts, error rates and durations per name, service, op, project, release, environment or attribute, to see which call got slow and since when.
 
 The same is in the CLI:
 
@@ -184,8 +184,11 @@ The same is in the CLI:
 davy trace 4bf92f3577b34da6a3ce929d0e0e4736 --data ./data
 davy traces --data ./data --project my-app --status error --since 1h --order slowest
 davy traces --data ./data --stats --by name --since 24h
+davy traces 'release:"my-app@1.5.0" AND status:error' --data ./data --stats --by name
 davy project traces my-app --data ./data --keep 0.1
 ```
+
+A span query takes `release:` and `environment:` as it takes `service:`: a span's `sentry.release` and `sentry.environment` as a whole value in exact case, so `release:"1.5"` finds no `1.5.0`. OpenTelemetry spans get them from the resource's `service.version` and `deployment.environment.name`. `by: release` and `by: environment` group by them, the same as `attributes.sentry.release` and `attributes.sentry.environment`. Spans keep both in fields of their own, so these filters and groups, and comparisons of releases and environments, read no stored span; a day of spans begun by an older Davy, or one with more than 10,000 distinct releases or environments, answers the same, slower, until it turns cold.
 
 Spans are kept 30 days unless `davy serve --trace-retention-days` or `davy project retention --traces` says otherwise, and a project stores at most 5,000,000 a UTC day unless `--span-quota-default` or `davy project quota --spans` says otherwise. They have their own writer, memory and disk floor, so a flood of spans never costs an error or a log line. While the data volume has less free space than 5% of its size, at least 1 GiB and at most 10 GiB, the server refuses new spans with `429` until 1% more, at most 2 GiB, is free; errors and logs go on, and `davy doctor` warns. `davy usage` shows what they take and adds them to the forecast of when the disk fills.
 
