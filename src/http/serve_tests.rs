@@ -147,6 +147,7 @@ async fn a_warning_of_davy_is_found_with_search_logs_in_the_project_davy() {
         budget: body::Budget::new(body::MEMORY),
         usage: Counter::default(),
         traces: super::super::Traces::new(spans.clone()),
+        metrics: None,
     };
     let reporter = early.start(&data, &app);
     self_report::warn("self report test", "the disk under the log store is slow");
@@ -283,6 +284,7 @@ async fn a_crash_of_davy_is_an_issue_of_the_project_davy() {
         budget: body::Budget::new(body::MEMORY),
         usage: Counter::default(),
         traces: super::super::Traces::new(spans.clone()),
+        metrics: None,
     };
     early.start(&data, &app).stop().await;
     assert_eq!(crash::pending(&crash::dir(&data)).unwrap().len(), 0);
@@ -496,6 +498,7 @@ fn reached_on(data: &std::path::Path) -> (Router, store::Writer) {
         budget: body::Budget::new(body::MEMORY),
         usage: Counter::default(),
         traces: super::super::Traces::new(spans),
+        metrics: None,
     };
     let public = url::Url::parse("https://davy.example/").unwrap();
     let routes = reached(

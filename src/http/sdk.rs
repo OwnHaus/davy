@@ -1,8 +1,12 @@
 use super::{
-    Failure, Held, ItemKind, SdkItem, client_report, envelope, heap, internal, monitor, session,
-    user_feedback,
+    Failure, Held, ItemKind, SdkItem, bad, client_report, envelope, heap, internal, monitor,
+    session, user_feedback,
 };
-use crate::scrub::{Item, Meter, Policy};
+use crate::{
+    event::ErrorEvent,
+    scrub::{Item, Meter, Policy},
+    sourcemaps::{self, symbolicate},
+};
 
 /// Scrubs with `scrub`, paying from `held` for what it adds before it is
 /// allocated, as [`Held::take`] pays and refuses. A scrubbed tree is paid
@@ -105,4 +109,29 @@ pub(super) fn check_in(
     let item = parse(&payload);
     held.release(2 * cost);
     Ok(item)
+}
+
+/// An error event, symbolicated and scrubbed, paid from `held`.
+pub(super) fn event(
+    json: &[u8],
+    maps: &sourcemaps::Store,
+    held: &mut Held,
+    policy: &Policy,
+) -> Result<ErrorEvent, Failure> {
+    // The tree, and the event built from it.
+    held.take(2 * heap::json(json, 0).map_err(bad)?)?;
+    let mut value = serde_json::from_slice(json).map_err(bad)?;
+    // A stored map that no longer reads, or a parse that waits too long,
+    // leaves frames minified. The event still counts.
+    let deadline = sourcemaps::parse_deadline();
+    let moved = symbolicate(
+        &mut value,
+        |id| maps.build(id, deadline).ok().flatten(),
+        |added| held.take(2 * added),
+    )?;
+    scrubbed(held, |meter| policy.item(&mut value, Item::Event, meter))?;
+    Ok(ErrorEvent {
+        symbolicated: moved > 0,
+        ..ErrorEvent::parse(value).map_err(bad)?
+    })
 }

@@ -72,6 +72,7 @@ fn server(data: &Path, stop: &Arc<AtomicBool>) -> Result<(Router, String)> {
         budget: body::Budget::new(body::MEMORY),
         usage: usage::Counter::default(),
         traces: Traces::new(queue),
+        metrics: None,
     };
     let uri = format!("/api/{id}/envelope/?sentry_key={key}");
     Ok((router(app, Router::new()), uri))

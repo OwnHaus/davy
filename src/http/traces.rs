@@ -326,13 +326,18 @@ fn is_spans(item: &Item<'_>) -> bool {
 /// Whether Davy takes `item` apart from the spans, so a refusal of the
 /// spans does not answer its envelope. Davy takes no item it drops, nor a
 /// client report, which tells of what the SDK dropped and rides along
-/// with whatever it sends.
-fn taken_apart(item: &Item<'_>) -> bool {
+/// with whatever it sends, nor a `trace_metric` item without `metrics`
+/// (`--unstable-metrics`).
+fn taken_apart(item: &Item<'_>, metrics: bool) -> bool {
     item.kind != ItemKind::ClientReport
-        && !matches!(
-            disposition(&item.kind),
-            Disposition::StoreSpans | Disposition::Drop
-        )
+        && match disposition(&item.kind) {
+            Disposition::StoreSpans | Disposition::Drop => false,
+            Disposition::StoreMetrics => metrics,
+            Disposition::StoreError
+            | Disposition::StoreLogs
+            | Disposition::SdkItem
+            | Disposition::CheckIn => true,
+        }
 }
 
 /// Whether an event posted to `/store/` is a transaction, which with
@@ -354,11 +359,13 @@ pub(super) fn is_transaction(json: &[u8]) -> bool {
 /// `transaction`, `bytes` is a transaction posted to `/store/`
 /// ([`is_transaction`]), taken as an envelope of that one item. Past the
 /// project's span quota or spike rate in `limits` they are refused unread.
+/// `metrics` tells whether `trace_metric` items are taken.
 pub(super) fn split(
     bytes: &[u8],
     traces: &Traces,
     project: i64,
     transaction: bool,
+    metrics: bool,
     limits: &Limits,
 ) -> Option<Result<Split, EnvelopeSpans>> {
     let mut cx = sentry::Context {
@@ -369,6 +376,7 @@ pub(super) fn split(
         let item = Item {
             kind: ItemKind::Transaction,
             content_type: None,
+            item_count: None,
             payload: bytes,
         };
         return Some(split_items(vec![&item], true, cx, traces, limits));
@@ -379,7 +387,7 @@ pub(super) fn split(
     if items.is_empty() {
         return None;
     }
-    let only = !envelope.items.iter().any(taken_apart);
+    let only = !envelope.items.iter().any(|i| taken_apart(i, metrics));
     Some(split_items(items, only, cx, traces, limits))
 }
 
@@ -465,6 +473,7 @@ impl Split {
             let item = Item {
                 kind: copied.kind,
                 content_type,
+                item_count: None,
                 payload: &copied.payload,
             };
             sentry::parse(&item, &cx, &mut batch);

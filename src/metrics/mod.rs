@@ -8,6 +8,7 @@ pub mod hist;
 pub mod identity;
 pub mod limits;
 mod point;
+pub mod sentry;
 mod series;
 
 pub use limits::Invalid;

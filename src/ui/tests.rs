@@ -128,6 +128,7 @@ fn build_on(
             )
             .0,
         ),
+        metrics: None,
     };
     let public_url = url::Url::parse("https://davy.example/").unwrap();
     let reads = super::issues::Reads::new(

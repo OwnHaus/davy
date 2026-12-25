@@ -7,6 +7,7 @@
 
 use super::{App, Failure};
 use crate::{
+    envelope::Disposition,
     quota::{self, Limits},
     time,
     usage::Signal,
@@ -242,6 +243,24 @@ pub(super) fn merge(h: &mut HeaderMap, throttled: bool, rate: &'static str) {
         h.entry(header::RETRY_AFTER)
             .or_insert(HeaderValue::from_static("1"));
     }
+}
+
+/// The place in [`crate::quota::capped`] of an item `limits` refuses, which
+/// is skipped before it is parsed.
+pub(super) fn blocked(d: &Disposition, limits: &Limits) -> Option<usize> {
+    let signal = match d {
+        Disposition::StoreError => Signal::Errors,
+        Disposition::StoreLogs => Signal::Logs,
+        Disposition::SdkItem
+        | Disposition::CheckIn
+        | Disposition::StoreSpans
+        | Disposition::StoreMetrics
+        | Disposition::Drop => return None,
+    };
+    limits
+        .refuses(signal)
+        .then(|| quota::capped(signal))
+        .flatten()
 }
 
 #[cfg(test)]

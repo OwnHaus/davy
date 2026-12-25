@@ -114,6 +114,7 @@ async fn site_at(main: &str) -> Site {
             )
             .0,
         ),
+        metrics: None,
     };
     let (monitor, components) = seed(&db);
     cache.refresh().await.unwrap();

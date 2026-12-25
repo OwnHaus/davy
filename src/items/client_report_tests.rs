@@ -46,6 +46,21 @@ fn parse_keeps_snake_case_names_and_caps_the_quantity() {
 }
 
 #[test]
+fn parse_keeps_the_metric_categories() {
+    let payload = br#"{"discarded_events": [
+        {"reason": "ratelimit_backoff", "category": "trace_metric", "quantity": 12},
+        {"reason": "ratelimit_backoff", "category": "trace_metric_byte", "quantity": 3400}
+    ]}"#;
+    assert_eq!(
+        parse(payload),
+        Some(vec![
+            d("ratelimit_backoff", "trace_metric", 12),
+            d("ratelimit_backoff", "trace_metric_byte", 3400)
+        ])
+    );
+}
+
+#[test]
 fn parse_skips_the_reasons_davy_writes_itself() {
     let payload = br#"{"discarded_events": [
         {"reason": "davy_rate", "category": "error", "quantity": 1000000},

@@ -469,6 +469,7 @@ fn a_span_container_is_told_by_its_content_type() {
         let item = Item {
             kind: ItemKind::Span,
             content_type: content_type.map(Cow::Borrowed),
+            item_count: None,
             payload: v2.as_bytes(),
         };
         let mut out = Batch::new();
@@ -483,6 +484,7 @@ fn a_span_container_is_told_by_its_content_type() {
     let item = Item {
         kind: ItemKind::Event,
         content_type: None,
+        item_count: None,
         payload: v2.as_bytes(),
     };
     let mut out = Batch::new();

@@ -393,6 +393,9 @@ pub struct Options {
     /// The span quota of a project without one of its own, `None` for
     /// none, see `--span-quota-default`.
     pub span_quota_default: Option<u64>,
+    /// Whether Sentry `trace_metric` items are taken, see
+    /// `--unstable-metrics`.
+    pub metrics: bool,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -423,7 +426,8 @@ pub async fn serve(
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let trace_writer = trace_writer(data, retention, writer.traces.clone())?;
-    let app = app(data, &writer, &log_writer, &trace_writer)?;
+    let mut app = app(data, &writer, &log_writer, &trace_writer)?;
+    app.metrics = options.metrics.then(super::Metrics::default);
     let usage = app.usage.clone();
     usage.gate().set_span_default(options.span_quota_default);
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;
@@ -532,6 +536,7 @@ fn app(
         budget: body::Budget::new(body::MEMORY),
         usage: crate::usage::Counter::default(),
         traces: super::Traces::new(traces.queue.clone()),
+        metrics: None,
     })
 }
 

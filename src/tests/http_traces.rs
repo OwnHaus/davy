@@ -38,7 +38,7 @@ fn traced(spans: usize) -> Traced {
     let traces = Traces::new(queue);
     let budget = traces.budget.clone();
     Traced {
-        s: server_with(traces),
+        s: server_with(traces, None),
         inbox,
         floor,
         budget,

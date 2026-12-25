@@ -75,7 +75,7 @@ fn traced_with(spans: usize, bytes: usize) -> Traced {
         budget: budget.clone(),
     };
     Traced {
-        s: server_with(traces),
+        s: server_with(traces, None),
         inbox,
         floor,
         budget,

@@ -89,6 +89,7 @@ pub async fn start(data: &Path) -> Result<Server> {
         budget,
         usage: davy::usage::Counter::default(),
         traces: Traces::new(TraceQueue::bounded(1, 1 << 20, Floor::default()).0),
+        metrics: None,
     };
     let routes = status_layer(router(app, ui), Arc::clone(&cache));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

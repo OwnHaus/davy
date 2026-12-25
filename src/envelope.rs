@@ -19,6 +19,7 @@ pub enum ItemKind {
     CheckIn,
     Feedback,
     UserReport,
+    TraceMetric,
     Other,
 }
 impl ItemKind {
@@ -39,6 +40,7 @@ impl ItemKind {
             "check_in" => Self::CheckIn,
             "feedback" => Self::Feedback,
             "user_report" => Self::UserReport,
+            "trace_metric" => Self::TraceMetric,
             _ => Self::Other,
         }
     }
@@ -52,6 +54,8 @@ pub enum Disposition {
     CheckIn,
     /// Spans, kept by the trace writer.
     StoreSpans,
+    /// Metric points, taken only behind `--unstable-metrics`.
+    StoreMetrics,
     Drop,
 }
 pub fn disposition(kind: &ItemKind) -> Disposition {
@@ -65,6 +69,7 @@ pub fn disposition(kind: &ItemKind) -> Disposition {
         | ItemKind::Sessions => Disposition::SdkItem,
         ItemKind::CheckIn => Disposition::CheckIn,
         ItemKind::Transaction | ItemKind::Span => Disposition::StoreSpans,
+        ItemKind::TraceMetric => Disposition::StoreMetrics,
         _ => Disposition::Drop,
     }
 }
@@ -80,6 +85,9 @@ pub struct Item<'a> {
     /// The item header's `content_type`, which tells a v2 span container
     /// from one span.
     pub content_type: Option<Cow<'a, str>>,
+    /// The item header's `item_count`, which a container of items such as
+    /// `trace_metric` must carry. None when it is missing or not a count.
+    pub item_count: Option<u64>,
     pub payload: &'a [u8],
 }
 pub struct Envelope<'a> {
@@ -104,6 +112,47 @@ struct RawItem<'a> {
     length: Option<u64>,
     #[serde(borrow, default, deserialize_with = "text_or_none")]
     content_type: Option<Cow<'a, str>>,
+    #[serde(default, deserialize_with = "count_or_none")]
+    item_count: Option<u64>,
+}
+/// A whole number, or None for any other value, so a count an SDK wrote
+/// oddly refuses only the item that needs it.
+fn count_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+    struct Count;
+    impl<'de> Visitor<'de> for Count {
+        type Value = Option<u64>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            while a.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(Count)
 }
 /// A string, or None for any other value, which is skipped without being
 /// built. A header field Davy only uses to pick a reader never costs the
@@ -222,6 +271,7 @@ impl<'a> Envelope<'a> {
             items.push(Item {
                 kind,
                 content_type: h.content_type,
+                item_count: h.item_count,
                 payload,
             });
             input = rest.strip_prefix(b"\n").unwrap_or(rest);

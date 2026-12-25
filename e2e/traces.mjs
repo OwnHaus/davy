@@ -21,7 +21,7 @@ const [phase, bin, data, url, token, saved] = process.argv.slice(2)
 const davy = (...args) => execFileSync(bin, [...args, '--data', data], { encoding: 'utf8' })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const DAY = 86_400_000
-const RATE = '86400:replay;profile;profile_chunk:organization'
+const RATE = '86400:replay;profile;profile_chunk;trace_metric:organization'
 
 const OLD = '0e1d2c3b4a5968778695a4b3c2d1e0f1'
 const OLD_ROOT = 'a1b2c3d4e5f60718'

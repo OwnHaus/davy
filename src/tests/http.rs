@@ -1,7 +1,7 @@
 use super::memory;
 use crate::test_support::fixture;
 use crate::{
-    http::{App, Keys, RATE, Traces, body::Budget, router},
+    http::{App, Keys, Metrics, RATE, Traces, body::Budget, router},
     logs::{
         LogLevel,
         store::{LogInbox, LogQueue},
@@ -57,12 +57,12 @@ fn server() -> Server {
     let (queue, inbox) = TraceQueue::bounded(QUEUE_SPANS, QUEUE_BYTES, Floor::default());
     Server {
         _spans: Some(inbox),
-        ..server_with(Traces::new(queue))
+        ..server_with(Traces::new(queue), None)
     }
 }
 
 /// [`server`], queueing spans on `traces`.
-fn server_with(traces: Traces) -> Server {
+fn server_with(traces: Traces, metrics: Option<Metrics>) -> Server {
     let c = memory();
     store::create_project(&c, "a").unwrap();
     store::create_project(&c, "b").unwrap();
@@ -97,6 +97,7 @@ fn server_with(traces: Traces) -> Server {
             ))),
             usage: usage.clone(),
             traces,
+            metrics,
         },
         Router::new().route("/admin", axum::routing::get(|| async { "ok" })),
     );
@@ -680,6 +681,8 @@ fn request(method: &str, uri: &str) -> Request<Body> {
 mod heartbeat;
 #[path = "http_items.rs"]
 mod items;
+#[path = "http_metrics.rs"]
+mod metrics;
 #[path = "http_quota.rs"]
 mod quota;
 #[path = "scrub_http.rs"]

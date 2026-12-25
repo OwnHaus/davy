@@ -9,7 +9,7 @@ use crate::{
     },
     monitor::{self, HeartbeatToken},
     quota::Limits,
-    sourcemaps::{self, symbolicate},
+    sourcemaps,
     store::{self, Job},
     time,
     usage::{self, Count, Signal},
@@ -38,16 +38,19 @@ mod heartbeat;
 mod host;
 mod limit;
 mod logs;
+mod metrics;
+mod reading;
 mod sdk;
 mod serve;
 pub(crate) mod status;
 mod traces;
 mod vercel;
-use crate::scrub::{Item, Policy};
+use crate::scrub::Policy;
 use heartbeat::{fail, ping};
 pub use host::{mcp_hosts, public_host, public_origin, request_host};
 use logs::{ingest_logs, logtail_ingest, otlp_ingest};
-use sdk::{check_in, scrubbed, scrubbed_records, sdk_item};
+pub use metrics::Metrics;
+use sdk::{check_in, event, scrubbed_records, sdk_item};
 pub use serve::{Listen, Options, Secrets, serve};
 pub use status::layer as status_layer;
 pub use traces::Traces;
@@ -60,10 +63,10 @@ const MAX_RECORDS: usize = 10_000;
 /// Client reports, feedback and session items read from one envelope. An
 /// SDK sends one per envelope, and the rest of a crafted one is skipped.
 const MAX_SDK_ITEMS: usize = 10;
-/// What Davy never stores, so SDKs keep it for a day: replays and
-/// profiles. Transactions and spans are stored ("Traces" in
-/// docs/design.md).
-pub const RATE: &str = "86400:replay;profile;profile_chunk:organization";
+/// What Davy never stores, so SDKs keep it for a day: replays, profiles
+/// and, without `--unstable-metrics`, metrics ([`metrics::RATE`]).
+/// Transactions and spans are stored ("Traces" in docs/design.md).
+pub const RATE: &str = "86400:replay;profile;profile_chunk;trace_metric:organization";
 
 /// How long a project key found stays trusted, so `davy project remove`
 /// revokes it within this while the server runs.
@@ -148,6 +151,8 @@ pub struct App {
     pub usage: usage::Counter,
     /// Span ingest.
     pub traces: Traces,
+    /// Metric ingest, None without `--unstable-metrics`.
+    pub metrics: Option<Metrics>,
 }
 /// Ingest, the `admin` routes, and a 404 for anything else, all with
 /// [`protect`]ive headers.
@@ -163,6 +168,7 @@ pub fn router(app: App, admin: Router) -> Router {
         .layer(middleware::from_fn(protect))
 }
 fn ingest_routes(app: App) -> Router {
+    let rate = app.metrics.as_ref().map_or(RATE, |_| metrics::RATE);
     let preflight = || async { StatusCode::NO_CONTENT };
     Router::new()
         .route(
@@ -183,7 +189,7 @@ fn ingest_routes(app: App) -> Router {
         .route("/v1/traces", post(traces::otlp_ingest).options(preflight))
         .with_state(app)
         .layer(middleware::from_fn(move |req, next| {
-            headers(req, next, RATE)
+            headers(req, next, rate)
         }))
 }
 /// Outside `/ui/` Davy serves only the static pages of `/confirm/`, which
@@ -344,6 +350,7 @@ struct Parsed {
     items: Vec<SdkItem>,
     /// The first check-in, as Sentry allows one per envelope.
     check_in: Option<monitor::checkin::Item>,
+    metrics: Vec<crate::metrics::Point>,
     /// Records and bytes of what was parsed, counted once it is queued.
     tally: usage::Tally,
     /// Events and log records skipped unparsed past a daily quota or a
@@ -358,6 +365,7 @@ impl Parsed {
             logs: Vec::new(),
             items: Vec::new(),
             check_in: None,
+            metrics: Vec::new(),
             tally: usage::Tally::default(),
             skipped: [0; 2],
         }
@@ -368,52 +376,14 @@ impl Parsed {
             && self.logs.is_empty()
             && self.items.is_empty()
             && self.check_in.is_none()
+            && self.metrics.is_empty()
     }
-}
-/// The place in [`crate::quota::capped`] of an item `limits` refuses, which
-/// is skipped before it is parsed.
-fn blocked(d: &Disposition, limits: &Limits) -> Option<usize> {
-    let signal = match d {
-        Disposition::StoreError => Signal::Errors,
-        Disposition::StoreLogs => Signal::Logs,
-        Disposition::SdkItem
-        | Disposition::CheckIn
-        | Disposition::StoreSpans
-        | Disposition::Drop => return None,
-    };
-    limits
-        .refuses(signal)
-        .then(|| crate::quota::capped(signal))
-        .flatten()
 }
 fn too_many_records() -> Failure {
     (
         StatusCode::PAYLOAD_TOO_LARGE,
         format!("more than {MAX_RECORDS} log records in one request"),
     )
-}
-fn event(
-    json: &[u8],
-    maps: &sourcemaps::Store,
-    held: &mut Held,
-    policy: &Policy,
-) -> Result<ErrorEvent, Failure> {
-    // The tree, and the event built from it.
-    held.take(2 * heap::json(json, 0).map_err(bad)?)?;
-    let mut value = serde_json::from_slice(json).map_err(bad)?;
-    // A stored map that no longer reads, or a parse that waits too long,
-    // leaves frames minified. The event still counts.
-    let deadline = sourcemaps::parse_deadline();
-    let moved = symbolicate(
-        &mut value,
-        |id| maps.build(id, deadline).ok().flatten(),
-        |added| held.take(2 * added),
-    )?;
-    scrubbed(held, |meter| policy.item(&mut value, Item::Event, meter))?;
-    Ok(ErrorEvent {
-        symbolicated: moved > 0,
-        ..ErrorEvent::parse(value).map_err(bad)?
-    })
 }
 fn parse_sentry(
     bytes: &[u8],
@@ -443,7 +413,7 @@ fn parse_sentry(
         .filter(|i| i.payload.len() <= MAX_ITEM)
     {
         let d = disposition(&item.kind);
-        if let Some(i) = blocked(&d, limits) {
+        if let Some(i) = limit::blocked(&d, limits) {
             // Sentry keeps one event an envelope, so one is refused at most.
             let n = &mut parsed.skipped[i];
             *n = if i == 0 {
@@ -474,10 +444,11 @@ fn parse_sentry(
                 }
                 parsed.check_in = Some(one);
             }
-            // Parsed apart, against the span budget, by [`traces::split`].
+            // Parsed apart, by [`traces::split`] and [`metrics::parse`].
             Disposition::StoreError
             | Disposition::Drop
             | Disposition::StoreSpans
+            | Disposition::StoreMetrics
             | Disposition::SdkItem
             | Disposition::CheckIn => {}
             Disposition::StoreLogs => {
@@ -522,37 +493,18 @@ async fn ingest(
     legacy: bool,
     known: &mut Option<i64>,
 ) -> Result<Response, Failure> {
-    let (bytes, encoding, mut held, limits) = receive(app, project, req, legacy, known).await?;
-    let policy = app.keys.policy(project)?;
-    let (maps, spans) = (Arc::clone(&app.sourcemaps), app.traces.clone());
-    let usage = app.usage.clone();
-    let (parsed, held, spans) = blocking(move || {
-        let body = body::decode(bytes, &encoding, &mut held)?;
-        // A transaction posted to `/store/` is spans.
-        let transaction = legacy && traces::is_transaction(&body);
-        let mut parsed = Parsed::new(None);
-        if !transaction {
-            parsed = parse_sentry(&body, project, legacy, &limits, &maps, &mut held, &policy)
-                .and_then(|mut parsed| {
-                    scrubbed_records(&mut held, |m| policy.logs(&mut parsed.logs, m))?;
-                    Ok(parsed)
-                })
-                .inspect_err(|f| {
-                    if !legacy {
-                        traces::refuse_envelope(&usage, project, &body, f);
-                    }
-                })?;
-        }
-        let split = (!legacy || transaction)
-            .then(|| traces::split(&body, &spans, project, transaction, &limits))
-            .flatten();
-        let capacity = body.capacity();
-        drop(body);
-        held.release(capacity);
-        let spans = split.map(|s| s.map_or_else(|refused| refused, |s| s.parse(&policy)));
-        Ok((parsed, held, spans))
-    })
-    .await?;
+    let (bytes, encoding, held, limits) = receive(app, project, req, legacy, known).await?;
+    let reading = reading::Reading {
+        project,
+        legacy,
+        limits,
+        maps: Arc::clone(&app.sourcemaps),
+        spans: app.traces.clone(),
+        policy: app.keys.policy(project)?,
+        usage: app.usage.clone(),
+        metrics: metrics::Reader::new(app, project, legacy),
+    };
+    let (parsed, held, spans) = blocking(move || reading.read(bytes, &encoding, held)).await?;
     let skipped = parsed.skipped;
     limit::count_skipped(app, project, skipped, &limits);
     // Nothing taken and all dropped past a limit answers `429`.
@@ -628,7 +580,8 @@ async fn receive(
 }
 /// Queues what a Sentry request carried, and counts each part once it is
 /// queued. Spans go last, so a full trace queue costs only spans. A
-/// refusal of the spans comes back.
+/// refusal of the spans comes back. Metric points count as taken only
+/// once nothing before them failed.
 async fn accept(
     app: &App,
     project: i64,
@@ -671,6 +624,7 @@ async fn accept(
         count(Signal::Checkins);
         queued.applied().await?;
     }
+    metrics::accept(app, &parsed.metrics);
     Ok(spans.and_then(|spans| traces::accept(app, &app.traces, project, spans)))
 }
 #[cfg(test)]

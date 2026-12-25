@@ -89,6 +89,7 @@ fn item(kind: ItemKind, payload: &[u8]) -> Item<'_> {
         kind,
         content_type,
         payload,
+        item_count: None,
     }
 }
 
