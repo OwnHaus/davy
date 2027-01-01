@@ -372,3 +372,103 @@ async fn refusals_answer_as_v1_traces_does() {
     assert_eq!(m.metrics.taken(), 0);
     assert_eq!(refused(&m.s), []);
 }
+
+/// Below the metric floor a request is refused before its body is read:
+/// `429` with the floor in its own encoding, `Retry-After: 60`, counted
+/// and marked refused, and the next point of each stream is a baseline.
+#[tokio::test]
+async fn the_metric_floor_refuses_a_request_whole() {
+    let m = metered();
+    let start = NOW - 60 * SECOND;
+    let send = |value: f64, at: i64| {
+        let body = request(vec![sum(
+            "served",
+            CUMULATIVE,
+            true,
+            number(start, at, value),
+        )]);
+        metrics_post(JSON, encoded(JSON, &body))
+    };
+    assert_eq!(m.s.send(send(10.0, NOW)).await.status, 200);
+    assert_eq!(m.metrics.floor().read(0, 1 << 40), Some(true));
+    m.clock.store(NOW + 60 * SECOND, Ordering::Relaxed);
+    let r = m.s.send(send(25.0, NOW + 60 * SECOND)).await;
+    assert_eq!((r.status, r.content_type()), (429, JSON));
+    assert_eq!(r.headers["retry-after"], "60");
+    let status: Json = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(status["message"], m.metrics.floor().refusal().as_str());
+    let flush = m.s.usage.gate().take();
+    let requests: Vec<_> = (flush.requests.iter())
+        .map(|r| (r.reason, r.quantity))
+        .collect();
+    assert_eq!(requests, [("davy_low_disk", 1)]);
+    let minutes = m.metrics.refusals().drain(i64::MAX);
+    assert_eq!(minutes.len(), 1, "marked refused in its minute");
+
+    assert_eq!(m.metrics.floor().read(1 << 40, 1 << 40), Some(false));
+    m.clock.store(NOW + 120 * SECOND, Ordering::Relaxed);
+    assert_eq!(m.s.send(send(40.0, NOW + 120 * SECOND)).await.status, 200);
+    assert_eq!(m.metrics.kept(), [], "a baseline after the refusal");
+}
+
+/// A full metric queue refuses a request with `429`, marked refused in
+/// its minute: the sender retries it later.
+#[tokio::test]
+async fn a_full_metric_queue_answers_429() {
+    let m = metered();
+    let points = (0..8_192).map(|i| number(NOW - SECOND, NOW, f64::from(i)));
+    let body = request(vec![metric(
+        "sent",
+        Data::Sum(Sum {
+            data_points: points.collect(),
+            aggregation_temporality: DELTA,
+            is_monotonic: true,
+        }),
+    )]);
+    let body = encoded(PROTOBUF, &body);
+    let mut statuses = Vec::new();
+    while statuses.last() != Some(&429) && statuses.len() < 10 {
+        statuses.push(m.s.send(metrics_post(PROTOBUF, body.clone())).await.status);
+    }
+    assert_eq!(
+        statuses,
+        [200, 200, 200, 200, 200, 200, 429],
+        "50,000 points held"
+    );
+    assert_eq!(m.metrics.taken(), 6 * 8_192);
+    assert_eq!(m.metrics.refusals().drain(i64::MAX).len(), 1);
+    let flush = m.s.usage.gate().take();
+    let requests: Vec<_> = (flush.requests.iter())
+        .map(|r| (r.reason, r.quantity))
+        .collect();
+    assert_eq!(requests, [], "its points are counted, not a busy request");
+    let points: Vec<_> = (flush.refused.iter())
+        .map(|r| (r.reason, r.quantity))
+        .collect();
+    assert_eq!(points, [("davy_busy", 8_192)]);
+}
+
+/// A request that finds the metric budget spent by others is `429`,
+/// counted as a busy request and marked refused in its minute.
+#[tokio::test]
+async fn a_spent_metric_budget_answers_429_marked_refused() {
+    let m = metered();
+    let mut others = m.metrics.budget().hold();
+    others.take(crate::http::body::METRIC_MEMORY).unwrap();
+    let body = request(vec![sum(
+        "served",
+        DELTA,
+        true,
+        number(NOW - SECOND, NOW, 1.0),
+    )]);
+    let r =
+        m.s.send(metrics_post(PROTOBUF, encoded(PROTOBUF, &body)))
+            .await;
+    assert_eq!(r.status, 429);
+    let flush = m.s.usage.gate().take();
+    let requests: Vec<_> = (flush.requests.iter())
+        .map(|r| (r.reason, r.quantity))
+        .collect();
+    assert_eq!(requests, [("davy_busy", 1)]);
+    assert_eq!(m.metrics.refusals().drain(i64::MAX).len(), 1);
+}

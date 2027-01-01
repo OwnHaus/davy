@@ -34,6 +34,12 @@ impl HashKey {
         first.copy_from_slice(&hash.as_bytes()[..16]);
         u128::from_le_bytes(first)
     }
+
+    /// The key itself, for `streams.bin`, which saves the stream state's
+    /// key with the entries it hashes.
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 impl fmt::Debug for HashKey {
@@ -66,6 +72,16 @@ impl Kind {
             Self::Histogram => 2,
         }
     }
+
+    /// The kind of code `code` in the canonical encoding.
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Counter),
+            1 => Some(Self::Gauge),
+            2 => Some(Self::Histogram),
+            _ => None,
+        }
+    }
 }
 
 /// An attribute value with its type. A source gives an array or a map as
@@ -85,6 +101,17 @@ impl AttrValue {
             Self::Bool(_) => 1,
             Self::Int(_) => 2,
             Self::Double(_) => 3,
+        }
+    }
+
+    /// The value as the `attrs` field's term reads it: a string as it
+    /// is, a bool as `true` or `false`, a number as its shortest text.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Str(s) => s.clone(),
+            Self::Bool(b) => b.to_string(),
+            Self::Int(i) => i.to_string(),
+            Self::Double(d) => text(*d),
         }
     }
 

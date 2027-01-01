@@ -53,8 +53,8 @@ fn take(s: &mut Streams, drafts: Vec<Draft>, now: i64) -> (Vec<Point>, Taken) {
 fn take_in(s: &mut Streams, project: i64, drafts: Vec<Draft>, now: i64) -> (Vec<Point>, Taken) {
     let mut out = Vec::new();
     let taken = s
-        .take(project, drafts, now, |points| {
-            out = points;
+        .take(project, drafts, now, |batch| {
+            out = batch.points;
             Ok::<_, Infallible>(())
         })
         .unwrap_or_else(|e| match e {});

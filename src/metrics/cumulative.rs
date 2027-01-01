@@ -21,6 +21,21 @@ const GAP: i64 = 2 * MINUTE;
 const MINUTE: i64 = 60_000_000_000;
 /// The most minutes an increment is spread over.
 const SPREAD: i64 = 60;
+/// More resets of one stream than [`RESETS`] within this mark its series
+/// `noisy`.
+const NOISY_WITHIN: i64 = 10 * MINUTE;
+/// The resets of one stream [`NOISY_WITHIN`] allows.
+const RESETS: usize = 3;
+
+/// What one request hands the metric queue: its points, and which of them
+/// come from a stream reset more than [`RESETS`] times in
+/// [`NOISY_WITHIN`], whose series the writer marks `noisy`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Batch {
+    pub points: Vec<Point>,
+    /// Indexes into `points`, increasing.
+    pub noisy: Vec<usize>,
+}
 
 /// A point on its way to the queue. A cumulative one carries its stream
 /// and its total since the start, which [`Streams::take`] turns into an
@@ -89,6 +104,9 @@ struct Entry {
     seen_at: i64,
     /// The time between the last two points.
     interval: Option<i64>,
+    /// The times of the stream's last [`RESETS`] resets, the oldest
+    /// first, `i64::MIN` for none.
+    resets: [i64; RESETS],
 }
 
 #[derive(Clone)]
@@ -106,7 +124,8 @@ enum Last {
 enum Step {
     Skip,
     Baseline(Entry),
-    Count(Entry, Point),
+    /// An increment, and whether its stream is noisy.
+    Count(Entry, Point, bool),
     Invalid(String),
 }
 
@@ -151,12 +170,13 @@ impl Streams {
         project: i64,
         drafts: Vec<Draft>,
         now: i64,
-        push: impl FnOnce(Vec<Point>) -> Result<(), E>,
+        push: impl FnOnce(Batch) -> Result<(), E>,
     ) -> Result<Taken, E> {
         self.expire(project, now);
         let mut taken = Taken::default();
         let mut staged: HashMap<u128, Entry> = HashMap::new();
         let mut points = Vec::with_capacity(drafts.len());
+        let mut noisy = Vec::new();
         let p = &*self.project(project, now);
         for draft in drafts {
             let Some(c) = draft.cumulative else {
@@ -170,8 +190,11 @@ impl Streams {
                     taken.baselines += 1;
                     staged.insert(c.id, entry);
                 }
-                Step::Count(entry, point) => {
+                Step::Count(entry, point, loud) => {
                     staged.insert(c.id, entry);
+                    if loud {
+                        noisy.push(points.len());
+                    }
                     points.push(point);
                 }
                 Step::Invalid(reason) => {
@@ -180,7 +203,7 @@ impl Streams {
                 }
             }
         }
-        push(points)?;
+        push(Batch { points, noisy })?;
         for (id, entry) in staged {
             self.put(project, id, entry);
         }
@@ -340,12 +363,13 @@ fn step(p: &Project, held: Option<&Entry>, c: Cumulative, point: Point, now: i64
     let Some(next) = total(&point.value) else {
         return Step::Invalid("a cumulative point holds a total".into());
     };
-    let entry = Entry {
+    let mut entry = Entry {
         start: c.start,
         at: point.at,
         last: next,
         seen_at: now,
         interval: Some(interval),
+        resets: last.resets,
     };
     if last.seen_at < p.refused_at {
         return Step::Baseline(entry);
@@ -354,10 +378,11 @@ fn step(p: &Project, held: Option<&Entry>, c: Cumulative, point: Point, now: i64
         // A histogram whose bounds changed cannot be told apart.
         return Step::Baseline(entry);
     };
-    let increment = match increment {
+    let (increment, reset) = match increment {
         Ok(value) => value,
         Err(reason) => return Step::Invalid(reason),
     };
+    let noisy = reset && noted(&mut entry.resets, point.at);
     let spread = interval > GAP
         && last
             .interval
@@ -370,7 +395,17 @@ fn step(p: &Project, held: Option<&Entry>, c: Cumulative, point: Point, now: i64
             span,
             ..point
         },
+        noisy,
     )
+}
+
+/// Notes a reset at `at` in `resets`, and whether it is one more than
+/// [`RESETS`] within [`NOISY_WITHIN`].
+fn noted(resets: &mut [i64; RESETS], at: i64) -> bool {
+    let noisy = resets[0] > at.saturating_sub(NOISY_WITHIN);
+    resets.rotate_left(1);
+    resets[RESETS - 1] = at;
+    noisy
 }
 
 /// A stream's first point: a baseline, or its whole value when its start
@@ -385,6 +420,7 @@ fn first(p: &Project, c: Cumulative, point: Point, now: i64) -> Step {
         last,
         seen_at: now,
         interval: None,
+        resets: [i64::MIN; RESETS],
     };
     if c.start == 0 || c.start == point.at || c.start <= p.horizon || c.start <= p.refused_at {
         return Step::Baseline(entry);
@@ -392,7 +428,7 @@ fn first(p: &Project, c: Cumulative, point: Point, now: i64) -> Step {
     let span = (point.at - c.start > GAP)
         .then(|| span(c.start, point.at))
         .flatten();
-    Step::Count(entry, Point { span, ..point })
+    Step::Count(entry, Point { span, ..point }, false)
 }
 
 /// The last value a point leaves in its entry.
@@ -410,16 +446,16 @@ fn total(value: &Value) -> Option<Last> {
 }
 
 /// The increment from `last` to `value`: their difference when nothing
-/// fell, else the whole value, counted from a reset. `None` for a
-/// histogram whose bounds are not the last's.
-fn increment(last: &Last, value: Value) -> Option<Result<Value, String>> {
+/// fell, else the whole value, counted from a reset, and whether it was
+/// one. `None` for a histogram whose bounds are not the last's.
+fn increment(last: &Last, value: Value) -> Option<Result<(Value, bool), String>> {
     match (last, value) {
         (Last::Sum(last), Value::Count(v)) => Some(if v < *last {
-            Ok(Value::Count(v))
+            Ok((Value::Count(v), true))
         } else {
             let d = v - last;
             if d.is_finite() {
-                Ok(Value::Count(d))
+                Ok((Value::Count(d), false))
             } else {
                 Err(format!("the increment from {last} to {v} is not finite"))
             }
@@ -438,7 +474,7 @@ fn increment(last: &Last, value: Value) -> Option<Result<Value, String>> {
             }
             let reset = b.count() < *count || b.counts().iter().zip(counts).any(|(n, l)| n < l);
             if reset {
-                return Some(Ok(Value::Buckets(b)));
+                return Some(Ok((Value::Buckets(b), true)));
             }
             let diff = b.counts().iter().zip(counts).map(|(n, l)| n - l).collect();
             let sum = match (b.sum(), sum) {
@@ -447,6 +483,7 @@ fn increment(last: &Last, value: Value) -> Option<Result<Value, String>> {
             };
             Some(
                 Value::buckets(b.bounds().clone(), diff, b.count() - count, sum, None, None)
+                    .map(|v| (v, false))
                     .map_err(|e| e.0),
             )
         }
@@ -509,6 +546,9 @@ fn weight(entry: &Entry) -> usize {
     };
     ENTRY + size_of::<u64>() * buckets
 }
+
+#[path = "cumulative_saved.rs"]
+pub mod saved;
 
 #[cfg(test)]
 #[path = "cumulative_tests.rs"]

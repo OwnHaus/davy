@@ -427,7 +427,8 @@ pub async fn serve(
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let trace_writer = trace_writer(data, retention, writer.traces.clone())?;
     let mut app = app(data, &writer, &log_writer, &trace_writer)?;
-    app.metrics = options.metrics.then(super::Metrics::new).transpose()?;
+    let (metrics, metrics_stop) = metrics(data, options.metrics)?;
+    app.metrics = metrics;
     let usage = app.usage.clone();
     usage.gate().set_span_default(options.span_quota_default);
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;
@@ -470,6 +471,9 @@ pub async fn serve(
     // `--reach public` without the host's addresses, and systemd must not
     // hear READY from a server that then exits.
     crate::ready::notify()?;
+    if let Some(stop) = &metrics_stop {
+        stop.serving();
+    }
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let routes = super::client::service(routes, options.trusted_proxies);
@@ -488,7 +492,7 @@ pub async fn serve(
         reporter.stop().await;
     }
     flusher.stop().await?;
-    shut_down(log_writer, trace_writer, &usage, writer).await?;
+    shut_down(log_writer, trace_writer, metrics_stop, &usage, writer).await?;
     result?;
     Ok(())
 }
@@ -561,6 +565,18 @@ fn trace_writer(
     TraceWriter::start(root, retention, remote)
 }
 
+/// Metrics and what stops them, with `--unstable-metrics`.
+fn metrics(
+    data: &std::path::Path,
+    on: bool,
+) -> anyhow::Result<(Option<super::Metrics>, Option<super::metrics::Stop>)> {
+    if !on {
+        return Ok((None, None));
+    }
+    let (metrics, stop) = super::Metrics::start(data)?;
+    Ok((Some(metrics), Some(stop)))
+}
+
 /// Stops the log and trace writers, then the writer, once the tasks and
 /// the server are stopped, which held the other ends of their queues. The
 /// counts go out before the log and trace writers stop, as their stops
@@ -570,6 +586,7 @@ fn trace_writer(
 async fn shut_down(
     log_writer: LogWriter,
     trace_writer: TraceWriter,
+    metrics: Option<super::metrics::Stop>,
     usage: &crate::usage::Counter,
     writer: store::Writer,
 ) -> anyhow::Result<()> {
@@ -583,6 +600,7 @@ async fn shut_down(
     drop(log_writer.queue);
     drop(trace_writer.queue);
     let traces_stopped = join([("trace writer", trace_writer.thread)]);
+    let metrics_stopped = metrics.map_or(Ok(()), super::metrics::Stop::finish);
     let logs_stopped = join([("log writer", log_writer.thread)]);
     if let Err(e) = crate::usage::flush(usage, &log_days, &writer.sender).await {
         crate::usage::warn_held(usage, "the log writer's last counts were not stored", &e);
@@ -591,6 +609,7 @@ async fn shut_down(
     drop(writer.ui);
     join([("writer", writer.thread)])?;
     traces_stopped?;
+    metrics_stopped?;
     logs_stopped
 }
 

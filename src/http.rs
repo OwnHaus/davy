@@ -358,6 +358,8 @@ struct Parsed {
     /// The first check-in, as Sentry allows one per envelope.
     check_in: Option<monitor::checkin::Item>,
     metrics: Vec<crate::metrics::Point>,
+    /// Whether reading the metrics marked the request refused.
+    metrics_marked: bool,
     /// Records and bytes of what was parsed, counted once it is queued.
     tally: usage::Tally,
     /// Events and log records skipped unparsed past a daily quota or a
@@ -373,6 +375,7 @@ impl Parsed {
             items: Vec::new(),
             check_in: None,
             metrics: Vec::new(),
+            metrics_marked: false,
             tally: usage::Tally::default(),
             skipped: [0; 2],
         }
@@ -588,14 +591,26 @@ async fn receive(
 /// Queues what a Sentry request carried, and counts each part once it is
 /// queued. Spans go last, so a full trace queue costs only spans. A
 /// refusal of the spans comes back. Metric points count as taken only
-/// once nothing before them failed.
+/// once nothing before them failed, and as refused when something did.
 async fn accept(
     app: &App,
     project: i64,
-    parsed: Parsed,
+    mut parsed: Parsed,
     held: Held,
     spans: Option<traces::EnvelopeSpans>,
 ) -> Result<Option<traces::Refused>, Failure> {
+    let (points, marked) = (std::mem::take(&mut parsed.metrics), parsed.metrics_marked);
+    if let Err(failure) = queue(app, project, parsed, held).await {
+        metrics::unqueued(app, project, (&points, marked), &failure);
+        return Err(failure);
+    }
+    metrics::accept(app, project, points);
+    Ok(spans.and_then(|spans| traces::accept(app, &app.traces, project, spans)))
+}
+
+/// Queues the logs, the event, the items and the check-in of a Sentry
+/// request, each counted once it is queued.
+async fn queue(app: &App, project: i64, parsed: Parsed, held: Held) -> Result<(), Failure> {
     let tally = parsed.tally;
     let count = |signal| app.usage.add(project, signal, tally.get(signal));
     if !parsed.logs.is_empty() {
@@ -631,8 +646,7 @@ async fn accept(
         count(Signal::Checkins);
         queued.applied().await?;
     }
-    metrics::accept(app, &parsed.metrics);
-    Ok(spans.and_then(|spans| traces::accept(app, &app.traces, project, spans)))
+    Ok(())
 }
 #[cfg(test)]
 #[path = "http/key_tests.rs"]

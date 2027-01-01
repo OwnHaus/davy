@@ -46,6 +46,10 @@ pub const MEMORY: usize = 256 * 1024 * 1024;
 /// items an envelope moves here once it is split, what parsing them builds
 /// and the spans waiting for the trace queue.
 pub const SPAN_MEMORY: usize = 64 * 1024 * 1024;
+/// What `/v1/metrics` may hold, apart from [`MEMORY`] and [`SPAN_MEMORY`]:
+/// its bodies, what decoding and reading them builds, and the points
+/// waiting for the metric queue.
+pub const METRIC_MEMORY: usize = 64 * 1024 * 1024;
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
 /// The first room of a buffer that grows.

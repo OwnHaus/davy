@@ -5,7 +5,9 @@
 //! and `200` with `partial_success` for points refused for a fault of the
 //! request.
 
-use super::{CATEGORY, Clock, INVALID, Metrics, OUT_OF_WINDOW, UNSUPPORTED};
+use super::{
+    CATEGORY, Clock, INVALID, LOW_DISK, Metrics, OUT_OF_WINDOW, UNSUPPORTED, queue_reason,
+};
 use crate::{
     http::{
         App, Failure, bad, blocking,
@@ -15,28 +17,25 @@ use crate::{
     logs::otlp::Encoding,
     metrics::{
         HashKey,
-        cumulative::{Streams, Taken},
+        cumulative::{Streams, Taken, saved::Keys},
         keys::KeyMap,
         otlp::{self as wire, Read, Reader},
+        writer::MetricQueueError,
     },
-    time,
     token::bearer,
     usage::Counter,
 };
 use axum::{
     body::Body,
     extract::{Request, State as Shared},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use opentelemetry_proto::tonic::collector::metrics::v1::{
     ExportMetricsPartialSuccess, ExportMetricsServiceResponse,
 };
 use prost::Message;
-use std::{
-    convert::Infallible,
-    sync::{Mutex, PoisonError},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const TOO_LARGE: &str = super::TOO_LARGE;
 
@@ -51,14 +50,61 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn new([bounds, streams, keys]: [[u8; 32]; 3], clock: Clock) -> Self {
+    /// The state with the keys of the bounds hash, the stream hash and
+    /// the key map, and the cumulative `streams` a clean stop saved.
+    pub(super) fn new(
+        [bounds, streams_key, keys]: [[u8; 32]; 3],
+        streams: Streams,
+        clock: Clock,
+    ) -> Self {
         Self {
             bounds: HashKey::new(bounds),
-            streams_key: HashKey::new(streams),
+            streams_key: HashKey::new(streams_key),
             keys: KeyMap::new(HashKey::new(keys)),
-            streams: Mutex::new(Streams::default()),
+            streams: Mutex::new(streams),
             clock,
         }
+    }
+
+    pub(super) fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// The cumulative streams, for the tests to feed and read.
+    #[cfg(test)]
+    pub(super) fn streams(&self) -> std::sync::MutexGuard<'_, Streams> {
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The cumulative streams as `streams.bin` holds them, with the keys
+    /// the next start reads them with.
+    pub(super) fn save(&self) -> Vec<u8> {
+        let keys = Keys {
+            streams: *self.streams_key.bytes(),
+            bounds: *self.bounds.bytes(),
+        };
+        let now = (self.clock)();
+        self.streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .save(&keys, now)
+    }
+
+    /// Forgets every cumulative stream, as a start whose `streams.bin`
+    /// could not be removed must: a kill would read it again.
+    pub(super) fn forget(&self) {
+        *self.streams.lock().unwrap_or_else(PoisonError::into_inner) = Streams::default();
+    }
+
+    /// A request of `project` refused before its body was read, or whose
+    /// points found the disk below the metric floor: the next point of
+    /// each of its streams is a baseline.
+    fn refused(&self, project: i64) {
+        let now = (self.clock)();
+        self.streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .refused(project, now);
     }
 }
 
@@ -68,13 +114,21 @@ pub(in crate::http) async fn otlp_ingest(Shared(app): Shared<App>, req: Request)
     let Some(metrics) = app.metrics.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let clock = Arc::clone(metrics.otlp.clock());
+    let refusals = metrics.refusals.clone();
     let (parts, raw) = req.into_parts();
     let encoding = Encoding::from_content_type(header_str(&parts.headers, header::CONTENT_TYPE));
     let run = async {
         let project = app.keys.authenticate(bearer(&parts.headers))?;
         let encoding = encoding.ok_or_else(logs::unsupported)?;
         let taken = take(&app, metrics, project, &parts.headers, raw, encoding).await;
-        too_large(&app.usage, project, limit::busy(&app, Some(project), taken))
+        // The queue's refusals are answers: a 429 here found the metric
+        // budget spent, a busy request of its own.
+        if let Err((StatusCode::TOO_MANY_REQUESTS, _)) = &taken {
+            refusals.count(project, clock());
+        }
+        let taken = limit::busy(&app, Some(project), taken);
+        too_large(&app.usage, project, clock(), taken)
     };
     run.await
         .unwrap_or_else(|failure| logs::otlp_failure(encoding, failure))
@@ -86,17 +140,23 @@ pub(in crate::http) async fn otlp_ingest(Shared(app): Shared<App>, req: Request)
 fn too_large(
     usage: &Counter,
     project: i64,
+    now: i64,
     result: Result<Response, Failure>,
 ) -> Result<Response, Failure> {
     if let Err((StatusCode::PAYLOAD_TOO_LARGE, _)) = &result {
-        usage
-            .gate()
-            .refuse_request(project, TOO_LARGE, time::now_ns());
+        usage.gate().refuse_request(project, TOO_LARGE, now);
     }
     result
 }
 
-/// Reads a request under the shared body budget and takes its points.
+/// How long, in seconds, an exporter is told to hold back metrics that
+/// found the disk below the metric floor.
+const DOWN_WAIT: u64 = 60;
+
+/// Reads a request under the metric budget and takes its points. On a
+/// disk below the metric floor it is drained unread and counted as one
+/// request refused as `davy_low_disk`, marked refused in its minute, and
+/// the next point of each of its project's streams is a baseline.
 async fn take(
     app: &App,
     metrics: Metrics,
@@ -105,21 +165,37 @@ async fn take(
     raw: Body,
     otlp_encoding: Encoding,
 ) -> Result<Response, Failure> {
-    let mut held = app.budget.hold();
+    let floor = metrics.queue.floor();
+    if floor.low() {
+        let now = (metrics.otlp.clock)();
+        app.usage.gate().refuse_request(project, LOW_DISK, now);
+        metrics.refusals.count(project, now);
+        metrics.otlp.refused(project);
+        let drained = body::drain(raw, headers, body::COMPRESSED).await;
+        let mut response = logs::otlp_failure(
+            Some(otlp_encoding),
+            (StatusCode::TOO_MANY_REQUESTS, floor.refusal()),
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(DOWN_WAIT));
+        return Ok(body::closing(response, &drained));
+    }
+    let mut held = metrics.budget.hold();
     let bytes = body::read(raw, &mut held).await?;
     let (content, usage) = (encoding(headers), app.usage.clone());
-    let answer = blocking(move || {
+    blocking(move || {
         let body = body::decode(bytes, &content, &mut held)?;
         metrics.otlp(project, &body, otlp_encoding, &mut held, &usage)
     })
-    .await?;
-    Ok((logs::typed(otlp_encoding), answer).into_response())
+    .await
 }
 
 impl Metrics {
     /// Decodes `body`, reads it into points and takes them, paying for
-    /// the decoded request and each point from `held`. Answers the body
-    /// of a `200`, with the points refused as its `partial_success`.
+    /// the decoded request and each point from `held`. Answers `200`,
+    /// with the points refused as its `partial_success`, or the queue's
+    /// refusal.
     fn otlp(
         &self,
         project: i64,
@@ -127,7 +203,7 @@ impl Metrics {
         encoding: Encoding,
         held: &mut Held,
         usage: &Counter,
-    ) -> Result<Vec<u8>, Failure> {
+    ) -> Result<Response, Failure> {
         // The decoded request is priced before it is made, so a body that
         // decodes into far more memory than it takes is refused unread.
         held.take(wire::cost(body, encoding).map_err(bad)?)?;
@@ -150,14 +226,65 @@ impl Metrics {
         })?;
         let drafts = std::mem::take(&mut read.drafts);
         let mut streams = state.streams.lock().unwrap_or_else(PoisonError::into_inner);
-        let Ok(taken) = streams.take(project, drafts, now, |points| {
-            self.take(&points);
-            Ok::<_, Infallible>(())
+        let mut queued = 0;
+        let taken = streams.take(project, drafts, now, |batch| {
+            queued = batch.points.len() as u64;
+            self.take(batch)
         });
         drop(streams);
+        let taken = match taken {
+            Ok(taken) => taken,
+            Err(e) => return self.refuse(usage, project, now, (&e, queued), encoding),
+        };
         let refused = Refused::of(&read, &taken);
         refused.count(usage, project, now);
-        Ok(refused.answer(encoding))
+        Ok((logs::typed(encoding), refused.answer(encoding)).into_response())
+    }
+
+    /// Counts the `n` points the metric queue refused with `e`, marks the
+    /// request refused in its minute, and answers it: `413` for a batch
+    /// larger than the queue, a fault of the request's, which is not
+    /// marked, `503` for a stopped writer, and `429`, which
+    /// an exporter retries, for want of room or disk now. A `429` is an
+    /// answer in `encoding`, as `/v1/traces` gives, not a failure, so its
+    /// points are counted once, under their own reason, and a low disk
+    /// says to wait as long as the floor does.
+    fn refuse(
+        &self,
+        usage: &Counter,
+        project: i64,
+        now: i64,
+        (e, n): (&MetricQueueError, u64),
+        encoding: Encoding,
+    ) -> Result<Response, Failure> {
+        let reason = queue_reason(e);
+        if reason != TOO_LARGE {
+            if n > 0 {
+                usage.gate().refuse(project, reason, CATEGORY, n, now);
+            }
+            self.refusals.count(project, now);
+        }
+        let (message, wait) = match e {
+            MetricQueueError::TooLarge => {
+                let why = "the points need more room than the metric queue holds";
+                return Err((StatusCode::PAYLOAD_TOO_LARGE, why.into()));
+            }
+            MetricQueueError::Stopped => {
+                let why = "the metric writer stopped";
+                return Err((StatusCode::SERVICE_UNAVAILABLE, why.into()));
+            }
+            MetricQueueError::LowDisk => {
+                self.otlp.refused(project);
+                (self.queue.floor().refusal(), DOWN_WAIT)
+            }
+            MetricQueueError::Full => ("metric queue full".into(), 1),
+        };
+        let failure = (StatusCode::TOO_MANY_REQUESTS, message);
+        let mut response = logs::otlp_failure(Some(encoding), failure);
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        Ok(response)
     }
 }
 

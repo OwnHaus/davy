@@ -10,7 +10,7 @@ mod raw;
 pub use cost::cost;
 
 use super::{
-    Bounds, Buckets, Exemplar, Point, SeriesKey, Value,
+    Bounds, Exemplar, Point, SeriesKey, Value,
     cumulative::{AHEAD, Cumulative, Draft},
     keys::KeyMap,
     limits::{self, Invalid},
@@ -562,28 +562,7 @@ fn exemplar_of(e: &opentelemetry_proto::tonic::metrics::v1::Exemplar) -> Option<
 /// [`Reader::read`] paid for every point at once: its series key's text
 /// and its buckets.
 fn weight(draft: &Draft) -> usize {
-    let series = &draft.point.series;
-    let attrs = series.attrs().as_slice();
-    let texts: usize = attrs
-        .iter()
-        .map(|(k, v)| {
-            k.len()
-                + size_of::<(String, AttrValue)>()
-                + match v {
-                    AttrValue::Str(s) => s.len(),
-                    _ => 0,
-                }
-        })
-        .sum();
-    // A bounds list is shared by the points that hold it, but each may
-    // have made its own.
-    let buckets = match &draft.point.value {
-        Value::Buckets(b) => {
-            size_of::<Buckets>() + size_of::<u64>() * (b.bounds().bounds().len() + b.counts().len())
-        }
-        _ => 0,
-    };
-    series.name().len() + series.unit().len() + texts + buckets
+    super::point::heap(&draft.point)
 }
 
 #[cfg(test)]

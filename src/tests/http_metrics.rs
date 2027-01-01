@@ -16,8 +16,12 @@ struct Metered {
     metrics: Metrics,
 }
 
+/// The time of [`metric`], unix nanoseconds: the clock of a server
+/// whose metrics are in the window.
+const AT: i64 = 1_735_120_800_500_000_000;
+
 fn metered() -> Metered {
-    spanned(Some(metrics_at(0))).0
+    spanned(Some(metrics_at(AT))).0
 }
 
 /// Metrics with fixed keys, read on a clock stopped at `now`.
@@ -34,7 +38,7 @@ fn spanned(metrics: Option<Metrics>) -> (Metered, Budget) {
         _spans: Some(inbox),
         ..server_with(traces, metrics.clone())
     };
-    let metrics = metrics.unwrap_or_else(|| metrics_at(0));
+    let metrics = metrics.unwrap_or_else(|| metrics_at(AT));
     (Metered { s, metrics }, budget)
 }
 
@@ -148,6 +152,9 @@ async fn the_points_of_a_request_that_fails_are_not_taken() {
     let r = m.s.send(post(ENVELOPE, &[], both)).await;
     assert_eq!(r.status, 429);
     assert_eq!(m.metrics.taken(), 0);
+    assert_eq!(refused(&m.s), vec![("davy_busy", "trace_metric", 1)]);
+    let minutes = m.metrics.refusals().drain(i64::MAX);
+    assert_eq!(minutes.len(), 1, "marked refused in its minute");
 }
 
 /// Spans refused beside a `trace_metric` item: without the flag the item
@@ -158,7 +165,7 @@ async fn refused_spans_beside_metrics_answer_by_the_flag() {
     let span = format!(
         "{{\"type\":\"span\"}}\n{{\"trace_id\":\"{TRACE}\",\"span_id\":\"00f067aa0ba902b7\",\"start_timestamp\":1735120800.0,\"timestamp\":1735120801.0,\"is_segment\":true}}\n"
     );
-    for (metrics, status, taken) in [(None, 429, 0), (Some(metrics_at(0)), 200, 1)] {
+    for (metrics, status, taken) in [(None, 429, 0), (Some(metrics_at(AT)), 200, 1)] {
         let (m, budget) = spanned(metrics);
         let mut held = budget.hold();
         held.take(SPAN_MEMORY).unwrap();
@@ -195,6 +202,104 @@ async fn a_trace_id_of_zeros_is_taken() {
     assert_eq!(r.status, 200);
     assert_eq!(m.metrics.taken(), 1);
     assert_eq!(refused(&m.s), vec![]);
+}
+
+#[tokio::test]
+async fn a_metric_out_of_the_window_is_refused() {
+    let hours_49 = 49 * 3_600 * 1_000_000_000;
+    let m = spanned(Some(metrics_at(AT + hours_49))).0;
+    let body = envelope(&[item(1, CONTENT_TYPE, &[metric("jobs")])]);
+    let r = m.s.send(post(ENVELOPE, &[], body)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(m.metrics.taken(), 0);
+    assert_eq!(
+        refused(&m.s),
+        vec![("davy_out_of_window", "trace_metric", 1)]
+    );
+}
+
+/// Below the metric floor metrics are refused, and marked refused in
+/// their minute, while the spans of the same envelope go on as before.
+#[tokio::test]
+async fn the_metric_floor_refuses_metrics_while_spans_pass() {
+    let m = metered();
+    assert_eq!(m.metrics.floor().read(0, 1 << 40), Some(true));
+    let span = format!(
+        "{{\"type\":\"span\"}}\n{{\"trace_id\":\"{TRACE}\",\"span_id\":\"00f067aa0ba902b7\",\"start_timestamp\":1735120800.0,\"timestamp\":1735120801.0,\"is_segment\":true}}\n"
+    );
+    let body = envelope(&[
+        span,
+        item(2, CONTENT_TYPE, &[metric("jobs"), metric("mails")]),
+    ]);
+    let r = m.s.send(post(ENVELOPE, &[], body)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(m.metrics.taken(), 0);
+    // The span goes on to the span window, which reads Davy's own clock
+    // and finds it old: the metric floor did not stop it.
+    assert_eq!(
+        refused(&m.s),
+        vec![
+            ("davy_low_disk", "trace_metric", 2),
+            ("davy_out_of_window", "span", 1)
+        ]
+    );
+    let minutes = m.metrics.refusals().drain(i64::MAX);
+    assert_eq!(minutes.iter().map(|(_, n)| n).sum::<u64>(), 1);
+}
+
+/// A log batch larger than the whole log queue is a fault of the request,
+/// a `413`: the metrics beside it count as `davy_too_large`, unmarked.
+#[tokio::test]
+async fn the_metrics_beside_a_batch_larger_than_the_queue_are_too_large() {
+    let m = metered();
+    let record = r#"{"timestamp":1735120800.5,"level":"info","body":"x"}"#;
+    let log = format!(
+        "{{\"type\":\"log\"}}\n{{\"items\":[{}]}}\n",
+        [record; 4].join(",")
+    );
+    let body = envelope(&[log, item(1, CONTENT_TYPE, &[metric("jobs")])]);
+    let r = m.s.send(post(ENVELOPE, &[], body)).await;
+    assert_eq!(r.status, 413);
+    assert_eq!(m.metrics.taken(), 0);
+    let metrics: Vec<_> = (refused(&m.s).into_iter())
+        .filter(|(_, category, _)| *category == "trace_metric")
+        .collect();
+    assert_eq!(metrics, vec![("davy_too_large", "trace_metric", 1)]);
+    assert_eq!(m.metrics.refusals().drain(i64::MAX), vec![], "not marked");
+}
+
+/// An item that finds the body budget spent marks the request refused;
+/// the queue refusing the rest of it after marks it no second time.
+#[tokio::test]
+async fn a_request_refused_twice_is_marked_once() {
+    let m = metered();
+    let log = "{\"type\":\"log\"}\n{\"items\":[{\"timestamp\":1735120800.5,\"level\":\"info\",\"body\":\"x\"}]}\n";
+    for _ in 0..3 {
+        let r =
+            m.s.send(post(ENVELOPE, &[], envelope(&[log.to_owned()])))
+                .await;
+        assert_eq!(r.status, 200, "the log queue fills");
+    }
+    let many: Vec<String> = (0..2_000).map(|i| metric(&format!("m{i}"))).collect();
+    let body = envelope(&[
+        log.to_owned(),
+        item(1, CONTENT_TYPE, &[metric("jobs")]),
+        item(many.len(), CONTENT_TYPE, &many),
+    ]);
+    // Room for the body and the small item, not for the large one.
+    let mut others = m.s.budget.hold();
+    others
+        .take(BUDGET - 2 * body.len() - (256 << 10))
+        .expect("most of the budget");
+    let r = m.s.send(post(ENVELOPE, &[], body)).await;
+    assert_eq!(r.status, 429);
+    assert_eq!(m.metrics.taken(), 0);
+    let minutes = m.metrics.refusals().drain(i64::MAX);
+    assert_eq!(
+        minutes.iter().map(|(_, n)| n).sum::<u64>(),
+        1,
+        "{minutes:?}"
+    );
 }
 
 #[path = "http_metrics_otlp.rs"]

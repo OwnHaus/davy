@@ -4,7 +4,7 @@
 
 use super::{
     limits::{self, Invalid},
-    series::{HashKey, SeriesKey},
+    series::{AttrValue, HashKey, SeriesKey},
 };
 use std::sync::Arc;
 
@@ -125,6 +125,37 @@ impl Value {
             max,
         })))
     }
+}
+
+/// The heap `point` holds: the text of its series key and its buckets.
+/// A bounds list is shared by the points that hold it, but each may have
+/// made its own.
+pub fn heap(point: &Point) -> usize {
+    let buckets = match &point.value {
+        Value::Buckets(b) => {
+            size_of::<Buckets>() + size_of::<u64>() * (b.bounds().bounds().len() + b.counts().len())
+        }
+        _ => 0,
+    };
+    key_heap(&point.series) + buckets
+}
+
+/// The heap of a series key: its texts and its attributes' slots.
+pub fn key_heap(key: &SeriesKey) -> usize {
+    let attrs: usize = key
+        .attrs()
+        .as_slice()
+        .iter()
+        .map(|(k, v)| {
+            k.len()
+                + size_of::<(String, AttrValue)>()
+                + match v {
+                    AttrValue::Str(s) => s.len(),
+                    _ => 0,
+                }
+        })
+        .sum();
+    key.name().len() + key.unit().len() + attrs
 }
 
 /// The explicit bounds of a histogram, as the sender gave them.

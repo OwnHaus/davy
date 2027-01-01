@@ -60,3 +60,25 @@ fn a_record_whose_entry_is_gone_is_passed_over() {
     take_in(&mut s, 3, vec![sum(3, start, NOW, 1.0)], NOW);
     assert!(s.bytes() <= 4 * ENTRY);
 }
+
+#[test]
+fn a_fourth_reset_within_ten_minutes_marks_the_point_noisy() {
+    let mut s = aged();
+    let start = NOW - 30 * SECOND;
+    take(&mut s, vec![sum(1, start, NOW, 10.0)], NOW);
+    let mut noisy = Vec::new();
+    // Each point falls below the last: a reset a minute, four of them.
+    for (i, value) in [(1, 5.0), (2, 4.0), (3, 3.0), (4, 2.0), (12, 1.0)] {
+        let drafts = vec![sum(1, start, minute(i), value)];
+        s.take(P, drafts, minute(i), |batch| {
+            noisy.push(!batch.noisy.is_empty());
+            Ok::<_, Infallible>(())
+        })
+        .unwrap_or_else(|e| match e {});
+    }
+    assert_eq!(
+        noisy,
+        [false, false, false, true, false],
+        "the fourth in ten minutes is noisy; at minute 12 only three are left in the last ten"
+    );
+}

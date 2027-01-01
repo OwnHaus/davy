@@ -48,7 +48,7 @@ fn export(flipped: bool, total: f64, at: u64) -> ExportMetricsServiceRequest {
 fn take(streams: &mut Streams, read: Read) -> Vec<Value> {
     let mut taken = Vec::new();
     let Ok(_) = streams.take(P, read.drafts, NOW, |points| {
-        taken = points.into_iter().map(|p| p.value).collect();
+        taken = points.points.into_iter().map(|p| p.value).collect();
         Ok::<_, Infallible>(())
     });
     taken

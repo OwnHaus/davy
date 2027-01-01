@@ -50,7 +50,7 @@ async fn counts_are_stored_while_a_writer_stops(name: &str, logs: bool) {
     usage.add(1, Signal::Logs, Count::new(1, 16));
     let stopping = tokio::spawn({
         let usage = usage.clone();
-        async move { shut_down(log_writer, trace_writer, &usage, writer).await }
+        async move { shut_down(log_writer, trace_writer, None, &usage, writer).await }
     });
     tokio::time::timeout(Duration::from_secs(30), async {
         while number(&c, "SELECT count(*) FROM usage_daily") == 0 {
@@ -603,7 +603,9 @@ async fn every_server_evaluates_the_rules() {
         flusher.stop().await.unwrap();
         // The log and trace writers stop as `serve` stops them.
         let writer = store::Writer::start(store::open(&data).unwrap(), 8).unwrap();
-        shut_down(log_writer, traces, &usage, writer).await.unwrap();
+        shut_down(log_writer, traces, None, &usage, writer)
+            .await
+            .unwrap();
         drop(c);
         std::fs::remove_dir_all(&data).unwrap();
     }

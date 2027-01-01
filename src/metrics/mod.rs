@@ -5,14 +5,21 @@
 //! bucketed values. See "Metrics" in docs/design.md.
 
 pub mod cumulative;
+pub mod days;
+mod held;
 pub mod hist;
+pub mod hours;
 pub mod identity;
 pub mod keys;
 pub mod limits;
+pub mod minutes;
 pub mod otlp;
-mod point;
+pub mod point;
+pub mod row;
 pub mod sentry;
 mod series;
+pub mod store;
+pub mod writer;
 
 pub use limits::Invalid;
 pub use point::{Bounds, Buckets, Exemplar, Point, Value};
