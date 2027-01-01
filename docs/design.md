@@ -5236,7 +5236,7 @@ A series is one metric of one project with one set of attributes. Its key is the
 - **Why the cap applies to Sentry metrics too**, by default and with the same number. A Sentry metric is written at the call site, once per request, with attributes the code at hand has: an order id or a user's email is one line away, and each value is a new series. OTLP instruments are usually declared once with fixed attribute sets, and their auto-instrumentation is bounded by routes and status codes. So `trace_metric` needs the cap more than OTLP does, not less. A browser DSN is public, too, and anyone with it can send any attribute.
 - **Visible.** `metric_days` counts per project and UTC day the series, the names, the points folded into overflow, the points skipped and the points refused, and `usage` and `project_status` show the series against the cap. The first fold of a day writes one warning to Davy's own project, `metrics: project "shop" reached 5,000 series today; new series of http.server.duration fold into its overflow series`, naming the name and the attribute key with the most values, so an agent can find the attribute to drop.
 - **Tunable** per project: `davy project quota <slug> --metric-series N|default` and the web UI's project settings, as quotas are set; no tool changes it. `davy serve --metric-series N` is the server default, recorded in `server_defaults`.
-- **Why 5,000.** An OTLP-instrumented service with HTTP server and client metrics and runtime metrics has 200 to 500 series. Five services with a release a day stay under 5,000. At the cap, a project writes at most 7.2 million minute rows a day, 430 MB hot at 60 bytes a row (estimated), which a 40 GB disk holds for a week beside everything else. The default rests on those 60 bytes, so step 4 measures the hot bytes per minute row of each kind as soon as the writer exists, before step 5 sets the default, and the measuring step measures them again under load. Past 120 bytes the default goes down in proportion before it lands.
+- **Why 5,000.** An OTLP-instrumented service with HTTP server and client metrics and runtime metrics has 200 to 500 series. Five services with a release a day stay under 5,000. At the cap, a project writes at most 7.2 million minute rows a day, 430 MB hot at 60 bytes a row (estimated), which a 40 GB disk holds for a week beside everything else. The default rests on those 60 bytes, so step 4 measures the hot bytes per minute row of each kind as soon as the writer exists, before step 5 sets the default, and the measuring step measures them again under load. Past 120 bytes the default goes down in proportion before it lands. Step 4 measured 9 to 43 bytes a row for every kind but a busy distribution (see "Measured"), so the default stays.
 - **Memory.** The book holds 16 bytes and the map's overhead a series, about 48 bytes, for two days: at 5,000 series 480 KB a project. It is bounded at 16 MiB in all, which a cap of 100,000 on a few projects reaches first; past it new series fold as past the cap, and `doctor` names the server's book as full.
 
 ### Writer and memory
@@ -5285,14 +5285,14 @@ A series is one metric of one project with one set of attributes. Its key is the
 
 ### Disk
 
-Every number here is an estimate until the measuring step replaces it.
+Every number here is an estimate until the measuring step replaces it. Step 4 measured the hot bytes of a minute row of each kind (see "Measured"); the hot column gives both, the estimate first.
 
 | | Hot | Cold |
 |---|---|---|
-| counter minute row | 25 bytes, 50 with an exemplar | 6 to 12 bytes |
-| gauge minute row | 45 bytes, 70 with an exemplar | 12 to 20 bytes |
-| histogram minute row, explicit | 60 to 120 bytes with 10 to 40 buckets | 20 to 40 bytes |
-| histogram minute row, a busy Sentry distribution | about 1 KB with 300 log buckets | about 400 bytes |
+| counter minute row | 25 bytes, 50 with an exemplar; measured 8.7, 35.5 with an exemplar on every row | 6 to 12 bytes |
+| gauge minute row | 45 bytes, 70 with an exemplar; measured 35.2 without | 12 to 20 bytes |
+| histogram minute row, explicit | 60 to 120 bytes with 10 to 40 buckets; measured 34.7 with 21 | 20 to 40 bytes |
+| histogram minute row, a busy Sentry distribution | about 1 KB with 300 log buckets; measured 268 with about 600 values over 5 decades a minute | about 400 bytes |
 | series document | 300 bytes | 100 bytes |
 
 - A typical app: 1,000 series, each reported every minute, half of them histograms with explicit buckets. About 1.44 million minute rows a day at 60 bytes hot is 86 MB a day hot; 7 hot days and 23 cold days of minutes at about 20 MB are 1.1 GB; and 400 days of hour rows at about 300 KB a day are 120 MB. About 1.2 GB in all, steady. This is the number "What an operator gets" gives.
@@ -5301,7 +5301,25 @@ Every number here is an estimate until the measuring step replaces it.
 
 ### Measured
 
-Nothing yet. The measuring step writes here what it measured, on which machine and on which date, and every estimate above that it replaces says so. Each estimate has its fallback, chosen before the numbers are in:
+Step 4 measured a day of the writer on an Apple M2 Max (Mac14,5, 12 cores, 32 GB, macOS 26.5.1, rustc 1.99.1) on 2027-01-01, with other builds running beside it (load 3 to 7), in a release build: `cargo run --release --all-features --example metric_footprint -- DIR`. The example writes 1,440 minutes of 1,000 series of one kind into a fresh segment through `minutes::State`, as the writer thread does, with a clock it passes in, and reads the rows back to count them. Each kind gave 1,440,000 minute rows and 24,000 hour rows; the busy distribution, 50 series, 72,000 and 1,200. Bytes per minute row are the segment's bytes on disk, zstd and all, over its minute rows, hour rows and series documents included, so they are what a day costs a row.
+
+| Kind | Hot bytes a minute row | Estimate | Peak accumulator |
+|---|---|---|---|
+| counter | 8.7 | 25 | 1.30 MB |
+| counter, an exemplar on every row | 35.5 (the exemplar 26.5) | 50 | 1.30 MB |
+| gauge, one stream each | 35.2 | 45 | 1.32 MB |
+| explicit histogram, 20 bounds, 40 values a minute | 34.7 | 60 to 120 | 1.86 MB |
+| log histogram, 10 values a minute | 42.7 | | 2.14 MB |
+| busy log histogram, 600 values a minute over 5 decades | 268 (the buckets 234) | about 1 KB | 1.43 MB |
+
+- **Where the bytes go.** A float column costs 7.3 bytes a row however it repeats, so a gauge or a histogram pays about 30 bytes for `sum`, `min`, `max` and `last` or `buckets`, and a counter 3.5 for `sum`. The series id costs 2.2, and the document store 2.08 bytes a document even though a minute row stores nothing. The first schema kept Tantivy's field norms on its indexed fields, a byte a document each: a counter row cost 13.8 bytes with them and 8.7 without, so none is kept.
+- **The cap stays at 5,000.** Every kind is under its estimate and under 60 bytes but the busy distribution, which costs a quarter of its estimate. The typical app of "Disk", half counters and gauges, half explicit histograms, costs about 30 bytes a row, 43 MB a day hot instead of 86; a project at the cap writes 7.2 million rows a day, about 250 MB hot at 35 bytes. Base 1.04 and thinner exemplars are not needed.
+- **CPU per point**: 0.6 to 1.5 µs to add a point to its minute, under the 2 µs of the fallback below, so the default spike limit stays. The key map and the protocol adapters come on top of it and are the measuring step's.
+- **The minute's write**: 76 to 92 ms for 1,000 series, almost all of it the Tantivy commit of each minute. The writer does it once a minute off the request path, so it bounds how many minutes a slow disk may fall behind, not ingest.
+- **Memory**: an accumulator of 1,000 series holds at most 1.3 to 2.1 MB over its open minutes, so the 32 MiB bound is reached at about 15,000 to 25,000 series a minute. The first run found the accumulator counting a gauge's row by the capacity of the row it cloned from, 24 bytes a minute too much, which reached 34.5 MB after a day of 1,000 gauges; it counts the clone now, and a test checks every byte is given back.
+- Not measured here: the series document alone (its bytes are in the rows above, over 1,440 rows a series), cold rows, which step 9 writes, and reads, which step 7 writes.
+
+Each estimate has its fallback, chosen before the numbers are in:
 
 - **Bytes per row.** Step 4 reads them first (see "The cap"). If hot rows cost more than twice the estimate, the step lowers the default cap, stores Sentry distributions at base 1.04 (buckets 4% wide instead of 2%, their middle within 2% instead of 1%), or thins exemplars to one per series and 10 minutes, and says which in "Settled questions".
 - **CPU per point**, estimated at 1 µs with the key map. Above 2 µs, the default spike limit for metrics goes down to the span limit's, 5,000 points a second, and the quota halves to 10,000,000 points a day, so a flood costs what a flood of spans costs. Above 5 µs, the key map's size or the attribute work is fixed before going on; the defaults are not lowered further to hide it.
