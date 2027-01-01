@@ -1,7 +1,8 @@
 //! Sentry `trace_metric` items, taken only behind `--unstable-metrics`
 //! ("Metrics" in docs/design.md). Without the flag they are dropped, and
 //! [`super::RATE`] tells the SDK to stop sending them for a day. What is
-//! refused is counted by reason under the `trace_metric` category.
+//! refused is counted by reason under the `trace_metric` category. OTLP's
+//! `/v1/metrics` is served only with the flag, in [`otlp`].
 
 use super::{App, Failure, MAX_ITEM, Parsed, body::Held};
 use crate::{
@@ -25,23 +26,70 @@ pub(super) const RATE: &str = "86400:replay;profile;profile_chunk:organization";
 
 const CATEGORY: &str = "trace_metric";
 const INVALID: &str = "davy_invalid";
+const UNSUPPORTED: &str = "davy_unsupported";
+const OUT_OF_WINDOW: &str = crate::items::session::OUT_OF_WINDOW;
 const TOO_LARGE: &str = "davy_too_large";
 const BUSY: &str = "davy_busy";
 /// A point's slot in a growing batch, priced as [`heap::VALUE`] is,
 /// without its name and attributes. Paid for each object of an item.
 const POINT: usize = 3 * size_of::<Point>();
 
-/// Where the points of `trace_metric` items go. The metric writer, step 4
-/// of the plan in "Metrics", is not built yet, so this counts the points
-/// and drops them.
-#[derive(Clone, Default)]
+mod otlp;
+pub(super) use otlp::otlp_ingest;
+
+/// Davy's clock as metrics read it, unix nanoseconds.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// Where the points of `trace_metric` items and of `/v1/metrics` go. The
+/// metric writer, step 4 of the plan in "Metrics", is not built yet, so
+/// this counts the points and drops them. It holds the state OTLP's
+/// cumulative streams are turned into increments with.
+#[derive(Clone)]
 pub struct Metrics {
     taken: Arc<AtomicU64>,
+    otlp: Arc<otlp::State>,
+    /// The points taken, for the tests to read.
+    #[cfg(test)]
+    kept: Arc<std::sync::Mutex<Vec<Point>>>,
 }
 
 impl Metrics {
+    /// Metrics whose hashes are keyed at random, read on Davy's clock.
+    pub fn new() -> Result<Self, getrandom::Error> {
+        let mut keys = [[0; 32]; 3];
+        for key in &mut keys {
+            getrandom::fill(key)?;
+        }
+        Ok(Self::with(keys, Arc::new(time::now_ns)))
+    }
+
+    /// Metrics with the keys of the bounds hash, the stream hash and the
+    /// key map, read on `clock`.
+    pub fn with(keys: [[u8; 32]; 3], clock: Clock) -> Self {
+        Self {
+            taken: Arc::default(),
+            otlp: Arc::new(otlp::State::new(keys, clock)),
+            #[cfg(test)]
+            kept: Arc::default(),
+        }
+    }
+
     fn take(&self, points: &[Point]) {
         self.taken.fetch_add(points.len() as u64, Ordering::Relaxed);
+        #[cfg(test)]
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(points);
+    }
+
+    /// The points taken so far, in order.
+    #[cfg(test)]
+    pub fn kept(&self) -> Vec<Point> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The points taken so far.

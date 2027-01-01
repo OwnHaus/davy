@@ -17,7 +17,12 @@ struct Metered {
 }
 
 fn metered() -> Metered {
-    spanned(Some(Metrics::default())).0
+    spanned(Some(metrics_at(0))).0
+}
+
+/// Metrics with fixed keys, read on a clock stopped at `now`.
+fn metrics_at(now: i64) -> Metrics {
+    Metrics::with([[1; 32], [2; 32], [3; 32]], Arc::new(move || now))
 }
 
 /// A server with `metrics`, and its span budget.
@@ -29,7 +34,7 @@ fn spanned(metrics: Option<Metrics>) -> (Metered, Budget) {
         _spans: Some(inbox),
         ..server_with(traces, metrics.clone())
     };
-    let metrics = metrics.unwrap_or_default();
+    let metrics = metrics.unwrap_or_else(|| metrics_at(0));
     (Metered { s, metrics }, budget)
 }
 
@@ -153,7 +158,7 @@ async fn refused_spans_beside_metrics_answer_by_the_flag() {
     let span = format!(
         "{{\"type\":\"span\"}}\n{{\"trace_id\":\"{TRACE}\",\"span_id\":\"00f067aa0ba902b7\",\"start_timestamp\":1735120800.0,\"timestamp\":1735120801.0,\"is_segment\":true}}\n"
     );
-    for (metrics, status, taken) in [(None, 429, 0), (Some(Metrics::default()), 200, 1)] {
+    for (metrics, status, taken) in [(None, 429, 0), (Some(metrics_at(0)), 200, 1)] {
         let (m, budget) = spanned(metrics);
         let mut held = budget.hold();
         held.take(SPAN_MEMORY).unwrap();
@@ -191,3 +196,6 @@ async fn a_trace_id_of_zeros_is_taken() {
     assert_eq!(m.metrics.taken(), 1);
     assert_eq!(refused(&m.s), vec![]);
 }
+
+#[path = "http_metrics_otlp.rs"]
+mod otlp;

@@ -427,7 +427,7 @@ pub async fn serve(
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let trace_writer = trace_writer(data, retention, writer.traces.clone())?;
     let mut app = app(data, &writer, &log_writer, &trace_writer)?;
-    app.metrics = options.metrics.then(super::Metrics::default);
+    app.metrics = options.metrics.then(super::Metrics::new).transpose()?;
     let usage = app.usage.clone();
     usage.gate().set_span_default(options.span_quota_default);
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;

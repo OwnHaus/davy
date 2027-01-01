@@ -49,7 +49,7 @@ use crate::scrub::Policy;
 use heartbeat::{fail, ping};
 pub use host::{mcp_hosts, public_host, public_origin, request_host};
 use logs::{ingest_logs, logtail_ingest, otlp_ingest};
-pub use metrics::Metrics;
+pub use metrics::{Clock, Metrics};
 use sdk::{check_in, event, scrubbed_records, sdk_item};
 pub use serve::{Listen, Options, Secrets, serve};
 pub use status::layer as status_layer;
@@ -170,6 +170,12 @@ pub fn router(app: App, admin: Router) -> Router {
 fn ingest_routes(app: App) -> Router {
     let rate = app.metrics.as_ref().map_or(RATE, |_| metrics::RATE);
     let preflight = || async { StatusCode::NO_CONTENT };
+    // `/v1/metrics` is served only behind `--unstable-metrics`, so a
+    // server without it answers `404`, as for any path it does not serve.
+    let otlp_metrics = app
+        .metrics
+        .is_some()
+        .then(|| Router::new().route("/v1/metrics", post(metrics::otlp_ingest).options(preflight)));
     Router::new()
         .route(
             "/api/{project}/envelope/",
@@ -187,6 +193,7 @@ fn ingest_routes(app: App) -> Router {
         .route("/api/heartbeat/{token}", get(ping).post(ping))
         .route("/api/heartbeat/{token}/fail", get(fail).post(fail))
         .route("/v1/traces", post(traces::otlp_ingest).options(preflight))
+        .merge(otlp_metrics.unwrap_or_default())
         .with_state(app)
         .layer(middleware::from_fn(move |req, next| {
             headers(req, next, rate)

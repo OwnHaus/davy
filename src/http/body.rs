@@ -116,6 +116,11 @@ impl Held {
         Ok(())
     }
 
+    /// The bytes paid, whole KiB.
+    pub fn paid(&self) -> usize {
+        self.kib() * KIB
+    }
+
     /// Takes what is short of `bytes` paid, for when that much is in use.
     pub fn cover(&mut self, bytes: usize) -> Result<(), Failure> {
         match bytes.div_ceil(KIB).saturating_sub(self.kib()) {
