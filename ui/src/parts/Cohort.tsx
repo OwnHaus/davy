@@ -1,6 +1,6 @@
 // One cohort of a comparison as a card: its errors, sessions and latency,
 // and, after the first card, the change of each headline number against
-// that first card, the baseline. The sign and the words carry a change;
+// the baseline card, the first unless a gate names another. The sign and the words carry a change;
 // colour only repeats it. Every card holds the same rows, so cards side by
 // side line up row for row.
 
@@ -98,7 +98,8 @@ type Props = { c: Data; index: number; shared: Shared; head?: RefObject<HTMLHead
 
 export function CohortCard({ c, index, shared, head }: Props) {
   const id = `cmp-c${index}`;
-  const base = index > 0 ? shared.baseline : undefined;
+  const isBase = c === shared.baseline;
+  const base = isBase ? undefined : shared.baseline;
   const against = base ? shown(base.value) : "";
   const empty = nothing(c);
   const rows = shared.full ? 4 : 2;
@@ -109,7 +110,7 @@ export function CohortCard({ c, index, shared, head }: Props) {
           {shown(c.value)}
         </h2>
         <p className="cmp-sub">
-          {index === 0 ? "Baseline. " : null}
+          {isBase ? "Baseline. " : null}
           {c.seen ? `Seen ${hour(c.seen.from)} to ${hour(c.seen.to)} UTC` : shared.full ? "Not seen in errors or sessions" : null}
         </p>
       </header>

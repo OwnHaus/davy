@@ -152,6 +152,11 @@ test("the compare page compares each dimension, a cohort that matched nothing, a
     await expect(page.locator(".cmp-answer .lede")).toContainText("the two newest releases of shop");
     await expect(page.locator("#cmp-v0")).toHaveValue(NEW);
     await expect(page.locator("#cmp-v1")).toHaveValue(OLD);
+    // The gate and the cards call the same release the baseline: the older one, whichever card is first.
+    await expect(page.locator(".gate")).toContainText(`against ${OLD}`);
+    await expect(cards(page).nth(1).locator(".cmp-sub")).toContainText("Baseline.");
+    await expect(cards(page).nth(0).locator(".cmp-sub")).not.toContainText("Baseline.");
+    await expect(cards(page).nth(0).locator(".cmp-big")).toContainText(`vs ${OLD}`);
   });
 
   await test.step("two releases side by side: errors, sessions and latency against the baseline", async () => {

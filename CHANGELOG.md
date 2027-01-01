@@ -11,6 +11,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ### Changed
 
+- The Compare page marks the gate's baseline, the release seen earlier, as `Baseline.` and reads the other card against it. A release comparison listed newest first used to mark the newer card.
 - The rate limit Davy answers to every SDK request names `trace_metric` too: `86400:replay;profile;profile_chunk;trace_metric:organization`. Davy drops the metrics Sentry SDKs send, so they now stop sending them for a day instead of sending them in vain.
 
 ## 0.11.0 (2026-12-25)

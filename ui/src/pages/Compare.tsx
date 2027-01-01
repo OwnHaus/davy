@@ -1,5 +1,5 @@
 // The compare page: 2 to 6 cohorts of one dimension side by side, the first
-// as the baseline, each a card of its errors, sessions and latency. The URL
+// as the baseline unless the gate names the other, each a card of its errors, sessions and latency. The URL
 // holds the whole comparison and the page reads only the URL, so a link
 // shows what its sender saw. Davy answers it as `compare_cohorts` does.
 
@@ -270,6 +270,11 @@ function windowOf(data: ComparePage, picked: boolean, full: boolean): string {
 
 type CardsProps = { data: ComparePage; picked: boolean; all: boolean; seen: Seen; head: AnswerProps["head"] };
 
+/** The cohort the others are read against: the one the gate calls the baseline, else the first. */
+function baselineOf(data: ComparePage): ComparePage["cohorts"][number] | undefined {
+  return data.cohorts.find((c) => c.value === data.gate?.baseline) ?? data.cohorts[0];
+}
+
 function Cards({ data, picked, all, seen, head }: CardsProps) {
   const full = !spansOnly(data.dimension);
   const notes = notesOf(data, full);
@@ -277,7 +282,7 @@ function Cards({ data, picked, all, seen, head }: CardsProps) {
   const listed = seen.list;
   const shared: Shared = {
     full,
-    baseline: data.cohorts[0],
+    baseline: baselineOf(data),
     edges: data.edges_ms ?? [],
     top: Math.max(0, ...data.cohorts.map((c) => (c.bins && c.spans?.count ? Math.max(...c.bins) / c.spans.count : 0))),
     cut: { errors: !!data.unscanned_to?.errors, sessions: !!data.unscanned_to?.sessions, spans: !!data.unscanned_to?.spans },

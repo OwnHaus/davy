@@ -167,8 +167,10 @@ async function onThePage(page, url, asked, window, tool) {
       }
     }),
   )
+  // The gate names the baseline when there is one, else the first card is it.
+  const baseline = tool.cohorts.find((c) => c.value === tool.gate?.baseline) ?? tool.cohorts[0]
   const full = !asked.dimension.startsWith('attributes.') && asked.dimension !== 'service'
-  assert.deepEqual(shown, tool.cohorts.map((c, i) => card(c, full, i > 0 ? tool.cohorts[0] : undefined)), `${asked.dimension}: the cards`)
+  assert.deepEqual(shown, tool.cohorts.map((c) => card(c, full, c === baseline ? undefined : baseline)), `${asked.dimension}: the cards`)
 }
 
 const count = (n) => n.toLocaleString('en-US')
