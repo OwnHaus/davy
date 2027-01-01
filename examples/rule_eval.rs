@@ -1,5 +1,5 @@
 //! Times what the rule evaluator costs on a filled store: the passes over
-//! the `issue.frequency` rules and over the `log.count` rules, each with no
+//! the `issue.frequency`, the `log.count` and the span rules, each with no
 //! budget so nothing is cut, then each with the real budgets, and the
 //! writer's job for what the passes found.
 //!
@@ -16,7 +16,7 @@
 use anyhow::{Context, Result};
 use davy::{
     event::Timestamp,
-    logs, query,
+    query,
     rules::{
         apply::{Found, Reading, apply},
         evaluate::{Budgets, Evaluator},
@@ -33,7 +33,7 @@ use std::{
 };
 
 /// The state each rule of the kind timed gets: live for the rules named
-/// `live ...`, a draft for the others. Rules of the other kind pause.
+/// `live ...`, a draft for the others. Rules of the other kinds pause.
 const STATES: &str = "UPDATE rules SET state = CASE
     WHEN kind<>?1 THEN 'paused' WHEN name LIKE 'live %' THEN 'live' ELSE 'draft' END";
 
@@ -56,9 +56,14 @@ fn main() -> Result<()> {
     let on = OnEvents::new(&url);
     let w = store::open(data)?;
     let mut out = std::io::stdout().lock();
-    for kind in ["issue.frequency", "log.count"] {
+    for kind in [
+        "issue.frequency",
+        "log.count",
+        "span.latency",
+        "span.error_rate",
+    ] {
         w.execute(STATES, params![kind])?;
-        let mut ev = Evaluator::new(query::open(data)?, logs::dir(data));
+        let mut ev = Evaluator::new(query::open(data)?, data);
         let timed = time(&mut ev, &w, &on, rounds)?;
         let found = ev.pass(now_ms()?, &Budgets::start())?;
         writeln!(
@@ -89,6 +94,7 @@ fn time(ev: &mut Evaluator, w: &Connection, on: &OnEvents, rounds: usize) -> Res
     let unbounded = Budgets {
         sqlite: Arc::new(|| false),
         logs: Duration::MAX,
+        spans: Duration::MAX,
     };
     let t = Instant::now();
     ev.pass(now_ms()?, &unbounded)?;
@@ -123,7 +129,8 @@ fn time(ev: &mut Evaluator, w: &Connection, on: &OnEvents, rounds: usize) -> Res
 }
 
 /// What a pass with the real budgets found: rules cut, rules capped,
-/// issues over, and the logs counted; and what the kept jobs wrote.
+/// issues over, and the sum of what the log and span rules read; and what
+/// the kept jobs wrote.
 fn what(found: &Found, w: &Connection) -> Result<String> {
     let (mut cut, mut capped, mut over, mut counted) = (0, 0, 0, 0_i64);
     for (_, reading) in &found.rules {
@@ -133,7 +140,7 @@ fn what(found: &Found, w: &Connection) -> Result<String> {
                 capped += usize::from(read.capped);
                 over += read.over.len();
             }
-            Reading::Logs(n) => counted += n,
+            Reading::Rule(n) => counted += n,
         }
     }
     let (open, sent, suppressed, queued): (i64, i64, i64, i64) = w.query_row(
@@ -145,7 +152,7 @@ fn what(found: &Found, w: &Connection) -> Result<String> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     Ok(format!(
-        "with budgets: cut {cut}, capped {capped}, issues over {over}, logs counted {counted}; \
+        "with budgets: cut {cut}, capped {capped}, issues over {over}, sum of numbers read {counted}; \
          firings open {open}, sent {sent}, suppressed {suppressed}, notices {queued}"
     ))
 }

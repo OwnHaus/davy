@@ -86,8 +86,9 @@ pub struct FiringView {
     pub closed_at: Option<String>,
     pub outcome: Outcome,
     /// The number read: the events or logs counted, at most the threshold
-    /// for `issue.frequency`, and 1 for the two kinds decided with their
-    /// event.
+    /// for `issue.frequency`, the p95 in milliseconds for `span.latency`,
+    /// the percent of failed spans for `span.error_rate`, and 1 for the two
+    /// kinds decided with their event.
     pub value: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -111,7 +112,7 @@ pub struct IssueRef {
 }
 
 /// The time a firing's number was read over, as `search_logs`,
-/// `count_logs` and `issue_context` take it.
+/// `count_logs`, `span_stats` and `issue_context` take it.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FiringWindow"))]
 pub struct Read {

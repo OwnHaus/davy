@@ -7,13 +7,17 @@ use super::{
     Failed, Kind, Notice, Secret, Sent,
     deliver::{Transports, send},
     fake::{self, pagerduty::PATH},
-    fired_tests::fired,
+    fired_tests::{fired, spans},
     key,
     pagerduty::{self, Region},
     store,
     tests::{channel, incident, issue, memory, public_url},
 };
-use crate::{event::Timestamp, net, rules};
+use crate::{
+    event::Timestamp,
+    net,
+    rules::{self, condition::Measure},
+};
 use rusqlite::{Connection, params};
 
 const KEY: &str = "0123456789abcdefABCDEF0123456789";
@@ -182,6 +186,22 @@ async fn a_rule_firing_triggers_with_its_severity_and_link_and_its_end_resolves_
             ),
             resolve("firing-812"),
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_span_rule_links_to_the_rule() {
+    let fake = fake::pagerduty::start().await;
+    let (c, id) = store_on(&fake);
+    let slow = spans(Measure::Latency, (812, 500));
+    store::queue(&c, id, Kind::PagerDuty, Some((1, "shop")), &slow, AT).unwrap();
+    assert_eq!(flush(&c, &through(&fake), AT).await, [Ok(None)]);
+    let bodies: Vec<String> = fake.seen().into_iter().map(|r| r.body).collect();
+    assert_eq!(
+        bodies,
+        [format!(
+            r#"{{"routing_key":"{KEY}","event_action":"trigger","dedup_key":"{DEDUP}-firing-812","client":"Davy","client_url":"https://davy.example/ui/","payload":{{"summary":"shop: \"slow cart\" fired: p95 was 812 ms in 10 min, threshold 500 ms","source":"davy.example","severity":"error"}},"links":[{{"href":"https://davy.example/ui/rules/7","text":"Rule in Davy"}}]}}"#
+        )]
     );
 }
 

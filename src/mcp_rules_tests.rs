@@ -203,6 +203,39 @@ async fn no_caller_makes_a_rule_live_or_names_a_channel() {
 }
 
 #[tokio::test]
+async fn a_span_rule_is_drafted_and_tested_with_its_numbers() {
+    let s = server(Some(ADMIN));
+    let triage = s.token("triager", Level::Triage, false);
+    let mut asked = draft("slow cart");
+    asked["kind"] = json!("span.latency");
+    asked["condition"] = json!({"threshold": 500, "window": "10m", "query": "segment:true"});
+    let (text, error) = s.call(&triage, "rule_draft", asked).await;
+    assert!(!error, "{text}");
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"].clone();
+    let (text, error) = s.call(&triage, "rules", json!({"id": id})).await;
+    assert!(!error, "{text}");
+    let stored = serde_json::from_str::<Value>(&text).unwrap();
+    assert_eq!(
+        stored["rule"]["condition"],
+        json!({"threshold": 500, "window": "10m", "query": "segment:true", "min_spans": 20}),
+        "{text}"
+    );
+    let (text, error) = s.call(&triage, "rule_test", json!({"id": id})).await;
+    assert!(!error, "{text}");
+    let trial = serde_json::from_str::<Value>(&text).unwrap()["test"].clone();
+    assert_eq!(
+        (
+            &trial["would_fire"],
+            &trial["value"],
+            &trial["threshold"],
+            &trial["spans"]
+        ),
+        (&json!(false), &json!(0), &json!(500), &json!(0)),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn a_token_removes_its_own_draft_and_no_other_rule() {
     let s = server(Some(ADMIN));
     let persons = persons_rule(&s);

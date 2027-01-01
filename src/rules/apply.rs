@@ -39,14 +39,15 @@ pub enum Reading {
     /// The read was cut or not reached: it proves nothing.
     Cut,
     Frequency(frequency::Read),
-    /// The logs that matched in the window.
-    Logs(i64),
+    /// The number of a rule about no issue, in the unit of its threshold:
+    /// the logs that matched in the window, or the measure of its spans.
+    Rule(i64),
 }
 
 /// A firing open when the job is applied.
 struct Open {
     id: i64,
-    /// 0 for a rule's own firing, a log count's.
+    /// 0 for a rule's own firing, a log count's or a span rule's.
     issue: i64,
     opened_at: Timestamp,
     under_since: Option<Timestamp>,
@@ -101,6 +102,9 @@ pub fn apply(c: &Connection, found: &Found, rules: Option<&OnEvents>) -> Result<
             }
             | Condition::LogCount {
                 threshold, window, ..
+            }
+            | Condition::Spans {
+                threshold, window, ..
             } => (*threshold, window.ms()),
             _ => continue,
         };
@@ -118,8 +122,8 @@ pub fn apply(c: &Connection, found: &Found, rules: Option<&OnEvents>) -> Result<
                 rule.frequency(c, read, at)?;
                 read.capped
             }
-            Reading::Logs(value) => {
-                rule.logs(c, *value, at)?;
+            Reading::Rule(value) => {
+                rule.own(c, *value, at)?;
                 false
             }
             Reading::Cut => false,
@@ -161,8 +165,8 @@ impl Applied<'_> {
         Ok(())
     }
 
-    /// Applies what a log count read.
-    fn logs(&mut self, c: &Connection, value: i64, at: Timestamp) -> Result<()> {
+    /// Applies what a rule about no issue read.
+    fn own(&mut self, c: &Connection, value: i64, at: Timestamp) -> Result<()> {
         let open = open(c, self.stored.id)?;
         let above = value >= i64::from(self.threshold);
         match open.first() {
@@ -232,7 +236,7 @@ impl Applied<'_> {
             .execute(params![f.id, at])?;
         let subject = match issue {
             Some(issue) => Subject::Frequent(issue),
-            None if f.issue == 0 => Subject::Logs,
+            None if f.issue == 0 => own(&self.stored.rule.condition),
             // An issue row gone while its firing is open: every delete of
             // Davy's (error retention, `discard --undo`, project removal)
             // takes the firings with the issue, so only a store edited by
@@ -319,7 +323,7 @@ impl Applied<'_> {
                 |r| r.get(0),
             )?;
         if outcome == Outcome::Sent {
-            let subject = issue.map_or(Subject::Logs, Subject::Frequent);
+            let subject = issue.map_or_else(|| own(&s.rule.condition), Subject::Frequent);
             let firing = self.firing(id, value, at, None);
             let notice = Notice::RuleFired(Box::new(self.fired(firing, subject, at)));
             self.scope.fired(c, targets, &notice, at)?;
@@ -346,6 +350,9 @@ impl Applied<'_> {
                     (opened - self.window_ms, opened),
                 ),
             ),
+            (Subject::Spans(_), Condition::Spans { query, .. }) => {
+                (query.clone(), rule_link(self.base, Some(s.id)))
+            }
             (subject, _) => (
                 None,
                 format!(
@@ -367,6 +374,23 @@ impl Applied<'_> {
             subject,
             link,
         }
+    }
+}
+
+/// What a firing of a rule about no issue is about.
+pub(super) fn own(condition: &Condition) -> Subject {
+    match condition {
+        Condition::Spans { measure, .. } => Subject::Spans(*measure),
+        _ => Subject::Logs,
+    }
+}
+
+/// The page of rule `id` in the web UI, which shows each firing of a span
+/// rule with its window, or the list of rules for one not stored.
+pub(super) fn rule_link(base: &str, id: Option<i64>) -> String {
+    match id {
+        Some(id) => format!("{base}/ui/rules/{id}"),
+        None => format!("{base}/ui/rules"),
     }
 }
 

@@ -829,8 +829,9 @@ kill "$PID"; wait "$PID" || true; PID=''
 echo 'compare: verified two releases side by side with their changes against the baseline, the two newest picked, environments, projects, services and a span attribute, a value given twice, a cohort that matched nothing, a refusal, a cut and a 429, errored and crashed users, the note of cold spans read and of their stop, the navigation link and the link from an issue to its two newest releases, and axe in both schemes'
 # The rules pages: shop has two webhook channels to a closed local port
 # and a GitHub one, which nothing here sends to, a draft that fires on
-# shop's two new issues, a paused rule and a draft log.count rule; kiosk
-# has none. rules.spec.ts reads and changes them in a browser.
+# shop's two new issues, a paused rule, a draft log.count rule and a draft
+# span.latency rule; kiosk has none. rules.spec.ts reads and changes them
+# in a browser.
 RL="$SCRATCH/rules"
 "$BIN" setup --data "$RL" --public-url "$URL" --listen "127.0.0.1:$PORT" >/dev/null
 RL_DSN=$("$BIN" project create shop --data "$RL" --public-url "$URL")
@@ -844,6 +845,7 @@ umask 077; printf 'github_pat_0123456789abcdef\n' >"$SCRATCH/github.key"; umask 
 "$BIN" rule add --data "$RL" --project shop --name 'checkout storm' --when issue.frequency --threshold 3 --window 10m --to 1 >/dev/null
 "$BIN" rule pause --data "$RL" 2 >/dev/null
 "$BIN" rule add --data "$RL" --project shop --name 'timeouts in logs' --when log.count --query timeout --threshold 50 --window 5m --draft >/dev/null
+"$BIN" rule add --data "$RL" --project shop --name 'slow requests' --when span.latency --query segment:true --threshold 500 --window 10m --draft >/dev/null
 DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$RL" --listen "127.0.0.1:$PORT" --public-url "$URL" --no-self-report >"$SCRATCH/rules.log" 2>&1 &
 PID=$!
 for i in {1..100}; do

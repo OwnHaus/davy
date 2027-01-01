@@ -1,4 +1,4 @@
-//! What a rule fires on: one of four kinds, each with its parameters and
+//! What a rule fires on: one of six kinds, each with its parameters and
 //! their limits, read from the flags of `davy rule` and the JSON of
 //! `rule_draft` alike through [`Params`].
 
@@ -9,6 +9,7 @@ use crate::{
         store::{check_limits, check_text},
     },
     time,
+    traces::{store::query as spans, view::MAX_QUERY},
 };
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,8 +25,17 @@ pub const MAX_FREQUENCY_WINDOW: u32 = 24 * 60;
 /// The longest window of `log.count`, in minutes, so a rule reads hot days
 /// only.
 pub const MAX_LOG_COUNT_WINDOW: u32 = 60;
+/// The highest p95 `span.latency` compares with, in milliseconds.
+pub const MAX_LATENCY_MS: u32 = 600_000;
+/// The longest window of the span kinds, in minutes, so a rule reads hot
+/// days only.
+pub const MAX_SPAN_WINDOW: u32 = 60;
+/// The most spans a span rule can be told to want at least.
+pub const MAX_MIN_SPANS: u32 = 1_000_000;
+/// The fewest spans a span rule wants when it is not told.
+pub const DEFAULT_MIN_SPANS: u32 = 20;
 
-/// The four kinds of condition.
+/// The six kinds of condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RuleKind"))]
 pub enum Kind {
@@ -37,6 +47,10 @@ pub enum Kind {
     IssueFrequency,
     #[serde(rename = "log.count")]
     LogCount,
+    #[serde(rename = "span.latency")]
+    SpanLatency,
+    #[serde(rename = "span.error_rate")]
+    SpanErrorRate,
 }
 
 impl Kind {
@@ -46,9 +60,11 @@ impl Kind {
             "issue.regressed" => Self::IssueRegressed,
             "issue.frequency" => Self::IssueFrequency,
             "log.count" => Self::LogCount,
+            "span.latency" => Self::SpanLatency,
+            "span.error_rate" => Self::SpanErrorRate,
             _ => {
                 return Err(format!(
-                    "a rule's kind is issue.new, issue.regressed, issue.frequency or log.count, and got {s:?}"
+                    "a rule's kind is issue.new, issue.regressed, issue.frequency, log.count, span.latency or span.error_rate, and got {s:?}"
                 ));
             }
         })
@@ -60,7 +76,24 @@ impl Kind {
             Self::IssueRegressed => "issue.regressed",
             Self::IssueFrequency => "issue.frequency",
             Self::LogCount => "log.count",
+            Self::SpanLatency => "span.latency",
+            Self::SpanErrorRate => "span.error_rate",
         }
+    }
+
+    /// Whether the kind is about an issue, which a tracker can open.
+    #[must_use]
+    pub fn has_issue(self) -> bool {
+        matches!(
+            self,
+            Self::IssueNew | Self::IssueRegressed | Self::IssueFrequency
+        )
+    }
+
+    /// Whether the kind reads the spans.
+    #[must_use]
+    pub fn reads_spans(self) -> bool {
+        matches!(self, Self::SpanLatency | Self::SpanErrorRate)
     }
 
     /// The parameters the kind takes, in words.
@@ -69,6 +102,7 @@ impl Kind {
             Self::IssueNew | Self::IssueRegressed => "level and environment",
             Self::IssueFrequency => "threshold, window and level",
             Self::LogCount => "threshold, window, query, level and pattern",
+            Self::SpanLatency | Self::SpanErrorRate => "threshold, window, query and min_spans",
         }
     }
 }
@@ -82,13 +116,14 @@ impl Kind {
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RuleCondition"))]
 #[serde(deny_unknown_fields)]
 pub struct Params {
-    /// The count that fires: 2 to 10,000 events for issue.frequency, 1 to
-    /// 1,000,000 logs for log.count.
+    /// What fires: 2 to 10,000 events for issue.frequency, 1 to 1,000,000
+    /// logs for log.count, a p95 of 1 to 600,000 milliseconds for
+    /// span.latency, 1 to 100 percent of failed spans for span.error_rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub threshold: Option<i64>,
     /// Whole minutes or hours, such as 10m or 2h: up to 24h for
-    /// issue.frequency, 1h for log.count.
+    /// issue.frequency, 1h for log.count and the span kinds.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub window: Option<String>,
@@ -102,7 +137,8 @@ pub struct Params {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub environment: Option<String>,
-    /// The query of search_logs. log.count only.
+    /// The query of search_logs for log.count, of search_spans for the span
+    /// kinds, where segment:true reads requests and not the spans inside them.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub query: Option<String>,
@@ -110,6 +146,11 @@ pub struct Params {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub pattern: Option<String>,
+    /// The fewest stored spans in the window that can fire, 1 to 1,000,000.
+    /// Default 20. span.latency and span.error_rate only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub min_spans: Option<i64>,
 }
 
 /// What a rule fires on.
@@ -137,6 +178,37 @@ pub enum Condition {
         /// A pattern id, see [`patterns::of`].
         pattern: Option<u64>,
     },
+    /// The spans of the project that match within `window`, `min_spans` at
+    /// least, have a `measure` of at least `threshold`.
+    Spans {
+        measure: Measure,
+        /// In the unit of `measure`.
+        threshold: u32,
+        window: Window,
+        /// The text of `search_spans`, checked by its parser.
+        query: Option<String>,
+        min_spans: u32,
+    },
+}
+
+/// What a span rule compares with its threshold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Measure {
+    /// The p95 of the durations, in milliseconds.
+    Latency,
+    /// The failed spans, in percent.
+    ErrorRate,
+}
+
+impl Measure {
+    /// `n` in the unit of the measure, as a notice says it: `500 ms` or
+    /// `5%`.
+    pub fn show(self, n: impl std::fmt::Display) -> String {
+        match self {
+            Self::Latency => format!("{n} ms"),
+            Self::ErrorRate => format!("{n}%"),
+        }
+    }
 }
 
 /// Which events open or reopen an issue that fires a rule.
@@ -161,6 +233,7 @@ impl Condition {
             environment,
             query,
             pattern,
+            min_spans,
         } = params;
         Ok(match kind {
             Kind::IssueNew | Kind::IssueRegressed => {
@@ -186,6 +259,20 @@ impl Condition {
                 level: level.as_deref().map(LogLevel::named).transpose()?,
                 pattern: pattern.as_deref().map(patterns::parse).transpose()?,
             },
+            Kind::SpanLatency | Kind::SpanErrorRate => {
+                let (measure, max) = if kind == Kind::SpanLatency {
+                    (Measure::Latency, MAX_LATENCY_MS)
+                } else {
+                    (Measure::ErrorRate, 100)
+                };
+                Self::Spans {
+                    measure,
+                    threshold: bounded(kind, threshold, 1, max)?,
+                    window: Window::parse(kind, window.as_deref(), MAX_SPAN_WINDOW)?,
+                    query: query.map(checked_span_query).transpose()?,
+                    min_spans: checked_min_spans(min_spans)?,
+                }
+            }
         })
     }
 
@@ -195,6 +282,14 @@ impl Condition {
             Self::IssueRegressed(_) => Kind::IssueRegressed,
             Self::IssueFrequency { .. } => Kind::IssueFrequency,
             Self::LogCount { .. } => Kind::LogCount,
+            Self::Spans {
+                measure: Measure::Latency,
+                ..
+            } => Kind::SpanLatency,
+            Self::Spans {
+                measure: Measure::ErrorRate,
+                ..
+            } => Kind::SpanErrorRate,
         }
     }
 
@@ -203,7 +298,9 @@ impl Condition {
     pub fn window(&self) -> Option<Window> {
         match self {
             Self::IssueNew(_) | Self::IssueRegressed(_) => None,
-            Self::IssueFrequency { window, .. } | Self::LogCount { window, .. } => Some(*window),
+            Self::IssueFrequency { window, .. }
+            | Self::LogCount { window, .. }
+            | Self::Spans { window, .. } => Some(*window),
         }
     }
 
@@ -239,24 +336,35 @@ impl Condition {
                 pattern: pattern.map(patterns::show),
                 ..Params::default()
             },
+            Self::Spans {
+                threshold,
+                window,
+                query,
+                min_spans,
+                ..
+            } => Params {
+                threshold: Some(i64::from(*threshold)),
+                window: Some(window.show()),
+                query: query.clone(),
+                min_spans: Some(i64::from(*min_spans)),
+                ..Params::default()
+            },
         }
     }
 }
 
 /// Refuses the first parameter given that `kind` does not take.
 fn not_taken(kind: Kind, p: &Params) -> Result<(), String> {
-    let counted = matches!(kind, Kind::IssueFrequency | Kind::LogCount);
+    let counted = !matches!(kind, Kind::IssueNew | Kind::IssueRegressed);
+    let spans = kind.reads_spans();
     let given = [
         ("threshold", p.threshold.is_some(), counted),
         ("window", p.window.is_some(), counted),
-        ("level", p.level.is_some(), true),
-        (
-            "environment",
-            p.environment.is_some(),
-            matches!(kind, Kind::IssueNew | Kind::IssueRegressed),
-        ),
-        ("query", p.query.is_some(), kind == Kind::LogCount),
+        ("level", p.level.is_some(), !spans),
+        ("environment", p.environment.is_some(), !counted),
+        ("query", p.query.is_some(), kind == Kind::LogCount || spans),
         ("pattern", p.pattern.is_some(), kind == Kind::LogCount),
+        ("min_spans", p.min_spans.is_some(), spans),
     ];
     match given.iter().find(|(_, given, taken)| *given && !taken) {
         Some((name, ..)) => Err(format!(
@@ -328,6 +436,29 @@ fn checked_query(text: String) -> Result<String, String> {
     check_limits(&text)?;
     check_text(&text).map_err(|e| format!("invalid query {text:?}: {e}"))?;
     Ok(text)
+}
+
+/// A query `search_spans` takes, refused with its parser's text.
+fn checked_span_query(text: String) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("the query is empty: leave it out to read every span".into());
+    }
+    if text.chars().count() > MAX_QUERY {
+        return Err(format!("the query has at most {MAX_QUERY} characters"));
+    }
+    spans::check(&text).map_err(|e| format!("invalid query {text:?}: {e}"))?;
+    Ok(text)
+}
+
+/// `n` within 1 to [`MAX_MIN_SPANS`], [`DEFAULT_MIN_SPANS`] when left out.
+fn checked_min_spans(n: Option<i64>) -> Result<u32, String> {
+    let Some(n) = n else {
+        return Ok(DEFAULT_MIN_SPANS);
+    };
+    u32::try_from(n)
+        .ok()
+        .filter(|n| (1..=MAX_MIN_SPANS).contains(n))
+        .ok_or_else(|| format!("min_spans takes 1 to {MAX_MIN_SPANS}, and got {n}"))
 }
 
 /// How far back a counted condition reads: whole minutes, 1 minute at

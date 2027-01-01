@@ -6,7 +6,7 @@ import { KINDS } from "../pages/Alerts";
 /** The most channels a rule tells, as `rules::Targets` takes them. */
 const MOST = 5;
 
-/** The channels a tracker takes: it opens a ticket for an issue, and a log count has none. */
+/** The channels a tracker takes: it opens a ticket for an issue, which only the issue kinds name. */
 const TRACKERS: ReadonlySet<Channel["kind"]> = new Set(["github", "linear"]);
 
 type Props = {
@@ -23,14 +23,15 @@ type Props = {
 /**
  * The dialog that makes a draft live. It says the rule in words and its name and query in full, as an
  * agent may have written them, and offers the confirmed channels of the rule's project and of every
- * project that the rule's kind can tell: GitHub and Linear not for a log count, as the server refuses
- * them there. Closing it hands focus back to the button that opened it.
+ * project that the rule's kind can tell: GitHub and Linear only for a rule on issues, as the server
+ * refuses them elsewhere. Closing it hands focus back to the button that opened it.
  */
 export function MakeLive({ rule, channels, channelsError, busy, error, onLive, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null);
   const [ticked, setTicked] = useState<number[]>([]);
+  const issues = rule.kind.startsWith("issue.");
   const offered = (channels ?? []).filter(
-    (c) => c.confirmed && (c.project === null || c.project === rule.project) && !(rule.kind === "log.count" && TRACKERS.has(c.kind)),
+    (c) => c.confirmed && (c.project === null || c.project === rule.project) && (issues || !TRACKERS.has(c.kind)),
   );
   // A channel removed or unconfirmed since it was ticked is no longer sent.
   const picked = ticked.filter((id) => offered.some((c) => c.id === id));
@@ -90,7 +91,7 @@ export function MakeLive({ rule, channels, channelsError, busy, error, onLive, o
           ) : channels === null ? (
             <p className="none">Loading channels</p>
           ) : offered.length === 0 ? (
-            <p className="none">{`${shown(rule.project)} has no confirmed channel ${rule.kind === "log.count" ? "a log count can tell (not GitHub or Linear)" : "yet"}. Add one on the server with davy channel add, then come back.`}</p>
+            <p className="none">{`${shown(rule.project)} has no confirmed channel ${issues ? "yet" : "this rule can tell (not GitHub or Linear)"}. Add one on the server with davy channel add, then come back.`}</p>
           ) : (
             offered.map((c) => {
               const on = picked.includes(c.id);

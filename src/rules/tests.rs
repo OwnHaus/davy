@@ -168,19 +168,31 @@ fn outcomes_are_stored_and_shown_by_one_name() {
 
 #[test]
 fn a_project_holds_50_rules() {
-    assert_eq!(room("shop", 49, 0, Kind::IssueNew), Ok(()));
+    assert_eq!(room("shop", 49, (0, 0), Kind::IssueNew), Ok(()));
     assert_eq!(
-        room("shop", 50, 0, Kind::IssueNew),
+        room("shop", 50, (0, 0), Kind::IssueNew),
         Err("shop has 50 rules, the most a project holds: remove one first".into())
     );
 }
 
 #[test]
 fn a_project_holds_10_log_count_rules() {
-    assert_eq!(room("shop", 10, 9, Kind::LogCount), Ok(()));
-    assert_eq!(room("shop", 11, 10, Kind::IssueFrequency), Ok(()));
+    assert_eq!(room("shop", 10, (9, 0), Kind::LogCount), Ok(()));
+    assert_eq!(room("shop", 11, (10, 0), Kind::IssueFrequency), Ok(()));
     assert_eq!(
-        room("shop", 11, 10, Kind::LogCount),
+        room("shop", 11, (10, 0), Kind::LogCount),
         Err("shop has 10 log.count rules, the most a project holds: remove one first".into())
     );
+}
+
+#[test]
+fn a_project_holds_10_rules_of_the_two_span_kinds_together() {
+    assert_eq!(room("shop", 20, (10, 9), Kind::SpanLatency), Ok(()));
+    assert_eq!(room("shop", 20, (9, 10), Kind::LogCount), Ok(()));
+    for kind in [Kind::SpanLatency, Kind::SpanErrorRate] {
+        assert_eq!(
+            room("shop", 11, (0, 10), kind),
+            Err("shop has 10 span rules, the most a project holds: remove one first".into())
+        );
+    }
 }

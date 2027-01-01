@@ -4,7 +4,9 @@
 
 use super::{
     Condition, Params, Severity,
+    condition::Measure,
     evaluate::Budgets,
+    spans::Spans,
     trial::{self, Matched, Trial, Tried},
     words::quoted,
 };
@@ -19,7 +21,7 @@ const UNNAMED: &str = "rule test";
 pub struct Test {
     /// The ID that `davy rule list` prints. Without it, the rule the flags
     /// give, as `davy rule add` takes them.
-    #[arg(required_unless_present = "when", conflicts_with_all = ["project", "when", "name", "level", "environment", "threshold", "window", "query", "pattern", "severity"])]
+    #[arg(required_unless_present = "when", conflicts_with_all = ["project", "when", "name", "level", "environment", "threshold", "window", "query", "pattern", "min_spans", "severity"])]
     pub id: Option<i64>,
     /// The project's slug.
     #[arg(long, requires = "when")]
@@ -27,7 +29,8 @@ pub struct Test {
     /// The rule's name, as a notice would say it.
     #[arg(long)]
     pub name: Option<String>,
-    /// issue.new, issue.regressed, issue.frequency or log.count.
+    /// issue.new, issue.regressed, issue.frequency, log.count,
+    /// span.latency or span.error_rate.
     #[arg(long, requires = "project")]
     pub when: Option<String>,
     /// The lowest level that counts, such as error.
@@ -37,19 +40,25 @@ pub struct Test {
     /// issue.regressed only.
     #[arg(long)]
     pub environment: Option<String>,
-    /// The count that fires. issue.frequency and log.count.
+    /// The count that fires, the p95 in milliseconds for span.latency, the
+    /// percent of failed spans for span.error_rate.
     #[arg(long)]
     pub threshold: Option<i64>,
-    /// Whole minutes or hours, such as 10m or 2h. issue.frequency and
-    /// log.count.
+    /// Whole minutes or hours, such as 10m or 2h. Not for issue.new and
+    /// issue.regressed.
     #[arg(long)]
     pub window: Option<String>,
-    /// The logs counted, as `davy logs` searches them. log.count only.
+    /// The logs counted, as `davy logs` searches them, or the spans read,
+    /// as `davy traces` does. log.count and the span kinds.
     #[arg(long)]
     pub query: Option<String>,
     /// A pattern ID from `davy patterns`. log.count only.
     #[arg(long)]
     pub pattern: Option<String>,
+    /// The fewest spans that can fire, 20 when left out. The span kinds
+    /// only.
+    #[arg(long)]
+    pub min_spans: Option<i64>,
     /// critical, error, warning or info, as a notice would say it.
     #[arg(long, default_value = "error")]
     pub severity: String,
@@ -68,6 +77,7 @@ impl Test {
             environment: self.environment.clone(),
             query: self.query.clone(),
             pattern: self.pattern.clone(),
+            min_spans: self.min_spans,
         }
     }
 }
@@ -108,33 +118,44 @@ pub fn run(out: &mut impl Write, t: &Test, now: i64) -> Result<()> {
         severity,
         condition: &condition,
     };
-    let logs = crate::logs::dir(&t.data);
-    let trial = trial::run(&mut c, &logs, &tried, (&base, now), &Budgets::start())?;
+    let trial = trial::run(&mut c, &t.data, &tried, (&base, now), &Budgets::start())?;
     if t.json {
         serde_json::to_writer_pretty(&mut *out, &trial)?;
         writeln!(out)?;
     } else {
-        print(out, &trial)?;
+        let measure = Spans::of(&condition).map(|s| s.measure);
+        print(out, &trial, measure)?;
     }
     Ok(())
 }
 
-/// `trial` as lines a person reads.
-fn print(out: &mut impl Write, trial: &Trial) -> Result<()> {
+/// `trial` as lines a person reads, its numbers in the unit of `measure`
+/// for a span rule.
+fn print(out: &mut impl Write, trial: &Trial, measure: Option<Measure>) -> Result<()> {
     writeln!(out, "at {}: {}", trial.now, trial.in_words)?;
     let fires = if trial.would_fire { "yes" } else { "no" };
     writeln!(out, "would fire: {fires}")?;
+    let show = |n: i64| measure.map_or_else(|| n.to_string(), |m| m.show(n));
     if let Some(value) = trial.value {
         let threshold = trial
             .threshold
-            .map(|t| format!(", threshold {t}"))
+            .map(|t| format!(", threshold {}", show(t.into())))
             .unwrap_or_default();
-        writeln!(out, "read: {value}{threshold}")?;
+        let spans = trial
+            .spans
+            .map(|n| format!(" of {n} spans"))
+            .unwrap_or_default();
+        writeln!(out, "read: {}{spans}{threshold}", show(value))?;
     }
     if let Some(to) = &trial.unscanned_to {
+        let what = if trial.spans.is_some() {
+            "spans"
+        } else {
+            "logs"
+        };
         writeln!(
             out,
-            "not wholly read: the logs up to {to}, so more may match"
+            "not wholly read: the {what} up to {to}, so more may match"
         )?;
     }
     issues(out, "fires for", trial.issues.as_deref())?;

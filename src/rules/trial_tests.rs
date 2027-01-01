@@ -1,7 +1,7 @@
 use super::*;
 use crate::rules::{
     Params, Severity, State,
-    fixture::{HOUR, MINUTE, events, frequency, issue, memory, plan, rule},
+    fixture::{HOUR, MINUTE, events, frequency, issue, memory, plan, requests, rule, spans},
 };
 use crate::test_support::scratch;
 use std::time::Duration;
@@ -14,6 +14,7 @@ fn ample() -> Budgets {
     Budgets {
         sqlite: Arc::new(|| false),
         logs: Duration::from_secs(60),
+        spans: Duration::from_secs(60),
     }
 }
 
@@ -27,8 +28,8 @@ fn test(c: &mut Connection, kind: &str, params: Params) -> Result<Trial> {
         severity: Severity::Critical,
         condition: &condition,
     };
-    let logs = scratch(&format!("rule-trial-{kind}"));
-    run(c, &logs, &tried, (BASE, NOW), &ample())
+    let data = scratch(&format!("rule-trial-{kind}"));
+    run(c, &data, &tried, (BASE, NOW), &ample())
 }
 
 fn matched(id: i64, value: i64) -> Matched {
@@ -55,6 +56,7 @@ fn a_frequency_test_lists_the_issues_over_and_the_highest_under() {
             would_fire: true,
             value: Some(3),
             threshold: Some(3),
+            spans: None,
             issues: Some(vec![matched(1, 3)]),
             near: Some(vec![matched(2, 2), matched(4, 2), matched(3, 1), matched(5, 1), matched(6, 1)]),
             unscanned_to: None,
@@ -166,6 +168,67 @@ fn a_log_count_test_gives_the_count_and_the_log_search() {
     );
 }
 
+/// Tests a stored span rule 4 of `kind` and `params` over 20 requests, 2
+/// of them failed, within `budgets`.
+fn test_spans(kind: &str, params: Params, budgets: &Budgets) -> Trial {
+    let data = scratch(&format!("rule-trial-{kind}-{}", budgets.spans.as_secs()));
+    crate::traces::view::fixture::write(&data, requests(1, NOW - MINUTE, 20, 2));
+    let condition = Condition::parse(kind, params).unwrap();
+    let tried = Tried {
+        id: Some(4),
+        project: (1, "shop"),
+        name: "slow cart",
+        severity: Severity::Critical,
+        condition: &condition,
+    };
+    run(&mut memory(), &data, &tried, (BASE, NOW), budgets).unwrap()
+}
+
+#[test]
+fn a_span_test_gives_the_measure_the_spans_it_read_and_the_link_to_the_rule() {
+    let mut params = spans(10, 20);
+    params.query = Some("segment:true".into());
+    assert_eq!(
+        test_spans("span.error_rate", params, &ample()),
+        Trial {
+            in_words: "at least 10% of the spans that match \"segment:true\" failed within 10 min, with 20 or more spans".into(),
+            now: "2026-11-25T10:40:00Z".into(),
+            would_fire: true,
+            value: Some(10),
+            threshold: Some(10),
+            spans: Some(20),
+            issues: None,
+            near: None,
+            unscanned_to: None,
+            notice: Some(
+                "shop: \"slow cart\" fired: 10% of spans failed in 10 min, threshold 10%\n\
+                 severity critical, https://davy.example/ui/rules/4"
+                    .into()
+            ),
+        }
+    );
+    // One span short of what the rule wants: the value shows, and would not
+    // fire.
+    let short = test_spans("span.latency", spans(100, 21), &ample());
+    assert_eq!(
+        (short.would_fire, short.value, short.spans),
+        (false, Some(100), Some(20))
+    );
+}
+
+#[test]
+fn a_span_test_without_budget_would_not_fire_and_says_what_it_missed() {
+    let spent = Budgets {
+        spans: Duration::ZERO,
+        ..ample()
+    };
+    let trial = test_spans("span.latency", spans(1, 1), &spent);
+    assert_eq!(
+        (trial.would_fire, trial.spans, trial.unscanned_to),
+        (false, Some(0), Some("2026-11-25T10:40:00Z".into()))
+    );
+}
+
 #[test]
 fn an_issue_read_past_its_budget_is_refused() {
     let mut c = memory();
@@ -187,9 +250,10 @@ fn an_issue_read_past_its_budget_is_refused() {
     let spent = Budgets {
         sqlite: Arc::new(|| true),
         logs: Duration::ZERO,
+        spans: Duration::ZERO,
     };
-    let logs = scratch("rule-trial-spent");
-    let err = run(&mut c, &logs, &tried, (BASE, NOW), &spent).unwrap_err();
+    let data = scratch("rule-trial-spent");
+    let err = run(&mut c, &data, &tried, (BASE, NOW), &spent).unwrap_err();
     assert_eq!(
         err.to_string(),
         "the read ran out of its budget of 1 s, as the evaluator's would"

@@ -379,7 +379,7 @@ function About({ rule: r, named, now }: { rule: RuleDetail; named: Map<number, C
       </dd>
       <dt>Evaluated</dt>
       <dd className="rstack">
-        {r.evaluated_at ? <span title={stamp(r.evaluated_at)}>{agoLong(r.evaluated_at, now)}</span> : <span className="dim">{r.kind === "issue.frequency" || r.kind === "log.count" ? "not yet" : "with each event"}</span>}
+        {r.evaluated_at ? <span title={stamp(r.evaluated_at)}>{agoLong(r.evaluated_at, now)}</span> : <span className="dim">{r.kind === "issue.new" || r.kind === "issue.regressed" ? "with each event" : "not yet"}</span>}
         <Passes rule={r} now={now} />
       </dd>
     </dl>
@@ -411,11 +411,13 @@ function outcome(f: FiringView, r: RuleDetail): string {
 }
 
 function counted(r: RuleDetail, value: number): string {
+  if (r.kind === "span.latency") return `${value.toLocaleString("en-US")} ms`;
+  if (r.kind === "span.error_rate") return `${value}%`;
   if (r.kind === "log.count") return `${value.toLocaleString("en-US")} ${plural(value, "log")}`;
   return `${value.toLocaleString("en-US")} ${plural(value, "event")}`;
 }
 
-/** The window a firing read: the log search over it, or its issue. */
+/** The window a firing read: the log search over it, its issue, or plain for a rule on spans. */
 function Window({ rule: r, firing: f }: { rule: RuleDetail; firing: FiringView }) {
   const from = Date.parse(f.read.since);
   const to = Date.parse(f.read.until);

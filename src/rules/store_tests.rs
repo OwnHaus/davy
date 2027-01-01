@@ -35,6 +35,8 @@ fn rule(kind: &str, targets: &[i64], state: State) -> Rule {
             query: Some("payment".into()),
             ..Params::default()
         }
+    } else if kind.starts_with("span.") {
+        crate::rules::fixture::spans(5, 20)
     } else {
         Params::default()
     };
@@ -81,7 +83,7 @@ fn a_rule_is_stored_and_read_back_as_given() {
 }
 
 #[test]
-fn a_tracker_takes_rules_about_issues_and_no_log_count() {
+fn a_tracker_takes_rules_about_issues_and_no_other() {
     let c = memory();
     c.execute_batch(
         "INSERT INTO channels(id, project_id, kind, url, created_at, confirmed_at) VALUES
@@ -101,6 +103,19 @@ fn a_tracker_takes_rules_about_issues_and_no_log_count() {
             .unwrap(),
             Err(format!(
                 "channel {id} opens issues in {name}, so it takes rules about issues: log.count has no issue to open"
+            ))
+        );
+        assert_eq!(
+            add(
+                &c,
+                "shop",
+                &rule("span.latency", &[id], State::Live),
+                "cli",
+                NOW
+            )
+            .unwrap(),
+            Err(format!(
+                "channel {id} opens issues in {name}, so it takes rules about issues: span.latency has no issue to open"
             ))
         );
     }
@@ -129,6 +144,20 @@ fn a_rule_tells_only_confirmed_channels_of_its_project_or_of_all() {
     );
     assert_eq!(count(&c, "SELECT count(*) FROM rules"), 0);
     assert!(refused(&[1, 3]).is_ok());
+}
+
+#[test]
+fn a_project_holds_10_span_rules_of_both_kinds() {
+    let c = memory();
+    let draft = |kind| add(&c, "shop", &rule(kind, &[], State::Draft), "cli", NOW).unwrap();
+    for n in 0..10 {
+        draft(["span.latency", "span.error_rate"][n % 2]).unwrap();
+    }
+    assert_eq!(
+        draft("span.latency"),
+        Err("shop has 10 span rules, the most a project holds: remove one first".into())
+    );
+    assert!(draft("log.count").is_ok());
 }
 
 #[test]

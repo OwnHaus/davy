@@ -5,7 +5,11 @@
 //! rule notice says" in docs/design.md.
 
 use super::Issue;
-use crate::{event::Timestamp, rules::Severity, rules::words::quoted, time};
+use crate::{
+    event::Timestamp,
+    rules::{Severity, condition::Measure, words::quoted},
+    time,
+};
 use serde::Serialize;
 
 /// A rule fired, or a firing of it closed.
@@ -14,7 +18,8 @@ pub struct Fired {
     pub rule: Rule,
     pub firing: Firing,
     pub subject: Subject,
-    /// The issue's page in the web UI, or the log search of a log count.
+    /// The issue's page in the web UI, the log search of a log count, or
+    /// the page of a span rule.
     pub link: String,
 }
 
@@ -29,15 +34,19 @@ pub enum Subject {
     Frequent(Issue),
     /// The project's logs matched at least the threshold in the window.
     Logs,
+    /// The project's spans had at least the threshold of the measure in
+    /// the window.
+    Spans(Measure),
 }
 
 impl Subject {
-    /// The issue a firing is about, which a log count has none of.
+    /// The issue a firing is about, which a log count and a span rule
+    /// have none of.
     #[must_use]
     pub fn issue(&self) -> Option<&Issue> {
         match self {
             Self::New(i) | Self::Regressed(i) | Self::Frequent(i) => Some(i),
-            Self::Logs => None,
+            Self::Logs | Self::Spans(_) => None,
         }
     }
 }
@@ -49,7 +58,8 @@ pub struct Rule {
     pub name: String,
     pub kind: &'static str,
     pub severity: Severity,
-    /// The logs a `log.count` rule counts, as `davy logs` searches them.
+    /// The logs a `log.count` rule counts, as `davy logs` searches them, or
+    /// the spans a span rule reads, as `davy traces` does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
 }
@@ -61,7 +71,8 @@ pub struct Rule {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Firing {
     pub id: i64,
-    /// The number read, 1 for a firing of an event.
+    /// The number read, 1 for a firing of an event, in milliseconds for
+    /// `span.latency` and percent for `span.error_rate`.
     pub value: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u32>,
@@ -145,7 +156,7 @@ impl Fired {
         });
         let f = &self.firing;
         let what = match (&self.subject, issue) {
-            (Subject::Logs, _) if over => {
+            (Subject::Logs | Subject::Spans(_), _) if over => {
                 format!("is over after {}", lasted(f.lasted_ms.unwrap_or_default()))
             }
             (_, Some(issue)) if over => format!(
@@ -158,6 +169,15 @@ impl Fired {
                 "fired: {issue} had at least {} events in {}",
                 f.value,
                 f.window()
+            ),
+            (Subject::Spans(measure), _) => format!(
+                "fired: {} in {}, threshold {}",
+                match measure {
+                    Measure::Latency => format!("p95 was {}", measure.show(f.value)),
+                    Measure::ErrorRate => format!("{} of spans failed", measure.show(f.value)),
+                },
+                f.window(),
+                measure.show(f.threshold.unwrap_or_default())
             ),
             _ => format!(
                 "fired: {} logs matched in {}, threshold {}",
@@ -188,8 +208,12 @@ impl Fired {
             ("firing_id", f.id.to_string()),
         ];
         if let Some(threshold) = f.threshold {
-            lines.push(("value", f.value.to_string()));
-            lines.push(("threshold", threshold.to_string()));
+            let show = |n: i64| match &self.subject {
+                Subject::Spans(measure) => measure.show(n),
+                _ => n.to_string(),
+            };
+            lines.push(("value", show(f.value)));
+            lines.push(("threshold", show(i64::from(threshold))));
             lines.push(("window", f.window()));
         }
         lines.extend(

@@ -110,8 +110,8 @@ pub struct Add {
     /// characters.
     #[arg(long)]
     pub name: String,
-    /// What the rule fires on: issue.new, issue.regressed, issue.frequency
-    /// or log.count.
+    /// What the rule fires on: issue.new, issue.regressed, issue.frequency,
+    /// log.count, span.latency or span.error_rate.
     #[arg(long)]
     pub when: String,
     /// The lowest level that counts, such as error.
@@ -121,19 +121,25 @@ pub struct Add {
     /// issue.regressed only.
     #[arg(long)]
     pub environment: Option<String>,
-    /// The count that fires. issue.frequency and log.count.
+    /// The count that fires, the p95 in milliseconds for span.latency, the
+    /// percent of failed spans for span.error_rate.
     #[arg(long)]
     pub threshold: Option<i64>,
-    /// Whole minutes or hours, such as 10m or 2h. issue.frequency and
-    /// log.count.
+    /// Whole minutes or hours, such as 10m or 2h. Not for issue.new and
+    /// issue.regressed.
     #[arg(long)]
     pub window: Option<String>,
-    /// The logs counted, as `davy logs` searches them. log.count only.
+    /// The logs counted, as `davy logs` searches them, or the spans read,
+    /// as `davy traces` does. log.count and the span kinds.
     #[arg(long)]
     pub query: Option<String>,
     /// A pattern ID from `davy patterns`. log.count only.
     #[arg(long)]
     pub pattern: Option<String>,
+    /// The fewest spans that can fire, 20 when left out. The span kinds
+    /// only.
+    #[arg(long)]
+    pub min_spans: Option<i64>,
     /// A channel ID from `davy channel list`, up to 5 times. A live rule
     /// tells at least one.
     #[arg(long)]
@@ -163,6 +169,7 @@ impl Add {
             environment: self.environment.clone(),
             query: self.query.clone(),
             pattern: self.pattern.clone(),
+            min_spans: self.min_spans,
         };
         let state = if self.draft {
             State::Draft

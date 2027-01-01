@@ -1052,7 +1052,7 @@ from?: PerSource,
  */
 unscanned_to?: PerSource, cold?: ColdNote, sample_rate?: SampleRate, notes: Array<string>, };
 
-export type RuleKind = "issue.new" | "issue.regressed" | "issue.frequency" | "log.count";
+export type RuleKind = "issue.new" | "issue.regressed" | "issue.frequency" | "log.count" | "span.latency" | "span.error_rate";
 
 export type RuleState = "draft" | "live" | "paused";
 
@@ -1060,13 +1060,14 @@ export type RuleSeverity = "critical" | "error" | "warning" | "info";
 
 export type RuleCondition = { 
 /**
- * The count that fires: 2 to 10,000 events for issue.frequency, 1 to
- * 1,000,000 logs for log.count.
+ * What fires: 2 to 10,000 events for issue.frequency, 1 to 1,000,000
+ * logs for log.count, a p95 of 1 to 600,000 milliseconds for
+ * span.latency, 1 to 100 percent of failed spans for span.error_rate.
  */
 threshold?: number, 
 /**
  * Whole minutes or hours, such as 10m or 2h: up to 24h for
- * issue.frequency, 1h for log.count.
+ * issue.frequency, 1h for log.count and the span kinds.
  */
 window?: string, 
 /**
@@ -1080,13 +1081,19 @@ level?: string,
  */
 environment?: string, 
 /**
- * The query of search_logs. log.count only.
+ * The query of search_logs for log.count, of search_spans for the span
+ * kinds, where segment:true reads requests and not the spans inside them.
  */
 query?: string, 
 /**
  * A pattern id of log_patterns, 12 hex digits. log.count only.
  */
-pattern?: string, };
+pattern?: string, 
+/**
+ * The fewest stored spans in the window that can fire, 1 to 1,000,000.
+ * Default 20. span.latency and span.error_rate only.
+ */
+min_spans?: number, };
 
 export type RuleTarget = { channel: number, 
 /**
@@ -1154,8 +1161,9 @@ last_error?: string, };
 export type FiringView = { id: number, opened_at: string, closed_at?: string, outcome: FiringOutcome, 
 /**
  * The number read: the events or logs counted, at most the threshold
- * for `issue.frequency`, and 1 for the two kinds decided with their
- * event.
+ * for `issue.frequency`, the p95 in milliseconds for `span.latency`,
+ * the percent of failed spans for `span.error_rate`, and 1 for the two
+ * kinds decided with their event.
  */
 value: number, issue?: FiringIssue, read: FiringWindow, deliveries: Array<RuleDelivery>, 
 /**

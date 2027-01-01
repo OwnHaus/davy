@@ -4,6 +4,8 @@
 // with the channel's secret, the tool, the CLI and the page show the same
 // firing, a rule on new issues tells the same channel from the writer, and
 // the firing closes with a rule.resolved notice once its issue is fixed.
+// Then requests come in over OTLP, some failed, and a rule on their error
+// rate tells the receiver the percent.
 //
 // The evaluator runs a pass when the server starts and every minute after,
 // so each step that needs a pass restarts the server instead of waiting.
@@ -201,7 +203,49 @@ try {
   assert.ok(resolved.firing.closed_at >= fired.firing.opened_at, JSON.stringify(resolved.firing))
   assert.equal(show(draft.id).open, 0)
   assert.equal(new Set(hooks.map(h => h.headers['davy-delivery'])).size, 3, 'each delivery has its own id')
-  console.log(`rules: verified an issue.frequency rule tested and drafted over MCP that fired as a draft and sent nothing, made live by a person, a signed rule.fired webhook that the tool, the CLI and the page show alike, an issue.new rule fired by the writer, a rule.resolved webhook once the issue was fixed, and a Teams channel over http refused`)
+
+  // 20 requests, 3 of them failed, and a query inside one that failed
+  // too: 15% of the requests, which a rule on requests reads.
+  const now = BigInt(Date.now()) * 1_000_000n
+  const span = (trace, id, rest) => ({
+    traceId: trace.toString(16).padStart(32, '0'),
+    spanId: id.toString(16).padStart(16, '0'),
+    name: 'GET /cart',
+    kind: 2,
+    startTimeUnixNano: (now - 300_000_000n).toString(),
+    endTimeUnixNano: now.toString(),
+    status: { code: 1 },
+    ...rest,
+  })
+  const requests = Array.from({ length: 20 }, (_, i) => span(i + 1, i + 1, i < 3 ? { status: { code: 2 } } : {}))
+  const query = span(1, 99, { parentSpanId: '0000000000000001', name: 'SELECT carts', kind: 3, status: { code: 2 } })
+  const traced = await fetch(`${url}/v1/traces`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ resourceSpans: [{ resource: { attributes: [] }, scopeSpans: [{ scope: { name: 'e2e' }, spans: [...requests, query] }] }] }),
+  })
+  assert.equal(traced.status, 200, await traced.text())
+  await connect()
+  const failing = { threshold: 10, window: '10m', query: 'segment:true' }
+  let rate
+  await until(async () => {
+    rate = (await call('rule_test', { project: 'shop', kind: 'span.error_rate', condition: failing })).test
+    return rate.spans === 20
+  }, 'the 20 requests')
+  assert.deepEqual([rate.would_fire, rate.value, rate.threshold], [true, 15, 10], JSON.stringify(rate))
+  await client.close()
+  await stop()
+  const failed = davy('rule', 'add', '--project', 'shop', '--name', 'failed requests', '--when', 'span.error_rate', '--query', failing.query, '--threshold', '10', '--window', '10m', '--to', channel).split('\t')[0]
+  const slow = davy('rule', 'add', '--project', 'shop', '--name', 'slow requests', '--when', 'span.latency', '--query', failing.query, '--threshold', '1000', '--window', '10m', '--to', channel).split('\t')[0]
+  await start()
+  await until(() => hooks.length === 4, 'the rule.fired webhook of the error rate')
+  const percent = bodies()[3]
+  assert.deepEqual([percent.type, percent.rule.id, percent.rule.kind, percent.rule.query], ['rule.fired', Number(failed), 'span.error_rate', failing.query])
+  assert.deepEqual([percent.firing.value, percent.firing.threshold, percent.firing.window_s], [15, 10, 600])
+  assert.equal(percent.link, `${url}/ui/rules/${failed}`)
+  await until(() => show(slow).evaluated_at, 'the latency rule read')
+  assert.equal(show(slow).fired_24h, 0, 'requests of 300 ms are under 1,000 ms')
+  console.log(`rules: verified an issue.frequency rule tested and drafted over MCP that fired as a draft and sent nothing, made live by a person, a signed rule.fired webhook that the tool, the CLI and the page show alike, an issue.new rule fired by the writer, a rule.resolved webhook once the issue was fixed, a span.error_rate rule that read 15% of 20 requests over OTLP beside a span.latency rule that stayed quiet, and a Teams channel over http refused`)
 } finally {
   if (server && server.exitCode === null) await stop()
   receiver.close()

@@ -1,7 +1,7 @@
 use crate::rules::{
     State,
     cli::{Args, run},
-    fixture::{HOUR, MINUTE, events, fill, frequency, issue, rule},
+    fixture::{HOUR, MINUTE, events, fill, frequency, issue, requests, rule},
 };
 use crate::test_support::scratch;
 use clap::Parser;
@@ -107,6 +107,25 @@ fn a_rule_given_by_the_flags_of_add_is_tested_as_json() {
 }
 
 #[test]
+fn a_span_rule_is_tested_in_its_unit() {
+    let data = data("rule-test-spans");
+    crate::traces::view::fixture::write(&data, requests(1, NOW - MINUTE, 20, 2));
+    assert_eq!(
+        test(
+            &data,
+            "--project shop --when span.error_rate --threshold 5 --window 10m --min-spans 20 --query segment:true"
+        )
+        .unwrap(),
+        "at 2026-11-25T10:40:00Z: at least 5% of the spans that match \"segment:true\" failed within 10 min, with 20 or more spans\n\
+         would fire: yes\n\
+         read: 10% of 20 spans, threshold 5%\n\
+         notice:\n  \
+           shop: \"rule test\" fired: 10% of spans failed in 10 min, threshold 5%\n  \
+           severity error, /ui/rules\n"
+    );
+}
+
+#[test]
 fn an_id_and_the_flags_of_add_are_refused_together_and_one_is_needed() {
     let data = data("rule-test-both");
     assert_eq!(
@@ -121,6 +140,7 @@ fn an_id_and_the_flags_of_add_are_refused_together_and_one_is_needed() {
         "--window 10m",
         "--query timeout",
         "--pattern p1",
+        "--min-spans 5",
         "--severity critical",
     ] {
         assert_eq!(

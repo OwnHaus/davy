@@ -1,5 +1,5 @@
-//! Alert rules: a condition on a project's issues or logs, the channels it
-//! tells and how often it may tell them. See "Alert rules and
+//! Alert rules: a condition on a project's issues, logs or spans, the
+//! channels it tells and how often it may tell them. See "Alert rules and
 //! integrations" in docs/design.md. This module holds a rule as a person
 //! or an agent gives it, checked, with the limits every rule keeps.
 
@@ -12,6 +12,7 @@ pub mod frequency;
 pub mod log_count;
 pub mod person;
 pub mod read;
+pub mod spans;
 pub mod store;
 pub mod trial;
 pub mod trial_cli;
@@ -28,6 +29,9 @@ pub const MAX_RULES: usize = 50;
 /// `log.count` rules a project holds at most, as each reads the log index
 /// once a minute.
 pub const MAX_LOG_COUNT_RULES: usize = 10;
+/// `span.latency` and `span.error_rate` rules a project holds at most
+/// together, as each reads the span index once a minute.
+pub const MAX_SPAN_RULES: usize = 10;
 /// Channels a rule tells at most.
 pub const MAX_TARGETS: usize = 5;
 /// Characters a rule's name has at most.
@@ -223,8 +227,14 @@ impl State {
 }
 
 /// Whether `project` has room for one more rule of `kind`, given the
-/// `rules` it holds and the `log_counts` among them.
-pub fn room(project: &str, rules: usize, log_counts: usize, kind: Kind) -> Result<(), String> {
+/// `rules` it holds, and among them the `log_counts` and the `spans`, the
+/// rules of the two span kinds.
+pub fn room(
+    project: &str,
+    rules: usize,
+    (log_counts, spans): (usize, usize),
+    kind: Kind,
+) -> Result<(), String> {
     if rules >= MAX_RULES {
         return Err(format!(
             "{project} has {rules} rules, the most a project holds: remove one first"
@@ -233,6 +243,11 @@ pub fn room(project: &str, rules: usize, log_counts: usize, kind: Kind) -> Resul
     if kind == Kind::LogCount && log_counts >= MAX_LOG_COUNT_RULES {
         return Err(format!(
             "{project} has {log_counts} log.count rules, the most a project holds: remove one first"
+        ));
+    }
+    if kind.reads_spans() && spans >= MAX_SPAN_RULES {
+        return Err(format!(
+            "{project} has {spans} span rules, the most a project holds: remove one first"
         ));
     }
     Ok(())

@@ -1,7 +1,9 @@
 use super::*;
 use crate::rules::{
     Params,
-    fixture::{HOUR, MINUTE, events, frequency as params, issue, memory, number, on, plan, rule},
+    fixture::{
+        HOUR, MINUTE, events, frequency as params, issue, memory, number, on, plan, rule, spans,
+    },
     frequency::{Frequency, read},
 };
 
@@ -303,7 +305,7 @@ fn a_log_count_fires_with_a_link_to_its_search_and_closes_after_the_hold() {
     let id = rule(&c, "log.count", logs, &[1], State::Live);
     let count = |at, n| Found {
         at,
-        rules: vec![(id, Reading::Logs(n))],
+        rules: vec![(id, Reading::Rule(n))],
     };
     apply(&c, &count(NOW, 99), Some(&on())).unwrap();
     assert_eq!(firings(&c, id).len(), 0);
@@ -329,6 +331,38 @@ fn a_log_count_fires_with_a_link_to_its_search_and_closes_after_the_hold() {
     assert_eq!(firings(&c, id)[0].2, None, "the hold is 5 minutes");
     apply(&c, &count(NOW + 8 * MINUTE, 0), Some(&on())).unwrap();
     assert_eq!(firings(&c, id)[0].2, Some(NOW + 8 * MINUTE));
+    assert_eq!(told(&c), ["rule.fired", "rule.resolved"]);
+}
+
+#[test]
+fn a_span_rule_fires_in_its_unit_with_a_link_to_the_rule() {
+    let c = memory();
+    let mut params = spans(500, 20);
+    params.query = Some("segment:true".into());
+    let id = rule(&c, "span.latency", params, &[1], State::Live);
+    let read = |at, n| Found {
+        at,
+        rules: vec![(id, Reading::Rule(n))],
+    };
+    apply(&c, &read(NOW, 499), Some(&on())).unwrap();
+    assert_eq!(firings(&c, id).len(), 0);
+    apply(&c, &read(NOW + MINUTE, 812), Some(&on())).unwrap();
+    assert_eq!(
+        firings(&c, id),
+        [(None, NOW + MINUTE, None, None, "sent".into())]
+    );
+    let fired = payload(&c, 0);
+    assert_eq!(fired["rule"]["kind"], "span.latency");
+    assert_eq!(fired["rule"]["query"], "segment:true");
+    assert_eq!(fired["firing"]["value"], 812);
+    assert_eq!(fired["firing"]["threshold"], 500);
+    assert_eq!(
+        fired["link"],
+        format!("https://davy.example/ui/rules/{id}").as_str()
+    );
+    for at in [2, 12] {
+        apply(&c, &read(NOW + at * MINUTE, 0), Some(&on())).unwrap();
+    }
     assert_eq!(told(&c), ["rule.fired", "rule.resolved"]);
 }
 

@@ -2,7 +2,10 @@
 //! channels, issues with their events and hourly counts, and rules.
 
 use super::{Condition, Name, Params, Rule, Severity, State, Targets, writer::OnEvents};
-use crate::store;
+use crate::{
+    store,
+    traces::{Span, SpanKind, SpanSource, SpanStatus},
+};
 use rusqlite::{Connection, params};
 
 /// 2026-11-25T10:00:00Z, the start of an hour.
@@ -95,6 +98,50 @@ pub fn frequency(threshold: i64, window: &str) -> Params {
         window: Some(window.to_owned()),
         ..Params::default()
     }
+}
+
+/// The parameters of a span rule of `threshold` over the last 10 minutes,
+/// for `min_spans` spans or more.
+pub fn spans(threshold: i64, min_spans: i64) -> Params {
+    Params {
+        min_spans: Some(min_spans),
+        ..frequency(threshold, "10m")
+    }
+}
+
+/// `n` requests of project `project`, each a trace of its own that ends at
+/// `at` ms: the last takes 900 ms and the others 100, and the first
+/// `failed` failed.
+pub fn requests(project: i64, at: i64, n: u32, failed: u32) -> Vec<Span> {
+    (1..=n)
+        .map(|i| {
+            let mut trace_id = [0x77; 16];
+            trace_id[..4].copy_from_slice(&i.to_le_bytes());
+            let mut span_id = [0x77; 8];
+            span_id[..4].copy_from_slice(&i.to_le_bytes());
+            Span {
+                project_id: project,
+                trace_id,
+                span_id,
+                parent_span_id: None,
+                end: at * 1_000_000,
+                duration: if i == n { 900_000_000 } else { 100_000_000 },
+                name: "GET /cart".into(),
+                op: None,
+                service: Some("api".into()),
+                kind: SpanKind::Server,
+                status: if i <= failed {
+                    SpanStatus::Error
+                } else {
+                    SpanStatus::Ok
+                },
+                segment: true,
+                source: SpanSource::SpanV2,
+                attributes: Vec::new(),
+                resource: None,
+            }
+        })
+        .collect()
 }
 
 pub fn number(c: &Connection, sql: &str) -> i64 {

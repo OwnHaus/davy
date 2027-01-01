@@ -3,7 +3,7 @@
 //! an environment or a query, is quoted with its escapes, so it cannot
 //! read as the words around it, see [`quoted`].
 
-use super::{Condition, EventFilter, Window};
+use super::{Condition, EventFilter, Window, condition::Measure};
 use crate::{event::Level, logs::patterns};
 
 /// `condition` in words, such as "one issue of level error or above has at
@@ -47,6 +47,27 @@ pub fn of(condition: &Condition) -> String {
                 if one { "log" } else { "logs" },
                 level.unwrap_or_default(),
                 pattern.unwrap_or_default(),
+                span(*window)
+            )
+        }
+        Condition::Spans {
+            measure,
+            threshold,
+            window,
+            query,
+            min_spans,
+        } => {
+            let spans = match query {
+                Some(q) => format!("the spans that match {}", quoted(q)),
+                None => "all spans".to_owned(),
+            };
+            let limit = measure.show(threshold);
+            let fires = match measure {
+                Measure::Latency => format!("the p95 of {spans} is at least {limit}"),
+                Measure::ErrorRate => format!("at least {limit} of {spans} failed"),
+            };
+            format!(
+                "{fires} within {}, with {min_spans} or more spans",
                 span(*window)
             )
         }

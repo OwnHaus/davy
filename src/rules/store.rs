@@ -191,8 +191,8 @@ fn stored(c: &Connection, row: Columns) -> Result<Stored> {
 
 /// Adds `rule` to the project `slug` as `by` at `now`, and gives its id,
 /// or why not: the project is unknown or being removed, it holds as many
-/// rules or `log.count` rules as a project may, or a target is no channel
-/// or a channel of another project.
+/// rules, `log.count` rules or span rules as a project may, or a target is
+/// no channel or a channel of another project.
 pub fn add(
     c: &Connection,
     slug: &str,
@@ -231,13 +231,13 @@ pub fn add(
     Ok(Ok(id))
 }
 
-/// The rules of project ?1 that count toward its limits, and the
-/// `log.count` rules among them, through `rules_project`: every rule but
-/// a draft made over MCP, which only such a draft has an expiry. Those
-/// drafts have a limit of their own, so an agent never takes a person's
-/// room.
-pub(super) const COUNTED: &str =
-    "SELECT count(*), count(CASE WHEN kind='log.count' THEN 1 END) FROM rules
+/// The rules of project ?1 that count toward its limits, and among them
+/// the `log.count` rules and the span rules, through `rules_project`:
+/// every rule but a draft made over MCP, which only such a draft has an
+/// expiry. Those drafts have a limit of their own, so an agent never takes
+/// a person's room.
+pub(super) const COUNTED: &str = "SELECT count(*), count(CASE WHEN kind='log.count' THEN 1 END),
+       count(CASE WHEN kind IN ('span.latency', 'span.error_rate') THEN 1 END) FROM rules
      WHERE project_id=?1 AND expires_at IS NULL";
 
 /// Whether `project`, whose slug is `slug`, has room for one more rule of
@@ -247,13 +247,13 @@ fn room(
     (project, slug): (i64, &str),
     kind: super::condition::Kind,
 ) -> Result<std::result::Result<(), String>> {
-    let (rules, log_counts): (i64, i64) = c
+    let (rules, log_counts, spans): (i64, i64, i64) = c
         .prepare_cached(COUNTED)?
-        .query_row([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        .query_row([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(super::room(
         slug,
         usize::try_from(rules)?,
-        usize::try_from(log_counts)?,
+        (usize::try_from(log_counts)?, usize::try_from(spans)?),
         kind,
     ))
 }
@@ -278,8 +278,7 @@ pub fn tellable(
         match owner {
             None => return Ok(Err(format!("no channel {id}"))),
             Some((.., tracker))
-                if kind == super::condition::Kind::LogCount
-                    && (tracker == "github" || tracker == "linear") =>
+                if !kind.has_issue() && (tracker == "github" || tracker == "linear") =>
             {
                 let name = if tracker == "github" {
                     "GitHub"
@@ -287,7 +286,8 @@ pub fn tellable(
                     "Linear"
                 };
                 return Ok(Err(format!(
-                    "channel {id} opens issues in {name}, so it takes rules about issues: log.count has no issue to open"
+                    "channel {id} opens issues in {name}, so it takes rules about issues: {} has no issue to open",
+                    kind.as_str()
                 )));
             }
             Some((Some(of), other, ..)) if of != project => {

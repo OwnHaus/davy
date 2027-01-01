@@ -1,13 +1,14 @@
-//! The evaluator: every [`RULES_EVERY`] one pass reads the `issue.frequency`
-//! and `log.count` rules at one `now`, within its budgets, and sends what
-//! it found to the writer as one job. It never writes itself. See "The
-//! evaluator" and "Budgets" in docs/design.md.
+//! The evaluator: every [`RULES_EVERY`] one pass reads the rules on a
+//! frequency, a log count and the spans at one `now`, within its budgets,
+//! and sends what it found to the writer as one job. It never writes
+//! itself. See "The evaluator" and "Budgets" in docs/design.md.
 
 use super::{
     Condition, Params,
     apply::{Found, Reading},
     frequency::{self, Frequency},
     log_count::{self, LogCount},
+    spans::{self, Spans},
 };
 use crate::{
     compare,
@@ -18,7 +19,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -27,6 +28,8 @@ use std::{
 pub const RULES_EVERY: Duration = Duration::from_secs(60);
 /// What a pass may spend on log reads, all its rules together.
 pub const LOGS_BUDGET: Duration = Duration::from_secs(5);
+/// What a pass may spend on span reads, all its rules together.
+pub const SPANS_BUDGET: Duration = Duration::from_secs(5);
 /// A rule cut this many passes in a row is reported, once.
 pub const CUTS_REPORTED: u32 = 5;
 
@@ -34,21 +37,24 @@ pub const CUTS_REPORTED: u32 = 5;
 pub type Passed = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// What one pass may spend: SQLite reads until `sqlite` says the deadline
-/// passed, and `logs` for every log read together.
+/// passed, `logs` for every log read together and `spans` for every span
+/// read.
 #[derive(Clone)]
 pub struct Budgets {
     pub sqlite: Passed,
     pub logs: Duration,
+    pub spans: Duration,
 }
 
 impl Budgets {
-    /// The budgets of a pass that starts now: [`compare::sqlite::BUDGET`]
-    /// and [`LOGS_BUDGET`].
+    /// The budgets of a pass that starts now: [`compare::sqlite::BUDGET`],
+    /// [`LOGS_BUDGET`] and [`SPANS_BUDGET`].
     #[must_use]
     pub fn start() -> Self {
         Self {
             sqlite: Arc::new(compare::sqlite::deadline(compare::sqlite::BUDGET)),
             logs: LOGS_BUDGET,
+            spans: SPANS_BUDGET,
         }
     }
 }
@@ -64,58 +70,64 @@ pub struct Due {
 }
 
 /// The budget a rule's read spends: SQLite for `issue.frequency`, the
-/// logs for `log.count`. Each turns on its own, so rules that fit one
-/// cannot push the rules of the other out of their turn.
+/// logs for `log.count`, the spans for the span kinds. Each turns on its
+/// own, so rules that fit one cannot push the rules of another out of
+/// their turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
     Sqlite,
     Logs,
+    Spans,
 }
 
 impl Class {
     fn of(condition: &Condition) -> Self {
         match condition {
             Condition::LogCount { .. } => Self::Logs,
+            Condition::Spans { .. } => Self::Spans,
             _ => Self::Sqlite,
         }
     }
 }
 
 /// The evaluator's state between passes: its connection, where the logs
-/// are, for each [`Class`] the live rule and the draft its turns start
-/// after, and each rule's cuts in a row.
+/// and the spans are, for each [`Class`] the live rule and the draft its
+/// turns start after, and each rule's cuts in a row.
 pub struct Evaluator {
     c: Connection,
     logs: PathBuf,
-    after: [Option<i64>; 4],
+    traces: PathBuf,
+    after: [Option<i64>; 6],
     cuts: HashMap<i64, u32>,
 }
 
 impl Evaluator {
     /// An evaluator reading `c`, a read-only connection of its own, and
-    /// the log indexes under `logs`.
+    /// the log and span indexes of the store in `data`.
     #[must_use]
-    pub fn new(c: Connection, logs: PathBuf) -> Self {
+    pub fn new(c: Connection, data: &Path) -> Self {
         Self {
             c,
-            logs,
-            after: [None; 4],
+            logs: crate::logs::dir(data),
+            traces: crate::traces::store::dir(data),
+            after: [None; 6],
             cuts: HashMap::new(),
         }
     }
 
     /// One pass at `now`: each rule due, read within `budgets`, first the
-    /// rules read in SQLite, then the rules read in the logs. In each of
-    /// the two the live rules go first and the drafts get what they left,
-    /// so drafts never delay or cut a live rule. Live rules and drafts
-    /// each start after the rule their turn last stopped at.
+    /// rules read in SQLite, then those read in the logs, then those read
+    /// in the spans. In each of the three the live rules go first and the
+    /// drafts get what they left, so drafts never delay or cut a live
+    /// rule. Live rules and drafts each start after the rule their turn
+    /// last stopped at.
     pub fn pass(&mut self, now: Timestamp, budgets: &Budgets) -> Result<Found> {
         let due = due(&self.c, now)?;
         let mut found = Found {
             at: now,
             rules: Vec::with_capacity(due.len()),
         };
-        for class in [Class::Sqlite, Class::Logs] {
+        for class in [Class::Sqlite, Class::Logs, Class::Spans] {
             let started = Instant::now();
             for draft in [false, true] {
                 let rules: Vec<&Due> = due
@@ -127,6 +139,8 @@ impl Evaluator {
                     (Class::Sqlite, true) => 1,
                     (Class::Logs, false) => 2,
                     (Class::Logs, true) => 3,
+                    (Class::Spans, false) => 4,
+                    (Class::Spans, true) => 5,
                 };
                 self.turn(turn, &rules, (now, budgets, started), &mut found);
             }
@@ -140,7 +154,7 @@ impl Evaluator {
     /// The next turn starts after the last rule read before the first
     /// cut, or after the first rule tried when that one is cut, so a rule
     /// whose read alone does not fit the budget cannot hold every turn at
-    /// itself. A log read gets what is left of the budget since
+    /// itself. A log or span read gets what is left of its budget since
     /// `started`, the start of the class's live turn. A rule whose read
     /// failed is left out of what the pass found, with a warning.
     fn turn(
@@ -154,8 +168,7 @@ impl Evaluator {
         let start = rules.iter().position(|r| Some(r.id) > after).unwrap_or(0);
         let mut cut = false;
         for (n, rule) in rules[start..].iter().chain(&rules[..start]).enumerate() {
-            let logs = budgets.logs.saturating_sub(started.elapsed());
-            let reading = match self.read(rule, now, &budgets.sqlite, logs) {
+            let reading = match self.read(rule, now, budgets, started.elapsed()) {
                 Ok(reading) => reading,
                 Err(e) => {
                     crate::self_report::warn(
@@ -187,15 +200,15 @@ impl Evaluator {
         }
     }
 
-    /// Reads `rule` at `now`: SQLite until `sqlite` says the deadline
-    /// passed, the logs for `logs` at most. An error of the log index
-    /// counts as a cut read, as it proves nothing either way.
+    /// Reads `rule` at `now` within `budgets`, of which the rules of its
+    /// class read before it took `spent`. An error of the log or the span
+    /// index counts as a cut read, as it proves nothing either way.
     fn read(
         &mut self,
         rule: &Due,
         now: Timestamp,
-        sqlite: &Passed,
-        logs: Duration,
+        budgets: &Budgets,
+        spent: Duration,
     ) -> Result<Reading> {
         Ok(match &rule.condition {
             Condition::IssueFrequency {
@@ -208,7 +221,7 @@ impl Evaluator {
                     window_ms: window.ms(),
                     level: *level,
                 };
-                let passed = Arc::clone(sqlite);
+                let passed = Arc::clone(&budgets.sqlite);
                 compare::sqlite::within(
                     &mut self.c,
                     move || passed(),
@@ -220,9 +233,22 @@ impl Evaluator {
                 let Some(count) = log_count(&rule.condition) else {
                     return Ok(Reading::Cut);
                 };
-                match log_count::read(&self.logs, rule.project, &count, now, logs) {
-                    Ok(log_count::Read::Counted(n)) => Reading::Logs(n),
+                let left = budgets.logs.saturating_sub(spent);
+                match log_count::read(&self.logs, rule.project, &count, now, left) {
+                    Ok(log_count::Read::Counted(n)) => Reading::Rule(n),
                     Ok(log_count::Read::Cut { .. }) | Err(_) => Reading::Cut,
+                }
+            }
+            Condition::Spans { .. } => {
+                let Some(asked) = Spans::of(&rule.condition) else {
+                    return Ok(Reading::Cut);
+                };
+                let left = budgets.spans.saturating_sub(spent);
+                match spans::read(&self.traces, rule.project, &asked, now, left) {
+                    Ok(read) if read.unscanned_to_ns.is_none() => {
+                        Reading::Rule(asked.counted(&read))
+                    }
+                    Ok(_) | Err(_) => Reading::Cut,
                 }
             }
             Condition::IssueNew(_) | Condition::IssueRegressed(_) => Reading::Cut,
@@ -268,8 +294,8 @@ pub fn log_count(condition: &Condition) -> Option<LogCount> {
     }
 }
 
-/// The rules a pass reads at `now`, by id: of the two kinds read by count,
-/// not paused, not a draft past its expiry and not of a project being
+/// The rules a pass reads at `now`, by id: of the kinds read by count, not
+/// paused, not a draft past its expiry and not of a project being
 /// removed. A rule whose stored text Davy cannot read is left out with a
 /// warning, as the writer leaves it out.
 pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
@@ -302,7 +328,7 @@ pub fn due(c: &Connection, now: Timestamp) -> Result<Vec<Due>> {
 
 /// The rules [`due`] reads.
 pub(crate) const DUE: &str = "SELECT id, project_id, kind, condition, state='draft' FROM rules
-     WHERE kind IN ('issue.frequency', 'log.count') AND state IN ('draft', 'live')
+     WHERE kind IN ('issue.frequency', 'log.count', 'span.latency', 'span.error_rate') AND state IN ('draft', 'live')
        AND (expires_at IS NULL OR expires_at>?1)
        AND project_id NOT IN (SELECT id FROM removed_projects)
      ORDER BY id";
@@ -412,10 +438,7 @@ fn reopen(open: &Open, e: &tokio::task::JoinError, panics: u32) -> Option<Evalua
 
 /// Spawns the evaluator of the store in `data`. With no live rule a pass
 /// reads the rules and sends nothing.
-pub fn spawn(
-    data: &std::path::Path,
-    sender: &store::Sender,
-) -> Result<tokio::task::JoinHandle<()>> {
+pub fn spawn(data: &Path, sender: &store::Sender) -> Result<tokio::task::JoinHandle<()>> {
     let open = opener(data.to_path_buf());
     let ev = open()?;
     Ok(tokio::spawn(run(
@@ -428,14 +451,9 @@ pub fn spawn(
 }
 
 /// Opens an evaluator of the store in `data`: a read-only connection of
-/// its own and the log indexes.
+/// its own and the log and span indexes.
 pub fn opener(data: PathBuf) -> Open {
-    Box::new(move || {
-        Ok(Evaluator::new(
-            crate::query::open(&data)?,
-            crate::logs::dir(&data),
-        ))
-    })
+    Box::new(move || Ok(Evaluator::new(crate::query::open(&data)?, &data)))
 }
 
 #[cfg(test)]

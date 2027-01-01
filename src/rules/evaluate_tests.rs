@@ -1,11 +1,14 @@
 use super::*;
 use crate::rules::{
     Params, State, apply,
-    fixture::{HOUR, MINUTE, events, fill, frequency, issue, number, on, plan, rule},
+    fixture::{
+        HOUR, MINUTE, events, fill, frequency, issue, number, on, plan, requests, rule, spans,
+    },
 };
 use crate::self_report::{self, Sink};
 use crate::store::Write;
 use crate::test_support::scratch;
+use crate::traces::view::fixture::write;
 use std::path::Path;
 
 const NOW: i64 = HOUR + 40 * MINUTE;
@@ -20,7 +23,7 @@ fn data(name: &str) -> (PathBuf, Connection) {
 }
 
 fn evaluator(dir: &Path) -> Evaluator {
-    Evaluator::new(crate::query::open(dir).unwrap(), crate::logs::dir(dir))
+    Evaluator::new(crate::query::open(dir).unwrap(), dir)
 }
 
 /// Budgets that never run out.
@@ -28,6 +31,7 @@ fn ample() -> Budgets {
     Budgets {
         sqlite: Arc::new(|| false),
         logs: Duration::from_secs(60),
+        spans: Duration::from_secs(60),
     }
 }
 
@@ -36,6 +40,7 @@ fn spent() -> Budgets {
     Budgets {
         sqlite: Arc::new(|| true),
         logs: Duration::ZERO,
+        spans: Duration::ZERO,
     }
 }
 
@@ -98,7 +103,7 @@ fn a_pass_reads_the_counted_rules_that_are_not_paused() {
             rules: vec![
                 (frequent, Reading::Frequency(over.clone())),
                 (draft, Reading::Frequency(over)),
-                (counted, Reading::Logs(0)),
+                (counted, Reading::Rule(0)),
             ],
         }
     );
@@ -129,13 +134,14 @@ fn a_zero_budget_changes_nothing_and_sets_cut_at() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Budgets whose SQLite deadline passes after `n` reads, and whose log
-/// budget does not run out.
+/// Budgets whose SQLite deadline passes after `n` reads, and whose log and
+/// span budgets do not run out.
 fn fits(n: usize) -> Budgets {
     let asked = std::sync::atomic::AtomicUsize::new(0);
     Budgets {
         sqlite: Arc::new(move || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= n),
         logs: Duration::from_secs(60),
+        spans: Duration::from_secs(60),
     }
 }
 
@@ -180,6 +186,7 @@ fn each_kind_turns_on_its_own_from_where_its_last_turn_stopped() {
     let sqlite_only = Budgets {
         sqlite: Arc::new(|| false),
         logs: Duration::ZERO,
+        spans: Duration::ZERO,
     };
     let found = ev.pass(NOW, &sqlite_only).unwrap();
     assert_eq!(
@@ -249,6 +256,56 @@ fn log_rules_that_fit_do_not_push_frequency_rules_out_of_their_turn() {
         .collect();
     assert_eq!(read.len(), 22);
     assert!(counted.iter().all(|id| read.contains(id)), "{read:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_pass_reads_the_span_rules_and_a_cut_one_proves_nothing() {
+    let (dir, c) = data("rules-spans");
+    // 19 requests of 100 ms and one of 900 ms, 2 of them failed.
+    write(&dir, requests(1, NOW - MINUTE, 20, 2));
+    let slow = rule(&c, "span.latency", spans(100, 20), &[1], State::Live);
+    let failing = rule(&c, "span.error_rate", spans(10, 20), &[1], State::Draft);
+    let too_few = rule(&c, "span.error_rate", spans(10, 21), &[1], State::Live);
+    let mut ev = evaluator(&dir);
+    let found = ev.pass(NOW, &ample()).unwrap();
+    // The live rules go first.
+    assert_eq!(
+        found.rules,
+        [
+            (slow, Reading::Rule(100)),
+            (too_few, Reading::Rule(0)),
+            (failing, Reading::Rule(10)),
+        ]
+    );
+    let only_spans_spent = Budgets {
+        spans: Duration::ZERO,
+        ..ample()
+    };
+    let found = ev.pass(NOW, &only_spans_spent).unwrap();
+    assert_eq!(
+        order(&found),
+        [(slow, true), (too_few, true), (failing, true)]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_span_rule_closes_after_its_hold_once_its_service_falls_silent() {
+    let (dir, c) = data("rules-spans-silent");
+    write(&dir, requests(1, NOW - MINUTE, 20, 2));
+    let id = rule(&c, "span.error_rate", spans(10, 20), &[1], State::Live);
+    let mut ev = evaluator(&dir);
+    for at in [0, 10, 19, 20] {
+        let found = ev.pass(NOW + at * MINUTE, &ample()).unwrap();
+        apply::apply(&c, &found, Some(&on())).unwrap();
+        let open = "SELECT count(*) FROM rule_firings WHERE closed_at IS NULL";
+        // Under the threshold from 10 on, and the hold is the window of 10
+        // min.
+        assert_eq!(number(&c, open), i64::from(at < 20), "{at}");
+    }
+    let value = format!("SELECT value FROM rule_firings WHERE rule_id={id}");
+    assert_eq!(number(&c, &value), 10);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

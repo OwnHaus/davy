@@ -60,11 +60,11 @@ fn each_kind_reads_its_parameters() {
 }
 
 #[test]
-fn an_unknown_kind_is_refused_with_the_four_named() {
+fn an_unknown_kind_is_refused_with_the_six_named() {
     assert_eq!(
         Condition::parse("issue.users", Params::default()),
         Err(
-            "a rule's kind is issue.new, issue.regressed, issue.frequency or log.count, and got \"issue.users\""
+            "a rule's kind is issue.new, issue.regressed, issue.frequency, log.count, span.latency or span.error_rate, and got \"issue.users\""
                 .into()
         )
     );
@@ -107,6 +107,21 @@ fn a_parameter_the_kind_does_not_take_is_refused() {
             "log.count",
             json!({"threshold": 5, "window": "5m", "environment": "production"}),
             "log.count takes threshold, window, query, level and pattern, and no environment",
+        ),
+        (
+            "log.count",
+            json!({"threshold": 5, "window": "5m", "min_spans": 5}),
+            "log.count takes threshold, window, query, level and pattern, and no min_spans",
+        ),
+        (
+            "span.latency",
+            json!({"threshold": 5, "window": "5m", "level": "error"}),
+            "span.latency takes threshold, window, query and min_spans, and no level",
+        ),
+        (
+            "span.error_rate",
+            json!({"threshold": 5, "window": "5m", "environment": "production"}),
+            "span.error_rate takes threshold, window, query and min_spans, and no environment",
         ),
     ];
     for (kind, v, says) in cases {
@@ -314,6 +329,87 @@ fn a_log_query_is_refused_with_the_parsers_text() {
 }
 
 #[test]
+fn a_span_rule_holds_its_limits() {
+    let spans = |kind: &str, v: serde_json::Value| {
+        let mut all = json!({"threshold": 5, "window": "5m"});
+        for (k, v) in v.as_object().unwrap() {
+            all[k] = v.clone();
+        }
+        parse(kind, all)
+    };
+    for (kind, n, says) in [
+        (
+            "span.latency",
+            0,
+            "span.latency takes a threshold of 1 to 600000, and got 0",
+        ),
+        (
+            "span.latency",
+            600_001,
+            "span.latency takes a threshold of 1 to 600000, and got 600001",
+        ),
+        (
+            "span.error_rate",
+            0,
+            "span.error_rate takes a threshold of 1 to 100, and got 0",
+        ),
+        (
+            "span.error_rate",
+            101,
+            "span.error_rate takes a threshold of 1 to 100, and got 101",
+        ),
+    ] {
+        assert_eq!(spans(kind, json!({"threshold": n})), Err(says.into()));
+    }
+    for (kind, n) in [
+        ("span.latency", 1),
+        ("span.latency", 600_000),
+        ("span.error_rate", 1),
+        ("span.error_rate", 100),
+    ] {
+        assert!(spans(kind, json!({"threshold": n})).is_ok(), "{kind} {n}");
+    }
+    assert!(spans("span.latency", json!({"window": "1h"})).is_ok());
+    for n in [0, 1_000_001] {
+        assert_eq!(
+            spans("span.latency", json!({"min_spans": n})),
+            Err(format!("min_spans takes 1 to 1000000, and got {n}"))
+        );
+    }
+    for (v, says) in [
+        (
+            json!({"window": "2h"}),
+            "a window takes 1m to 1h, and got 2h",
+        ),
+        (
+            json!({"query": " "}),
+            "the query is empty: leave it out to read every span",
+        ),
+        (
+            json!({"query": "a".repeat(1_001)}),
+            "the query has at most 1000 characters",
+        ),
+    ] {
+        assert_eq!(spans("span.error_rate", v), Err(says.into()));
+    }
+    assert!(
+        spans("span.error_rate", json!({"query": "service:api AND"}))
+            .unwrap_err()
+            .starts_with("invalid query \"service:api AND\": ")
+    );
+    assert_eq!(
+        spans("span.latency", json!({})),
+        Ok(Condition::Spans {
+            measure: Measure::Latency,
+            threshold: 5,
+            window: window(5),
+            query: None,
+            min_spans: 20,
+        })
+    );
+}
+
+#[test]
 fn a_pattern_is_12_hex_digits_or_other() {
     let counted = |p: &str| {
         parse(
@@ -363,6 +459,14 @@ fn a_condition_gives_back_the_parameters_that_make_it() {
         (
             "log.count",
             json!({"threshold": 1, "window": "1h", "pattern": "other"}),
+        ),
+        (
+            "span.latency",
+            json!({"threshold": 500, "window": "10m", "query": "segment:true", "min_spans": 50}),
+        ),
+        (
+            "span.error_rate",
+            json!({"threshold": 5, "window": "1h", "min_spans": 20}),
         ),
     ];
     for (kind, v) in cases {

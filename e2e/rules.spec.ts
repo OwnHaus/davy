@@ -5,8 +5,8 @@ import { expect, test, type Page } from "@playwright/test";
 // The rules pages, on what e2e/run.sh seeded: the project shop with two
 // webhook channels to a closed local port and a GitHub one, the draft
 // "new errors" that fired on shop's two issues, the paused "checkout
-// storm" and the draft log.count rule "timeouts in logs", and the empty
-// project kiosk.
+// storm", the draft log.count rule "timeouts in logs" and the draft
+// span.latency rule "slow requests", and the empty project kiosk.
 //
 // Nothing here reaches GitHub: the browser's request to open a ticket is
 // answered in the browser, and so is the ticket the issue page then shows.
@@ -74,7 +74,7 @@ test("the rules pages list, explain and change rules, and the issue page opens a
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Rules");
     await expect(page).toHaveTitle("Rules - Davy");
     const rows = page.locator("table.rules tbody tr");
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(4);
     await expect(rows.nth(0)).toContainText("new errors");
     await expect(rows.nth(0)).toContainText("a new issue opens with an event of level error or above");
     await expect(rows.nth(0)).toContainText("draft by cli");
@@ -82,6 +82,7 @@ test("the rules pages list, explain and change rules, and the issue page opens a
     await expect(rows.nth(1)).toContainText("checkout storm");
     await expect(rows.nth(1)).toContainText("paused");
     await expect(rows.nth(2)).toContainText('at least 50 logs match "timeout" within 5 min');
+    await expect(rows.nth(3)).toContainText('the p95 of the spans that match "segment:true" is at least 500 ms within 10 min, with 20 or more spans');
     await noAxeViolations(page, "the list of rules", "rules");
   });
 
@@ -137,6 +138,18 @@ test("the rules pages list, explain and change rules, and the issue page opens a
     await expect(said).toBeVisible();
     await expect(said, "focus waits on what the change said, as its button is gone").toBeFocused();
     await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
+  });
+
+  await test.step("a rule on spans is offered no GitHub or Linear channel", async () => {
+    await page.goto(`${URL}/ui/rules`);
+    await page.getByRole("link", { name: "slow requests" }).click();
+    await page.getByRole("button", { name: "Make live" }).click();
+    const dialog = page.getByRole("dialog", { name: "Make this rule live" });
+    await expect(dialog).toContainText("is at least 500 ms within 10 min");
+    await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+    await expect(dialog).not.toContainText("GitHub");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
   });
 
   await test.step("a log count is offered no GitHub or Linear channel", async () => {

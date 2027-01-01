@@ -2,7 +2,7 @@
 //! completes and sends, and the resolves that pausing a rule owes. See
 //! "PagerDuty" in docs/design.md.
 
-use super::{Failed, Kind, Notice, Secret, Sent, store};
+use super::{Failed, Kind, Notice, Secret, Sent, fired::Subject, store};
 use crate::{event::Timestamp, text};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _};
@@ -111,9 +111,10 @@ pub(super) fn stored(
             f.rule.severity.as_str(),
             Some(Link {
                 href: f.link.clone(),
-                text: match f.subject.issue() {
-                    Some(issue) => format!("Issue {} in Davy", issue.id),
-                    None => "Logs in Davy".to_owned(),
+                text: match (&f.subject, f.subject.issue()) {
+                    (_, Some(issue)) => format!("Issue {} in Davy", issue.id),
+                    (Subject::Spans(_), None) => "Rule in Davy".to_owned(),
+                    (_, None) => "Logs in Davy".to_owned(),
                 },
             }),
         ),

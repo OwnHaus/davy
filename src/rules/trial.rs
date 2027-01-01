@@ -1,14 +1,15 @@
 //! What the evaluator would read of a rule now, sending and storing
-//! nothing: the answer of `davy rule test`, and of `rule_test` once the
-//! MCP tools come. See "MCP tools" and "CLI" under "Alert rules and
-//! integrations" in docs/design.md.
+//! nothing: the answer of `davy rule test` and of `rule_test`. See "MCP
+//! tools" and "CLI" under "Alert rules and integrations" in
+//! docs/design.md.
 
 use super::{
     Condition, EventFilter, Severity,
-    apply::logs_link,
+    apply::{logs_link, own, rule_link},
     evaluate::{Budgets, log_count},
     frequency::{self, Frequency},
     log_count::Read as LogRead,
+    spans::{self, Spans},
     words,
 };
 use crate::{
@@ -38,20 +39,24 @@ pub struct Trial {
     pub in_words: String,
     pub now: String,
     pub would_fire: bool,
-    /// The number read: the logs counted, or the highest count of an
-    /// issue.
+    /// The number read: the logs counted, the highest count of an issue,
+    /// the p95 of the spans in milliseconds or the percent of them that
+    /// failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u32>,
+    /// The spans the number of a span rule comes from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spans: Option<u64>,
     /// The issues that would fire, the newest first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issues: Option<Vec<Matched>>,
     /// The issues with the highest counts under the threshold.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub near: Option<Vec<Matched>>,
-    /// The logs up to this time were not wholly read in the budget, so
-    /// `value` counts fewer than there are.
+    /// The logs or spans up to this time were not wholly read in the
+    /// budget, so `value` is of fewer than there are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unscanned_to: Option<String>,
     /// The text a chat channel would get, about the first issue listed or
@@ -79,12 +84,12 @@ pub struct Tried<'a> {
     pub condition: &'a Condition,
 }
 
-/// Tests `tried` at `now` against `c` and the logs under `logs`, within
-/// `budgets`. Links start at `base`. An issue read that runs out of its
-/// budget is refused, as a part of it would say nothing.
+/// Tests `tried` at `now` against `c` and the logs and spans of the store
+/// in `data`, within `budgets`. Links start at `base`. An issue read that
+/// runs out of its budget is refused, as a part of it would say nothing.
 pub fn run(
     c: &mut Connection,
-    logs: &Path,
+    data: &Path,
     tried: &Tried,
     (base, now): (&str, Timestamp),
     budgets: &Budgets,
@@ -95,6 +100,7 @@ pub fn run(
         would_fire: false,
         value: None,
         threshold: None,
+        spans: None,
         issues: None,
         near: None,
         unscanned_to: None,
@@ -128,14 +134,25 @@ pub fn run(
             };
             frequent(c, tried, f, now, budgets, &mut trial)?
         }
+        Condition::Spans {
+            threshold, window, ..
+        } => {
+            let Some(asked) = Spans::of(tried.condition) else {
+                anyhow::bail!("a span rule has a span search");
+            };
+            let value = spanned(data, tried, &asked, *threshold, (now, budgets), &mut trial)?;
+            let firing = Firing::counted(0, (value, *threshold, window.minutes()), now, None);
+            Some((firing, own(tried.condition)))
+        }
         Condition::LogCount {
             threshold, window, ..
         } => {
             let Some(count) = log_count(tried.condition) else {
                 anyhow::bail!("a log.count rule has a log search");
             };
+            let dir = crate::logs::dir(data);
             let (value, unscanned) =
-                match super::log_count::read(logs, tried.project.0, &count, now, budgets.logs)? {
+                match super::log_count::read(&dir, tried.project.0, &count, now, budgets.logs)? {
                     LogRead::Counted(n) => (n, None),
                     LogRead::Cut {
                         partial,
@@ -148,7 +165,7 @@ pub fn run(
             trial.unscanned_to = unscanned;
             let minutes = window.minutes();
             let firing = Firing::counted(0, (value, *threshold, minutes), now, None);
-            Some((firing, Subject::Logs))
+            Some((firing, own(tried.condition)))
         }
     };
     trial.notice = firing.map(|(firing, subject)| {
@@ -156,6 +173,27 @@ pub fn run(
         Notice::RuleFired(Box::new(fired)).chat(Some(tried.project.1), now)
     });
     Ok(trial)
+}
+
+/// Fills `trial` with what `asked`, the read of a span rule, gives, and
+/// returns its number, which fires at `threshold`.
+fn spanned(
+    data: &Path,
+    tried: &Tried,
+    asked: &Spans,
+    threshold: u32,
+    (now, budgets): (Timestamp, &Budgets),
+    trial: &mut Trial,
+) -> Result<i64> {
+    let dir = crate::traces::store::dir(data);
+    let read = spans::read(&dir, tried.project.0, asked, now, budgets.spans)?;
+    trial.value = Some(read.value);
+    trial.threshold = Some(threshold);
+    trial.spans = Some(read.spans);
+    trial.would_fire =
+        read.unscanned_to_ns.is_none() && asked.counted(&read) >= i64::from(threshold);
+    trial.unscanned_to = read.unscanned_to_ns.map(time::rfc3339);
+    Ok(read.value)
 }
 
 /// Fills `trial` with what a frequency read of `tried` gives, with every
@@ -281,6 +319,9 @@ fn fired(tried: &Tried, (base, now): (&str, Timestamp), firing: Firing, subject:
                 (now - window.ms(), now),
             ),
         ),
+        (Subject::Spans(_), Condition::Spans { query, .. }) => {
+            (query.clone(), rule_link(base, tried.id))
+        }
         (subject, _) => (
             None,
             format!("{base}/ui/issues/{}", subject.issue().map_or(0, |i| i.id)),

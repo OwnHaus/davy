@@ -62,6 +62,16 @@ fn each_kind_is_said_in_words() {
             json!({"threshold": 300, "window": "1m", "pattern": "3f9a1c2e5b7d", "level": "warn"}),
             "at least 300 logs of level warn or above of pattern 3f9a1c2e5b7d arrive within 1 min",
         ),
+        (
+            "span.latency",
+            json!({"threshold": 500, "window": "10m", "query": "service:\"api\""}),
+            "the p95 of the spans that match \"service:\\\"api\\\"\" is at least 500 ms within 10 min, with 20 or more spans",
+        ),
+        (
+            "span.error_rate",
+            json!({"threshold": 5, "window": "1h", "min_spans": 100}),
+            "at least 5% of all spans failed within 1 h, with 100 or more spans",
+        ),
     ];
     for (kind, v, said) in cases {
         assert_eq!(words(kind, v), said);
