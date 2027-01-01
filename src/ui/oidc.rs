@@ -292,7 +292,21 @@ async fn callback(
         let logout = Change::Logout {
             session: secret.hash(),
         };
-        write(&local.writes, logout).await?.map_err(internal)?;
+        // No cookie names the session, so no one can use it, and it ends
+        // with its 12 hours: the browser gets the login page either way.
+        let kept = match write(&local.writes, logout).await {
+            Ok(Ok(())) => None,
+            Ok(Err(why)) => Some(why),
+            Err(refusal) => Some(refusal.message),
+        };
+        if let Some(why) = kept {
+            crate::self_report::warn(
+                "oidc",
+                format_args!(
+                    "the session of a sign-in from {client} that a logout ended could not be deleted: {why}"
+                ),
+            );
+        }
         return refused(sso, &Failure::Ended, client);
     }
     crate::self_report::info(

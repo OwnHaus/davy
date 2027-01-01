@@ -58,6 +58,8 @@ pub(crate) struct Provider {
     pub no_kid: bool,
     /// Merged into the next token's claims; `null` removes a claim.
     pub claims: Map<String, Value>,
+    /// Claims each token holds as a literal `null`, set after the changes.
+    pub nulls: Vec<&'static str>,
     /// Merged into the next token's claims after it is signed.
     pub after_signing: Map<String, Value>,
     /// Replaces the discovery document.
@@ -119,6 +121,7 @@ impl Fake {
             kid: None,
             no_kid: false,
             claims: Map::new(),
+            nulls: Vec::new(),
             after_signing: Map::new(),
             document: None,
             keys_padding: 0,
@@ -231,6 +234,7 @@ impl Provider {
         .unwrap()
         .clone();
         merge(&mut claims, &self.claims);
+        self.set_nulls(&mut claims);
         let signed = self.signed(&Value::Object(claims.clone()), &json!("JWT"));
         if self.after_signing.is_empty() {
             return signed;
@@ -258,7 +262,14 @@ impl Provider {
         .unwrap()
         .clone();
         merge(&mut claims, changes.as_object().unwrap());
+        self.set_nulls(&mut claims);
         self.signed(&Value::Object(claims), &self.logout_typ)
+    }
+
+    fn set_nulls(&self, claims: &mut Map<String, Value>) {
+        for name in &self.nulls {
+            claims.insert((*name).to_owned(), Value::Null);
+        }
     }
 
     fn signed(&self, claims: &Value, typ: &Value) -> String {

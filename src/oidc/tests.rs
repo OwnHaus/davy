@@ -197,6 +197,41 @@ async fn a_token_issued_in_the_future_or_long_ago_is_refused() {
 }
 
 #[tokio::test]
+async fn an_nbf_that_is_not_a_number_is_refused() {
+    let t = t().await;
+    for nbf in [json!("0"), json!(true), json!({})] {
+        let r = t.sign_in_claiming(json!({"nbf": nbf})).await;
+        assert!(
+            matches!(&r, Err(Failure::Token(why)) if why == "nbf is not a number"),
+            "{nbf}: {r:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_optional_claim_that_is_null_counts_as_absent() {
+    let t = t().await;
+    for name in ["sid", "azp", "nbf"] {
+        t.fake.with(|p| p.nulls = vec![name]);
+        let who = t.sign_in().await;
+        assert!(
+            matches!(&who, Ok(who) if who.sid.is_none()),
+            "{name}: {who:?}"
+        );
+    }
+    t.fake.with(|p| p.nulls = vec!["azp"]);
+    let several = json!({"aud": [CLIENT_ID, "another-client"]});
+    refused_token(&t.sign_in_claiming(several).await);
+}
+
+#[tokio::test]
+async fn a_nonce_that_is_null_is_refused() {
+    let t = t().await;
+    t.fake.with(|p| p.nulls = vec!["nonce"]);
+    refused_token(&t.sign_in().await);
+}
+
+#[tokio::test]
 async fn a_clock_off_by_less_than_a_minute_still_signs_in() {
     let t = t().await;
     t.davy_off_by(-45_000);

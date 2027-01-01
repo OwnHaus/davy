@@ -138,6 +138,8 @@ async fn a_logout_token_that_breaks_a_rule_is_refused() {
             json!({"aud": [CLIENT_ID, "another-client"]}),
         ),
         ("not before the future", json!({"nbf": now + 120})),
+        ("an nbf that is a string", json!({"nbf": now.to_string()})),
+        ("an nbf that is no number", json!({"nbf": true})),
         ("no exp", json!({"exp": null})),
         ("no iat", json!({"iat": null})),
         ("a jti of 256 characters", json!({"jti": "j".repeat(256)})),
@@ -222,6 +224,40 @@ async fn a_logout_token_of_each_allowed_shape_is_taken() {
     for changes in claims {
         let r = s.logout(&token(&fake, &changes)).await;
         assert_eq!(r.status, 200, "{changes}");
+    }
+}
+
+#[tokio::test]
+async fn a_logout_token_whose_optional_claims_are_null_is_taken() {
+    let (s, fake) = sso(|_| {}).await;
+    let cases = [
+        ("sid", json!({})),
+        ("azp", json!({})),
+        ("nbf", json!({})),
+        ("sub", json!({"sid": "sid-1"})),
+    ];
+    for (null, changes) in cases {
+        let signed = fake.with(|p| {
+            p.nulls = vec![null];
+            p.logout_token(&changes)
+        });
+        assert_eq!(s.logout(&signed).await.status, 200, "{null} is null");
+    }
+}
+
+#[tokio::test]
+async fn a_logout_token_with_a_null_nonce_or_only_null_subjects_is_refused() {
+    let (s, fake) = sso(|_| {}).await;
+    let cases = [
+        ("a nonce that is null", vec!["nonce"]),
+        ("sub and sid that are null", vec!["sub", "sid"]),
+    ];
+    for (case, nulls) in cases {
+        let signed = fake.with(|p| {
+            p.nulls = nulls;
+            p.logout_token(&json!({}))
+        });
+        refused(&s.logout(&signed).await, case);
     }
 }
 
@@ -446,6 +482,49 @@ async fn an_unknown_kid_fetches_the_keys_again_once_per_30_seconds() {
     skew.store(60_000, Ordering::Relaxed);
     refused(&s.logout(&unknown).await, "an unknown kid after a fetch");
     assert_eq!(fake.with(|p| p.key_fetches), 3);
+}
+
+#[tokio::test]
+async fn a_key_the_provider_dropped_stops_signing_logouts_within_the_hour() {
+    let (s, fake, skew) = walled().await;
+    assert_eq!(s.logout(&token(&fake, &json!({}))).await.status, 200);
+    fake.with(|p| {
+        p.published = vec!["rsa-2".to_owned()];
+        p.skew_s = 61 * 60;
+    });
+    skew.store(61 * 60 * 1000, Ordering::Relaxed);
+    let dropped = token(&fake, &json!({}));
+    refused(&s.logout(&dropped).await, "a dropped key after an hour");
+    assert_eq!(fake.with(|p| p.key_fetches), 2);
+}
+
+#[tokio::test]
+async fn keys_older_than_an_hour_sign_no_logout_while_their_fetch_fails() {
+    let (s, fake, skew) = walled().await;
+    assert_eq!(s.logout(&token(&fake, &json!({}))).await.status, 200);
+    fake.with(|p| {
+        p.keys_padding = 256 * 1024;
+        p.skew_s = 61 * 60;
+    });
+    skew.store(61 * 60 * 1000, Ordering::Relaxed);
+    let first = token(&fake, &json!({}));
+    later(&s.logout(&first).await, "30", "the fetch fails");
+    let again = token(&fake, &json!({}));
+    later(&s.logout(&again).await, "30", "before the next fetch");
+    assert_eq!(fake.with(|p| p.key_fetches), 2);
+}
+
+#[tokio::test]
+async fn a_logout_token_without_kid_is_refused_when_two_cached_keys_fit() {
+    let (s, fake) = sso(|_| {}).await;
+    fake.with(|p| p.published.push("rsa-2".to_owned()));
+    assert_eq!(s.logout(&token(&fake, &json!({}))).await.status, 200);
+    let bare = fake.with(|p| {
+        p.no_kid = true;
+        p.logout_token(&json!({}))
+    });
+    refused(&s.logout(&bare).await, "no kid and two RSA keys");
+    assert_eq!(fake.with(|p| p.key_fetches), 1);
 }
 
 #[tokio::test]

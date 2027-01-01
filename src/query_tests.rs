@@ -214,6 +214,30 @@ fn password_session_and_invite_hashes_read_as_null() {
 }
 
 #[test]
+fn the_session_id_of_the_provider_reads_as_null() {
+    use crate::accounts::{Email, Secret, store as accounts};
+    let (data, _) = store_with_one_event();
+    let w = store::open(&data).unwrap();
+    let ann = Email::parse("ann@example.com").unwrap();
+    let invite = Secret::random().unwrap().hash();
+    accounts::add(&w, &ann, &invite, 0).unwrap().unwrap();
+    let welcome = accounts::Change::Welcome {
+        invite,
+        password: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
+        session: Secret::random().unwrap().hash(),
+        at: 0,
+    };
+    assert_eq!(accounts::apply(&w, &welcome).unwrap(), Ok(()));
+    w.execute_batch("UPDATE sessions SET sid = zeroblob(32)")
+        .unwrap();
+    let c = open(&data).unwrap();
+    let r = run(&c, "SELECT sid, length(sid) FROM sessions").unwrap();
+    assert_eq!(r.rows, [vec![Value::Null, Value::Null]]);
+    let r = run(&c, "SELECT count(*) FROM sessions WHERE sid IS NOT NULL").unwrap();
+    assert_eq!(r.rows, [vec![json!(0)]]);
+}
+
+#[test]
 fn a_value_over_16_mib_is_refused() {
     let (_data, c) = store_with_one_event();
     let e = run(&c, "SELECT length(hex(zeroblob(400000000)))").unwrap_err();

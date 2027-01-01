@@ -402,23 +402,38 @@ async fn roles_from_another_issuer_do_not_count() {
     let (s, fake) = sso(mapped).await;
     s.invite(EMAIL, time::now_ms());
     let session = s.holding(&fake, &["admin"]).await;
+    let set_issuer = |issuer: &str| {
+        let hash = crate::accounts::sso::issuer_hash(issuer);
+        s.db.execute("UPDATE sessions SET roles_issuer=?1", [hash.as_slice()])
+            .unwrap();
+    };
+    set_issuer("https://login.example.com");
+    assert_eq!(
+        s.me(&session).await,
+        (401, json!({"error": "log in first"}))
+    );
+    set_issuer(&fake.issuer);
+    assert_eq!(
+        s.me(&session).await,
+        (200, json!({"email": EMAIL, "level": "full"}))
+    );
+}
+
+#[tokio::test]
+async fn a_start_with_another_issuer_ends_a_session_with_roles_of_a_person_linked_to_both() {
+    let (s, fake) = sso(mapped).await;
+    s.invite(EMAIL, time::now_ms());
+    let session = s.holding(&fake, &["viewer"]).await;
     let other = Fake::start().await;
-    // The person is linked to the new issuer too, so the start keeps the
-    // session and only its roles' issuer can end it.
     s.db.execute(
         "INSERT INTO identities(user_id,issuer,subject,created_at) SELECT id,?1,'other',0 FROM users",
         [&other.issuer],
     )
     .unwrap();
-    let restarted = s.restarted(&other, mapped);
+    let restarted = s.restarted(&other, |_| {});
     assert_eq!(
         restarted.me(&session).await,
         (401, json!({"error": "log in first"}))
-    );
-    let back = s.restarted(&fake, mapped);
-    assert_eq!(
-        back.me(&session).await,
-        (200, json!({"email": EMAIL, "level": "full"}))
     );
 }
 

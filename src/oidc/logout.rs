@@ -76,7 +76,7 @@ pub fn check(claims: &Map<String, Value>, expect: &Expect) -> Result<Logout, Str
         return Err("events has no back-channel logout event".to_owned());
     }
     let named = |name: &str| match claims.get(name) {
-        None => Ok(None),
+        None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if id_token::fits(s) => Ok(Some(s.clone())),
         Some(_) => Err(format!("{name} is not a string of 1 to 255 characters")),
     };

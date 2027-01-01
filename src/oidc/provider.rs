@@ -10,6 +10,7 @@ use super::{
     logout::{self, Logout, Refused},
 };
 use crate::net::{Client, Reach};
+use jsonwebtoken::Algorithm;
 use reqwest::Method;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Semaphore};
@@ -26,11 +27,14 @@ const EXCHANGES: usize = 4;
 /// How many logout tokens are checked at once. Anyone can post one, and
 /// each costs a signature check.
 const LOGOUT_CHECKS: usize = 4;
-/// How many logout tokens wait for one of them, and for how long. A key
-/// fetch started by posts with a made-up `kid` holds every slot until it
-/// ends, so a real logout waits it out instead of being refused.
+/// How many logout tokens wait for one of them, and for how long. A slot
+/// is held for the signature check alone, never across a fetch.
 const LOGOUT_QUEUE: usize = 16;
 const LOGOUT_WAIT: Duration = Duration::from_secs(3);
+/// How many logout tokens wait for the provider's documents at once. Posts
+/// with a made-up `kid` wait here, so they cannot hold a slot that a
+/// logout signed with a cached key needs.
+const LOGOUT_FETCHES: usize = 16;
 /// What [`Provider::signed`] says of a `kid` no key has.
 const NO_KID: &str = "no key of the provider has its kid";
 /// How long a sign-in waits for one of them.
@@ -54,6 +58,7 @@ pub struct Provider {
     exchanges: Semaphore,
     logout_checks: Semaphore,
     logout_queue: Semaphore,
+    logout_fetches: Semaphore,
     wall: Arc<dyn Fn() -> i64 + Send + Sync>,
     logouts: std::sync::Mutex<logout::Memory>,
 }
@@ -163,6 +168,7 @@ impl Provider {
             exchanges: Semaphore::new(EXCHANGES),
             logout_checks: Semaphore::new(LOGOUT_CHECKS),
             logout_queue: Semaphore::new(LOGOUT_QUEUE),
+            logout_fetches: Semaphore::new(LOGOUT_FETCHES),
             wall: Arc::from(wall),
             logouts: std::sync::Mutex::default(),
         })
@@ -218,7 +224,7 @@ impl Provider {
         let now = (self.wall)();
         id_token::check(&claims, &self.expect(nonce, now)).map_err(Failure::Token)?;
         let sid = match claims.get("sid") {
-            None => None,
+            None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(s)) if id_token::fits(s) => Some(s.clone()),
             Some(_) => {
                 return Err(Failure::Token(
@@ -260,7 +266,7 @@ impl Provider {
     /// of a refusal is Davy's text. A caller whose sessions do not end
     /// hands it to [`Provider::forget`].
     pub async fn logout(&self, token: &str) -> Result<Logout, Refused> {
-        let _place = self.logout_slot().await?;
+        let came = (self.wall)();
         logout::typ(token).map_err(Refused::Invalid)?;
         let later = |why: String| Refused::Later {
             why,
@@ -273,15 +279,54 @@ impl Provider {
                 "{NO_KID}, and the keys were fetched less than {RETRY_S} seconds ago"
             )),
         };
-        let endpoints = self
-            .endpoints()
-            .await
-            .map_err(|failure| refused(failure.into()))?;
-        let claims = self.signed(&endpoints, token).await.map_err(refused)?;
+        let (alg, kid) = id_token::header(token).map_err(|failure| refused(failure.into()))?;
+        let key = match self.cached_key(alg, kid.as_deref()).await {
+            Some(key) => key,
+            None => self.fetched_key(alg, kid.as_deref(), came).await?,
+        }
+        .map_err(refused)?;
+        let claims = {
+            let _slot = self.logout_slot().await?;
+            id_token::decode(token, &key).map_err(|failure| refused(failure.into()))?
+        };
         let now = (self.wall)();
         let said = logout::check(&claims, &self.expect("", now)).map_err(Refused::Invalid)?;
         self.memory().take(&said, now).map_err(Refused::Invalid)?;
         Ok(said)
+    }
+
+    /// The key `alg` and `kid` name in the keys fetched less than
+    /// [`KEEP_MS`] ago, or `None` when Davy would have to fetch them.
+    async fn cached_key(&self, alg: Algorithm, kid: Option<&str>) -> Option<Result<Key, Unsigned>> {
+        let now = (self.wall)();
+        let Cached::Use(keys) = self.cache.lock().await.keys.look(now, KEEP_MS, false) else {
+            return None;
+        };
+        match keys::pick(&keys, kid, alg) {
+            Pick::Unknown => None,
+            picked => Some(Self::picked(picked, false)),
+        }
+    }
+
+    /// The key through the provider's documents, in one of
+    /// [`LOGOUT_FETCHES`] places, or `Later` when they are all taken.
+    async fn fetched_key(
+        &self,
+        alg: Algorithm,
+        kid: Option<&str>,
+        came: i64,
+    ) -> Result<Result<Key, Unsigned>, Refused> {
+        let _place = self
+            .logout_fetches
+            .try_acquire()
+            .map_err(|_full| Refused::Later {
+                why: format!("{LOGOUT_FETCHES} logout tokens wait for the provider's documents"),
+                retry_s: 1,
+            })?;
+        Ok(match self.endpoints().await {
+            Ok(endpoints) => self.key(&endpoints, alg, kid, came).await,
+            Err(failure) => Err(failure.into()),
+        })
     }
 
     /// One of [`LOGOUT_CHECKS`] slots, after the logouts that waited
@@ -456,8 +501,7 @@ impl Provider {
     }
 
     /// The claims of `token` once its signature holds for the provider's
-    /// key its header names. The keys are fetched again for a `kid` Davy
-    /// does not know, at most once per [`RETRY_MS`].
+    /// key its header names.
     async fn signed(
         &self,
         endpoints: &Endpoints,
@@ -465,9 +509,23 @@ impl Provider {
     ) -> Result<serde_json::Map<String, serde_json::Value>, Unsigned> {
         let came = (self.wall)();
         let (alg, kid) = id_token::header(token)?;
+        let key = self.key(endpoints, alg, kid.as_deref(), came).await?;
+        Ok(id_token::decode(token, &key)?)
+    }
+
+    /// The provider's key `alg` and `kid` name, for a token that came at
+    /// `came`. The keys are fetched again for a `kid` Davy does not know,
+    /// at most once per [`RETRY_MS`].
+    async fn key(
+        &self,
+        endpoints: &Endpoints,
+        alg: Algorithm,
+        kid: Option<&str>,
+        came: i64,
+    ) -> Result<Key, Unsigned> {
         let mut keys = self.keys(endpoints, false).await?;
         let mut behind = false;
-        if matches!(keys::pick(&keys, kid.as_deref(), alg), Pick::Unknown) {
+        if matches!(keys::pick(&keys, kid, alg), Pick::Unknown) {
             keys = self.keys(endpoints, true).await?;
             let cache = self.cache.lock().await;
             behind = !cache
@@ -476,8 +534,13 @@ impl Provider {
                 .as_ref()
                 .is_some_and(|(cached, at)| Arc::ptr_eq(cached, &keys) && *at >= came);
         }
-        match keys::pick(&keys, kid.as_deref(), alg) {
-            Pick::Found(key) => Ok(id_token::decode(token, key)?),
+        Self::picked(keys::pick(&keys, kid, alg), behind)
+    }
+
+    /// What [`keys::pick`] found, as the key or why there is none.
+    fn picked(pick: Pick<'_>, behind: bool) -> Result<Key, Unsigned> {
+        match pick {
+            Pick::Found(key) => Ok(key.clone()),
             Pick::Unknown if behind => Err(Unsigned::KeysBehind),
             Pick::Unknown => Err(Failure::Token(NO_KID.to_owned()).into()),
             Pick::Ambiguous => {
@@ -486,6 +549,10 @@ impl Provider {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "provider_tests.rs"]
+mod tests;
 
 #[path = "redeem.rs"]
 mod redeem;

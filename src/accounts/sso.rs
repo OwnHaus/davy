@@ -25,8 +25,9 @@ CREATE INDEX sessions_sid ON sessions(sid) WHERE sid IS NOT NULL;";
 pub const SIDS_UNDO: &str = "DROP INDEX sessions_sid; ALTER TABLE sessions DROP COLUMN sid;";
 
 /// Migration 47: the mapped roles the ID token held, as a JSON array of
-/// names, sorted, and the [`issuer_hash`] of the issuer that sent them;
-/// both null for a password session and for a sign-in without a mapping.
+/// names, sorted, and the [`issuer_hash`] of the issuer that opened the
+/// session. Both are null for a password session; `roles` also for a
+/// sign-in without a mapping, whose `roles_issuer` 0.12.0 left null too.
 /// See "Roles" in docs/design.md.
 pub const ROLES: &str = "ALTER TABLE sessions ADD COLUMN roles TEXT;
 ALTER TABLE sessions ADD COLUMN roles_issuer BLOB;";
@@ -84,8 +85,8 @@ pub fn sid_hash(issuer: &str, sid: &str) -> SecretHash {
     *h.finalize().as_bytes()
 }
 
-/// The hash a session keeps of the issuer its roles came from, so a role
-/// name counts only for the issuer that gave it.
+/// The hash a session keeps of the issuer that opened it, so a role name
+/// counts only for the issuer that gave it, and a new issuer ends it.
 pub fn issuer_hash(issuer: &str) -> SecretHash {
     *blake3::hash(issuer.as_bytes()).as_bytes()
 }
@@ -109,7 +110,7 @@ pub fn sign_in(c: &Connection, s: &SignIn) -> Result<Outcome> {
         },
     };
     let roles = s.roles.as_ref().map(serde_json::to_string).transpose()?;
-    let roles_issuer = s.roles.as_ref().map(|_| issuer_hash(&s.issuer));
+    let roles_issuer = issuer_hash(&s.issuer);
     c.execute(
         "INSERT INTO sessions(hash,user_id,created_at,used_at,ends_at,sid,roles,roles_issuer) VALUES (?1,?2,?3,?3,?4,?5,?6,?7)",
         params![
@@ -119,7 +120,7 @@ pub fn sign_in(c: &Connection, s: &SignIn) -> Result<Outcome> {
             s.ends_at,
             s.sid.as_ref().map(<[u8; 32]>::as_slice),
             roles,
-            roles_issuer.as_ref().map(<[u8; 32]>::as_slice)
+            roles_issuer.as_slice()
         ],
     )?;
     Ok(Ok(()))
@@ -164,16 +165,19 @@ pub fn end_password_sessions(c: &Connection) -> Result<usize> {
 }
 
 /// Ends the sessions a provider opened that `issuer`, the one set now,
-/// would not have: every one when no provider is set, else those of
-/// people with no link to it. A session keeps no issuer of its own, so a
-/// person linked to the old issuer and the new one keeps theirs. Run at
-/// start, where `davy oidc off` or a new issuer applies. The number of
-/// sessions ended.
+/// did not: every one when no provider is set, else those that record
+/// another issuer, and of those that record none, the ones of people with
+/// no link to it. Run at start, where `davy oidc off` or a new issuer
+/// applies. The number of sessions ended.
 pub fn end_provider_sessions(c: &Connection, issuer: Option<&str>) -> Result<usize> {
+    let hash = issuer.map(issuer_hash);
     Ok(c.execute(
-        "DELETE FROM sessions WHERE ends_at IS NOT NULL
-         AND user_id NOT IN (SELECT user_id FROM identities WHERE issuer IS ?1)",
-        params![issuer],
+        "DELETE FROM sessions WHERE ends_at IS NOT NULL AND (
+           ?2 IS NULL
+           OR (roles_issuer IS NOT NULL AND roles_issuer IS NOT ?2)
+           OR (roles_issuer IS NULL
+               AND user_id NOT IN (SELECT user_id FROM identities WHERE issuer IS ?1)))",
+        params![issuer, hash.as_ref().map(<[u8; 32]>::as_slice)],
     )?)
 }
 

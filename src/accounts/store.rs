@@ -137,7 +137,9 @@ pub struct Session {
     /// The mapped roles its sign-in held; `None` for a password session
     /// and a sign-in without a mapping.
     pub roles: Option<Vec<String>>,
-    /// The [`super::sso::issuer_hash`] of the issuer that sent `roles`.
+    /// The [`super::sso::issuer_hash`] of the issuer that opened the
+    /// session, null for a password session and for a provider session
+    /// 0.12.0 opened without a mapping.
     pub roles_issuer: Option<Vec<u8>>,
 }
 

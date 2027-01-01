@@ -105,7 +105,10 @@ pub fn shared(claims: &Map<String, Value>, expect: &Expect) -> Result<(), String
     if !audience.contains(&expect.client_id) {
         return Err("aud does not hold the client id".to_owned());
     }
-    match (claims.get("azp"), text("azp")) {
+    // Some JOSE libraries write every claim of a token type, `null` when
+    // it has no value.
+    let present = |name: &str| claims.get(name).filter(|v| !v.is_null());
+    match (present("azp"), text("azp")) {
         (Some(_), None) => return Err("azp is not a string".to_owned()),
         (_, Some(azp)) if azp != expect.client_id => return Err("azp is another client".to_owned()),
         (None, _) if audience.len() > 1 => {
@@ -120,8 +123,10 @@ pub fn shared(claims: &Map<String, Value>, expect: &Expect) -> Result<(), String
         Some(_) => return Err("it expired".to_owned()),
         None => return Err("it has no exp".to_owned()),
     }
-    if time("nbf").is_some_and(|nbf| nbf > now + LEEWAY_S) {
-        return Err("nbf is in the future".to_owned());
+    match present("nbf").map(seconds) {
+        Some(Some(nbf)) if nbf > now + LEEWAY_S => return Err("nbf is in the future".to_owned()),
+        Some(None) => return Err("nbf is not a number".to_owned()),
+        _ => {}
     }
     match time("iat") {
         Some(iat) if iat > now + LEEWAY_S => return Err("iat is in the future".to_owned()),

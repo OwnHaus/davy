@@ -24,6 +24,7 @@ pub struct Key {
 }
 
 /// What [`pick`] found for a token.
+#[derive(Clone, Copy)]
 pub enum Pick<'a> {
     Found(&'a Key),
     /// No key has the token's `kid`: the provider may have rotated.

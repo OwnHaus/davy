@@ -316,6 +316,42 @@ async fn a_start_without_the_provider_or_with_another_issuer_ends_its_sessions()
     assert_eq!(bob.as_deref(), Some("bob@example.com"));
 }
 
+/// A session of [`EMAIL`] from `fake`, whose person is linked to
+/// `https://login.example.com` too, and a start with that issuer after
+/// `before` changed the data.
+async fn linked_to_both_then_restarted(before: &str) -> Option<String> {
+    let (s, fake) = sso(|_| {}).await;
+    s.invite(EMAIL, crate::time::now_ms());
+    let (pending, callback) = s.started(&fake, "/ui/").await;
+    let session = s.back(&pending, &callback).await.1;
+    s.db.execute(
+        "INSERT INTO identities(user_id,issuer,subject,created_at) SELECT id,'https://login.example.com','other',0 FROM users",
+        [],
+    )
+    .unwrap();
+    s.db.execute_batch(before).unwrap();
+    let db = rusqlite::Connection::open(s.db.path().unwrap()).unwrap();
+    drop(
+        super::Local::new(db, s.writer.ui.clone()).with_sso(Some(provider(&fake, |c| {
+            c.issuer = "https://login.example.com".to_owned();
+        }))),
+    );
+    s.email_of(&session).await
+}
+
+#[tokio::test]
+async fn a_start_with_another_issuer_ends_its_sessions_of_a_person_linked_to_both() {
+    assert_eq!(linked_to_both_then_restarted("").await, None);
+}
+
+#[tokio::test]
+async fn a_start_with_another_issuer_keeps_a_session_without_an_issuer_of_a_person_linked_to_both()
+{
+    let opened_by_0_12_0 = "UPDATE sessions SET roles_issuer=NULL";
+    let kept = linked_to_both_then_restarted(opened_by_0_12_0).await;
+    assert_eq!(kept.as_deref(), Some(EMAIL));
+}
+
 #[tokio::test]
 async fn a_callback_waits_in_the_queue_of_password_logins() {
     let (s, fake) = sso(|_| {}).await;

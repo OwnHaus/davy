@@ -4,6 +4,22 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Changed
+
+- The sessions a provider opens record its issuer in `sessions.roles_issuer`, with a mapping of roles or without one. No migration: only new sessions write it.
+
+### Fixed
+
+- A sign-in that a back-channel logout ended while it opened its session lands on the login page with `ended` when the session cannot be deleted, because the writer is busy or fails, and the log names the client and the reason. Before, the browser got `503` or `500` JSON. No cookie names such a session, and it ends with its 12 hours.
+- An ID token or logout token whose optional `azp`, `nbf` or `sid`, or in a logout token `sub`, is `null` is taken as if the claim were absent, as some JOSE libraries write every claim of a token type. Before, it was refused. A logout token with a `nonce` key is still refused, `null` or not.
+
+### Security
+
+- A back-channel logout checks the header before it waits for anything, takes a key Davy fetched less than an hour ago at once, and holds one of the 4 checking slots for the signature check alone. Logout tokens with a made-up `kid` wait for the provider's keys in 16 places of their own, and a seventeenth gets `503` with `Retry-After: 1`. Before, they held every slot through the key fetch, and a real logout waited 3 seconds and got `503`.
+- A start with a new issuer ends the provider sessions the old issuer opened, even of a person linked to both, when the session records its issuer. Before, a session with `read` roles from the old issuer stayed open and became `full` when the new setting had no `--role`. A session opened by 0.12.0 without a mapping records no issuer and ends, as before, only when its person has no link to the new issuer.
+- An `nbf` that is present and not a number refuses an ID token or a logout token. Before, it was ignored.
+- The MCP `sql` tool reads `sessions.sid` as NULL, as it reads `sessions.hash`.
+
 ## 0.12.0 (2027-01-01)
 
 ### Added
