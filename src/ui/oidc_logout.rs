@@ -3,7 +3,7 @@
 //! token, signed by the provider, is the credential. See "Back-channel
 //! logout" in docs/design.md.
 
-use super::{Refusal, account::BODY_TIMEOUT, oidc::Sso, session::Local, write};
+use super::{Refusal, account::BODY_TIMEOUT, busy, oidc::Sso, session::Local};
 use crate::{
     accounts::{
         sso::{SignOut, sid_hash},
@@ -11,6 +11,7 @@ use crate::{
     },
     http::{body, client::ClientAddr},
     oidc::{self, logout::Refused},
+    store::{self, Job},
     time,
 };
 use axum::{
@@ -79,10 +80,18 @@ async fn logout(
     });
     // The logout was kept before its sessions end, so a sign-in racing it
     // is refused. When they do not end, the provider may send it again.
-    let refusal = match write(&local.writes, change).await {
-        Ok(Ok(())) => None,
-        Ok(Err(why)) => Some(Refusal::from(crate::http::internal(why))),
-        Err(refusal) => Some(refusal),
+    let refusal = match store::submit(&local.writes, Job::Account(change)).await {
+        Ok(()) => None,
+        Err(store::Refused::Full) => {
+            warn(
+                sso,
+                format_args!("a logout from {client} was not applied: the writer is busy"),
+            );
+            Some(busy())
+        }
+        Err(e @ (store::Refused::Stopped | store::Refused::Failed(_))) => {
+            Some(Refusal::from(crate::http::internal(e)))
+        }
     };
     if let Some(refusal) = refusal {
         sso.provider.forget(&said);

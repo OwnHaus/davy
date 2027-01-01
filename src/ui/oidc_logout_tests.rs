@@ -22,6 +22,9 @@ use std::sync::{
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
+#[path = "oidc_logout_busy_tests.rs"]
+mod busy;
+
 impl Ui {
     /// Posts `body` as the provider's server does: no cookie, no `Origin`.
     async fn post_form(&self, content_type: &str, body: String) -> Reply {
@@ -411,30 +414,6 @@ async fn a_provider_that_cannot_be_read_answers_503() {
     fake.with(|p| p.document = Some(json!({"issuer": "https://elsewhere.example"})));
     let once = token(&fake, &json!({}));
     later(&s.logout(&once).await, "30", "no discovery");
-}
-
-#[tokio::test]
-async fn at_most_4_logout_tokens_are_checked_at_once() {
-    let (s, fake) = sso(|_| {}).await;
-    fake.with(|p| p.keys_delay = std::time::Duration::from_millis(500));
-    let tokens: Vec<String> = (0..5).map(|_| token(&fake, &json!({}))).collect();
-    let (first, second, third, fourth, fifth) = tokio::join!(
-        s.logout(&tokens[0]),
-        s.logout(&tokens[1]),
-        s.logout(&tokens[2]),
-        s.logout(&tokens[3]),
-        s.logout(&tokens[4]),
-    );
-    assert_eq!(
-        [first.status, second.status, third.status, fourth.status],
-        [200, 200, 200, 200]
-    );
-    later(&fifth, "1", "a fifth at once");
-    assert_eq!(
-        s.logout(&tokens[4]).await.status,
-        200,
-        "its jti was not taken"
-    );
 }
 
 #[tokio::test]

@@ -45,7 +45,7 @@ pub enum Refused {
 /// Whether the header's `typ`, when present, is `logout+jwt` or `JWT`.
 /// Section 2.4 of Back-Channel Logout 1.0 only recommends `logout+jwt`,
 /// and some JOSE libraries write `JWT` whatever the token is. An ID token
-/// is kept out by `events`, `jti` and `nonce` instead.
+/// is kept out by `events` and `nonce` instead.
 pub fn typ(token: &str) -> Result<(), String> {
     let header = jsonwebtoken::decode_header(token)
         .map_err(|_unreadable| "its header cannot be read".to_owned())?;

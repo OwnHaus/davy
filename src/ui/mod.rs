@@ -412,6 +412,11 @@ fn recorded(
     }
 }
 
+/// What a write answers when the writer's UI queue is full.
+fn busy() -> Refusal {
+    Refusal::unavailable(Duration::from_secs(1), "the server is busy, try again")
+}
+
 /// Queues `job` on the writer's UI queue and waits until it commits. The
 /// inner error is a reason the job did not apply that `known` accepts as
 /// a person's mistake rather than a fault of the server.
@@ -423,10 +428,7 @@ async fn submit(
     match store::submit(writes, job).await {
         Ok(()) => Ok(Ok(())),
         Err(store::Refused::Failed(why)) if known(&why) => Ok(Err(why)),
-        Err(store::Refused::Full) => Err(Refusal::unavailable(
-            Duration::from_secs(1),
-            "the server is busy, try again",
-        )),
+        Err(store::Refused::Full) => Err(busy()),
         Err(e @ (store::Refused::Stopped | store::Refused::Failed(_))) => {
             Err(http::internal(e).into())
         }

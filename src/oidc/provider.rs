@@ -26,6 +26,11 @@ const EXCHANGES: usize = 4;
 /// How many logout tokens are checked at once. Anyone can post one, and
 /// each costs a signature check.
 const LOGOUT_CHECKS: usize = 4;
+/// How many logout tokens wait for one of them, and for how long. A key
+/// fetch started by posts with a made-up `kid` holds every slot until it
+/// ends, so a real logout waits it out instead of being refused.
+const LOGOUT_QUEUE: usize = 16;
+const LOGOUT_WAIT: Duration = Duration::from_secs(3);
 /// What [`Provider::signed`] says of a `kid` no key has.
 const NO_KID: &str = "no key of the provider has its kid";
 /// How long a sign-in waits for one of them.
@@ -48,6 +53,7 @@ pub struct Provider {
     fetching_keys: Arc<Mutex<()>>,
     exchanges: Semaphore,
     logout_checks: Semaphore,
+    logout_queue: Semaphore,
     wall: Arc<dyn Fn() -> i64 + Send + Sync>,
     logouts: std::sync::Mutex<logout::Memory>,
 }
@@ -156,6 +162,7 @@ impl Provider {
             fetching_keys: Arc::default(),
             exchanges: Semaphore::new(EXCHANGES),
             logout_checks: Semaphore::new(LOGOUT_CHECKS),
+            logout_queue: Semaphore::new(LOGOUT_QUEUE),
             wall: Arc::from(wall),
             logouts: std::sync::Mutex::default(),
         })
@@ -206,7 +213,10 @@ impl Provider {
                 Unsigned::Failed(failure) => failure,
                 Unsigned::KeysBehind => Failure::Token(NO_KID.to_owned()),
             })?;
-        id_token::check(&claims, &self.expect(nonce)).map_err(Failure::Token)?;
+        // One reading of the clock for the checks of the token and of the
+        // logouts, so the two agree on what time it is.
+        let now = (self.wall)();
+        id_token::check(&claims, &self.expect(nonce, now)).map_err(Failure::Token)?;
         let sid = match claims.get("sid") {
             None => None,
             Some(serde_json::Value::String(s)) if id_token::fits(s) => Some(s.clone()),
@@ -228,7 +238,7 @@ impl Provider {
                 .and_then(id_token::seconds)
                 .unwrap_or_default(),
         };
-        if self.ended(&who) {
+        if self.ended_at(&who, now) {
             return Err(Failure::Ended);
         }
         Ok(who)
@@ -240,12 +250,7 @@ impl Provider {
     /// of a refusal is Davy's text. A caller whose sessions do not end
     /// hands it to [`Provider::forget`].
     pub async fn logout(&self, token: &str) -> Result<Logout, Refused> {
-        let Ok(_place) = self.logout_checks.try_acquire() else {
-            return Err(Refused::Later {
-                why: format!("{LOGOUT_CHECKS} logout tokens are being checked"),
-                retry_s: 1,
-            });
-        };
+        let _place = self.logout_slot().await?;
         logout::typ(token).map_err(Refused::Invalid)?;
         let later = |why: String| Refused::Later {
             why,
@@ -263,11 +268,31 @@ impl Provider {
             .await
             .map_err(|failure| refused(failure.into()))?;
         let claims = self.signed(&endpoints, token).await.map_err(refused)?;
-        let said = logout::check(&claims, &self.expect("")).map_err(Refused::Invalid)?;
-        self.memory()
-            .take(&said, (self.wall)())
-            .map_err(Refused::Invalid)?;
+        let now = (self.wall)();
+        let said = logout::check(&claims, &self.expect("", now)).map_err(Refused::Invalid)?;
+        self.memory().take(&said, now).map_err(Refused::Invalid)?;
         Ok(said)
+    }
+
+    /// One of [`LOGOUT_CHECKS`] slots, after the logouts that waited
+    /// before this one, or `Later` when [`LOGOUT_QUEUE`] wait already or
+    /// none frees in [`LOGOUT_WAIT`].
+    async fn logout_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, Refused> {
+        let busy = |why: String| Refused::Later { why, retry_s: 1 };
+        let _waiting = self
+            .logout_queue
+            .try_acquire()
+            .map_err(|_full| busy(format!("{LOGOUT_QUEUE} logout tokens wait to be checked")))?;
+        let checking = || {
+            busy(format!(
+                "{LOGOUT_CHECKS} logout tokens were being checked for {} seconds",
+                LOGOUT_WAIT.as_secs()
+            ))
+        };
+        tokio::time::timeout(LOGOUT_WAIT, self.logout_checks.acquire())
+            .await
+            .map_err(|_late| checking())?
+            .map_err(|_closed| checking())
     }
 
     /// Lets the `jti` of `logout`, whose sessions could not be ended, be
@@ -279,12 +304,13 @@ impl Provider {
     /// Whether a logout ended the session `who` comes from, so their ID
     /// token may not open one.
     pub fn ended(&self, who: &Identity) -> bool {
-        self.memory().ended(
-            &who.subject,
-            who.sid.as_deref(),
-            who.issued_at,
-            (self.wall)(),
-        )
+        self.ended_at(who, (self.wall)())
+    }
+
+    /// [`Provider::ended`] at `now`, in Unix milliseconds.
+    fn ended_at(&self, who: &Identity, now: i64) -> bool {
+        self.memory()
+            .ended(&who.subject, who.sid.as_deref(), who.issued_at, now)
     }
 
     /// The logouts kept. A panic while they were held leaves them as they
@@ -409,12 +435,13 @@ impl Provider {
         got.or_else(|why| stale.filter(|_| stale_ok).ok_or(Failure::Provider(why)))
     }
 
-    fn expect<'a>(&'a self, nonce: &'a str) -> id_token::Expect<'a> {
+    /// What a token must hold at `now`, in Unix milliseconds.
+    fn expect<'a>(&'a self, nonce: &'a str, now: i64) -> id_token::Expect<'a> {
         id_token::Expect {
             issuer: &self.config.issuer,
             client_id: &self.config.client_id,
             nonce,
-            now: (self.wall)() / 1000,
+            now: now / 1000,
         }
     }
 
