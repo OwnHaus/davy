@@ -180,6 +180,11 @@ pub(crate) enum Field {
     /// A list as [`Field::Many`] whose entries a walk counts: the spans of
     /// a trace request, of which one may hold no more than a limit.
     Counted(usize, &'static [(u32, Field)]),
+    /// A repeated number of 8 bytes in memory, packed or not, whose
+    /// smallest encoding takes the given bytes: 1 for a varint, 8 for a
+    /// `fixed64` or a `double`. Each takes twice its 8 bytes, as a growing
+    /// list may, and the list room for 4 more on its first.
+    Numbers(usize),
 }
 
 const LARGEST: usize = {
@@ -289,23 +294,26 @@ pub(crate) fn walk(
         let Some(i) = fields.iter().position(|(t, _)| *t == tag) else {
             continue;
         };
-        if wire != WireType::LengthDelimited {
-            continue;
-        }
         let mut first_room = |size: usize| {
             let first = lists & (1 << i) == 0;
             lists |= 1 << i;
             if first { 4 * size } else { 0 }
         };
-        total += match &fields[i].1 {
-            Field::Text => text(inner.len()),
-            Field::Texts => {
+        let number = size_of::<u64>();
+        total += match (&fields[i].1, wire == WireType::LengthDelimited) {
+            (Field::Numbers(_), false) => first_room(number) + 2 * number,
+            (_, false) => 0,
+            (Field::Text, true) => text(inner.len()),
+            (Field::Texts, true) => {
                 let size = size_of::<String>();
                 first_room(size) + 3 * size + text(inner.len())
             }
-            Field::One(sub) => walk(inner, sub, depth + 1)?,
-            Field::Many(size, sub) | Field::Counted(size, sub) => {
+            (Field::One(sub), true) => walk(inner, sub, depth + 1)?,
+            (Field::Many(size, sub) | Field::Counted(size, sub), true) => {
                 first_room(*size) + 3 * size + walk(inner, sub, depth + 1)?
+            }
+            (Field::Numbers(smallest), true) => {
+                first_room(number) + 2 * number * (inner.len() / smallest)
             }
         };
     }

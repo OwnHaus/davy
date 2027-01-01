@@ -355,7 +355,7 @@ fn array(values: Vec<AnyValue>) -> Result<Option<AttrValue>, Heavy> {
 
 /// Bytes as base64, of no more of them than it takes to be over
 /// [`MAX_TEXT`], so a huge value is never encoded whole.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     use base64::Engine;
     let read = bytes.len().min((MAX_TEXT / 4 + 1) * 3);
     base64::engine::general_purpose::STANDARD.encode(&bytes[..read])
@@ -511,6 +511,12 @@ fn json(write: impl FnOnce(&mut Capped) -> io::Result<()>) -> String {
         w.0.truncate(whole);
     }
     String::from_utf8(w.0).unwrap_or_default()
+}
+
+/// An OTLP value as the JSON text a span keeps of it, stopped a little
+/// past [`MAX_TEXT`]: what an array or a map is kept as.
+pub(crate) fn json_text(value: &AnyValue) -> String {
+    json(|w| any(w, value))
 }
 
 /// A writer that holds at most [`CAPPED`] bytes and fails past them.

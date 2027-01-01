@@ -36,8 +36,9 @@ pub enum Value {
     Stale,
     /// One value of a distribution, for Davy's log buckets.
     Measure(f64),
-    /// An explicit-bucket histogram, made by [`Value::buckets`].
-    Buckets(Buckets),
+    /// An explicit-bucket histogram, made by [`Value::buckets`]. Boxed, so
+    /// every other point is a third of its size.
+    Buckets(Box<Buckets>),
 }
 
 /// An explicit-bucket histogram's value. Its fields are private, so the
@@ -115,14 +116,14 @@ impl Value {
         {
             return Err(Invalid(format!("min {min} is above max {max}")));
         }
-        Ok(Self::Buckets(Buckets {
+        Ok(Self::Buckets(Box::new(Buckets {
             bounds,
             counts,
             count,
             sum,
             min,
             max,
-        }))
+        })))
     }
 }
 

@@ -316,6 +316,8 @@ fn walk(
                 }
                 entry(inner, sub, depth + 1, tally)?;
             }
+            // No span field holds repeated numbers.
+            Field::Numbers(_) => {}
         }
     }
     Ok(())
@@ -364,7 +366,7 @@ impl Merged {
             match field {
                 Field::Many(size, _) | Field::Counted(size, _) => tally.list(n, *size),
                 Field::Texts => tally.list(n, size_of::<String>()),
-                Field::Text | Field::One(_) => {}
+                Field::Text | Field::One(_) | Field::Numbers(_) => {}
             }
         }
         for (i, merged) in self.ones {

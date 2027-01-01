@@ -192,7 +192,7 @@ pub fn otlp_attributes(
     let cluster = resource.iter().any(|(k, _)| k.starts_with("k8s."));
     let resource = resource
         .into_iter()
-        .filter(|(k, _)| OTLP_RESOURCE.contains(&k.as_str()) && !(cluster && k == "host.name"))
+        .filter(|(k, _)| otlp_keeps(k, cluster))
         .map(|(k, v)| (Level::Resource, k, v));
     finish(
         point
@@ -200,6 +200,15 @@ pub fn otlp_attributes(
             .map(|(k, v)| (Level::Point, k, v))
             .chain(resource),
     )
+}
+
+/// Whether [`otlp_attributes`] keeps the resource attribute `key` of a
+/// resource that has a `k8s.*` attribute (`cluster`) or not. A source may
+/// pass it only the first of each kept key, and none of the rest, and get
+/// the same attributes: so a resource of any size costs a point no more
+/// than these few.
+pub(crate) fn otlp_keeps(key: &str, cluster: bool) -> bool {
+    OTLP_RESOURCE.contains(&key) && !(cluster && key == "host.name")
 }
 
 /// The key a release or an environment is kept under, with its rank: of

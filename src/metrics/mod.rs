@@ -4,9 +4,12 @@
 //! [`SeriesKey`] with the limits and the identity rule, and [`hist`] for
 //! bucketed values. See "Metrics" in docs/design.md.
 
+pub mod cumulative;
 pub mod hist;
 pub mod identity;
+pub mod keys;
 pub mod limits;
+pub mod otlp;
 mod point;
 pub mod sentry;
 mod series;
