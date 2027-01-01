@@ -29,13 +29,14 @@ mod uptime;
 mod usage;
 
 use crate::{
+    access,
     accounts::{Accounts, Person},
     http::{self, Failure, body::Budget, json_response},
     store,
 };
 use axum::{
     Extension, Router,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -131,6 +132,7 @@ fn protected(
             any(|| async { refuse(StatusCode::NOT_FOUND, "no such route") }),
         )
         .merge(account::protected(local))
+        .route_layer(middleware::from_fn(gate))
         .layer(middleware::from_fn(gzip::json))
 }
 
@@ -179,7 +181,29 @@ pub(crate) const PROTECTED: &[(&str, &str)] = &[
 fn me(Extension(person): Extension<Person>) -> Result<Response, Refusal> {
     json(&account::Me {
         email: person.email.as_str().to_owned(),
+        level: person.level,
     })
+}
+
+/// Refuses a request the person's level does not reach, before its
+/// handler reads the body. [`crate::access::page_need`] decides.
+async fn gate(
+    Extension(person): Extension<Person>,
+    matched: Option<MatchedPath>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let route = matched.as_ref().map_or("", MatchedPath::as_str);
+    let need = access::page_need(req.method().is_safe(), route);
+    if access::Grant::person(person.level).admits(need) {
+        next.run(req).await
+    } else {
+        Refusal::new(
+            StatusCode::FORBIDDEN,
+            access::page_refusal(person.level, need),
+        )
+        .into_response()
+    }
 }
 
 fn json<T: serde::Serialize>(value: &T) -> Result<Response, Refusal> {

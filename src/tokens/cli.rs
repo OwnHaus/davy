@@ -96,7 +96,15 @@ pub fn run(out: &mut impl Write, command: Token) -> anyhow::Result<()> {
         Token::Revoke { name, data } => (data, name.clone(), Change::Revoke { name, at: now }),
         Token::Level { name, level, data } => {
             let level = Level::parse(&level).map_err(anyhow::Error::msg)?;
-            (data, name.clone(), Change::Level { name, level })
+            (
+                data,
+                name.clone(),
+                Change::Level {
+                    name,
+                    level,
+                    asker: Level::Full,
+                },
+            )
         }
         Token::Unlock {
             name,

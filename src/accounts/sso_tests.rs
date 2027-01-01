@@ -20,6 +20,7 @@ fn by(subject: &str, email: &str, session: u8) -> SignIn {
         may_create: false,
         session: [session; 32],
         sid: None,
+        roles: None,
         at: T,
         ends_at: T + 12 * HOUR,
     }
@@ -28,7 +29,7 @@ fn by(subject: &str, email: &str, session: u8) -> SignIn {
 fn email_of(c: &rusqlite::Connection, session: u8, now: i64) -> Option<String> {
     let hash: SecretHash = [session; 32];
     let found = store::session(c, &hash, now).unwrap();
-    found.map(|s| s.person.email.as_str().to_owned())
+    found.map(|s| s.email.as_str().to_owned())
 }
 
 #[test]

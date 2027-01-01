@@ -104,6 +104,10 @@ pub enum Change {
     Level {
         name: String,
         level: Level,
+        /// The level of who asks: a token above it is refused, so a person
+        /// cannot lower a token they could not have made. `full` for the
+        /// CLI.
+        asker: Level,
     },
     Unlock {
         name: String,
@@ -333,16 +337,27 @@ pub fn apply(c: &Connection, change: &Change) -> Result<Result<(), String>> {
             return Ok(Ok(()));
         }
         // A token below full keeps no unlock, so lowering one locks it.
-        Change::Level { name, level } => (
+        Change::Level { name, level, asker } => {
+            if let Some(t) = one(c, name)?
+                && t.revoked_at.is_none()
+                && t.level > *asker
+            {
+                return Ok(Err(crate::access::page_refusal(
+                    *asker,
+                    crate::access::Need::at(t.level),
+                )));
+            }
+            (
             "UPDATE agent_tokens SET level=?2,
              unlocked_at=CASE WHEN ?2='full' THEN unlocked_at END,
              unlocked_by=CASE WHEN ?2='full' THEN unlocked_by END,
              publish_unlocked_at=CASE WHEN ?2='full' THEN publish_unlocked_at END,
              publish_unlocked_by=CASE WHEN ?2='full' THEN publish_unlocked_by END
              WHERE name=?1 AND revoked_at IS NULL",
-            name,
-            vec![level.as_str().to_owned().into()],
-        ),
+                name,
+                vec![level.as_str().to_owned().into()],
+            )
+        }
         Change::Unlock { name, by, at } => {
             if let Some(refused) = not_full(c, name, "destructive changes")? {
                 return Ok(Err(refused));

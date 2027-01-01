@@ -2,6 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type Infi
 import { Link, getRouteApi, useNavigate } from "@tanstack/react-router";
 import { memo, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { get, query } from "../api/client";
+import { reaches, useLevel } from "../api/me";
 import { useStatusChange } from "../api/status";
 import type { IssuePage, IssueRow, Project, Sort, Status } from "../api/types";
 import { useKeys } from "../lib/keys";
@@ -134,9 +135,12 @@ export function Issues() {
       reducedMotion() ? 0 : FADE_MS,
     );
   });
+  // A person below triage sees the status buttons, disabled.
+  const level = useLevel();
+  const busy = change.isPending || !reaches(level, "triage");
 
   const act = (ids: number[], status: Status) => {
-    if (ids.length === 0 || change.isPending) return;
+    if (ids.length === 0 || busy) return;
     change.mutate({ issues: ids, status });
     setSel(new Set());
   };
@@ -216,7 +220,7 @@ export function Issues() {
             {chosen.length > 0 ? (
               <>
                 <span className="cnt">{chosen.length} selected</span>
-                <StatusButtons status={null} busy={change.isPending} keys={false} onAct={(s) => act(chosen, s)} />
+                <StatusButtons status={null} busy={busy} keys={false} onAct={(s) => act(chosen, s)} />
                 <button type="button" className="btn" onClick={() => setSel(new Set())}>
                   Clear
                 </button>
@@ -327,7 +331,7 @@ export function Issues() {
           </table>
         </div>
       </main>
-      <Inspector row={curRow} busy={change.isPending} onAct={(s) => curRow && act([curRow.id], s)} />
+      <Inspector row={curRow} busy={busy} onAct={(s) => curRow && act([curRow.id], s)} />
     </Shell>
   );
 }

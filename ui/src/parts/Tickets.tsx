@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { post, queries } from "../api/client";
+import { reaches, useLevel } from "../api/me";
 import type { IssueLink, IssueTracker, RuleChanged } from "../api/types";
 import { announce } from "../lib/live";
 import { shown } from "../lib/text";
@@ -37,7 +38,8 @@ export function Tickets({ issue, links, trackers }: { issue: string; links: Issu
       void queries.invalidateQueries({ queryKey: ["ledger"] });
     },
   });
-  const busy = change.isPending;
+  const level = useLevel();
+  const busy = change.isPending || !reaches(level, "full");
   const ask = (a: Asking) => {
     change.reset();
     setAsking(a);

@@ -107,6 +107,25 @@ impl Local {
             .is_none_or(|s| s.provider.config.passwords)
     }
 
+    /// The level of `session` against the mapping and issuer set now, or
+    /// `None` when the session no longer lets its person in. Without a
+    /// mapping everyone is full. With one, a session that recorded no
+    /// roles was opened before the mapping, and one whose roles another
+    /// issuer sent reads names that meant something else; both end.
+    fn level(&self, session: &store::Session) -> Option<crate::access::Level> {
+        let config = self.sso.as_ref().map(|s| &s.provider.config);
+        match config {
+            Some(c) if !c.roles.is_empty() => {
+                let issuer = crate::accounts::sso::issuer_hash(&c.issuer);
+                if session.roles_issuer.as_deref() != Some(issuer.as_slice()) {
+                    return None;
+                }
+                c.level(session.roles.as_deref()?)
+            }
+            _ => Some(crate::access::Level::Full),
+        }
+    }
+
     /// Refuses a login, welcome or password change when the provider is
     /// the only way in.
     pub(super) fn password_allowed(&self) -> Result<(), Refusal> {
@@ -182,17 +201,25 @@ impl Accounts for Local {
         };
         // With passwords off, a session a password opened before ends.
         let session = session.filter(|s| s.sso || self.passwords());
-        Ok(session.map(|s| {
-            if s.stale {
-                let (done, _) = tokio::sync::oneshot::channel();
-                let job = Job::Account(Change::Touch {
-                    session: hash,
-                    at: now,
-                });
-                // A full queue skips this touch, and the next request tries again.
-                drop(self.writes.try_send(Write { job, done }));
-            }
-            s.person
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        let Some(level) = self.level(&session) else {
+            return Ok(None);
+        };
+        if session.stale {
+            let (done, _) = tokio::sync::oneshot::channel();
+            let job = Job::Account(Change::Touch {
+                session: hash,
+                at: now,
+            });
+            // A full queue skips this touch, and the next request tries again.
+            drop(self.writes.try_send(Write { job, done }));
+        }
+        Ok(Some(Person {
+            id: session.user_id,
+            email: session.email,
+            level,
         }))
     }
 }

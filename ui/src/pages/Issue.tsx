@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, type InfiniteData } from "@tanstack/react-q
 import { Link, getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Refused, get, query } from "../api/client";
+import { reaches, useLevel } from "../api/me";
 import { useStatusChange } from "../api/status";
 import type { EventPage, EventView, IssueDetail, IssueView, Logs, Status } from "../api/types";
 import { useKeys } from "../lib/keys";
@@ -59,6 +60,9 @@ export function Issue() {
     enabled: shownEvent.isSuccess,
   });
   const change = useStatusChange();
+  // A person below triage sees the status buttons, disabled.
+  const level = useLevel();
+  const busy = change.isPending || !reaches(level, "triage");
   const [pop, setPop] = useState(false);
 
   useEffect(() => {
@@ -91,7 +95,7 @@ export function Issue() {
 
   const issue = view.data?.issue;
   const act = (status: Status, release?: string) => {
-    if (!issue || change.isPending) return;
+    if (!issue || busy) return;
     change.mutate(release === undefined ? { issues: [issue.id], status } : { issues: [issue.id], status, release });
   };
 
@@ -145,12 +149,12 @@ export function Issue() {
                 </div>
               </div>
               <div className="iacts">
-                <StatusButtons status={issue.status} busy={change.isPending} keys onAct={(s) => act(s)} />
+                <StatusButtons status={issue.status} busy={busy} keys onAct={(s) => act(s)} />
                 <ResolveIn
                   open={pop}
                   onOpen={setPop}
                   releases={view.data.releases.map((r) => r.release)}
-                  busy={change.isPending}
+                  busy={busy}
                   onResolve={(release) => {
                     setPop(false);
                     act("resolved", release);

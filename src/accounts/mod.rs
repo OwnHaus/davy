@@ -36,6 +36,9 @@ pub const HASH_MEMORY: usize = Params::DEFAULT_M_COST as usize * 1024;
 pub struct Person {
     pub id: i64,
     pub email: Email,
+    /// What the person may change, from the provider's roles. `full`
+    /// without a mapping of roles. See "Roles" in docs/design.md.
+    pub level: crate::access::Level,
 }
 
 /// Turns a request into the person who sent it. This crate implements it on

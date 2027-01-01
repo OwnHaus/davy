@@ -40,6 +40,8 @@ const LINK_GONE: &str = "this link was used or is older than 24 hours, ask for a
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Me {
     pub email: String,
+    /// How far the person reaches. Reads are open at every level.
+    pub level: crate::access::Level,
 }
 
 /// Who a welcome link logged in.
@@ -259,9 +261,7 @@ async fn welcome(State(local): State<Arc<Local>>, body: Body) -> Result<Response
         .await?
         .map_err(|_link_used| gone())?;
     let session = store::session(&*local.db()?, &secret.hash(), at)?;
-    let email = session
-        .map(|s| s.person.email.to_string())
-        .unwrap_or_default();
+    let email = session.map(|s| s.email.to_string()).unwrap_or_default();
     signed_in(&secret, &Welcomed { email })
 }
 

@@ -11,6 +11,8 @@ pub const LEEWAY_S: i64 = 60;
 pub const MAX_AGE_S: i64 = 10 * 60;
 /// The most characters of `sub`, and of a logout token's `sid` and `jti`.
 const MAX_SUBJECT_CHARS: usize = 255;
+/// The most entries of the `roles` claim.
+const MAX_ROLES: usize = 100;
 /// The host of Entra ID's issuers, the one provider whose `xms_edov` Davy
 /// takes for `email_verified`.
 const ENTRA_HOST: &str = "login.microsoftonline.com";
@@ -168,6 +170,35 @@ pub fn email(claims: &Map<String, Value>, config: &Config) -> Result<Email, Fail
         }
     }
     Ok(email)
+}
+
+/// The names of the setting's roles that the token's `roles` holds,
+/// sorted and without repeats. Absent or `null` holds none. Anything but
+/// an array of at most 100 strings of 1 to 255 characters is refused.
+pub fn roles(claims: &Map<String, Value>, config: &Config) -> Result<Vec<String>, Failure> {
+    let list = match claims.get("roles") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) if list.len() <= MAX_ROLES => list,
+        Some(_) => {
+            return Err(Failure::Token(
+                "roles is not an array of at most 100 entries".to_owned(),
+            ));
+        }
+    };
+    let mut held = Vec::new();
+    for role in list {
+        let Some(name) = role.as_str().filter(|n| fits(n)) else {
+            return Err(Failure::Token(
+                "a role is not a string of 1 to 255 characters".to_owned(),
+            ));
+        };
+        if config.roles.iter().any(|r| r.name == name) {
+            held.push(name.to_owned());
+        }
+    }
+    held.sort_unstable();
+    held.dedup();
+    Ok(held)
 }
 
 /// A NumericDate in whole seconds. It may carry a fraction (RFC 7519 2),

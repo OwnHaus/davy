@@ -139,6 +139,8 @@ function failure(code: string, label: string): string {
       return "Your e-mail's domain may not sign in to this Davy.";
     case "unknown":
       return "No one with your e-mail may use this Davy yet. Ask someone with shell access to run davy user add.";
+    case "role":
+      return `Your ${label} account has no role that lets you into Davy. Ask whoever runs ${label} for one.`;
     case "linked":
       return `Your e-mail already signs in with another ${label} account.`;
     case "provider":

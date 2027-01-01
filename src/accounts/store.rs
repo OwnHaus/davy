@@ -2,11 +2,9 @@
 //! own process; the server changes sessions and passwords through the writer
 //! with a [`Change`].
 
-use super::{
-    Email, INVITE_MS, Person, SESSION_IDLE_MS, SESSION_MAX_MS, SecretHash, TOUCH_EVERY_MS,
-};
+use super::{Email, INVITE_MS, SESSION_IDLE_MS, SESSION_MAX_MS, SecretHash, TOUCH_EVERY_MS};
 use crate::{event::Timestamp, store::Outcome};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -126,21 +124,36 @@ pub fn invite_works(c: &Connection, invite: &SecretHash, now: Timestamp) -> Resu
     )?)
 }
 
-/// A live session: the person and whether its last use should be written
-/// down again.
+/// A live session: whose it is and whether its last use should be written
+/// down again. It holds no [`super::Person`], whose level needs the
+/// setting's mapping of roles, which the caller knows.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Session {
-    pub person: Person,
+    pub user_id: i64,
+    pub email: Email,
     pub stale: bool,
     /// Whether the provider opened it, which ends it at a fixed time.
     pub sso: bool,
+    /// The mapped roles its sign-in held; `None` for a password session
+    /// and a sign-in without a mapping.
+    pub roles: Option<Vec<String>>,
+    /// The [`super::sso::issuer_hash`] of the issuer that sent `roles`.
+    pub roles_issuer: Option<Vec<u8>>,
 }
 
 /// The session with the hash `session`, unless it ended at `now`.
 pub fn session(c: &Connection, session: &SecretHash, now: Timestamp) -> Result<Option<Session>> {
-    let row: Option<(i64, String, Timestamp, bool)> = c
+    type Row = (
+        i64,
+        String,
+        Timestamp,
+        bool,
+        Option<String>,
+        Option<Vec<u8>>,
+    );
+    let row: Option<Row> = c
         .query_row(
-            "SELECT u.id,u.email,s.used_at,s.ends_at IS NOT NULL FROM sessions s
+            "SELECT u.id,u.email,s.used_at,s.ends_at IS NOT NULL,s.roles,s.roles_issuer FROM sessions s
              JOIN users u ON u.id=s.user_id
              WHERE s.hash=?1 AND s.used_at>?2 AND s.created_at>?3
              AND (s.ends_at IS NULL OR s.ends_at>?4)",
@@ -150,16 +163,32 @@ pub fn session(c: &Connection, session: &SecretHash, now: Timestamp) -> Result<O
                 now - SESSION_MAX_MS,
                 now
             ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?;
-    Ok(row.map(|(id, email, used_at, sso)| Session {
-        person: Person {
-            id,
-            email: Email(email),
-        },
+    let Some((user_id, email, used_at, sso, roles, roles_issuer)) = row else {
+        return Ok(None);
+    };
+    let roles = roles
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .context("the roles of a session are not a list of names")?;
+    Ok(Some(Session {
+        user_id,
+        email: Email(email),
         stale: now - used_at >= TOUCH_EVERY_MS,
         sso,
+        roles,
+        roles_issuer,
     }))
 }
 

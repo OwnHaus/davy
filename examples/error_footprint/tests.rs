@@ -119,7 +119,7 @@ fn behind(data: &Path) {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    // latest_payloads came twenty-eight migrations before the newest: then
+    // latest_payloads came twenty-nine migrations before the newest: then
     // come log_days and store_days, the Vercel drain secret, the mark of
     // Davy's own project, the savings tables, the drop rules, the quotas,
     // the agent tokens, the ledger and its caps, which go with the ledger,
@@ -128,10 +128,11 @@ fn behind(data: &Path) {
     // HTTP monitor sends, the certificates of checks, TCP checks, DNS
     // checks, domains, maintenance windows, the days of an issue, the
     // hourly events of a comparison, the alert rules, the issue links and
-    // their rounds and the session ids of a provider, so the store goes
-    // back twenty-eight versions.
+    // their rounds, the session ids of a provider and the roles of a
+    // session, so the store goes back twenty-nine versions.
     c.execute_batch(&format!(
-        "DROP TABLE latest_payloads; DROP TABLE log_days; DROP TABLE store_days; {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} PRAGMA user_version={};",
+        "DROP TABLE latest_payloads; DROP TABLE log_days; DROP TABLE store_days; {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} PRAGMA user_version={};",
+        davy::accounts::sso::ROLES_UNDO,
         davy::accounts::sso::SIDS_UNDO,
         davy::alert::tracker::ROUNDS_UNDO,
         davy::alert::tracker::UNDO,
@@ -157,7 +158,7 @@ fn behind(data: &Path) {
         davy::usage::savings::UNDO,
         davy::self_report::own::UNDO,
         davy::vercel::UNDO,
-        version - 28
+        version - 29
     ))
     .unwrap();
 }

@@ -1,7 +1,7 @@
 use super::backoff::{Backoff, MAX_WAIT, Target};
 use super::store::{self, Change, LINK_USED, PASSWORD_CHANGED, Session};
 use super::{
-    DUMMY_HASH, Email, INVITE_MS, Person, SESSION_IDLE_MS, SESSION_MAX_MS, Secret, SecretHash,
+    DUMMY_HASH, Email, INVITE_MS, SESSION_IDLE_MS, SESSION_MAX_MS, Secret, SecretHash,
     TOUCH_EVERY_MS, check_new_password, hash_password, verify_password,
 };
 use argon2::password_hash::PasswordVerifier as _;
@@ -183,17 +183,16 @@ fn a_welcome_link_works_once_and_for_a_day() {
 fn a_session_ends_after_14_idle_days_or_90_days() {
     let c = memory();
     let id = signed_in(&c);
-    let ann = Person {
-        id,
-        email: email("ann@example.com"),
-    };
     let at = |now| store::session(&c, &h(9), now).unwrap();
     assert_eq!(
         at(T),
         Some(Session {
-            person: ann.clone(),
+            user_id: id,
+            email: email("ann@example.com"),
             stale: false,
             sso: false,
+            roles: None,
+            roles_issuer: None,
         })
     );
     assert!(at(T + TOUCH_EVERY_MS).unwrap().stale);
@@ -206,7 +205,7 @@ fn a_session_ends_after_14_idle_days_or_90_days() {
             at: used,
         };
         assert_eq!(store::apply(&c, &touch).unwrap(), Ok(()));
-        assert_eq!(at(used).unwrap().person, ann);
+        assert_eq!(at(used).unwrap().email, email("ann@example.com"));
     }
     assert_eq!(at(T + SESSION_MAX_MS), None);
 }

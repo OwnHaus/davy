@@ -277,6 +277,25 @@ To keep someone out, remove them at the provider. With the back-channel logout U
 2. The provider's page shows the client id, the secret and the issuer, `https://authentik.example.com/application/o/SLUG/`. Give the issuer exactly as shown, trailing `/` included.
 3. A sign-in needs `email_verified` true in the ID token, and Authentik's built-in email scope mapping sends a fixed value, not a check of the address: false since 2025.10, so every sign-in is refused as unverified, and true before, for every user. Davy then trusts whatever e-mail a user holds in Authentik. So either keep "Allow users to change email" off under System, Settings, and let no enrollment or self-service flow set an address a person chooses, or give the provider a scope mapping of your own, for the `email` scope, that returns `email_verified` from an attribute your flows set only after the address is checked. With 2025.10 or later, a mapping of your own is needed in any case.
 
+### Roles
+
+Without roles every person who signs in is `full`: they change everything the web UI changes. To give people less, map the roles the provider puts in the ID token's top-level `roles` claim to Davy's levels, `read`, `triage` and `full`:
+
+<!-- e2e: skip, the test has no identity provider -->
+```sh
+sudo runuser -u davy -- davy oidc set --data /var/lib/davy --issuer ISSUER --client-id CLIENT_ID --label SSO --passwords off --role davy-viewer=read --role davy-oncall=triage --role davy-admin=full
+sudo systemctl restart davy
+```
+
+Every person still reads everything. `read` changes only the person's own account, `triage` also changes the status of issues, discards status page drafts and locks agent tokens, and `full` changes the rest. A person with several roles gets the highest level, and a person with none of the mapped roles is refused at sign-in. Names match exactly, case included. Roles need `--passwords off`, as a password sign-in would bypass them. After a restart every session is checked against the new mapping: a narrower one lowers a level at once, and a session whose roles it no longer names ends. `davy oidc set` states the whole setting, so run it with every `--role` each time; without any it warns that everyone will be full.
+
+A role removed from a person at the provider keeps their level until their session ends, at most 12 hours, or until they sign in again. Register the back-channel logout URI above, and remove the person at the provider or sign them out there, to end their session at once.
+
+Davy asks for the scope `openid email`, with or without a mapping. Keycloak and Entra ID, set up as below, send `roles` with it. A provider that sends `roles` only for a scope of its own needs `--scope roles`, or the scope it names, added to `davy oidc set`. Do not add a scope the provider does not know: Entra ID, Google and Okta then fail every sign-in.
+
+- Keycloak: on the client's Client scopes tab, open its dedicated scope and add a mapper By configuration, User Client Role, with the client as Client ID, Token Claim Name `roles`, Multivalued on and Add to ID token on. Create the client roles on the client's Roles tab and assign them to users or groups.
+- Entra ID: create the roles under App roles of the registration, with Allowed member types Users/Groups, and assign them to users or groups under Enterprise applications, Users and groups. Entra puts the Value of each assigned role in the ID token's `roles`.
+
 ## Backups
 
 `davy backup` writes the whole data directory to one file: the database, the logs, the source maps, the settings and the admin token. The server keeps running and taking requests; it stops writing logs for under a second on a fast disk, a few seconds on a slow or busy one, while the backup takes its snapshot. With no server running it works the same.

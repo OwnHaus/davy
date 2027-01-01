@@ -27,6 +27,8 @@ fn config(issuer: &str) -> Config {
         domains: Vec::new(),
         new_people: false,
         passwords: true,
+        roles: Vec::new(),
+        scopes: Vec::new(),
         require_claim: None,
     }
 }

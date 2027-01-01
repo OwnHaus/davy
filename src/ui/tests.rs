@@ -276,7 +276,7 @@ async fn every_protected_route_needs_a_live_session() {
     let me = s.get("/ui/api/me", &[("cookie", &live)]).await;
     assert_eq!(
         (me.status, me.body),
-        (200, json!({ "email": "ann@example.com" }))
+        (200, json!({ "email": "ann@example.com", "level": "full" }))
     );
     let bearer = "Bearer a-test-token-that-is-long-enough!";
     let refused: [&[(&str, &str)]; 5] = [
@@ -553,6 +553,9 @@ mod oidc;
 
 #[path = "oidc_logout_tests.rs"]
 mod oidc_logout;
+
+#[path = "roles_tests.rs"]
+mod roles;
 
 #[path = "traces_tests.rs"]
 mod traces;

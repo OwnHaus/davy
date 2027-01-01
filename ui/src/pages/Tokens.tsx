@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { get, post, queries } from "../api/client";
+import { reaches, useLevel } from "../api/me";
 import type { AgentToken, Level, TokenChange } from "../api/types";
 import { useNow } from "../lib/live";
 import { plural } from "../lib/text";
@@ -146,6 +147,8 @@ type TokenRowProps = Omit<RowProps, "tokens" | "asking"> & { token: AgentToken; 
 
 function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProps) {
   const name = t.name;
+  const mine = useLevel();
+  const full = reaches(mine, "full");
   return (
     <tr>
       <th scope="row" className="mono" title={`added ${stamp(t.created_at)}`}>
@@ -160,7 +163,7 @@ function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProp
               data-text={label}
               aria-pressed={t.level === level}
               title={REACH[level]}
-              disabled={busy}
+              disabled={busy || !reaches(mine, level) || !reaches(mine, t.level) || !reaches(mine, "triage")}
               onClick={() => t.level !== level && onChange({ do: "level", name, level })}
             >
               {label}
@@ -187,6 +190,7 @@ function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProp
             level={t.level}
             now={now}
             busy={busy}
+            mine={mine}
             onUnlock={() => onAsk({ name, what: "unlock" })}
             onLock={() => (t.publish ? onAsk({ name, what: "lock" }) : onChange({ do: "lock", name }))}
           />
@@ -209,6 +213,7 @@ function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProp
             level={t.level}
             now={now}
             busy={busy}
+            mine={mine}
             onUnlock={() => onAsk({ name, what: "publish" })}
             onLock={() => onChange({ do: "lock_publish", name })}
           />
@@ -221,7 +226,7 @@ function TokenRow({ token: t, now, asking, busy, onAsk, onChange }: TokenRowProp
         {asking === "revoke" ? (
           <Confirm says={`Revoke ${name}?`} yes="Revoke" busy={busy} onYes={() => onChange({ do: "revoke", name })} onNo={() => onAsk(null)} />
         ) : (
-          <button type="button" className="btn" disabled={busy} onClick={() => onAsk({ name, what: "revoke" })}>
+          <button type="button" className="btn" disabled={busy || !full} onClick={() => onAsk({ name, what: "revoke" })}>
             Revoke
           </button>
         )}
@@ -237,12 +242,14 @@ type UnlockProps = {
   level: Level;
   now: number;
   busy: boolean;
+  /** The level of the person, who needs triage to lock and full to unlock. */
+  mine: Level | undefined;
   onUnlock: () => void;
   onLock: () => void;
 };
 
 /** One unlock of a token, destructive changes or publishing: who set it, and the button that flips it. */
-function Unlock({ on, by, at, level, now, busy, onUnlock, onLock }: UnlockProps) {
+function Unlock({ on, by, at, level, now, busy, mine, onUnlock, onLock }: UnlockProps) {
   if (on) {
     return (
       <span className="inline">
@@ -251,7 +258,7 @@ function Unlock({ on, by, at, level, now, busy, onUnlock, onLock }: UnlockProps)
           by {by ?? "someone"}
           {at ? `, ${agoLong(at, now)}` : ""}
         </span>
-        <button type="button" className="btn" disabled={busy} onClick={onLock}>
+        <button type="button" className="btn" disabled={busy || !reaches(mine, "triage")} onClick={onLock}>
           Lock
         </button>
       </span>
@@ -261,7 +268,7 @@ function Unlock({ on, by, at, level, now, busy, onUnlock, onLock }: UnlockProps)
   return (
     <span className="inline">
       <span>locked</span>
-      <button type="button" className="btn" disabled={busy || !full} title={full ? undefined : "Only a token of level full can be unlocked"} onClick={onUnlock}>
+      <button type="button" className="btn" disabled={busy || !full || !reaches(mine, "full")} title={full ? undefined : "Only a token of level full can be unlocked"} onClick={onUnlock}>
         Unlock
       </button>
     </span>

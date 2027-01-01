@@ -185,7 +185,7 @@ impl Provider {
             .append_pair("response_type", "code")
             .append_pair("client_id", &self.config.client_id)
             .append_pair("redirect_uri", &self.redirect)
-            .append_pair("scope", "openid email")
+            .append_pair("scope", &self.config.scope())
             .append_pair("state", state)
             .append_pair("nonce", nonce)
             .append_pair("code_challenge", challenge)
@@ -227,6 +227,15 @@ impl Provider {
             }
         };
         let email = id_token::email(&claims, &self.config)?;
+        let roles = if self.config.roles.is_empty() {
+            None
+        } else {
+            let held = id_token::roles(&claims, &self.config)?;
+            if self.config.level(&held).is_none() {
+                return Err(Failure::Role);
+            }
+            Some(held)
+        };
         let text = |name: &str| claims.get(name).and_then(serde_json::Value::as_str);
         let who = Identity {
             issuer: self.config.issuer.clone(),
@@ -237,6 +246,7 @@ impl Provider {
                 .get("iat")
                 .and_then(id_token::seconds)
                 .unwrap_or_default(),
+            roles,
         };
         if self.ended_at(&who, now) {
             return Err(Failure::Ended);

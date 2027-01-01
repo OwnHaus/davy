@@ -255,7 +255,9 @@ pub fn rule_removed(id: i64, removed: Option<Removed<'_>>) -> What {
 pub fn token(change: &tokens::Change) -> What {
     let (name, summary) = match change {
         tokens::Change::Used { id, .. } => return said(&format!("used token {id}")),
-        tokens::Change::Level { name, level } => (name, format!("set level {}", level.as_str())),
+        tokens::Change::Level { name, level, .. } => {
+            (name, format!("set level {}", level.as_str()))
+        }
         tokens::Change::Unlock { name, .. } => (name, "unlocked destructive changes".to_owned()),
         tokens::Change::Lock { name } => (name, "locked destructive changes".to_owned()),
         tokens::Change::UnlockPublish { name, .. } => (name, "unlocked publishing".to_owned()),

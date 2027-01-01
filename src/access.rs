@@ -1,11 +1,14 @@
-//! Who may call which MCP tool. [`need`] is the one table of what each tool
-//! needs, mirrored in "Agent tokens" in docs/design.md; the MCP server asks
-//! it when it lists the tools and before every call, and nothing else
-//! decides. See src/tokens.rs for the tokens themselves.
+//! Who may call which MCP tool, and what a person may change in the web
+//! UI. [`need`] is the one table of what each tool needs, mirrored in
+//! "Agent tokens" in docs/design.md; the MCP server asks it when it lists
+//! the tools and before every call, and nothing else decides. [`page_need`]
+//! and [`token_need`] are the table of "Roles" for people. See
+//! src/tokens.rs for the tokens themselves.
 
+use crate::tokens::Change;
 use serde::{Deserialize, Serialize};
 
-/// How far an agent token reaches, lowest first. Each level holds every
+/// How far an agent token or a person reaches, lowest first. Each level holds every
 /// right of the ones below it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -51,7 +54,7 @@ pub struct Need {
 }
 
 impl Need {
-    const fn at(level: Level) -> Self {
+    pub const fn at(level: Level) -> Self {
         Self {
             level,
             destructive: false,
@@ -110,6 +113,49 @@ pub fn need(tool: &str) -> Option<Need> {
     })
 }
 
+/// What a person needs for a request to the web UI, the table of "Roles"
+/// in docs/design.md. `safe` says the method only reads, and `route` is
+/// the pattern the request matched, such as `/ui/api/rules/{id}/state`. A
+/// write the table does not name needs `full`, so a new route fails closed.
+pub fn page_need(safe: bool, route: &str) -> Need {
+    if safe {
+        return Need::at(Level::Read);
+    }
+    match route {
+        // A person's own account, and the answer to a route that is not.
+        "/ui/api/account/password" | "/ui/api/account/logout-others" | "/ui/api/{*rest}" => {
+            Need::at(Level::Read)
+        }
+        "/ui/api/issues/status" | "/ui/api/status/drafts/{id}/discard" | "/ui/api/tokens" => {
+            Need::at(Level::Triage)
+        }
+        "/ui/api/status/drafts/{id}/publish" => PUBLISH,
+        _ => Need::at(Level::Full),
+    }
+}
+
+/// What a person needs to make `change` to an agent token, on top of the
+/// route's [`page_need`]: a level no higher than their own, and `full` to
+/// unlock or revoke.
+pub fn token_need(change: &Change) -> Need {
+    match change {
+        Change::Level { level, .. } => Need::at((*level).max(Level::Triage)),
+        Change::Lock { .. } | Change::LockPublish { .. } => Need::at(Level::Triage),
+        Change::Unlock { .. } => DESTRUCTIVE,
+        Change::UnlockPublish { .. } => PUBLISH,
+        Change::Revoke { .. } | Change::Used { .. } => Need::at(Level::Full),
+    }
+}
+
+/// The error of a person's request that `need` does not admit at `level`.
+pub fn page_refusal(level: Level, need: Need) -> String {
+    format!(
+        "This needs {}; you have {}",
+        need.level.as_str(),
+        level.as_str()
+    )
+}
+
 /// What a caller holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grant {
@@ -130,6 +176,17 @@ impl Grant {
         destructive: false,
         publish: false,
     };
+
+    /// What a person of `level` holds. A `full` person holds both unlocks
+    /// too, as the web UI asks them to confirm such a change.
+    pub const fn person(level: Level) -> Self {
+        let full = matches!(level, Level::Full);
+        Self {
+            level,
+            destructive: full,
+            publish: full,
+        }
+    }
 
     pub fn admits(self, need: Need) -> bool {
         self.level >= need.level

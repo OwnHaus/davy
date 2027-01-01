@@ -1,7 +1,7 @@
 //! The setting `davy oidc set` writes to `DATA/oidc.json`, which the server,
 //! `davy doctor` and `davy user add` read.
 
-use crate::accounts::Email;
+use crate::{access::Level, accounts::Email};
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -20,6 +20,18 @@ pub const LOGOUT: &str = "ui/api/oidc/backchannel-logout";
 const MAX_LABEL_CHARS: usize = 40;
 const MAX_DOMAINS: usize = 50;
 const MAX_TEXT_BYTES: usize = 1024;
+/// Roles a setting maps, so a session's list of them stays small.
+const MAX_ROLES: usize = 100;
+const MAX_ROLE_CHARS: usize = 100;
+/// Scopes a setting adds after `openid email`.
+const MAX_SCOPES: usize = 20;
+/// The scopes every sign-in asks for.
+pub const SCOPE: &str = "openid email";
+/// Why a setting with roles and Google's issuer is refused.
+pub const GOOGLE_ROLES: &str = "Google sends no roles claim: leave out --role";
+/// Why a setting with roles and passwords on is refused.
+pub const ROLES_NEED_PASSWORDS_OFF: &str =
+    "roles need --passwords off: a password sign-in would bypass the provider's roles";
 /// The host of Google's issuer, where anyone can make an account.
 const GOOGLE: &str = "accounts.google.com";
 /// The domains whose every address is a Google account Google made.
@@ -47,6 +59,22 @@ pub struct Config {
     /// A claim every token must carry with this value.
     #[serde(default)]
     pub require_claim: Option<Claim>,
+    /// The level each role of the ID token's `roles` gives. Empty lets
+    /// every person do everything and leaves the claim unread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<Role>,
+    /// Scopes a sign-in asks for after `openid email`, for a provider that
+    /// sends a claim only for its scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+}
+
+/// A role of the provider and the level it gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    pub name: String,
+    pub level: Level,
 }
 
 /// A claim and the value it must have, or hold when it is a list.
@@ -90,7 +118,57 @@ impl Config {
         {
             return Err("a required claim is NAME=VALUE, 256 bytes at most".to_owned());
         }
+        if self.roles.len() > MAX_ROLES {
+            return Err(format!("at most {MAX_ROLES} roles"));
+        }
+        for (i, role) in self.roles.iter().enumerate() {
+            check_name("role", &role.name)?;
+            if self.roles[..i].iter().any(|r| r.name == role.name) {
+                return Err(format!("the role {:?} is given twice", role.name));
+            }
+        }
+        if !self.roles.is_empty() && self.passwords {
+            return Err(ROLES_NEED_PASSWORDS_OFF.to_owned());
+        }
+        if !self.roles.is_empty() && self.google() {
+            return Err(GOOGLE_ROLES.to_owned());
+        }
+        if self.scopes.len() > MAX_SCOPES {
+            return Err(format!("at most {MAX_SCOPES} scopes"));
+        }
+        for (i, scope) in self.scopes.iter().enumerate() {
+            check_name("scope", scope)?;
+            if SCOPE.split(' ').any(|s| s == scope) {
+                return Err(format!("the scope {scope:?} is always asked for"));
+            }
+            if self.scopes[..i].contains(scope) {
+                return Err(format!("the scope {scope:?} is given twice"));
+            }
+        }
         Ok(())
+    }
+
+    /// The `scope` of the authorization request: `openid email`, then the
+    /// setting's scopes in order.
+    pub fn scope(&self) -> String {
+        std::iter::once(SCOPE)
+            .chain(self.scopes.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The level of a person who holds `held`, the roles of a token or a
+    /// session: `full` without a mapping, the highest level the mapping
+    /// gives one of them, or `None` when it gives none.
+    pub fn level(&self, held: &[String]) -> Option<Level> {
+        if self.roles.is_empty() {
+            return Some(Level::Full);
+        }
+        self.roles
+            .iter()
+            .filter(|r| held.contains(&r.name))
+            .map(|r| r.level)
+            .max()
     }
 
     /// The setting in `data`, or `None` when there is none.
@@ -114,10 +192,15 @@ impl Config {
     /// Workspace with a verified address at the company's domain: no `hd`
     /// claim is required, and a domain other than Gmail's may sign in.
     pub fn any_google_account(&self) -> bool {
-        let google = Url::parse(&self.issuer).is_ok_and(|u| u.host_str() == Some(GOOGLE));
+        let google = self.google();
         let hd = self.require_claim.as_ref().is_some_and(|c| c.name == "hd");
         let gmail = !self.domains.is_empty() && self.domains.iter().all(|d| GMAIL.contains(&&**d));
         google && !hd && !gmail
+    }
+
+    /// Whether the issuer is Google's.
+    fn google(&self) -> bool {
+        Url::parse(&self.issuer).is_ok_and(|u| u.host_str() == Some(GOOGLE))
     }
 
     /// Whether `email` may sign in by the domain list.
@@ -125,6 +208,18 @@ impl Config {
         let domain = email.as_str().rsplit_once('@').map_or("", |(_, d)| d);
         self.domains.is_empty() || self.domains.iter().any(|d| d == domain)
     }
+}
+
+/// Refuses a role or scope name the setting cannot hold: 1 to 100 ASCII
+/// letters, digits and `. _ - : /`. `what` names it in the error.
+fn check_name(what: &str, name: &str) -> Result<(), String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || ".-_:/".contains(c);
+    if name.is_empty() || name.len() > MAX_ROLE_CHARS || !name.chars().all(allowed) {
+        return Err(format!(
+            "the {what} {name:?} is not 1 to {MAX_ROLE_CHARS} ASCII letters, digits and . _ - : /"
+        ));
+    }
+    Ok(())
 }
 
 /// The redirect URI registered at the provider.

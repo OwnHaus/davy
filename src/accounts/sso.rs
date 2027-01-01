@@ -24,6 +24,17 @@ CREATE INDEX sessions_sid ON sessions(sid) WHERE sid IS NOT NULL;";
 /// Undoes [`SIDS`].
 pub const SIDS_UNDO: &str = "DROP INDEX sessions_sid; ALTER TABLE sessions DROP COLUMN sid;";
 
+/// Migration 47: the mapped roles the ID token held, as a JSON array of
+/// names, sorted, and the [`issuer_hash`] of the issuer that sent them;
+/// both null for a password session and for a sign-in without a mapping.
+/// See "Roles" in docs/design.md.
+pub const ROLES: &str = "ALTER TABLE sessions ADD COLUMN roles TEXT;
+ALTER TABLE sessions ADD COLUMN roles_issuer BLOB;";
+
+/// Undoes [`ROLES`].
+pub const ROLES_UNDO: &str =
+    "ALTER TABLE sessions DROP COLUMN roles_issuer; ALTER TABLE sessions DROP COLUMN roles;";
+
 /// The e-mail has no user, and the setting makes none.
 pub const UNKNOWN: &str = "no user has this e-mail";
 /// The user is linked to another subject of this issuer.
@@ -41,6 +52,9 @@ pub struct SignIn {
     /// The [`sid_hash`] of the provider's session id, when the ID token
     /// named one.
     pub sid: Option<SecretHash>,
+    /// The mapped roles the ID token held, sorted; `None` without a
+    /// mapping.
+    pub roles: Option<Vec<String>>,
     pub at: Timestamp,
     /// When the session ends, used or not.
     pub ends_at: Timestamp,
@@ -70,6 +84,12 @@ pub fn sid_hash(issuer: &str, sid: &str) -> SecretHash {
     *h.finalize().as_bytes()
 }
 
+/// The hash a session keeps of the issuer its roles came from, so a role
+/// name counts only for the issuer that gave it.
+pub fn issuer_hash(issuer: &str) -> SecretHash {
+    *blake3::hash(issuer.as_bytes()).as_bytes()
+}
+
 /// Finds the person by the link, else by e-mail and links them, else makes
 /// them when allowed, and opens the session. Runs as one job on the
 /// writer, so two sign-ins of one new person cannot make two users.
@@ -88,14 +108,18 @@ pub fn sign_in(c: &Connection, s: &SignIn) -> Result<Outcome> {
             Err(why) => return Ok(Err(why)),
         },
     };
+    let roles = s.roles.as_ref().map(serde_json::to_string).transpose()?;
+    let roles_issuer = s.roles.as_ref().map(|_| issuer_hash(&s.issuer));
     c.execute(
-        "INSERT INTO sessions(hash,user_id,created_at,used_at,ends_at,sid) VALUES (?1,?2,?3,?3,?4,?5)",
+        "INSERT INTO sessions(hash,user_id,created_at,used_at,ends_at,sid,roles,roles_issuer) VALUES (?1,?2,?3,?3,?4,?5,?6,?7)",
         params![
             s.session.as_slice(),
             user,
             s.at,
             s.ends_at,
-            s.sid.as_ref().map(<[u8; 32]>::as_slice)
+            s.sid.as_ref().map(<[u8; 32]>::as_slice),
+            roles,
+            roles_issuer.as_ref().map(<[u8; 32]>::as_slice)
         ],
     )?;
     Ok(Ok(()))

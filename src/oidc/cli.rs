@@ -2,8 +2,8 @@
 //! Connect provider. The setting lives in the data directory, and the
 //! server reads it at start.
 
-use super::config::{self, Claim, Config};
-use crate::install;
+use super::config::{self, Claim, Config, Role};
+use crate::{access::Level, install};
 use clap::{Args, Subcommand, ValueEnum};
 use std::{io::Write, path::Path, path::PathBuf};
 
@@ -52,6 +52,14 @@ pub struct Set {
     /// A claim every token must carry, such as hd=example.com.
     #[arg(long, value_name = "NAME=VALUE")]
     require_claim: Option<String>,
+    /// A role of the ID token's `roles` and the level it gives: read,
+    /// triage or full. Repeat for more. Needs --passwords off.
+    #[arg(long = "role", value_name = "NAME=LEVEL")]
+    roles: Vec<String>,
+    /// A scope to ask for after `openid email`, for a provider that sends
+    /// a claim only for its scope. Repeat for more.
+    #[arg(long = "scope", value_name = "NAME")]
+    scopes: Vec<String>,
     #[arg(long)]
     data: PathBuf,
     #[arg(long)]
@@ -69,14 +77,14 @@ pub fn run(out: &mut impl Write, command: Oidc) -> anyhow::Result<()> {
         Oidc::Set(args) => set(out, args),
         Oidc::Show { data, json } => {
             let config = Config::load(&data)?;
-            print(out, &data, config.as_ref(), json, false)
+            print(out, &data, config.as_ref(), json, false, None)
         }
         Oidc::Off { data, json } => {
             match std::fs::remove_file(data.join(config::FILE)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
             }
-            print(out, &data, None, json, true)
+            print(out, &data, None, json, true, None)
         }
     }
 }
@@ -99,6 +107,19 @@ fn set(out: &mut impl Write, args: Set) -> anyhow::Result<()> {
         }
         None => None,
     };
+    let roles = args
+        .roles
+        .iter()
+        .map(|pair| {
+            let (name, level) = pair
+                .split_once('=')
+                .ok_or_else(|| anyhow::anyhow!("--role is NAME=LEVEL"))?;
+            Ok(Role {
+                name: name.to_owned(),
+                level: Level::parse(level).map_err(anyhow::Error::msg)?,
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
     let config = Config {
         issuer: args.issuer,
         client_id: args.client_id,
@@ -111,13 +132,26 @@ fn set(out: &mut impl Write, args: Set) -> anyhow::Result<()> {
         new_people: args.new_people,
         passwords: args.passwords == OnOff::On,
         require_claim,
+        roles,
+        scopes: args.scopes,
     };
     config.check().map_err(anyhow::Error::msg)?;
     anyhow::ensure!(!config.any_google_account(), config::ANY_GOOGLE_ACCOUNT);
+    // A setting before that does not load kept the server from starting,
+    // so no session ran under its mapping.
+    let mapped_before = Config::load(&args.data)
+        .ok()
+        .flatten()
+        .is_some_and(|c| !c.roles.is_empty());
+    let note = (mapped_before && config.roles.is_empty()).then_some(DROPPED);
     let text = serde_json::to_string_pretty(&config)? + "\n";
     install::setup::write(&args.data.join(config::FILE), &text)?;
-    print(out, &args.data, Some(&config), args.json, true)
+    print(out, &args.data, Some(&config), args.json, true, note)
 }
+
+/// The warning of a `set` without `--role` over a setting with a mapping.
+const DROPPED: &str =
+    "the setting before mapped roles and this one maps none: after a restart every person is full";
 
 fn print(
     out: &mut impl Write,
@@ -125,6 +159,7 @@ fn print(
     config: Option<&Config>,
     json: bool,
     changed: bool,
+    note: Option<&str>,
 ) -> anyhow::Result<()> {
     let public_url = install::Settings::load(data)
         .and_then(|s| s.public_url())
@@ -132,12 +167,15 @@ fn print(
     let redirect = public_url.as_ref().map(config::redirect_uri);
     let logout = public_url.as_ref().map(config::logout_uri);
     if json {
-        let v = serde_json::json!({
+        let mut v = serde_json::json!({
             "oidc": config,
             "redirect_uri": redirect,
             "logout_uri": logout,
             "restart": changed
         });
+        if let Some(note) = note {
+            v["note"] = note.into();
+        }
         writeln!(out, "{v}")?;
         return Ok(());
     }
@@ -159,6 +197,12 @@ fn print(
             if let Some(claim) = &c.require_claim {
                 writeln!(out, "required claim\t{}={}", claim.name, claim.value)?;
             }
+            for role in &c.roles {
+                writeln!(out, "role\t{}={}", role.name, role.level.as_str())?;
+            }
+            if !c.scopes.is_empty() {
+                writeln!(out, "scope\t{}", c.scope())?;
+            }
             match &redirect {
                 Some(r) => writeln!(out, "redirect URI\t{r}")?,
                 None => writeln!(out, "redirect URI\tPUBLIC_URL/{}", config::CALLBACK)?,
@@ -171,6 +215,9 @@ fn print(
     }
     if changed {
         writeln!(out, "restart davy serve to apply")?;
+    }
+    if let Some(note) = note {
+        writeln!(out, "{note}")?;
     }
     Ok(())
 }

@@ -74,6 +74,8 @@ async fn walled() -> (Ui, Fake, Arc<AtomicI64>) {
         domains: Vec::new(),
         new_people: false,
         passwords: true,
+        roles: Vec::new(),
+        scopes: Vec::new(),
         require_claim: None,
     };
     let skew = Arc::new(AtomicI64::new(0));

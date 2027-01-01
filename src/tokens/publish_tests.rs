@@ -56,6 +56,7 @@ fn only_a_full_token_is_unlocked_for_publishing_and_lowering_it_locks_it() {
     let full = Change::Level {
         name: "ops".into(),
         level: Level::Full,
+        asker: Level::Full,
     };
     apply(&c, &full).unwrap().unwrap();
     assert!(caller(&c, &secret).publisher().is_none());
@@ -84,6 +85,7 @@ fn only_a_full_token_is_unlocked_for_publishing_and_lowering_it_locks_it() {
     let triage = Change::Level {
         name: "ops".into(),
         level: Level::Triage,
+        asker: Level::Full,
     };
     apply(&c, &triage).unwrap().unwrap();
     assert_eq!(unlocks(&c, "ops"), (false, false));

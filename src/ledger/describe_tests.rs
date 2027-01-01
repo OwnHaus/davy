@@ -195,6 +195,7 @@ fn a_token_change_names_the_token() {
     let level = Change::Level {
         name: "ci".into(),
         level: Level::Triage,
+        asker: Level::Full,
     };
     assert_eq!(
         (token_action(&level), token(&level).summary.as_str()),

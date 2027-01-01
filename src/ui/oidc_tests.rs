@@ -25,6 +25,8 @@ pub(super) fn provider(fake: &Fake, f: impl FnOnce(&mut Config)) -> Provider {
         domains: Vec::new(),
         new_people: false,
         passwords: true,
+        roles: Vec::new(),
+        scopes: Vec::new(),
         require_claim: None,
     };
     f(&mut config);

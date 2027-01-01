@@ -35,6 +35,9 @@ pub struct Identity {
     /// When the provider issued the ID token, in Unix seconds of its
     /// clock.
     pub issued_at: i64,
+    /// The roles of the setting's mapping the ID token holds, sorted; `None`
+    /// without a mapping.
+    pub roles: Option<Vec<String>>,
 }
 
 /// Why a sign-in through the provider failed. The text goes to the server
@@ -49,6 +52,8 @@ pub enum Failure {
     Unverified,
     /// The e-mail's domain, or the required claim, is not one Davy lets in.
     Domain,
+    /// The token holds no role the setting maps.
+    Role,
     /// Too many sign-ins at once.
     Busy,
     /// A logout from the provider ended the session this ID token is from.
@@ -63,6 +68,7 @@ impl Failure {
             Self::Token(_) => "token",
             Self::Unverified => "unverified",
             Self::Domain => "domain",
+            Self::Role => "role",
             Self::Busy => "busy",
             Self::Ended => "ended",
         }
@@ -76,6 +82,7 @@ impl std::fmt::Display for Failure {
             Self::Token(why) => write!(f, "the ID token: {why}"),
             Self::Unverified => f.write_str("the token has no verified e-mail"),
             Self::Domain => f.write_str("the e-mail or the required claim is not allowed"),
+            Self::Role => f.write_str("the token holds no role the setting maps"),
             Self::Busy => f.write_str("too many sign-ins at once"),
             Self::Ended => f.write_str("a logout from the provider ended this session"),
         }

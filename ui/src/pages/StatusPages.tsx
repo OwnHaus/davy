@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Refused, post, queries } from "../api/client";
+import { reaches, useLevel } from "../api/me";
 import { STATE_WORDS, stateClass, statusPagesQuery } from "../api/statusPages";
 import type { StatusConflict, StatusDraft, StatusNewer, StatusPage, StatusPublished } from "../api/types";
 import { announce, useNow } from "../lib/live";
@@ -228,6 +229,7 @@ function DraftCard({ draft, page, now, onPublished }: CardProps) {
     },
   });
   const busy = publish.isPending || discard.isPending;
+  const level = useLevel();
   const update = page.updates.includes(d.notice);
   const host = webUrl(page.url) ? new URL(page.url).host : page.url;
   return (
@@ -284,7 +286,7 @@ function DraftCard({ draft, page, now, onPublished }: CardProps) {
             <button
               type="button"
               className="btn primary"
-              disabled={busy || d.newer !== undefined}
+              disabled={busy || d.newer !== undefined || !reaches(level, "full")}
               onClick={() => {
                 setNote(null);
                 setAsking("publish");
@@ -295,7 +297,7 @@ function DraftCard({ draft, page, now, onPublished }: CardProps) {
             <button
               type="button"
               className="btn"
-              disabled={busy}
+              disabled={busy || !reaches(level, "triage")}
               onClick={() => {
                 setNote(null);
                 setAsking("discard");

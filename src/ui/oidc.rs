@@ -274,6 +274,7 @@ async fn callback(
             .sid
             .as_deref()
             .map(|sid| sso::sid_hash(&who.issuer, sid)),
+        roles: who.roles.clone(),
         at,
         ends_at: at + SESSION_MS,
     });
@@ -319,7 +320,10 @@ fn same(a: &str, b: &str) -> bool {
 /// one line per [`WARN_EVERY_MS`] at most, as anyone can make a callback
 /// fail. The reason is Davy's text, with the provider's quoted and cut.
 fn refused(sso: &Sso, failure: &Failure, client: ClientAddr) -> Result<Response, Refusal> {
-    if matches!(failure, Failure::Unverified | Failure::Domain) {
+    if matches!(
+        failure,
+        Failure::Unverified | Failure::Domain | Failure::Role
+    ) {
         return turned_away(sso, failure.code(), &failure.to_string(), client);
     }
     if matches!(

@@ -1,7 +1,11 @@
 // Made from the Rust types by `DAVY_WRITE_TYPES=1 cargo test ui::types`.
 // Do not edit.
 
-export type Me = { email: string, };
+export type Me = { email: string, 
+/**
+ * How far the person reaches. Reads are open at every level.
+ */
+level: Level, };
 
 export type Login = { email: string, password: string, next?: string, };
 

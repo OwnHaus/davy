@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Refused, get, post, queries, query } from "../api/client";
+import { reaches, useLevel } from "../api/me";
 import type { Channel, FiringView, Project, RuleChanged, RuleDelivery, RuleDetail, RuleList, RuleStateChange, RuleTarget, RuleView } from "../api/types";
 import { announce, useNow } from "../lib/live";
 import { plural, shown } from "../lib/text";
@@ -250,6 +251,9 @@ export function Rule() {
     },
   });
   const r = rule.data;
+  // A rule's state needs full, so a person below it sees the buttons disabled.
+  const level = useLevel();
+  const busy = change.isPending || !reaches(level, "full");
 
   useEffect(() => {
     document.title = `${r ? shown(r.name) : `Rule ${id}`} - Davy`;
@@ -292,7 +296,7 @@ export function Rule() {
             <p className="lede">{shown(r.in_words)}</p>
             <div className="acts racts">
               {r.state === "draft" ? (
-                <button type="button" className="btn primary" disabled={change.isPending} onClick={ask}>
+                <button type="button" className="btn primary" disabled={busy} onClick={ask}>
                   Make live
                 </button>
               ) : halfRemoved(r) ? (
@@ -300,11 +304,11 @@ export function Rule() {
                   Its removal stopped half way. <code>{`davy rule remove ${r.id}`}</code> on the server ends it, or it goes when it expires.
                 </span>
               ) : r.state === "live" ? (
-                <button type="button" className="btn" disabled={change.isPending} onClick={() => change.mutate({ state: "paused" })}>
+                <button type="button" className="btn" disabled={busy} onClick={() => change.mutate({ state: "paused" })}>
                   Pause
                 </button>
               ) : (
-                <button type="button" className="btn" disabled={change.isPending} onClick={() => change.mutate({ state: "live" })}>
+                <button type="button" className="btn" disabled={busy} onClick={() => change.mutate({ state: "live" })}>
                   Resume
                 </button>
               )}
@@ -334,7 +338,7 @@ export function Rule() {
                 rule={r}
                 channels={channels.data ?? null}
                 channelsError={channels.data ? null : (channels.error?.message ?? null)}
-                busy={change.isPending}
+                busy={busy}
                 error={change.error?.message ?? null}
                 onLive={(targets) => change.mutate({ state: "live", targets })}
                 onClose={() => {

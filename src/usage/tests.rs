@@ -214,9 +214,9 @@ fn the_migration_goes_down_and_up_again() {
     // traces, 33, status pages, 34, HTTP requests, 35, certificates, 36,
     // TCP checks, 37, DNS checks, 38, domains, 39, maintenance windows,
     // 40, the days of an issue, 41, the hourly events of a comparison, 42,
-    // the alert rules, 43, the issue links, 44, their rounds, 45, and the
-    // provider's session ids, 46.
-    let before = store::SCHEMA_VERSION - 29;
+    // the alert rules, 43, the issue links, 44, their rounds, 45, the
+    // provider's session ids, 46, and the roles of a session, 47.
+    let before = store::SCHEMA_VERSION - 30;
     c.execute_batch(&format!(
         "{rules} {hourly} {days} {maintenance} {domain} {dns} {tcp} {cert} {http} {status} {traces} {removal} {cap} {confirm} {} DROP TABLE latest_payloads; {UNDO} {} {} {} {} {} {} {} {} PRAGMA user_version={before};",
         crate::accounts::sso::UNDO,

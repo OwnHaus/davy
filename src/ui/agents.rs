@@ -3,7 +3,7 @@
 
 use super::{Refusal, issues::Query, issues::Reads, json, submit};
 use crate::{
-    access::Level,
+    access::{self, Level},
     accounts::Person,
     http::body,
     ledger::{self, Row, describe},
@@ -94,7 +94,14 @@ async fn change(
     let bytes = body::read_small(body, MAX_BODY, super::account::BODY_TIMEOUT).await?;
     let asked: TokenChange =
         serde_json::from_slice(&bytes).map_err(|e| Refusal::bad(e.to_string()))?;
-    let change = token_change(asked, person.email.as_str(), time::now_ms())?;
+    let change = token_change(asked, &person, time::now_ms())?;
+    let need = access::token_need(&change);
+    if !access::Grant::person(person.level).admits(need) {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            access::page_refusal(person.level, need),
+        ));
+    }
     let name = token_name(&change).to_owned();
     let (unknown, low) = (tokens::unknown(&name), format!("token {name:?} has level "));
     let what = describe::token(&change);
@@ -104,10 +111,16 @@ async fn change(
         what,
         Job::Token(change),
     );
-    let known = |why: &str| why == unknown || why.starts_with(&low);
+    // The writer's refusal of a token whose level now is above the person's.
+    let above = [Level::Triage, Level::Full]
+        .map(|l| access::page_refusal(person.level, access::Need::at(l)));
+    let above = |why: &str| above.iter().any(|a| a == why);
+    let known = |why: &str| why == unknown || why.starts_with(&low) || above(why);
     if let Err(why) = submit(reads.writes(), job, known).await? {
         let status = if why == unknown {
             StatusCode::NOT_FOUND
+        } else if above(&why) {
+            StatusCode::FORBIDDEN
         } else {
             StatusCode::CONFLICT
         };
@@ -117,7 +130,8 @@ async fn change(
 }
 
 /// The writer's change for what a person asked, with the name checked.
-fn token_change(asked: TokenChange, by: &str, at: i64) -> Result<Change, Refusal> {
+fn token_change(asked: TokenChange, person: &Person, at: i64) -> Result<Change, Refusal> {
+    let by = person.email.as_str();
     let checked = |name: String| {
         Name::parse(&name).map_err(Refusal::bad)?;
         Ok::<_, Refusal>(name)
@@ -126,6 +140,7 @@ fn token_change(asked: TokenChange, by: &str, at: i64) -> Result<Change, Refusal
         TokenChange::Level { name, level } => Change::Level {
             name: checked(name)?,
             level,
+            asker: person.level,
         },
         TokenChange::Unlock { name } => Change::Unlock {
             name: checked(name)?,

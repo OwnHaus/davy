@@ -28,6 +28,8 @@ fn data(fake: &Fake, secret: bool) -> PathBuf {
         domains: Vec::new(),
         new_people: false,
         passwords: true,
+        roles: Vec::new(),
+        scopes: Vec::new(),
         require_claim: None,
     };
     let text = serde_json::to_string(&config).unwrap();
@@ -116,6 +118,8 @@ fn google_without_a_workspace_claim_warns() {
         domains: vec!["example.com".to_owned()],
         new_people: false,
         passwords: true,
+        roles: Vec::new(),
+        scopes: Vec::new(),
         require_claim: None,
     };
     let check = any_google_account(&config, "D").unwrap();
@@ -128,4 +132,24 @@ fn google_without_a_workspace_claim_warns() {
         value: "example.com".to_owned(),
     });
     assert_eq!(any_google_account(&config, "D"), None);
+}
+
+#[tokio::test]
+async fn a_written_setting_with_roles_and_passwords_fails() {
+    let fake = Fake::start().await;
+    let data = data(&fake, true);
+    let text = std::fs::read_to_string(data.join(config::FILE)).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["roles"] = serde_json::json!([{"name": "ops", "level": "full"}]);
+    std::fs::write(data.join(config::FILE), value.to_string()).unwrap();
+    let check = oidc(&data, &public_url(), env(&data), "D").await.unwrap();
+    assert_eq!(check.status, Status::Fail);
+    let file = data.join(config::FILE);
+    assert_eq!(
+        check.detail,
+        format!(
+            "{}: roles need --passwords off: a password sign-in would bypass the provider's roles, run `davy oidc set` again",
+            file.display()
+        )
+    );
 }
