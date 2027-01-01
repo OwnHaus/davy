@@ -4,6 +4,8 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+## 0.12.1 (2027-01-01)
+
 ### Changed
 
 - The sessions a provider opens record its issuer in `sessions.roles_issuer`, with a mapping of roles or without one. No migration: only new sessions write it.
