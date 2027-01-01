@@ -910,6 +910,37 @@ export type CompareDays = { from: string, to: string, };
 
 export type PerSource = { errors?: string, sessions?: string, spans?: string, };
 
+export type CompareGate = { verdict: GateVerdict, 
+/**
+ * The release under test, the first cohort.
+ */
+release: string, 
+/**
+ * The release it is measured against, the second cohort.
+ */
+baseline: string, 
+/**
+ * One sentence that says why.
+ */
+reason: string, checks: Array<GateCheck>, };
+
+export type GateCheck = { metric: GateMetric, status: GateStatus, 
+/**
+ * Left out when the release has no such number.
+ */
+release?: number, baseline?: number, 
+/**
+ * The value the release must not fall below (`crash_free`) or pass
+ * (the others). Left out when the check was not made.
+ */
+limit?: number, };
+
+export type GateMetric = "crash_free" | "session_errors" | "span_error_rate" | "p95_ms";
+
+export type GateStatus = "ok" | "worse" | "unread";
+
+export type GateVerdict = "holding" | "worse" | "fine";
+
 export type CohortSeen = { from: string, to: string, };
 
 export type TopIssue = { id: number, title: string, events: number, 
@@ -1000,6 +1031,10 @@ users_days?: CompareDays,
  * In the order of the values, or the newest release first.
  */
 cohorts: Array<Cohort>, 
+/**
+ * The release gate, for the dimension release with two cohorts.
+ */
+gate?: CompareGate, 
 /**
  * The edges every cohort's `bins` share, with `distribution` only.
  */

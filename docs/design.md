@@ -4241,6 +4241,25 @@ Every cohort answers the same blocks, each left out when its dimension does not 
 
 **Seen.** Each cohort has `seen {from, to}`, the first and last hour in the window that holds an event or a session of it, so a release that went out on the last day of a week is not read as quiet for the six before. Spans give no hours, as a span read keeps no first and last end per group.
 
+### The release gate
+
+A comparison of the dimension `release` with exactly two cohorts carries a `gate`: one verdict on whether the first release, the one under test, made things worse than the second, the one before it. It is a pure function of the finished comparison (`src/compare/gate.rs`), so the tool, `davy compare --json` and the Compare page give the same answer and no new storage or tool is involved. The release under test is the one whose `seen.from` is later, so the gate reads the same whether the values were given baseline first, as the cards read them, or newest first, as a call with no values gives them. Two releases first seen in the same hour, or one never seen, keep the order given, the first being under test. The answer names both as `release` and `baseline`. Any other dimension, or 3 to 6 cohorts, has no `gate`.
+
+Four checks, each made only with enough data and each left `unread` without it:
+
+| Check | Needs | Over the limit when |
+|---|---|---|
+| `crash_free` | 100 started sessions in each release | the release's crash-free sessions fall below the baseline's minus 0.5 points |
+| `session_errors` | 100 started sessions in each release | errors per 1,000 sessions pass the larger of 1.5 times the baseline's and the baseline's plus 5 |
+| `span_error_rate` | 100 spans in each release | the share of failed spans passes the larger of 1.5 times the baseline's and the baseline's plus 0.01 |
+| `p95_ms` | 100 spans in each release | the p95 passes the larger of 1.25 times the baseline's and the baseline's plus 20 ms |
+
+- A value on its limit is not over it. The plus part keeps a baseline near zero from failing on one more error.
+- A source the budget cut (`unscanned_to`) leaves its checks `unread`: the numbers of a partial read are not judged.
+- The verdict is `worse` when any check is over its limit, `fine` when at least one check was made and none is over, and `holding` when no check could be made. `holding` means keep watching, not that the release is bad. `reason` says in one sentence which check is over, or that the data is too little.
+- Each check answers `metric`, `status` (`ok`, `worse` or `unread`), the release's number, the baseline's and the `limit` between them, rounded to four decimals. The Compare page shows the verdict in words above the cards, each check as a track with the two numbers and the limit, and the words of the result carry it, not the colour.
+- The limits are fixed constants, not settings. A gate that moved with a setting would not mean the same on two servers.
+
 ### Cost bounds
 
 The call reads SQLite first and spans second, each under its own budget, so it ends within about 6 s.
@@ -4311,6 +4330,7 @@ A new tool and not an extension of `release_health`: that tool lists every relea
  "notes": ["Percentiles are within 1% and counts are of the spans stored, never scaled."]}
 ```
 
+- Two releases add `gate` to the answer (see "The release gate"), so an agent that shipped one reads the verdict and the limit of each check without comparing the numbers itself.
 - Outputs are compact JSON in the style of the span tools: durations in milliseconds with three decimals, times in RFC 3339, no null fields.
 - Refusals name the rule and the way out, in words that fit the tool, `davy compare` and the page alike, so none names a parameter of one of them: `a comparison takes 2 to 6 values and got 1`, `the value "1.5.0" is given twice`, `a release has at most 200 characters, and this one has 214`, `the window is 2881 hours, and a comparison covers at most 2161: 90 days and the hour they start in`, `a project is required for the dimension release: give its slug, or compare projects with the dimension project`, `shop has no release first seen before until, so give values`, and for a bad dimension the refusal of `span_stats` for a bad `by`, naming the five forms. An attribute path follows the rules of `span_stats` (at most `MAX_PATH_PARTS` parts and `MAX_PATH_BYTES`) and holds no character a span query takes in a field name only escaped and no control character ("Security").
 - `schema` gains `event_hourly` and the fields of the answer. The tool's description says what each dimension reads, that a missing block is "not measured", and that `release_health` and `span_stats` list the values to compare.
@@ -4333,6 +4353,8 @@ A new tool and not an extension of `release_health`: that tool lists every relea
 - Both are `GET` behind the session cookie, hold one of the 8 places of the log search, and enter the route list `PROTECTED` in `src/ui/mod.rs` and the trust boundaries table of `docs/architecture.md`.
 
 **Builder.** One row at the top: the project, the dimension (Release, Environment, Project, Service, Span attribute, the last with a path field), the window (1h, 24h, 7d, 30d, 90d), All spans, and the values. Each value is an input with a native `datalist` of the suggestions and a Remove button, and Add value adds one up to 6. Compare is disabled with the reason beside it ("Pick at least 2 values") until there are 2, and a value given twice is marked at the field before any request. Compare writes the URL, and the page reads only the URL. For Release with no values the page asks with none and shows the two newest releases, as the tool picks them.
+
+**Gate.** With a `gate` in the answer the page shows it above the cards: its verdict as the heading (`Holding`, `Looks worse: roll back` or `Looks fine`), a line that names the release and the one before it and gives the `reason`, and a row per check with its name, the result in words (`Over the limit`, `Within the limit`, `Not judged: too little data`), the release's number, the baseline's and the limit, and a track that places the three on one scale with the zone past the limit tinted. A key under it says what the dots and the dashed line are.  The gate's baseline is the release seen earlier, not the first card, so the line above the rows names both.
 
 **Cards.** One card per cohort, in the order of the values, in a grid of up to 3 a row at 1240 px and wider, 2 down to 720 px and 1 below. The first card is the baseline. Each card holds, top to bottom:
 

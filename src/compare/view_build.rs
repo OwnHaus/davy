@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     compare::{
-        Dimension, Question, Window, bins, errors, spans,
+        Dimension, Question, Window, bins, errors, gate, spans,
         sqlite::{self, Column, Targets},
     },
     items::session::KEEP_DAYS,
@@ -207,6 +207,15 @@ fn from(w: &Window, counts: Option<&Counts>, spans: Option<String>) -> Option<Pe
     (out != PerSource::default()).then_some(out)
 }
 
+/// The whole UTC days the users were counted over.
+fn days(read: Window) -> Days {
+    let (first, last) = read.users_days();
+    Days {
+        from: first.to_string(),
+        to: last.to_string(),
+    }
+}
+
 /// The answer from what each read counted.
 fn assemble(
     call: &Call<'_>,
@@ -224,13 +233,7 @@ fn assemble(
     let none_kept = counts.as_ref().is_none_or(|c| c.read.is_none())
         && spans.from.as_deref() == Some(time::rfc3339(w.until()).as_str());
     let from = from(w, counts.as_ref(), spans.from);
-    let users_days = counts.as_ref().and_then(|c| c.read).map(|r| {
-        let (first, last) = r.users_days();
-        Days {
-            from: first.to_string(),
-            to: last.to_string(),
-        }
-    });
+    let users_days = counts.as_ref().and_then(|c| c.read).map(days);
     let mut unscanned_to = PerSource {
         spans: spans.unscanned_to,
         ..PerSource::default()
@@ -268,6 +271,11 @@ fn assemble(
         })
         .collect();
     let cut = unscanned_to != PerSource::default();
+    let gate = gate::of(
+        &q.dimension().to_string(),
+        &cohorts,
+        cut.then_some(&unscanned_to),
+    );
     CompareView {
         dimension: q.dimension().to_string(),
         project: q.project().map(str::to_owned),
@@ -285,6 +293,7 @@ fn assemble(
             },
         ),
         cohorts,
+        gate,
         edges_ms: shared.map(|b| b.edges_ms),
         from,
         unscanned_to: cut.then_some(unscanned_to),

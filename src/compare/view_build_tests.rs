@@ -240,6 +240,27 @@ fn a_release_comparison_gives_the_window_and_each_block_it_reads() {
 }
 
 #[test]
+fn two_releases_carry_a_gate_and_nothing_else_does() {
+    let data = data("compare-build-gate");
+    for values in [["1.5.0", "1.4.0"], ["1.4.0", "1.5.0"]] {
+        let gate = releases(&data, &values).gate.unwrap();
+        // 10 and 4 sessions, under the 100 each check needs.
+        assert_eq!(
+            (gate.release.as_str(), gate.baseline.as_str(), gate.verdict),
+            ("1.5.0", "1.4.0", gate::Verdict::Holding),
+            "{values:?}"
+        );
+    }
+    assert!(releases(&data, &["1.5.0", "1.4.0", "1.3.0"]).gate.is_none());
+    let env = (
+        "environment",
+        Some("shop"),
+        Some(&["production", "staging"][..]),
+    );
+    assert!(compare(&data, env, (true, false)).unwrap().gate.is_none());
+}
+
+#[test]
 fn values_left_out_compare_the_two_newest_releases_and_name_them() {
     let data = data("compare-build-newest");
     let v = compare(&data, ("release", Some("shop"), None), (true, false)).unwrap();

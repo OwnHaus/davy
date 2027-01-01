@@ -11,6 +11,7 @@ import type { ColdNote, ComparePage, CompareValues, PerSource } from "../api/typ
 import { plural, shown } from "../lib/text";
 import { day } from "../lib/time";
 import { useSettled } from "../lib/live";
+import { Gate } from "../parts/Gate";
 import { CohortCard, decimal, nothing, type Shared } from "../parts/Cohort";
 import { CompareBuilder, draftOf, searchOf, untilOf, type Draft } from "../parts/CompareBuilder";
 import { ATTRIBUTES, type CompareSearch } from "../search";
@@ -295,6 +296,7 @@ function Cards({ data, picked, all, seen, head }: CardsProps) {
           ))}
         </ul>
       ) : null}
+      {data.gate ? <Gate gate={data.gate} /> : null}
       <div className="cmp-grid">
         {data.cohorts.map((c, i) => (
           <CohortCard key={`${i}:${c.value}`} c={c} index={i} shared={shared} head={i === 0 ? head : undefined} />

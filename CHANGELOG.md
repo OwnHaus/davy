@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- Comparing two releases, `compare_cohorts`, `davy compare release --json` and the Compare page give a `gate`: `holding`, `worse` or `fine`, from four checks of the newer release against the older (crash-free sessions, errors per 1,000 sessions, failed spans, p95). A release is `worse` when any check is over its limit, and the page says "Looks worse: roll back" with each check on a track. The limits and the data each check needs are in `docs/design.md`. Nothing is stored and there is no new tool.
+
 ### Changed
 
 - The rate limit Davy answers to every SDK request names `trace_metric` too: `86400:replay;profile;profile_chunk;trace_metric:organization`. Davy drops the metrics Sentry SDKs send, so they now stop sending them for a day instead of sending them in vain.

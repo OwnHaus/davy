@@ -6,6 +6,7 @@
 pub mod bins;
 pub mod cli;
 pub mod errors;
+pub mod gate;
 pub mod rollup;
 pub mod sessions;
 pub mod spans;

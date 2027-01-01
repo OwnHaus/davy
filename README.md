@@ -206,7 +206,9 @@ davy compare environment production staging --project my-app --since 24h --data 
 davy compare attributes.resource.cloud.region eu-central-1 us-east-1 --project my-app --data ./data
 ```
 
-In the web UI, Compare puts a card per cohort side by side, each with the change of every number against the first and a small histogram of its durations. An issue seen in more than one release links "Compare these releases" with its two newest.
+Two releases also get a gate: a verdict of `holding`, `worse` or `fine` with the four checks behind it (crash-free sessions, errors per 1,000 sessions, failed spans and p95 latency against limits set from the release before). A release is `worse` when any check is over its limit and `holding` when there is too little data to judge. It is in the tool's answer as `gate`, so an agent can decide whether to roll back.
+
+In the web UI, Compare shows that verdict above a card per cohort side by side, each with the change of every number against the first and a small histogram of its durations. An issue seen in more than one release links "Compare these releases" with its two newest.
 
 ## Alert rules
 

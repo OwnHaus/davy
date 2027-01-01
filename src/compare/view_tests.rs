@@ -267,6 +267,7 @@ fn the_example_of_the_design_is_what_a_view_prints() {
         hours: 169,
         users_days: Some(days("2026-12-08", "2026-12-15")),
         cohorts: example_cohorts(),
+        gate: None,
         edges_ms: None,
         from: None,
         unscanned_to: None,
@@ -307,6 +308,7 @@ fn a_view_names_edges_bins_and_sources_and_leaves_out_what_it_has_not() {
         until: "2026-12-15T00:00:00Z".to_owned(),
         hours: 24,
         users_days: Some(days("2026-12-14", "2026-12-14")),
+        gate: None,
         cohorts: vec![Cohort {
             value: "shop".to_owned(),
             seen: None,
@@ -355,6 +357,7 @@ fn a_view_names_edges_bins_and_sources_and_leaves_out_what_it_has_not() {
         dimension: "service".to_owned(),
         project: Some("shop".to_owned()),
         users_days: None,
+        gate: None,
         cohorts: Vec::new(),
         edges_ms: None,
         from: None,

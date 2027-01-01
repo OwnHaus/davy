@@ -24,6 +24,10 @@ use crate::{
     access::Level,
     alert::{Kind, store::Listed},
     compare::{
+        gate::{
+            Check as GateCheck, Gate, Metric as GateMetric, Status as GateStatus,
+            Verdict as GateVerdict,
+        },
         values::{Value as CompareValue, Values as CompareValues},
         view::{
             Cohort, Days, Errors as CohortErrors, PerSource, Seen, Sessions, Spans as CohortSpans,
@@ -236,7 +240,7 @@ fn status(c: &Config) -> [String; 10] {
 }
 
 /// The types of the Compare page, after the Status page's.
-fn compare(c: &Config) -> [String; 14] {
+fn compare(c: &Config) -> [String; 19] {
     [
         decl::<CompareValue>(c),
         decl::<CompareValues>(c),
@@ -244,6 +248,11 @@ fn compare(c: &Config) -> [String; 14] {
         decl::<SampleRate>(c),
         decl::<Days>(c),
         decl::<PerSource>(c),
+        decl::<Gate>(c),
+        decl::<GateCheck>(c),
+        decl::<GateMetric>(c),
+        decl::<GateStatus>(c),
+        decl::<GateVerdict>(c),
         decl::<Seen>(c),
         decl::<TopIssue>(c),
         decl::<CohortErrors>(c),

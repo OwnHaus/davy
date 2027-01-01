@@ -97,3 +97,40 @@
 .dist .mark text { fill: var(--ink); font-size: 11px; font-variant-numeric: tabular-nums; }
 .dist .mark.tail text { fill: var(--muted); }
 .dist .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* The release gate: a verdict and a track per check. The words say the
+   result; the zone past the limit and the dots only repeat it. */
+.gate { background: var(--panel); border-radius: var(--r-card); padding: 18px 20px 16px; margin-bottom: 16px; }
+.gate h2 { margin: 0; font-family: var(--font-display); font-size: 24px; font-weight: 600; letter-spacing: -.015em; line-height: 1.2; }
+.gate.worse h2 { color: var(--lv-error); }
+.gate.fine h2 { color: var(--ok); }
+.gate-sub { margin: 4px 0 14px; color: var(--muted); max-width: 72ch; }
+.gate-rows { margin: 0; padding: 0; list-style: none; display: grid; gap: 0; }
+.gate-row {
+  display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, 1.6fr) minmax(120px, 1fr); grid-template-areas: "name nums word" "name track track";
+  align-items: center; gap: 2px 16px; padding: 10px 0; border-top: 1px solid var(--line); min-width: 0;
+}
+.gate-row.unread { grid-template-areas: "name word"; grid-template-columns: minmax(150px, 1fr) 2.6fr; }
+.gate-name { grid-area: name; font-weight: 600; }
+.gate-word { grid-area: word; text-align: right; font-weight: 600; }
+.gate-row.worse .gate-word { color: var(--lv-error); }
+.gate-row.ok .gate-word { color: var(--ok); }
+.gate-row.unread .gate-word { color: var(--muted); font-weight: 400; text-align: left; }
+.gate-nums { grid-area: nums; font-variant-numeric: tabular-nums; font-weight: 600; min-width: 0; }
+.gate-vs { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 4px; }
+.gate-track { grid-area: track; position: relative; height: 16px; margin: 4px 7px 0; }
+.gate-track::before { content: ""; position: absolute; left: -7px; right: -7px; top: 7px; height: 2px; background: var(--btn-hover); border-radius: 1px; }
+.gate-zone { position: absolute; top: 3px; height: 10px; background: var(--down-soft); border-radius: 2px; }
+.gate-line { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1.5px dashed var(--muted); }
+.gate-dot { position: absolute; top: 3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; box-sizing: border-box; }
+.gate-dot.before { border: 2px solid var(--muted); background: var(--panel); }
+.gate-dot.now { background: var(--ink); }
+.gate-row.worse .gate-dot.now { background: var(--lv-error); }
+.gate-row.ok .gate-dot.now { background: var(--ok); }
+.gate-key { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+@media (max-width: 720px) {
+  .gate { padding: 16px 16px 14px; }
+  .gate-row, .gate-row.unread { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name word" "nums nums" "track track"; }
+  .gate-row.unread { grid-template-areas: "name name" "word word"; }
+  .gate-row.unread .gate-word { text-align: left; }
+}

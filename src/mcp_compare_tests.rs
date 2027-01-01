@@ -433,7 +433,9 @@ async fn no_payload_user_or_value_not_asked_for_shows_in_any_answer() {
             "{dimension}: {v}"
         );
         let answer = v.to_string();
-        assert_eq!(answer.matches(value).count(), 1, "{answer}");
+        // Two releases carry a gate, which names the one before as its baseline.
+        let named = if dimension == "release" { 2 } else { 1 };
+        assert_eq!(answer.matches(value).count(), named, "{answer}");
         for marker in MARKERS.iter().filter(|m| **m != value) {
             assert!(!answer.contains(marker), "{marker} in {answer}");
         }

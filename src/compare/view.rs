@@ -3,6 +3,7 @@
 //! dimension does not read is left out, so a missing block means "not
 //! measured" and a zero "measured, none". No field is null.
 
+use super::gate::Gate;
 use crate::{
     logs::store::cold::ColdNote,
     traces::view::{SampleRate, ms},
@@ -35,6 +36,10 @@ pub struct CompareView {
     pub users_days: Option<Days>,
     /// In the order of the values, or the newest release first.
     pub cohorts: Vec<Cohort>,
+    /// The release gate, for the dimension release with two cohorts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub gate: Option<Gate>,
     /// The edges every cohort's `bins` share, with `distribution` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
