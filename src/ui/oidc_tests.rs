@@ -11,13 +11,13 @@ use crate::{
 };
 use serde_json::json;
 
-async fn sso(f: impl FnOnce(&mut Config)) -> (Ui, Fake) {
+pub(super) async fn sso(f: impl FnOnce(&mut Config)) -> (Ui, Fake) {
     let fake = Fake::start().await;
     let provider = provider(&fake, f);
     (build(NO_HASH_WAIT, Some(provider)), fake)
 }
 
-fn provider(fake: &Fake, f: impl FnOnce(&mut Config)) -> Provider {
+pub(super) fn provider(fake: &Fake, f: impl FnOnce(&mut Config)) -> Provider {
     let mut config = Config {
         issuer: fake.issuer.clone(),
         client_id: CLIENT_ID.to_owned(),
@@ -35,7 +35,7 @@ fn provider(fake: &Fake, f: impl FnOnce(&mut Config)) -> Provider {
 impl Ui {
     /// Starts a sign-in to go to `next` and lets the provider grant it: the
     /// pending cookie and the callback the provider sends the browser to.
-    async fn started(&self, fake: &Fake, next: &str) -> (String, String) {
+    pub(super) async fn started(&self, fake: &Fake, next: &str) -> (String, String) {
         let r = self
             .get(&format!("/ui/api/oidc/start?next={next}"), &[])
             .await;
@@ -47,13 +47,13 @@ impl Ui {
 
     /// Where a callback with `cookie` sends the browser, and the session
     /// cookie it sets.
-    async fn back(&self, cookie: &str, callback: &str) -> (String, String) {
+    pub(super) async fn back(&self, cookie: &str, callback: &str) -> (String, String) {
         let r = self.get(callback, &[("cookie", cookie)]).await;
         assert_eq!(r.status, 303);
         (r.header("location").to_owned(), r.cookie())
     }
 
-    async fn email_of(&self, session: &str) -> Option<String> {
+    pub(super) async fn email_of(&self, session: &str) -> Option<String> {
         let me = self.get("/ui/api/me", &[("cookie", session)]).await;
         me.body["email"].as_str().map(str::to_owned)
     }
@@ -264,11 +264,11 @@ async fn a_long_next_becomes_the_home_page() {
 async fn a_failed_sign_in_is_logged_once_per_10_seconds() {
     let (s, _fake) = sso(|_| {}).await;
     let sso = s.local.sso.as_ref().unwrap();
-    assert_eq!(sso.may_warn(0), Some(0));
-    assert_eq!(sso.may_warn(1), None);
-    assert_eq!(sso.may_warn(9_999), None);
-    assert_eq!(sso.may_warn(10_000), Some(2));
-    assert_eq!(sso.may_warn(10_001), None);
+    assert_eq!(sso.warned.may(0), Some(0));
+    assert_eq!(sso.warned.may(1), None);
+    assert_eq!(sso.warned.may(9_999), None);
+    assert_eq!(sso.warned.may(10_000), Some(2));
+    assert_eq!(sso.warned.may(10_001), None);
 }
 
 #[tokio::test]

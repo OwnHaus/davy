@@ -1,6 +1,8 @@
 //! The web UI: the pages under `/ui/` and the JSON API under `/ui/api/`.
 //! Every `/ui/api/` route but login, logout, welcome and the sign-in
-//! through the provider asks [`Accounts`] for the person first. Writes need JSON and the exact public origin.
+//! through the provider asks [`Accounts`] for the person first. Writes
+//! need JSON and the exact public origin, but for the provider's
+//! back-channel logout, which a signed token authenticates.
 
 mod account;
 mod agents;
@@ -13,6 +15,7 @@ pub mod issues;
 mod logs;
 mod monitors;
 mod oidc;
+mod oidc_logout;
 mod retention;
 mod rules;
 pub mod session;
@@ -88,10 +91,11 @@ pub fn router(
     retention: crate::retention::Defaults,
 ) -> Router {
     let accounts: Arc<dyn Accounts> = Arc::clone(&local) as Arc<dyn Accounts>;
-    let guard = Arc::new(Guard::new(public_url));
+    let guard = Arc::new(Guard::new(public_url, local.sso.is_some()));
     protected(Arc::clone(&local), reads, public_url, retention)
         .route_layer(middleware::from_fn_with_state(accounts, require))
         .merge(oidc::routes(Arc::clone(&local)))
+        .merge(oidc_logout::routes(Arc::clone(&local)))
         .merge(account::open(local))
         .route("/ui", get(|| async { Redirect::permanent("/ui/") }))
         .route("/ui/", get(assets::page))
@@ -204,10 +208,13 @@ async fn require(
 struct Guard {
     hosts: [String; 4],
     origin: String,
+    /// Whether a provider is set, so its server may post a logout token
+    /// as a form, from no origin.
+    backchannel: bool,
 }
 
 impl Guard {
-    fn new(public_url: &url::Url) -> Self {
+    fn new(public_url: &url::Url, backchannel: bool) -> Self {
         let public_host = http::public_host(public_url).unwrap_or_else(|| "localhost".to_owned());
         Self {
             hosts: [
@@ -217,6 +224,7 @@ impl Guard {
                 public_host,
             ],
             origin: public_url.origin().ascii_serialization(),
+            backchannel,
         }
     }
 
@@ -226,6 +234,13 @@ impl Guard {
     }
 
     fn write_allowed(&self, req: &Request) -> bool {
+        // The logout token is the credential, not a browser's origin.
+        if self.backchannel
+            && req.method() == Method::POST
+            && req.uri().path() == oidc_logout::ROUTE
+        {
+            return true;
+        }
         let h = req.headers();
         let json = h
             .get(header::CONTENT_TYPE)
@@ -306,6 +321,14 @@ impl Refusal {
 
     fn bad(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    /// `503` with `Retry-After` in whole seconds, rounded up.
+    fn unavailable(wait: Duration, message: impl Into<String>) -> Self {
+        Self {
+            retry_after: Some(wait),
+            ..Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
+        }
     }
 
     /// `429` with `Retry-After` in whole seconds, rounded up.
@@ -400,13 +423,10 @@ async fn submit(
     match store::submit(writes, job).await {
         Ok(()) => Ok(Ok(())),
         Err(store::Refused::Failed(why)) if known(&why) => Ok(Err(why)),
-        Err(store::Refused::Full) => Err(Refusal {
-            retry_after: Some(Duration::from_secs(1)),
-            ..Refusal::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the server is busy, try again",
-            )
-        }),
+        Err(store::Refused::Full) => Err(Refusal::unavailable(
+            Duration::from_secs(1),
+            "the server is busy, try again",
+        )),
         Err(e @ (store::Refused::Stopped | store::Refused::Failed(_))) => {
             Err(http::internal(e).into())
         }

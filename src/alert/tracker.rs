@@ -48,11 +48,15 @@ pub const ROUNDS: &str =
 /// What takes migration 45 back.
 pub const ROUNDS_UNDO: &str = "DROP TABLE issue_link_rounds;";
 
-/// What takes migrations 45 to 43 back, for the tests that build a store
+/// What takes migrations 46 to 43 back, for the tests that build a store
 /// from before alert rules.
 #[cfg(test)]
 pub fn undo_through_rules() -> String {
-    format!("{ROUNDS_UNDO} {UNDO} {}", crate::rules::store::UNDO)
+    format!(
+        "{} {ROUNDS_UNDO} {UNDO} {}",
+        crate::accounts::sso::SIDS_UNDO,
+        crate::rules::store::UNDO
+    )
 }
 
 /// The round of an issue and channel, 0 before any.

@@ -75,6 +75,8 @@ pub(crate) struct Provider {
     pub last_auth: &'static str,
     /// Added to the provider's clock, in seconds.
     pub skew_s: i64,
+    /// The `typ` of the next logout token's header; `null` leaves it out.
+    pub logout_typ: Value,
     grants: HashMap<String, Grant>,
 }
 
@@ -127,6 +129,7 @@ impl Fake {
             token_requests: 0,
             last_auth: "",
             skew_s: 0,
+            logout_typ: json!("logout+jwt"),
             grants: HashMap::new(),
         }));
         let app = Router::new()
@@ -228,7 +231,7 @@ impl Provider {
         .unwrap()
         .clone();
         merge(&mut claims, &self.claims);
-        let signed = self.signed(&Value::Object(claims.clone()));
+        let signed = self.signed(&Value::Object(claims.clone()), &json!("JWT"));
         if self.after_signing.is_empty() {
             return signed;
         }
@@ -240,7 +243,25 @@ impl Provider {
         format!("{header}.{payload}.{signature}")
     }
 
-    fn signed(&self, claims: &Value) -> String {
+    /// A logout token for `subject-1`, as Back-Channel Logout 1.0 section
+    /// 2.4 has it, with a new `jti`, changed by `changes` where `null`
+    /// removes a claim, and signed as [`Provider::sign`] says.
+    pub(crate) fn logout_token(&self, changes: &Value) -> String {
+        let now = crate::time::now_ms() / 1000 + self.skew_s;
+        let jti = crate::text::hex(&crate::accounts::Secret::random().unwrap().hash()[..16]);
+        let mut claims: Map<String, Value> = json!({
+            "iss": self.issuer, "aud": CLIENT_ID, "iat": now, "exp": now + 120,
+            "jti": jti, "sub": "subject-1",
+            "events": { "http://schemas.openid.net/event/backchannel-logout": {} },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        merge(&mut claims, changes.as_object().unwrap());
+        self.signed(&Value::Object(claims), &self.logout_typ)
+    }
+
+    fn signed(&self, claims: &Value, typ: &Value) -> String {
         let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
         let (alg, kid) = match self.sign {
             Sign::Rsa(i) => ("RS256", Some(self.rsa[i].0.clone())),
@@ -253,7 +274,10 @@ impl Provider {
         } else {
             self.kid.clone().or(kid)
         };
-        let mut header = json!({ "alg": alg, "typ": "JWT" });
+        let mut header = json!({ "alg": alg });
+        if !typ.is_null() {
+            header["typ"] = typ.clone();
+        }
         if let Some(kid) = kid {
             header["kid"] = json!(kid);
         }

@@ -12,7 +12,7 @@ pub enum Oidc {
     /// Signs people in through a provider. States the whole setting; a
     /// restart of `davy serve` applies it.
     Set(Set),
-    /// Prints the setting and the redirect URI to register.
+    /// Prints the setting and the redirect and logout URIs to register.
     Show {
         #[arg(long)]
         data: PathBuf,
@@ -126,12 +126,18 @@ fn print(
     json: bool,
     changed: bool,
 ) -> anyhow::Result<()> {
-    let redirect = install::Settings::load(data)
+    let public_url = install::Settings::load(data)
         .and_then(|s| s.public_url())
-        .ok()
-        .map(|url| config::redirect_uri(&url));
+        .ok();
+    let redirect = public_url.as_ref().map(config::redirect_uri);
+    let logout = public_url.as_ref().map(config::logout_uri);
     if json {
-        let v = serde_json::json!({ "oidc": config, "redirect_uri": redirect, "restart": changed });
+        let v = serde_json::json!({
+            "oidc": config,
+            "redirect_uri": redirect,
+            "logout_uri": logout,
+            "restart": changed
+        });
         writeln!(out, "{v}")?;
         return Ok(());
     }
@@ -156,6 +162,10 @@ fn print(
             match &redirect {
                 Some(r) => writeln!(out, "redirect URI\t{r}")?,
                 None => writeln!(out, "redirect URI\tPUBLIC_URL/{}", config::CALLBACK)?,
+            }
+            match &logout {
+                Some(l) => writeln!(out, "logout URI\t{l}")?,
+                None => writeln!(out, "logout URI\tPUBLIC_URL/{}", config::LOGOUT)?,
             }
         }
     }

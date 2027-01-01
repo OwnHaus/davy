@@ -15,6 +15,8 @@ pub const SECRET_FILE: &str = "oidc-client-secret";
 pub const SECRET_VAR: &str = "DAVY_OIDC_CLIENT_SECRET";
 /// The path of the callback under the public URL.
 pub const CALLBACK: &str = "ui/api/oidc/callback";
+/// The path of the back-channel logout route under the public URL.
+pub const LOGOUT: &str = "ui/api/oidc/backchannel-logout";
 const MAX_LABEL_CHARS: usize = 40;
 const MAX_DOMAINS: usize = 50;
 const MAX_TEXT_BYTES: usize = 1024;
@@ -129,6 +131,12 @@ impl Config {
 pub fn redirect_uri(public_url: &Url) -> String {
     let base = public_url.as_str().trim_end_matches('/');
     format!("{base}/{CALLBACK}")
+}
+
+/// The back-channel logout URI registered at the provider.
+pub fn logout_uri(public_url: &Url) -> String {
+    let base = public_url.as_str().trim_end_matches('/');
+    format!("{base}/{LOGOUT}")
 }
 
 /// The issuer as a URL: https, or http to a loopback address, without user

@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 pub const LEEWAY_S: i64 = 60;
 /// How old a token's `iat` may be, in seconds.
 pub const MAX_AGE_S: i64 = 10 * 60;
+/// The most characters of `sub`, and of a logout token's `sid` and `jti`.
 const MAX_SUBJECT_CHARS: usize = 255;
 /// The host of Entra ID's issuers, the one provider whose `xms_edov` Davy
 /// takes for `email_verified`.
@@ -37,19 +38,19 @@ pub fn header(token: &str) -> Result<(Algorithm, Option<String>), Failure> {
     Ok((header.alg, header.kid))
 }
 
-/// The claims of `token` once its signature holds for `key` and every claim
-/// check passes.
-pub fn verify(token: &str, key: &Key, expect: &Expect) -> Result<Map<String, Value>, Failure> {
+/// The claims of `token` once its signature holds for `key`. No claim is
+/// checked yet.
+pub fn decode(token: &str, key: &Key) -> Result<Map<String, Value>, Failure> {
     // One algorithm per key: a token cannot pick HMAC for an RSA key.
     let mut validation = Validation::new(key.alg);
     validation.validate_exp = false;
     validation.validate_aud = false;
     validation.required_spec_claims.clear();
-    let claims = jsonwebtoken::decode::<Map<String, Value>>(token, &key.decoding, &validation)
-        .map_err(|e| Failure::Token(refused(e.kind()).to_owned()))?
-        .claims;
-    check(&claims, expect).map_err(Failure::Token)?;
-    Ok(claims)
+    Ok(
+        jsonwebtoken::decode::<Map<String, Value>>(token, &key.decoding, &validation)
+            .map_err(|e| Failure::Token(refused(e.kind()).to_owned()))?
+            .claims,
+    )
 }
 
 /// Why the library refused a token, in words that hold nothing of it.
@@ -61,7 +62,31 @@ fn refused(kind: &ErrorKind) -> &'static str {
     }
 }
 
-fn check(claims: &Map<String, Value>, expect: &Expect) -> Result<(), String> {
+/// Whether the claims of an ID token hold what `expect` says.
+pub fn check(claims: &Map<String, Value>, expect: &Expect) -> Result<(), String> {
+    shared(claims, expect)?;
+    let text = |name: &str| claims.get(name).and_then(Value::as_str);
+    let nonce = text("nonce").unwrap_or_default();
+    // blake3's hashes compare in constant time.
+    if blake3::hash(nonce.as_bytes()) != blake3::hash(expect.nonce.as_bytes()) {
+        return Err("the nonce is not this sign-in's".to_owned());
+    }
+    let subject = text("sub").unwrap_or_default();
+    if !fits(subject) {
+        return Err("sub is empty or longer than 255 characters".to_owned());
+    }
+    Ok(())
+}
+
+/// Whether `s` holds 1 to 255 characters, the size Davy takes for `sub`,
+/// `sid` and `jti`.
+pub fn fits(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= MAX_SUBJECT_CHARS
+}
+
+/// The checks an ID token and a logout token share: `iss`, `aud`, `azp`,
+/// `exp`, `nbf` and `iat`. `expect.nonce` is not looked at.
+pub fn shared(claims: &Map<String, Value>, expect: &Expect) -> Result<(), String> {
     let text = |name: &str| claims.get(name).and_then(Value::as_str);
     if text("iss") != Some(expect.issuer) {
         return Err("iss is not the issuer".to_owned());
@@ -101,15 +126,6 @@ fn check(claims: &Map<String, Value>, expect: &Expect) -> Result<(), String> {
         Some(iat) if iat < now - MAX_AGE_S - LEEWAY_S => return Err("iat is too old".to_owned()),
         Some(_) => {}
         None => return Err("it has no iat".to_owned()),
-    }
-    let nonce = text("nonce").unwrap_or_default();
-    // blake3's hashes compare in constant time.
-    if blake3::hash(nonce.as_bytes()) != blake3::hash(expect.nonce.as_bytes()) {
-        return Err("the nonce is not this sign-in's".to_owned());
-    }
-    let subject = text("sub").unwrap_or_default();
-    if subject.is_empty() || subject.chars().count() > MAX_SUBJECT_CHARS {
-        return Err("sub is empty or longer than 255 characters".to_owned());
     }
     Ok(())
 }
@@ -160,7 +176,7 @@ pub fn email(claims: &Map<String, Value>, config: &Config) -> Result<Email, Fail
     clippy::cast_possible_truncation,
     reason = "the fraction is dropped on purpose, and a float out of range saturates"
 )]
-fn seconds(v: &Value) -> Option<i64> {
+pub fn seconds(v: &Value) -> Option<i64> {
     v.as_i64()
         .or_else(|| v.as_f64().filter(|t| t.is_finite()).map(|t| t as i64))
 }

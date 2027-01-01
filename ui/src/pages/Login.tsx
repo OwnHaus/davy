@@ -145,6 +145,8 @@ function failure(code: string, label: string): string {
       return `Davy could not reach ${label}. Try again, or check the server log.`;
     case "busy":
       return "Too many sign-ins at once. Try again in a moment.";
+    case "ended":
+      return `${label} ended your session while you signed in. Try again.`;
     default:
       return `${label} sent a sign-in Davy could not check. The server log says why.`;
   }

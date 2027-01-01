@@ -41,3 +41,48 @@ fn google_without_a_workspace_claim_is_refused() {
     let other = ["--issuer", "https://login.example.com/tenant/v2.0"];
     assert!(set(&other).unwrap());
 }
+
+#[test]
+fn show_prints_the_redirect_and_logout_uris_to_register() {
+    let data = scratch("oidc-cli-show");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join(crate::install::SETTINGS_FILE),
+        r#"{"public_url":"https://davy.example.com/","listen":"127.0.0.1:8000","mail_from":null}"#,
+    )
+    .unwrap();
+    let dir = data.to_str().unwrap();
+    let run_line = |line: &[&str]| {
+        let mut out = Vec::new();
+        run(&mut out, Davy::try_parse_from(line).unwrap().oidc).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let issuer = "https://login.example.com/tenant/v2.0";
+    let set_line = [
+        "davy",
+        "set",
+        "--data",
+        dir,
+        "--client-id",
+        "davy",
+        "--issuer",
+        issuer,
+    ];
+    run_line(&set_line);
+    assert_eq!(
+        run_line(&["davy", "show", "--data", dir]),
+        "issuer\thttps://login.example.com/tenant/v2.0\nclient id\tdavy\nlabel\tSSO\n\
+         domains\tany\nnew people\tfalse\npasswords\ton\n\
+         redirect URI\thttps://davy.example.com/ui/api/oidc/callback\n\
+         logout URI\thttps://davy.example.com/ui/api/oidc/backchannel-logout\n"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&run_line(&["davy", "show", "--data", dir, "--json"])).unwrap();
+    assert_eq!(
+        (&json["redirect_uri"], &json["logout_uri"]),
+        (
+            &serde_json::json!("https://davy.example.com/ui/api/oidc/callback"),
+            &serde_json::json!("https://davy.example.com/ui/api/oidc/backchannel-logout")
+        )
+    );
+}

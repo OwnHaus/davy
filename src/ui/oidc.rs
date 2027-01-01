@@ -42,8 +42,8 @@ pub const SESSION_MS: i64 = 12 * 60 * 60 * 1000;
 /// The longest `next` kept with a started sign-in; a longer one is
 /// replaced by `/ui/`, so the map stays small when full.
 pub(super) const MAX_NEXT: usize = 2048;
-/// At most one failed sign-in is logged in this window; the next line
-/// counts the ones left out.
+/// At most one failed sign-in, and one refused logout, is logged in this
+/// window; the next line counts the ones left out.
 const WARN_EVERY_MS: i64 = 10_000;
 
 /// The provider, and the sign-ins started with it that wait for the
@@ -51,8 +51,31 @@ const WARN_EVERY_MS: i64 = 10_000;
 pub struct Sso {
     pub provider: Provider,
     pending: Mutex<HashMap<SecretHash, Started>>,
-    /// When a failed sign-in was last logged, and how many failed since.
-    warned: Mutex<(Option<i64>, u64)>,
+    /// Failed sign-ins.
+    pub(super) warned: Warned,
+    /// Refused back-channel logouts, apart, so that posts anyone can
+    /// make do not keep failed sign-ins out of the log.
+    pub(super) logouts_warned: Warned,
+}
+
+/// When a line of one kind was last logged, and how many were left out
+/// since.
+#[derive(Default)]
+pub(super) struct Warned(Mutex<(Option<i64>, u64)>);
+
+impl Warned {
+    /// Whether a line at `now` is logged, and if so how many were left
+    /// out before it.
+    pub(super) fn may(&self, now: i64) -> Option<u64> {
+        let mut warned = self.0.lock().ok()?;
+        let (last, skipped) = &mut *warned;
+        if last.is_some_and(|at| now - at < WARN_EVERY_MS) {
+            *skipped += 1;
+            return None;
+        }
+        *last = Some(now);
+        Some(std::mem::take(skipped))
+    }
 }
 
 struct Started {
@@ -69,21 +92,9 @@ impl Sso {
         Self {
             provider,
             pending: Mutex::default(),
-            warned: Mutex::default(),
+            warned: Warned::default(),
+            logouts_warned: Warned::default(),
         }
-    }
-
-    /// Whether a failed sign-in at `now` is logged, and if so how many
-    /// were left out before it.
-    pub(super) fn may_warn(&self, now: i64) -> Option<u64> {
-        let mut warned = self.warned.lock().ok()?;
-        let (last, skipped) = &mut *warned;
-        if last.is_some_and(|at| now - at < WARN_EVERY_MS) {
-            *skipped += 1;
-            return None;
-        }
-        *last = Some(now);
-        Some(std::mem::take(skipped))
     }
 
     fn keep(&self, key: SecretHash, started: Started) -> Result<(), Refusal> {
@@ -254,25 +265,39 @@ async fn callback(
     let secret = Secret::random().map_err(internal)?;
     let at = time::now_ms();
     let change = Change::OidcLogin(SignIn {
-        issuer: who.issuer,
-        subject: who.subject,
-        email: who.email,
+        issuer: who.issuer.clone(),
+        subject: who.subject.clone(),
+        email: who.email.clone(),
         may_create: sso.provider.config.new_people,
         session: secret.hash(),
+        sid: who
+            .sid
+            .as_deref()
+            .map(|sid| sso::sid_hash(&who.issuer, sid)),
         at,
         ends_at: at + SESSION_MS,
     });
     match write(&local.writes, change).await {
-        Ok(Ok(())) => crate::self_report::info(
-            "oidc",
-            format_args!("a person signed in from {client} through {}", issuer(sso)),
-        ),
+        Ok(Ok(())) => {}
         Ok(Err(why)) if why == sso::LINKED => return turned_away(sso, "linked", &why, client),
         Ok(Err(why)) => return turned_away(sso, "unknown", &why, client),
         // A full writer queue: the browser lands on a page, not on JSON.
         Err(refusal) if refusal.retry_after.is_some() => return failed("busy"),
         Err(refusal) => return Err(refusal),
     }
+    // A logout that came while the session opened found nothing to end.
+    // It was kept before its sessions were ended, so it is seen here.
+    if sso.provider.ended(&who) {
+        let logout = Change::Logout {
+            session: secret.hash(),
+        };
+        write(&local.writes, logout).await?.map_err(internal)?;
+        return refused(sso, &Failure::Ended, client);
+    }
+    crate::self_report::info(
+        "oidc",
+        format_args!("a person signed in from {client} through {}", issuer(sso)),
+    );
     see_other(
         &started.next,
         &[session::cookie(&secret, SESSION_MS)?, forget()],
@@ -297,8 +322,11 @@ fn refused(sso: &Sso, failure: &Failure, client: ClientAddr) -> Result<Response,
     if matches!(failure, Failure::Unverified | Failure::Domain) {
         return turned_away(sso, failure.code(), &failure.to_string(), client);
     }
-    if matches!(failure, Failure::Provider(_) | Failure::Token(_)) {
-        match sso.may_warn(time::now_ms()) {
+    if matches!(
+        failure,
+        Failure::Provider(_) | Failure::Token(_) | Failure::Ended
+    ) {
+        match sso.warned.may(time::now_ms()) {
             Some(0) => {
                 crate::self_report::warn(
                     "oidc",

@@ -223,6 +223,12 @@ Register Davy at the provider as a web application with this redirect URI, the p
 https://davy.example.com/ui/api/oidc/callback
 ```
 
+If the provider supports back-channel logout, also register this back-channel logout URI, the public URL followed by `/ui/api/oidc/backchannel-logout`:
+
+```text
+https://davy.example.com/ui/api/oidc/backchannel-logout
+```
+
 The provider gives a client id and a client secret, and names its issuer. The secret goes into a file only the davy user can read, never on a command line, and the person writes it themselves. Ask them to run this on the server, paste the secret, press Enter and then Ctrl-D:
 
 <!-- e2e: skip, the test has no identity provider -->
@@ -239,11 +245,11 @@ sudo systemctl restart davy
 sudo runuser -u davy -- davy doctor --data /var/lib/davy
 ```
 
-The login page now shows "Sign in with Google". `--domain` lets in only e-mails of that domain; repeat it for more. `--new-people` gives a person of an allowed domain a user at their first sign-in; without it, only people added with `davy user add` get in. `--passwords off` makes the provider the only way in and ends every password session. `davy oidc show --data /var/lib/davy` prints the setting and the redirect URI, and `davy oidc off --data /var/lib/davy` with a restart goes back to passwords and ends every session the provider opened. The doctor line `oidc` says whether the provider answers; a line that fails names the fix.
+The login page now shows "Sign in with Google". `--domain` lets in only e-mails of that domain; repeat it for more. `--new-people` gives a person of an allowed domain a user at their first sign-in; without it, only people added with `davy user add` get in. `--passwords off` makes the provider the only way in and ends every password session. `davy oidc show --data /var/lib/davy` prints the setting with the redirect URI and the back-channel logout URI, and `davy oidc off --data /var/lib/davy` with a restart goes back to passwords and ends every session the provider opened. The doctor line `oidc` says whether the provider answers; a line that fails names the fix.
 
 Only an e-mail the provider marks as verified gets in. So the provider must be the company's own, one where nobody outside it can hold an address of the company's domain. The first sign-in links the provider's account to the Davy user who already has that e-mail, password users included, and signs in as them from then on. So the provider must also control who holds each address: a person who can set their own e-mail there, or get one that belonged to someone else, becomes that Davy user.
 
-To keep someone out, remove them at the provider. Their session ends within 12 hours. `davy user remove` ends it at once, but with `--new-people` their next sign-in makes them a new user, so remove them at the provider as well.
+To keep someone out, remove them at the provider. With the back-channel logout URI registered, the provider tells Davy, and their sessions end at once; so do they when the person signs out at the provider. A provider without back-channel logout tells Davy nothing, and their session ends within 12 hours. `davy user remove` ends it at once, but with `--new-people` their next sign-in makes them a new user, so remove them at the provider as well.
 
 ### Google Workspace
 
@@ -262,7 +268,8 @@ To keep someone out, remove them at the provider. Their session ends within 12 h
 
 1. In the realm, create a client of type OpenID Connect with Client authentication on and only the Standard flow, and put the redirect URI above under Valid redirect URIs.
 2. The secret is on the client's Credentials tab.
-3. The issuer is `https://keycloak.example.com/realms/REALM`. A user signs in only once their e-mail is marked verified in Keycloak.
+3. Under Logout settings, put the back-channel logout URI above under Backchannel logout URL.
+4. The issuer is `https://keycloak.example.com/realms/REALM`. A user signs in only once their e-mail is marked verified in Keycloak.
 
 ### Authentik
 

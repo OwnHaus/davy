@@ -551,6 +551,9 @@ mod usage;
 #[path = "oidc_tests.rs"]
 mod oidc;
 
+#[path = "oidc_logout_tests.rs"]
+mod oidc_logout;
+
 #[path = "traces_tests.rs"]
 mod traces;
 

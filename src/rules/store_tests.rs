@@ -566,7 +566,8 @@ fn a_channel_hears_of_issues_by_its_setting() {
 fn the_migration_runs_on_a_database_of_schema_42() {
     let mut c = memory();
     c.execute_batch(&format!(
-        "DELETE FROM rule_targets; DELETE FROM rules; {} {} {UNDO} PRAGMA user_version=42;",
+        "DELETE FROM rule_targets; DELETE FROM rules; {} {} {} {UNDO} PRAGMA user_version=42;",
+        crate::accounts::sso::SIDS_UNDO,
         crate::alert::tracker::ROUNDS_UNDO,
         crate::alert::tracker::UNDO
     ))
@@ -576,7 +577,7 @@ fn the_migration_runs_on_a_database_of_schema_42() {
     )
     .unwrap();
     db::init(&mut c).unwrap();
-    assert_eq!(count(&c, "PRAGMA user_version"), 45);
+    assert_eq!(count(&c, "PRAGMA user_version"), 46);
     // Every channel hears of issues as before, and no notice is of a firing.
     assert_eq!(
         count(&c, "SELECT count(*) FROM channels WHERE issues='all'"),
@@ -593,7 +594,8 @@ fn the_migration_runs_on_a_database_of_schema_42() {
     assert_eq!(add(&c, "shop", &live(&[1]), "cli", NOW).unwrap(), Ok(1));
     // And it runs again after its undo.
     c.execute_batch(&format!(
-        "DELETE FROM rule_targets; DELETE FROM rules; {} {} {UNDO} PRAGMA user_version=42;",
+        "DELETE FROM rule_targets; DELETE FROM rules; {} {} {} {UNDO} PRAGMA user_version=42;",
+        crate::accounts::sso::SIDS_UNDO,
         crate::alert::tracker::ROUNDS_UNDO,
         crate::alert::tracker::UNDO
     ))

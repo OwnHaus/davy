@@ -15,6 +15,15 @@ ALTER TABLE sessions ADD COLUMN ends_at INTEGER;";
 /// Undoes [`MIGRATION`], for tests that run the migrations again.
 pub const UNDO: &str = "ALTER TABLE sessions DROP COLUMN ends_at; DROP TABLE identities;";
 
+/// Migration 46: the hash of the provider's session id for each session a
+/// provider opened with one, so a logout token with `sid` ends that
+/// session alone. See "Back-channel logout" in docs/design.md.
+pub const SIDS: &str = "ALTER TABLE sessions ADD COLUMN sid BLOB;
+CREATE INDEX sessions_sid ON sessions(sid) WHERE sid IS NOT NULL;";
+
+/// Undoes [`SIDS`].
+pub const SIDS_UNDO: &str = "DROP INDEX sessions_sid; ALTER TABLE sessions DROP COLUMN sid;";
+
 /// The e-mail has no user, and the setting makes none.
 pub const UNKNOWN: &str = "no user has this e-mail";
 /// The user is linked to another subject of this issuer.
@@ -29,9 +38,36 @@ pub struct SignIn {
     /// Whether an e-mail without a user gets one.
     pub may_create: bool,
     pub session: SecretHash,
+    /// The [`sid_hash`] of the provider's session id, when the ID token
+    /// named one.
+    pub sid: Option<SecretHash>,
     pub at: Timestamp,
     /// When the session ends, used or not.
     pub ends_at: Timestamp,
+}
+
+/// A logout the provider sent, to be turned into ended sessions.
+#[derive(Debug)]
+pub struct SignOut {
+    pub issuer: String,
+    pub subject: Option<String>,
+    pub sid: Option<SecretHash>,
+    /// Whether password sessions end too, as they do when passwords are
+    /// off.
+    pub passwords_off: bool,
+    /// Set to the number of sessions ended, once the job commits.
+    pub ended: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The hash a session keeps of the provider's session id. The issuer is
+/// part of it, so a logout of one issuer cannot match a session id another
+/// issuer handed out.
+pub fn sid_hash(issuer: &str, sid: &str) -> SecretHash {
+    let mut h = blake3::Hasher::new();
+    h.update(issuer.as_bytes());
+    h.update(&[0]);
+    h.update(sid.as_bytes());
+    *h.finalize().as_bytes()
 }
 
 /// Finds the person by the link, else by e-mail and links them, else makes
@@ -53,9 +89,47 @@ pub fn sign_in(c: &Connection, s: &SignIn) -> Result<Outcome> {
         },
     };
     c.execute(
-        "INSERT INTO sessions(hash,user_id,created_at,used_at,ends_at) VALUES (?1,?2,?3,?3,?4)",
-        params![s.session.as_slice(), user, s.at, s.ends_at],
+        "INSERT INTO sessions(hash,user_id,created_at,used_at,ends_at,sid) VALUES (?1,?2,?3,?3,?4,?5)",
+        params![
+            s.session.as_slice(),
+            user,
+            s.at,
+            s.ends_at,
+            s.sid.as_ref().map(<[u8; 32]>::as_slice)
+        ],
     )?;
+    Ok(Ok(()))
+}
+
+/// Ends the sessions a logout token names: with `sid` alone, the sessions
+/// from that session at the provider; with `sub` and `sid`, those of the
+/// linked user, and every session the provider opened for that user
+/// without a `sid`, which no `sid` can match; with `sub` alone, every
+/// session the provider opened for the linked user, and their password
+/// sessions when passwords are off. A subject or session Davy does not
+/// know ends nothing.
+pub fn sign_out(c: &Connection, s: &SignOut) -> Result<Outcome> {
+    let user = "SELECT user_id FROM identities WHERE issuer=?1 AND subject=?2";
+    let ended = match (&s.sid, &s.subject) {
+        (Some(sid), Some(subject)) => c.execute(
+            &format!(
+                "DELETE FROM sessions WHERE (sid=?3 OR (sid IS NULL AND ends_at IS NOT NULL))
+                 AND user_id IN ({user})"
+            ),
+            params![s.issuer, subject, sid.as_slice()],
+        )?,
+        (Some(sid), None) => {
+            c.execute("DELETE FROM sessions WHERE sid=?1", params![sid.as_slice()])?
+        }
+        (None, Some(subject)) => c.execute(
+            &format!(
+                "DELETE FROM sessions WHERE (ends_at IS NOT NULL OR ?3) AND user_id IN ({user})"
+            ),
+            params![s.issuer, subject, s.passwords_off],
+        )?,
+        (None, None) => 0,
+    };
+    s.ended.store(ended, std::sync::atomic::Ordering::Relaxed);
     Ok(Ok(()))
 }
 

@@ -204,6 +204,8 @@ pub enum Change {
     },
     /// Opens a session for whom the provider vouched, see [`super::sso`].
     OidcLogin(super::sso::SignIn),
+    /// Ends the sessions a logout token from the provider names.
+    OidcLogout(super::sso::SignOut),
 }
 
 pub const PASSWORD_CHANGED: &str = "the password changed";
@@ -271,6 +273,7 @@ pub fn apply(c: &Connection, change: &Change) -> Result<Outcome> {
             Ok(Ok(()))
         }
         Change::OidcLogin(sign_in) => super::sso::sign_in(c, sign_in),
+        Change::OidcLogout(sign_out) => super::sso::sign_out(c, sign_out),
     }
 }
 

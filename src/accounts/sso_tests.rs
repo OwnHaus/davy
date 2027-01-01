@@ -1,6 +1,6 @@
 //! The link from a provider's subject to a user, and the session it opens.
 
-use super::{LINKED, SignIn, UNKNOWN, sign_in};
+use super::{LINKED, SignIn, SignOut, UNKNOWN, sid_hash, sign_in, sign_out};
 use crate::accounts::{Email, SecretHash, store};
 
 const T: i64 = 1_800_000_000_000;
@@ -19,6 +19,7 @@ fn by(subject: &str, email: &str, session: u8) -> SignIn {
         email: Email::parse(email).unwrap(),
         may_create: false,
         session: [session; 32],
+        sid: None,
         at: T,
         ends_at: T + 12 * HOUR,
     }
@@ -127,4 +128,30 @@ fn passwords_off_ends_password_sessions_only() {
     assert_eq!(super::end_password_sessions(&c).unwrap(), 1);
     assert_eq!(email_of(&c, 5, T), None);
     assert!(email_of(&c, 9, T).is_some());
+}
+
+#[test]
+fn a_session_id_ends_only_sessions_of_its_own_issuer() {
+    let c = memory();
+    store::add(&c, &Email::parse("ana@example.com").unwrap(), &[1; 32], T).unwrap();
+    let with_sid = SignIn {
+        sid: Some(sid_hash("https://login.example.com", "sid-1")),
+        ..by("s-1", "ana@example.com", 9)
+    };
+    assert_eq!(sign_in(&c, &with_sid).unwrap(), Ok(()));
+    let out = |issuer: &str| SignOut {
+        issuer: issuer.to_owned(),
+        subject: None,
+        sid: Some(sid_hash(issuer, "sid-1")),
+        passwords_off: false,
+        ended: std::sync::Arc::default(),
+    };
+    let other = out("https://other.example.com");
+    assert_eq!(sign_out(&c, &other).unwrap(), Ok(()));
+    assert_eq!(other.ended.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(email_of(&c, 9, T).as_deref(), Some("ana@example.com"));
+    let own = out("https://login.example.com");
+    assert_eq!(sign_out(&c, &own).unwrap(), Ok(()));
+    assert_eq!(own.ended.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(email_of(&c, 9, T), None);
 }

@@ -9,6 +9,7 @@ mod discovery;
 mod fetch;
 mod id_token;
 mod keys;
+pub mod logout;
 pub mod provider;
 
 #[cfg(test)]
@@ -29,6 +30,11 @@ pub struct Identity {
     pub issuer: String,
     pub subject: String,
     pub email: Email,
+    /// The provider's session id, when the ID token names one.
+    pub sid: Option<String>,
+    /// When the provider issued the ID token, in Unix seconds of its
+    /// clock.
+    pub issued_at: i64,
 }
 
 /// Why a sign-in through the provider failed. The text goes to the server
@@ -45,6 +51,8 @@ pub enum Failure {
     Domain,
     /// Too many sign-ins at once.
     Busy,
+    /// A logout from the provider ended the session this ID token is from.
+    Ended,
 }
 
 impl Failure {
@@ -56,6 +64,7 @@ impl Failure {
             Self::Unverified => "unverified",
             Self::Domain => "domain",
             Self::Busy => "busy",
+            Self::Ended => "ended",
         }
     }
 }
@@ -68,6 +77,7 @@ impl std::fmt::Display for Failure {
             Self::Unverified => f.write_str("the token has no verified e-mail"),
             Self::Domain => f.write_str("the e-mail or the required claim is not allowed"),
             Self::Busy => f.write_str("too many sign-ins at once"),
+            Self::Ended => f.write_str("a logout from the provider ended this session"),
         }
     }
 }

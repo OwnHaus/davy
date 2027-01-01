@@ -67,13 +67,7 @@ async fn an_hs256_token_keyed_with_the_public_key_is_refused_by_both_layers() {
         .iter()
         .find(|k| k.kid.as_deref() == Some("rsa-1"))
         .unwrap();
-    let expect = id_token::Expect {
-        issuer: &t.fake.issuer,
-        client_id: crate::oidc::fake::CLIENT_ID,
-        nonce: "n",
-        now: super::now(),
-    };
-    let r = id_token::verify(&token, rsa, &expect).map(|_| ());
+    let r = id_token::decode(&token, rsa).map(|_| ());
     assert_eq!(
         r,
         Err(Failure::Token("its algorithm is not its key's".to_owned()))

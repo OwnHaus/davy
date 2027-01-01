@@ -7,6 +7,7 @@ use super::{
     discovery::{self, Endpoints},
     fetch, id_token,
     keys::{self, Key, Pick},
+    logout::{self, Logout, Refused},
 };
 use crate::net::{Client, Reach};
 use reqwest::Method;
@@ -17,10 +18,16 @@ use url::Url;
 /// How long the discovery document and the keys are kept.
 const KEEP_MS: i64 = 60 * 60 * 1000;
 /// How long after a failed fetch, or a fetch for an unknown `kid`, the next
-/// one waits.
-const RETRY_MS: i64 = 30 * 1000;
+/// one waits, in seconds.
+const RETRY_S: i64 = 30;
+const RETRY_MS: i64 = RETRY_S * 1000;
 /// How many code redemptions run at once.
 const EXCHANGES: usize = 4;
+/// How many logout tokens are checked at once. Anyone can post one, and
+/// each costs a signature check.
+const LOGOUT_CHECKS: usize = 4;
+/// What [`Provider::signed`] says of a `kid` no key has.
+const NO_KID: &str = "no key of the provider has its kid";
 /// How long a sign-in waits for one of them.
 const EXCHANGE_WAIT: Duration = Duration::from_secs(3);
 
@@ -40,7 +47,23 @@ pub struct Provider {
     discovering: Arc<Mutex<()>>,
     fetching_keys: Arc<Mutex<()>>,
     exchanges: Semaphore,
+    logout_checks: Semaphore,
     wall: Arc<dyn Fn() -> i64 + Send + Sync>,
+    logouts: std::sync::Mutex<logout::Memory>,
+}
+
+/// Why [`Provider::signed`] did not check a signature.
+enum Unsigned {
+    Failed(Failure),
+    /// No key has the token's `kid`, and the keys were fetched before the
+    /// token came: the provider may have rotated since.
+    KeysBehind,
+}
+
+impl From<Failure> for Unsigned {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
 }
 
 #[derive(Default)]
@@ -132,7 +155,9 @@ impl Provider {
             discovering: Arc::default(),
             fetching_keys: Arc::default(),
             exchanges: Semaphore::new(EXCHANGES),
+            logout_checks: Semaphore::new(LOGOUT_CHECKS),
             wall: Arc::from(wall),
+            logouts: std::sync::Mutex::default(),
         })
     }
 
@@ -174,18 +199,101 @@ impl Provider {
             .map_err(|_closed| Failure::Busy)?;
         let endpoints = self.endpoints().await?;
         let token = self.redeem(&endpoints, code, verifier).await?;
-        let claims = self.verify(&endpoints, &token, nonce).await?;
+        let claims = self
+            .signed(&endpoints, &token)
+            .await
+            .map_err(|unsigned| match unsigned {
+                Unsigned::Failed(failure) => failure,
+                Unsigned::KeysBehind => Failure::Token(NO_KID.to_owned()),
+            })?;
+        id_token::check(&claims, &self.expect(nonce)).map_err(Failure::Token)?;
+        let sid = match claims.get("sid") {
+            None => None,
+            Some(serde_json::Value::String(s)) if id_token::fits(s) => Some(s.clone()),
+            Some(_) => {
+                return Err(Failure::Token(
+                    "sid is not a string of 1 to 255 characters".to_owned(),
+                ));
+            }
+        };
         let email = id_token::email(&claims, &self.config)?;
-        let subject = claims
-            .get("sub")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        Ok(Identity {
+        let text = |name: &str| claims.get(name).and_then(serde_json::Value::as_str);
+        let who = Identity {
             issuer: self.config.issuer.clone(),
-            subject,
+            subject: text("sub").unwrap_or_default().to_owned(),
             email,
-        })
+            sid,
+            issued_at: claims
+                .get("iat")
+                .and_then(id_token::seconds)
+                .unwrap_or_default(),
+        };
+        if self.ended(&who) {
+            return Err(Failure::Ended);
+        }
+        Ok(who)
+    }
+
+    /// Checks a logout token as section 2.6 of Back-Channel Logout 1.0
+    /// says, and keeps it: a second one with its `jti` is refused, and the
+    /// ID tokens it ends are refused for [`logout::ENDED_MS`]. The reason
+    /// of a refusal is Davy's text. A caller whose sessions do not end
+    /// hands it to [`Provider::forget`].
+    pub async fn logout(&self, token: &str) -> Result<Logout, Refused> {
+        let Ok(_place) = self.logout_checks.try_acquire() else {
+            return Err(Refused::Later {
+                why: format!("{LOGOUT_CHECKS} logout tokens are being checked"),
+                retry_s: 1,
+            });
+        };
+        logout::typ(token).map_err(Refused::Invalid)?;
+        let later = |why: String| Refused::Later {
+            why,
+            retry_s: RETRY_S.unsigned_abs(),
+        };
+        let refused = |unsigned| match unsigned {
+            Unsigned::Failed(Failure::Token(why)) => Refused::Invalid(why),
+            Unsigned::Failed(other) => later(other.to_string()),
+            Unsigned::KeysBehind => later(format!(
+                "{NO_KID}, and the keys were fetched less than {RETRY_S} seconds ago"
+            )),
+        };
+        let endpoints = self
+            .endpoints()
+            .await
+            .map_err(|failure| refused(failure.into()))?;
+        let claims = self.signed(&endpoints, token).await.map_err(refused)?;
+        let said = logout::check(&claims, &self.expect("")).map_err(Refused::Invalid)?;
+        self.memory()
+            .take(&said, (self.wall)())
+            .map_err(Refused::Invalid)?;
+        Ok(said)
+    }
+
+    /// Lets the `jti` of `logout`, whose sessions could not be ended, be
+    /// sent again.
+    pub fn forget(&self, logout: &Logout) {
+        self.memory().forget(logout);
+    }
+
+    /// Whether a logout ended the session `who` comes from, so their ID
+    /// token may not open one.
+    pub fn ended(&self, who: &Identity) -> bool {
+        self.memory().ended(
+            &who.subject,
+            who.sid.as_deref(),
+            who.issued_at,
+            (self.wall)(),
+        )
+    }
+
+    /// The logouts kept. A panic while they were held leaves them as they
+    /// were between two statements of safe code, so they stay in use: a
+    /// lock refused for good would refuse every sign-in after.
+    fn memory(&self) -> std::sync::MutexGuard<'_, logout::Memory> {
+        self.logouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Fetches the discovery document and the keys, for `davy doctor`, and
@@ -301,31 +409,43 @@ impl Provider {
         got.or_else(|why| stale.filter(|_| stale_ok).ok_or(Failure::Provider(why)))
     }
 
-    async fn verify(
-        &self,
-        endpoints: &Endpoints,
-        token: &str,
-        nonce: &str,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, Failure> {
-        let (alg, kid) = id_token::header(token)?;
-        let expect = id_token::Expect {
+    fn expect<'a>(&'a self, nonce: &'a str) -> id_token::Expect<'a> {
+        id_token::Expect {
             issuer: &self.config.issuer,
             client_id: &self.config.client_id,
             nonce,
             now: (self.wall)() / 1000,
-        };
+        }
+    }
+
+    /// The claims of `token` once its signature holds for the provider's
+    /// key its header names. The keys are fetched again for a `kid` Davy
+    /// does not know, at most once per [`RETRY_MS`].
+    async fn signed(
+        &self,
+        endpoints: &Endpoints,
+        token: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, Unsigned> {
+        let came = (self.wall)();
+        let (alg, kid) = id_token::header(token)?;
         let mut keys = self.keys(endpoints, false).await?;
+        let mut behind = false;
         if matches!(keys::pick(&keys, kid.as_deref(), alg), Pick::Unknown) {
             keys = self.keys(endpoints, true).await?;
+            let cache = self.cache.lock().await;
+            behind = !cache
+                .keys
+                .value
+                .as_ref()
+                .is_some_and(|(cached, at)| Arc::ptr_eq(cached, &keys) && *at >= came);
         }
         match keys::pick(&keys, kid.as_deref(), alg) {
-            Pick::Found(key) => id_token::verify(token, key, &expect),
-            Pick::Unknown => Err(Failure::Token(
-                "no key of the provider has its kid".to_owned(),
-            )),
-            Pick::Ambiguous => Err(Failure::Token(
-                "it has no kid and several keys would fit".to_owned(),
-            )),
+            Pick::Found(key) => Ok(id_token::decode(token, key)?),
+            Pick::Unknown if behind => Err(Unsigned::KeysBehind),
+            Pick::Unknown => Err(Failure::Token(NO_KID.to_owned()).into()),
+            Pick::Ambiguous => {
+                Err(Failure::Token("it has no kid and several keys would fit".to_owned()).into())
+            }
         }
     }
 }
