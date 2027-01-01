@@ -112,7 +112,7 @@ fn health(
     Ok(super::health::routes(health))
 }
 
-type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 9];
+type Tasks = [(&'static str, tokio::task::JoinHandle<()>); 10];
 
 /// The usage flusher, stopped between two sends rather than aborted, so a
 /// job it sent is never left without an answer.
@@ -154,7 +154,7 @@ fn tasks(
     Outbound { mailing, reach }: Outbound,
     public_url: &url::Url,
     usage: &crate::usage::Counter,
-    (log_writer, traces, status): (&LogWriter, &TraceWriter, Arc<StatusCache>),
+    (log_writer, traces, status, book): (&LogWriter, &TraceWriter, Arc<StatusCache>, Book),
 ) -> anyhow::Result<(Tasks, Flusher)> {
     let sweeper = store::sweep_every(sender.clone(), SWEEP_EVERY, retention.error_days());
     self_report::info("serve", alert::deliver::reach_line(reach));
@@ -194,6 +194,7 @@ fn tasks(
         crate::usage::IndexDays {
             logs: log_writer.log_days.clone(),
             traces: traces.days.clone(),
+            metrics: book.as_ref().map(|(book, _)| Arc::clone(book)),
         },
         sender.clone(),
         crate::usage::FLUSH_EVERY,
@@ -207,6 +208,7 @@ fn tasks(
             ("confirmations", tokio::spawn(confirmations)),
             ("drop rules", tokio::spawn(drops)),
             ("quotas", tokio::spawn(quotas)),
+            ("metric caps", tokio::spawn(metric_caps(data, book)?)),
             ("status pages", tokio::spawn(super::status::keep(status))),
             ("rdap", rdap(data, sender, monitor::rdap_task::Task::new)?),
             ("rules", crate::rules::evaluate::spawn(data, sender)?),
@@ -216,6 +218,32 @@ fn tasks(
             task: tokio::spawn(flusher),
         },
     ))
+}
+
+/// The series book of metrics and the server's series cap, with
+/// `--unstable-metrics`.
+type Book = Option<(Arc<crate::metrics::cap::Book>, u32)>;
+
+/// The task that reads the series caps into the book, with
+/// `--unstable-metrics`, and one that ends at once without.
+fn metric_caps(
+    data: &std::path::Path,
+    book: Book,
+) -> anyhow::Result<impl Future<Output = ()> + use<>> {
+    let task = match book {
+        Some((book, default)) => Some(crate::metrics::cap_store::reload_every(
+            store::open(data)?,
+            book,
+            default,
+            crate::quota::RELOAD_EVERY,
+        )),
+        None => None,
+    };
+    Ok(async move {
+        if let Some(task) = task {
+            task.await;
+        }
+    })
 }
 
 /// The RDAP task, which asks registries when domains expire. It builds
@@ -396,12 +424,32 @@ pub struct Options {
     /// Whether Sentry `trace_metric` items are taken, see
     /// `--unstable-metrics`.
     pub metrics: bool,
+    /// The series cap of a project without its own, see
+    /// `--metric-series`.
+    pub metric_series: u32,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
 /// `public_url` is where clients reach this server. It serves the data
 /// directory of `claim`, which the caller holds until this returns, so no
 /// restore runs under it.
+/// Records what this start took as defaults, before the writer starts, so
+/// these writes are alone; status, the doctor and davy compare read them
+/// in their own processes.
+fn record_defaults(
+    data: &std::path::Path,
+    retention: crate::retention::Defaults,
+    options: &Options,
+) -> anyhow::Result<()> {
+    let c = store::open(data)?;
+    crate::quota::settings::record_span_default(&c, options.span_quota_default)?;
+    crate::retention::recorded::record(&c, retention)?;
+    if options.metrics {
+        crate::metrics::cap_store::record_default(&c, options.metric_series)?;
+    }
+    Ok(())
+}
+
 pub async fn serve(
     claim: &crate::backup::swap::Claim,
     listen: Listen,
@@ -415,19 +463,16 @@ pub async fn serve(
     let early = options.self_report.then(|| Early::install(data));
     let issues = store::new_issues::NewIssues::new(options.new_issues_per_hour)
         .with_rules(crate::rules::writer::OnEvents::new(public_url));
-    // Before the writer starts, so these writes are alone; status, the
-    // doctor and davy compare read them in their own processes.
-    {
-        let c = store::open(data)?;
-        crate::quota::settings::record_span_default(&c, options.span_quota_default)?;
-        crate::retention::recorded::record(&c, retention)?;
-    }
+    record_defaults(data, retention, &options)?;
     let writer = store::Writer::start_with(store::open(data)?, 1024, issues)?;
     let log_writer = log_writer(data, retention, writer.retention.clone().with_dir(data))?;
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let trace_writer = trace_writer(data, retention, writer.traces.clone())?;
     let mut app = app(data, &writer, &log_writer, &trace_writer)?;
-    let (metrics, metrics_stop) = metrics(data, options.metrics)?;
+    let (metrics, metrics_stop) = metrics(data, &options)?;
+    let book = metrics_stop
+        .as_ref()
+        .map(|s| (s.book(), options.metric_series));
     app.metrics = metrics;
     let usage = app.usage.clone();
     usage.gate().set_span_default(options.span_quota_default);
@@ -464,7 +509,7 @@ pub async fn serve(
         Outbound::new(mailing, &options),
         public_url,
         &usage,
-        (&log_writer, &trace_writer, status.clone()),
+        (&log_writer, &trace_writer, status.clone(), book),
     )?;
     super::status::warm(&status).await;
     // After the tasks: building their clients can still fail, as under
@@ -568,12 +613,13 @@ fn trace_writer(
 /// Metrics and what stops them, with `--unstable-metrics`.
 fn metrics(
     data: &std::path::Path,
-    on: bool,
+    options: &Options,
 ) -> anyhow::Result<(Option<super::Metrics>, Option<super::metrics::Stop>)> {
-    if !on {
+    if !options.metrics {
         return Ok((None, None));
     }
-    let (metrics, stop) = super::Metrics::start(data)?;
+    let caps = crate::metrics::cap_store::caps(&store::open(data)?, Some(options.metric_series))?;
+    let (metrics, stop) = super::Metrics::start(data, caps)?;
     Ok((Some(metrics), Some(stop)))
 }
 
@@ -593,6 +639,7 @@ async fn shut_down(
     let log_days = crate::usage::IndexDays {
         logs: log_writer.log_days,
         traces: trace_writer.days,
+        metrics: metrics.as_ref().map(super::metrics::Stop::book),
     };
     if let Err(e) = crate::usage::flush(usage, &log_days, &writer.sender).await {
         crate::usage::warn_held(usage, "the counts since the last flush were not stored", &e);

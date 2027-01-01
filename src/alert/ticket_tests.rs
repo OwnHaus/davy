@@ -378,7 +378,8 @@ fn an_issue_page_says_why_the_last_ticket_failed_until_one_is_forgotten() {
 fn the_rounds_migration_runs_on_a_database_of_schema_44() {
     let mut c = memory();
     c.execute_batch(&format!(
-        "{} {} {} PRAGMA user_version=44;",
+        "{} {} {} {} PRAGMA user_version=44;",
+        crate::metrics::migration::UNDO,
         crate::accounts::sso::ROLES_UNDO,
         crate::accounts::sso::SIDS_UNDO,
         tracker::ROUNDS_UNDO
@@ -388,7 +389,7 @@ fn the_rounds_migration_runs_on_a_database_of_schema_44() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 47);
+    assert_eq!(version, 48);
     fixture::issue(&c, 3, "error", AT);
     let gh = channel(&c, Some(1), Kind::GitHub);
     assert_eq!(tracker::round(&c, 3, gh).unwrap(), 0);

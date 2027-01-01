@@ -4,6 +4,8 @@
 //! [`SeriesKey`] with the limits and the identity rule, and [`hist`] for
 //! bucketed values. See "Metrics" in docs/design.md.
 
+pub mod cap;
+pub mod cap_store;
 pub mod cumulative;
 pub mod days;
 mod held;
@@ -12,6 +14,7 @@ pub mod hours;
 pub mod identity;
 pub mod keys;
 pub mod limits;
+pub mod migration;
 pub mod minutes;
 pub mod otlp;
 pub mod point;

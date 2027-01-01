@@ -1,7 +1,7 @@
 use super::*;
 use crate::metrics::{
     Kind, Point, SeriesKey, Value,
-    cumulative::{AHEAD, Cumulative, Draft},
+    cumulative::{AHEAD, Batch, Cumulative, Draft},
     otlp_attributes,
 };
 use crate::traces::store::floor::roomy;
@@ -189,6 +189,181 @@ fn a_streams_bin_that_cannot_be_removed_nor_emptied_is_still_forgotten() {
     let refused = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
     stop.serving_with(refused, refused);
     assert_eq!(m.otlp.streams().horizon(P), None, "forgotten");
+    drop(m);
+    stop.finish().unwrap();
+}
+
+/// A point of a series of its own named `name` at [`NOW`].
+fn named(name: &str) -> Point {
+    let attrs = otlp_attributes(vec![], vec![]).expect("attrs");
+    Point {
+        project_id: P,
+        series: SeriesKey::new(name, Kind::Counter, "", attrs).expect("series"),
+        at: NOW,
+        value: Value::Count(1.0),
+        exemplar: None,
+        stream: None,
+        span: None,
+    }
+}
+
+/// A restart rebuilds the series book from the series the writer stored:
+/// today's keep their room, and the next day yesterday's keep their
+/// reserve, so new series get only the rest of the cap.
+#[test]
+fn a_start_rebuilds_the_series_book_from_the_stored_series() {
+    use crate::metrics::cap::{Caps, Verdict};
+    let data = crate::test_support::scratch("metrics-book");
+    let (m, stop) = Metrics::start_with(&data, roomy, clock(NOW)).unwrap();
+    let points = ["a", "b", "c"].map(named).to_vec();
+    m.take(Batch {
+        points,
+        noisy: Vec::new(),
+    })
+    .unwrap();
+    drop(m);
+    stop.finish().unwrap();
+
+    let (m, stop) = Metrics::start_with(&data, roomy, clock(NOW + 60 * SECOND)).unwrap();
+    m.restore(&data, Caps::default());
+    assert_eq!(m.book().kept(P), (3, 3));
+    drop(m);
+    stop.finish().unwrap();
+
+    let tomorrow = NOW + 86_400 * SECOND;
+    let (m, stop) = Metrics::start_with(&data, roomy, clock(tomorrow)).unwrap();
+    let caps = Caps {
+        projects: [(P, 4)].into(),
+        ..Caps::default()
+    };
+    m.restore(&data, caps);
+    let day = crate::time::day_of(tomorrow);
+    let verdicts: Vec<_> = ["x", "y", "z"]
+        .map(|n| m.book().admit(day, P, &named(n).series))
+        .to_vec();
+    assert_eq!(verdicts, [Verdict::Keep, Verdict::Keep, Verdict::Fold]);
+    assert_eq!(m.book().admit(day, P, &named("a").series), Verdict::Keep);
+    drop(m);
+    stop.finish().unwrap();
+}
+
+/// Starts on `data` at `at`, stores a series of each of `names`, and
+/// stops cleanly.
+fn stored(data: &Path, at: i64, names: &[&str]) {
+    let (m, stop) = Metrics::start_with(data, roomy, clock(at)).unwrap();
+    m.take(Batch {
+        points: names.iter().map(|n| named(n)).collect(),
+        noisy: Vec::new(),
+    })
+    .unwrap();
+    drop(m);
+    stop.finish().unwrap();
+}
+
+/// A clean stop saves the series book to `book.bin`; the next start keeps
+/// it, warning and all, rather than rebuilding it from the stored series,
+/// and removes the file once it serves.
+#[test]
+fn a_clean_stop_saves_the_series_book_and_the_next_start_keeps_it() {
+    use crate::metrics::cap::{Caps, Verdict};
+    let data = crate::test_support::scratch("metrics-book-saved");
+    let file = cap::file(&writer::dir(&data));
+    let caps = || Caps {
+        projects: [(P, 2)].into(),
+        ..Caps::default()
+    };
+    let day = crate::time::day_of(NOW);
+    let (m, stop) = Metrics::start_with(&data, roomy, clock(NOW)).unwrap();
+    m.restore(&data, caps());
+    let verdicts = ["a", "b", "c"].map(|n| m.book().admit(day, P, &named(n).series));
+    assert_eq!(verdicts, [Verdict::Keep, Verdict::Keep, Verdict::Fold]);
+    assert_eq!(m.book().warnings().len(), 1);
+    drop(m);
+    stop.finish().unwrap();
+    assert!(file.exists());
+
+    let (m, stop) = Metrics::start_with(&data, roomy, clock(NOW + 60 * SECOND)).unwrap();
+    m.restore(&data, caps());
+    assert_eq!(m.book().kept(P), (2, 3), "as saved: no series was stored");
+    assert_eq!(m.book().admit(day, P, &named("d").series), Verdict::Fold);
+    assert_eq!(m.book().warnings(), [], "warned before the stop");
+    assert!(file.exists(), "kept until the server serves");
+    stop.serving();
+    assert!(!file.exists(), "removed once serving");
+    drop(m);
+    stop.finish().unwrap();
+}
+
+#[test]
+fn a_corrupt_book_bin_is_ignored_and_the_book_rebuilt() {
+    use crate::metrics::cap::Caps;
+    let data = crate::test_support::scratch("metrics-book-corrupt");
+    stored(&data, NOW, &["a", "b"]);
+    let file = cap::file(&writer::dir(&data));
+    assert!(!file.exists(), "a book that never saw a day is not saved");
+    fs::write(&file, b"DAVYBOOK not a book").unwrap();
+    let (m, stop) = Metrics::start_with(&data, roomy, clock(NOW + 60 * SECOND)).unwrap();
+    m.restore(&data, Caps::default());
+    assert_eq!(m.book().kept(P), (2, 2), "rebuilt");
+    drop(m);
+    stop.finish().unwrap();
+}
+
+/// The rebuild reads the stored series segment by segment: one that does
+/// not read is left out with its error, and the others are fed.
+#[test]
+fn a_segment_that_does_not_read_leaves_the_others_to_the_rebuild() {
+    let data = crate::test_support::scratch("metrics-book-segment");
+    stored(&data, NOW, &["a", "b", "c"]);
+    let root = writer::dir(&data);
+    let day = crate::time::day_of(NOW);
+    fs::create_dir_all(store::segment_dir(&root, day, 999)).unwrap();
+    let mut fed = Vec::new();
+    let errors = store::day_series(&root, day, |project, key| fed.push((project, key.len())));
+    assert_eq!(fed.len(), 3, "{fed:?}");
+    assert!(fed.iter().all(|(project, _)| *project == P));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        format!("{:#}", errors[0]).contains("999"),
+        "{:#}",
+        errors[0]
+    );
+}
+
+/// A `book.bin` past the bytes a start reads is ignored unread, and one
+/// within them reads.
+#[test]
+fn a_book_bin_past_the_bytes_a_start_reads_is_ignored() {
+    let data = crate::test_support::scratch("metrics-book-large");
+    let root = writer::dir(&data);
+    fs::create_dir_all(&root).unwrap();
+    let book = Book::new(HashKey::new([7; 32]));
+    let day = crate::time::day_of(NOW);
+    book.admit(day, P, &named("a").series);
+    let bytes = book.save().expect("a day");
+    fs::write(cap::file(&root), &bytes).unwrap();
+    let len = bytes.len() as u64;
+    assert!(load_book_within(&root, day, len - 1).is_none(), "too large");
+    let read = load_book_within(&root, day, len).expect("within");
+    assert_eq!(read.kept(P), (1, 1));
+}
+
+/// A save goes through a synced part file renamed over the last, which
+/// leaves no part file behind; the removal once serving leaves no file.
+#[test]
+fn a_save_replaces_the_file_whole_and_serving_removes_it() {
+    let data = crate::test_support::scratch("metrics-book-write");
+    let root = writer::dir(&data);
+    fs::create_dir_all(&root).unwrap();
+    let file = cap::file(&root);
+    write(&file, b"first").unwrap();
+    write(&file, b"second").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"second");
+    assert!(!file.with_extension("bin.part").exists());
+    let (m, stop) = Metrics::start_with(&data, roomy, clock(NOW)).unwrap();
+    stop.serving();
+    assert!(!file.exists(), "removed");
+    assert!(!saved::file(&root).exists());
     drop(m);
     stop.finish().unwrap();
 }

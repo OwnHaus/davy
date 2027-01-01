@@ -4,6 +4,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 ## Unreleased
 
+### Changed
+
+- The upgrade migrates the database to schema version 48, for metrics that are not on yet: four empty columns of `projects`, an empty `metric_days` table, an empty column each of `removed_projects` and `rule_firings`, and `drop_rules` copied into a new table with a `metric` column, keeping every rule and its id. It copies only the drop rules, so it takes no time. An older Davy refuses the upgraded data directory and names the version, so keep the backup taken before the upgrade to go back.
+
 ## 0.12.1 (2027-01-01)
 
 ### Changed

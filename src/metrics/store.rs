@@ -25,7 +25,7 @@ use tantivy::{
 
 #[path = "store_read.rs"]
 mod read;
-pub use read::{Stored, each, last_ended_mark, marks, rows};
+pub use read::{Stored, day_series, each, last_ended_mark, marks, rows};
 
 /// What a document is, its `doc` field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -183,3 +183,73 @@ fn an_envelope_refused_busy_counts_its_metrics_and_marks_its_minute() {
     assert_eq!(refused(&usage), vec![("davy_busy", "trace_metric", 2)]);
     assert_eq!(refusals.drain(i64::MAX).len(), 1, "marked refused");
 }
+
+/// Sentry's points meet the same cap: a new name past the 1,000 of a day
+/// is counted refused as `davy_series_cap`, silently, as Sentry's answer
+/// has no place for it.
+#[test]
+fn a_sentry_name_past_the_name_cap_is_refused_as_series_cap() {
+    let usage = Counter::default();
+    let metrics = Metrics::with([[1; 32], [2; 32], [3; 32]], Arc::new(|| NOW));
+    let items: Vec<String> = (0..1_001).map(|i| metric(&format!("m{i}"))).collect();
+    let body = envelope(CONTENT_TYPE, &items);
+    let mut held = Budget::new(1 << 30).hold();
+    let (points, _) = parse(&body, (1, &Refusals::default()), &mut held, &usage, NOW);
+    let batch = Batch {
+        points,
+        noisy: Vec::new(),
+    };
+    let capped = metrics.cap_and_take(&usage, 1, batch, NOW).unwrap();
+    assert_eq!((capped.refused, metrics.kept().len()), (1, 1_000));
+    assert_eq!(
+        refused(&usage),
+        vec![("davy_series_cap", "trace_metric", 1)]
+    );
+}
+
+/// A batch the queue refuses leaves the book as it was: its points are
+/// counted once, under the queue's reason, and none as folded or past
+/// the metric cap, so a retry the queue takes is counted once.
+#[test]
+fn a_batch_the_queue_refuses_leaves_the_book_untouched() {
+    let usage = Counter::default();
+    let metrics = Metrics::with([[1; 32], [2; 32], [3; 32]], Arc::new(|| NOW));
+    let book = metrics.book();
+    book.set_caps(crate::metrics::cap::Caps {
+        projects: [(1, 100)].into(),
+        ..Default::default()
+    });
+    let items: Vec<String> = (0..1_001).map(|i| metric(&format!("m{i}"))).collect();
+    let body = envelope(CONTENT_TYPE, &items);
+    let mut held = Budget::new(1 << 30).hold();
+    let (points, _) = parse(&body, (1, &Refusals::default()), &mut held, &usage, NOW);
+    assert_eq!(metrics.floor().read(0, 1 << 40), Some(true));
+    let app_points = points.clone();
+    let batch = |points| Batch {
+        points,
+        noisy: Vec::new(),
+    };
+    let refused_with = metrics.cap_and_take(&usage, 1, batch(points), NOW);
+    assert!(matches!(
+        refused_with,
+        Err((MetricQueueError::LowDisk, 1_001))
+    ));
+    assert_eq!(book.kept(1), (0, 0), "nothing kept");
+    assert_eq!(book.take_days(), vec![], "nothing counted");
+    assert_eq!(book.warnings(), vec![], "nothing warned");
+    assert_eq!(refused(&usage), vec![], "the caller counts the refusal");
+
+    assert_eq!(metrics.floor().read(1 << 40, 1 << 40), Some(false));
+    let capped = metrics
+        .cap_and_take(&usage, 1, batch(app_points), NOW)
+        .unwrap();
+    assert_eq!((capped.folded, capped.refused), (900, 1));
+    assert_eq!(book.kept(1), (100, 1_000));
+    let days = book.take_days();
+    assert_eq!((days[0].2.overflow, days[0].2.refused), (900, 1));
+    assert_eq!(book.warnings(), vec![], "the warning went to the log");
+    assert_eq!(
+        refused(&usage),
+        vec![("davy_series_cap", "trace_metric", 1)]
+    );
+}

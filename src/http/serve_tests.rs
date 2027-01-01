@@ -345,6 +345,7 @@ fn a_server_without_spans_forgets_a_removed_project() {
     let days = crate::usage::IndexDays {
         logs: logs::store::LogDays::default(),
         traces: trace_writer.days.clone(),
+        metrics: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -592,7 +593,7 @@ async fn every_server_evaluates_the_rules() {
             outbound,
             &public,
             &usage,
-            (&log_writer, &traces, status),
+            (&log_writer, &traces, status, None),
         )
         .unwrap();
         let (_, task) = tasks.iter().find(|(name, _)| *name == "rules").unwrap();

@@ -8,6 +8,7 @@
 use super::{
     CATEGORY, Clock, INVALID, LOW_DISK, Metrics, OUT_OF_WINDOW, UNSUPPORTED, queue_reason,
 };
+use crate::metrics::cap::{Capped, NAMES, thousands};
 use crate::{
     http::{
         App, Failure, bad, blocking,
@@ -226,17 +227,17 @@ impl Metrics {
         })?;
         let drafts = std::mem::take(&mut read.drafts);
         let mut streams = state.streams.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut queued = 0;
+        let mut capped = Capped::default();
         let taken = streams.take(project, drafts, now, |batch| {
-            queued = batch.points.len() as u64;
-            self.take(batch)
+            capped = self.cap_and_take(usage, project, batch, now)?;
+            Ok(())
         });
         drop(streams);
         let taken = match taken {
             Ok(taken) => taken,
-            Err(e) => return self.refuse(usage, project, now, (&e, queued), encoding),
+            Err((e, n)) => return self.refuse(usage, project, now, (&e, n), encoding),
         };
-        let refused = Refused::of(&read, &taken);
+        let refused = Refused::of(&read, &taken, capped.refused);
         refused.count(usage, project, now);
         Ok((logs::typed(encoding), refused.answer(encoding)).into_response())
     }
@@ -294,16 +295,30 @@ struct Refused {
     invalid: u64,
     unsupported: u64,
     out_of_window: u64,
+    /// Points of a new metric past the metric cap, counted when the cap
+    /// is applied.
+    series_cap: u64,
     reason: Option<String>,
 }
 
 impl Refused {
-    fn of(read: &Read, taken: &Taken) -> Self {
+    fn of(read: &Read, taken: &Taken, series_cap: u64) -> Self {
+        let capped = (series_cap > 0).then(|| {
+            format!(
+                "a new metric past the {} metrics (name, kind and unit) a project may start in a day",
+                thousands(NAMES.into())
+            )
+        });
         Self {
             invalid: read.invalid + taken.invalid,
             unsupported: read.unsupported,
             out_of_window: read.out_of_window,
-            reason: read.reason.clone().or_else(|| taken.reason.clone()),
+            series_cap,
+            reason: read
+                .reason
+                .clone()
+                .or_else(|| taken.reason.clone())
+                .or(capped),
         }
     }
 
@@ -324,7 +339,7 @@ impl Refused {
     /// baselines of cumulative streams are not in it: they are not a
     /// fault, and an exporter warns of every answer that has one.
     fn answer(&self, encoding: Encoding) -> Vec<u8> {
-        let rejected = self.invalid + self.unsupported + self.out_of_window;
+        let rejected = self.invalid + self.unsupported + self.out_of_window + self.series_cap;
         if rejected == 0 {
             return crate::logs::otlp::success(encoding);
         }
@@ -332,6 +347,7 @@ impl Refused {
             (self.invalid, "invalid"),
             (self.unsupported, "unsupported"),
             (self.out_of_window, "out of window"),
+            (self.series_cap, "series cap"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)

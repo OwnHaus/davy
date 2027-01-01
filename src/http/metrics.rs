@@ -15,6 +15,7 @@ use crate::{
     heap,
     metrics::{
         Point,
+        cap::{Book, Capped},
         cumulative::{AHEAD, Batch},
         minutes::Refusals,
         otlp::BEHIND,
@@ -39,6 +40,9 @@ const OUT_OF_WINDOW: &str = crate::items::session::OUT_OF_WINDOW;
 const TOO_LARGE: &str = "davy_too_large";
 const BUSY: &str = "davy_busy";
 const LOW_DISK: &str = "davy_low_disk";
+/// Points of a new metric, a name with its kind and unit, past the
+/// metrics a project may start in a day. See "The cap" in docs/design.md.
+const SERIES_CAP: &str = "davy_series_cap";
 /// A point's slot in a growing batch, priced as [`heap::VALUE`] is,
 /// without its name and attributes. Paid for each object of an item.
 const POINT: usize = 3 * size_of::<Point>();
@@ -66,6 +70,8 @@ pub struct Metrics {
     budget: Budget,
     taken: Arc<AtomicU64>,
     otlp: Arc<otlp::State>,
+    /// The series book the cap is kept in.
+    book: Arc<Book>,
     /// The test side of the queue, and the points it gave so far.
     #[cfg(test)]
     kept: Arc<std::sync::Mutex<Kept>>,
@@ -92,6 +98,9 @@ impl Metrics {
             budget: Budget::new(body::METRIC_MEMORY),
             taken: Arc::default(),
             otlp: Arc::new(otlp::State::new(keys, Streams::default(), clock)),
+            book: Arc::new(Book::new(crate::metrics::HashKey::new(
+                keys[2].map(|b| b ^ 0x5c),
+            ))),
             kept: Arc::new(std::sync::Mutex::new((Some(inbox), Vec::new()))),
         }
     }
@@ -102,6 +111,40 @@ impl Metrics {
         self.queue.push(batch)?;
         self.taken.fetch_add(n, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Applies the series cap of `project` on the day of `now` to
+    /// `batch` and queues what it keeps; a batch the cap leaves empty is
+    /// not queued. The book keeps its changes and counts, the warning of
+    /// a first fold goes to Davy's own log, and the points of a new
+    /// metric past the metric cap are counted refused, only once the
+    /// queue took the batch. A refusal of the queue comes back with the
+    /// points the batch had before the cap: none of them was taken.
+    fn cap_and_take(
+        &self,
+        usage: &Counter,
+        project: i64,
+        mut batch: Batch,
+        now: i64,
+    ) -> Result<Capped, (MetricQueueError, u64)> {
+        let n = batch.points.len() as u64;
+        let day = crate::time::day_of(now);
+        let staged = (self.book).stage(day, project, &mut batch.points, &mut batch.noisy);
+        if !batch.points.is_empty() {
+            self.take(batch).map_err(|e| (e, n))?;
+        }
+        let capped = staged.commit();
+        for warning in self.book.warnings() {
+            crate::self_report::warn("metrics", warning);
+        }
+        refuse(usage, project, now, SERIES_CAP, capped.refused);
+        Ok(capped)
+    }
+
+    /// The series book: the usage flush writes its days, the caps task
+    /// sets its caps.
+    pub fn book(&self) -> Arc<Book> {
+        Arc::clone(&self.book)
     }
 
     /// The points taken so far, in order.
@@ -239,12 +282,11 @@ pub(super) fn accept(app: &App, project: i64, points: Vec<Point>) {
     if points.is_empty() {
         return;
     }
-    let n = points.len() as u64;
     let batch = Batch {
         points,
         noisy: Vec::new(),
     };
-    if let Err(e) = metrics.take(batch) {
+    if let Err((e, n)) = metrics.cap_and_take(&app.usage, project, batch, now) {
         refuse(&app.usage, project, now, queue_reason(&e), n);
         if !matches!(e, MetricQueueError::TooLarge) {
             metrics.refusals.count(project, now);

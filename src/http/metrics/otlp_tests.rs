@@ -15,6 +15,11 @@ const NOW: i64 = 1_800_000_000_000_000_000;
 
 /// One delta sum of `n` points, each of its own series.
 fn small_points(n: i64) -> Vec<u8> {
+    sums(n, AggregationTemporality::Delta)
+}
+
+/// One sum of `n` points of `temporality`, each of its own series.
+fn sums(n: i64, temporality: AggregationTemporality) -> Vec<u8> {
     let at = u64::try_from(NOW).unwrap();
     let data_points = (0..n)
         .map(|i| NumberDataPoint {
@@ -35,7 +40,7 @@ fn small_points(n: i64) -> Vec<u8> {
         name: "sent".into(),
         data: Some(Data::Sum(Sum {
             data_points,
-            aggregation_temporality: AggregationTemporality::Delta as i32,
+            aggregation_temporality: temporality as i32,
             is_monotonic: true,
         })),
         ..Default::default()
@@ -132,5 +137,132 @@ fn a_batch_larger_than_the_queue_is_not_marked_refused() {
         panic!("a failure, not an answer");
     };
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(metrics.refusals().drain(i64::MAX).len(), 0);
+}
+
+/// One delta sum of one point under each of `n` names.
+fn names(n: usize) -> Vec<u8> {
+    let at = u64::try_from(NOW).unwrap();
+    let metrics = (0..n)
+        .map(|i| Metric {
+            name: format!("m{i}"),
+            data: Some(Data::Sum(Sum {
+                data_points: vec![NumberDataPoint {
+                    start_time_unix_nano: at - 1_000_000_000,
+                    time_unix_nano: at,
+                    value: Some(number_data_point::Value::AsDouble(1.0)),
+                    ..Default::default()
+                }],
+                aggregation_temporality: AggregationTemporality::Delta as i32,
+                is_monotonic: true,
+            })),
+            ..Default::default()
+        })
+        .collect();
+    ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics {
+                metrics,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    }
+    .encode_to_vec()
+}
+
+/// The answer of `body` pushed for project 1, with what it refused.
+async fn pushed(metrics: &Metrics, body: &[u8]) -> (ExportMetricsServiceResponse, Counter) {
+    let usage = Counter::default();
+    let mut held = Budget::new(MEMORY).hold();
+    let answer = metrics.otlp(1, body, Encoding::Protobuf, &mut held, &usage);
+    let bytes = axum::body::to_bytes(answer.unwrap().into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (ExportMetricsServiceResponse::decode(bytes).unwrap(), usage)
+}
+
+/// Series past the cap fold into the overflow series of their name: every
+/// point is taken, and the answer has no `partial_success`, as folding is
+/// no fault of the request.
+#[tokio::test]
+async fn series_past_the_cap_fold_and_are_not_rejected() {
+    use crate::metrics::cap::Caps;
+    let metrics = Metrics::with([[1; 32], [2; 32], [3; 32]], Arc::new(|| NOW));
+    metrics.book().set_caps(Caps {
+        projects: [(1, 10)].into(),
+        ..Caps::default()
+    });
+    let (answer, usage) = pushed(&metrics, &small_points(25)).await;
+    assert_eq!(answer.partial_success, None);
+    assert_eq!(usage.gate().take().refused, []);
+    let kept = metrics.kept();
+    let folded = kept.iter().filter(|p| p.series.is_overflow()).count();
+    assert_eq!((kept.len(), folded), (25, 15));
+}
+
+/// A new name past the 1,000 of a day is refused as `davy_series_cap`, in
+/// the answer's `partial_success` and in the refusals.
+#[tokio::test]
+async fn a_new_name_past_the_name_cap_is_rejected_as_series_cap() {
+    let metrics = Metrics::with([[1; 32], [2; 32], [3; 32]], Arc::new(|| NOW));
+    let (answer, usage) = pushed(&metrics, &names(1_001)).await;
+    let partial = answer.partial_success.expect("a partial success");
+    assert_eq!(partial.rejected_data_points, 1);
+    assert_eq!(
+        partial.error_message,
+        "1 data points rejected: 1 series cap; \
+         a new metric past the 1,000 metrics (name, kind and unit) a project may start in a day"
+    );
+    let refused: Vec<_> = (usage.gate().take().refused.into_iter())
+        .map(|r| (r.reason, r.category, r.quantity))
+        .collect();
+    assert_eq!(refused, [("davy_series_cap", "trace_metric", 1)]);
+    assert_eq!(metrics.kept().len(), 1_000);
+}
+
+/// A request the queue refuses leaves the series book as it was: no
+/// series, no counts, no warning; sent again once there is room, it is
+/// capped as if first sent.
+#[tokio::test]
+async fn a_request_the_queue_refuses_leaves_the_book_as_it_was() {
+    use crate::metrics::cap::Caps;
+    let metrics = Metrics::with([[1; 32], [2; 32], [3; 32]], Arc::new(|| NOW));
+    let book = metrics.book();
+    book.set_caps(Caps {
+        projects: [(1, 10)].into(),
+        ..Caps::default()
+    });
+    assert_eq!(metrics.floor().read(0, 1 << 40), Some(true));
+    let usage = Counter::default();
+    let mut held = Budget::new(MEMORY).hold();
+    let body = small_points(25);
+    let answer = metrics.otlp(1, &body, Encoding::Protobuf, &mut held, &usage);
+    assert_eq!(answer.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(book.kept(1), (0, 0));
+    assert_eq!(book.take_days(), []);
+    assert_eq!(book.warnings(), []);
+
+    assert_eq!(metrics.floor().read(1 << 40, 1 << 40), Some(false));
+    let (answer, _) = pushed(&metrics, &body).await;
+    assert_eq!(answer.partial_success, None);
+    assert_eq!(book.kept(1), (10, 1));
+    assert_eq!(book.take_days()[0].2.overflow, 15);
+}
+
+/// A request of baselines only has no point to push: it is answered
+/// without the queue, so a disk below the floor does not refuse it.
+#[tokio::test]
+async fn a_request_of_baselines_only_is_not_pushed() {
+    let metrics = Metrics::with([[1; 32], [2; 32], [3; 32]], Arc::new(|| NOW));
+    assert_eq!(metrics.floor().read(0, 1 << 40), Some(true));
+    let (answer, usage) = pushed(&metrics, &sums(3, AggregationTemporality::Cumulative)).await;
+    assert_eq!(answer.partial_success, None);
+    assert_eq!(usage.gate().take().refused, []);
+    assert_eq!(metrics.kept(), []);
+    assert!(
+        metrics.otlp.streams().horizon(1).is_some(),
+        "baselines kept"
+    );
     assert_eq!(metrics.refusals().drain(i64::MAX).len(), 0);
 }

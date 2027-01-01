@@ -110,6 +110,16 @@ pub struct Args {
     /// ("Metrics" in docs/design.md).
     #[arg(long, hide = true)]
     pub unstable_metrics: bool,
+    /// New metric series a project without a cap of its own may start a
+    /// UTC day, 100 to 100,000, with `--unstable-metrics`.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "N",
+        default_value_t = crate::metrics::cap::DEFAULT_SERIES,
+        value_parser = crate::metrics::cap::parse_series,
+    )]
+    pub metric_series: u32,
 }
 
 /// What the server listens on and where it is reached.
@@ -261,6 +271,7 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
             .span_quota_default
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
         metrics: args.unstable_metrics,
+        metric_series: args.metric_series,
     }
 }
 

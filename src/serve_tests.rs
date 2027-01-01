@@ -30,6 +30,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         reach: crate::net::Reach::Any,
         span_quota_default: None,
         unstable_metrics: false,
+        metric_series: crate::metrics::cap::DEFAULT_SERIES,
     }
 }
 

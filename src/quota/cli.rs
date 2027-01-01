@@ -43,17 +43,29 @@ pub struct Args {
     /// them: a rate, `off` for no limit, or `default`.
     #[arg(long, value_name = "RATE", value_parser = spike)]
     pub spike_spans: Option<Spike>,
+    /// New metric series the project may start a UTC day, 100 to
+    /// 100,000, or `default`, the server's `--metric-series`. Hidden
+    /// until metrics are done.
+    #[arg(long, hide = true, value_name = "N", value_parser = metric_series)]
+    pub metric_series: Option<SeriesCap>,
     /// Removes the project's own quotas and sets the warning percent and
     /// the spike rates back to their defaults.
     #[arg(
         long,
-        conflicts_with_all = ["errors", "logs", "warn", "spike", "spike_logs", "spans", "spike_spans"]
+        conflicts_with_all = [
+            "errors", "logs", "warn", "spike", "spike_logs", "spans", "spike_spans",
+            "metric_series",
+        ]
     )]
     pub clear: bool,
     /// Prints the same as JSON, numbers only.
     #[arg(long)]
     pub json: bool,
 }
+
+/// A series cap, or `None` for the server's default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeriesCap(pub Option<u32>);
 
 /// A quota, or `None` for none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +106,7 @@ pub fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
     if s != settings::of(&c, id)? {
         settings::store(&c, id, &s)?;
     }
+    let series = series(&c, id, args)?;
     let now = time::now_ns();
     let status = status::of(&c, id, now)?;
     if args.json {
@@ -101,13 +114,52 @@ pub fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
     } else {
         write!(
             out,
-            "project: {}\n{}A running server applies a change within {} s.\n",
+            "project: {}\n{}{}A running server applies a change within {} s.\n",
             args.slug,
             status.text(now),
+            series.unwrap_or_default(),
             super::RELOAD_EVERY.as_secs(),
         )?;
     }
     Ok(())
+}
+
+/// Applies `--metric-series`, and `--clear` to it, and gives the line
+/// that shows the project's series cap: only once it has one of its own
+/// or the flag was given, as metrics are hidden until done.
+fn series(c: &rusqlite::Connection, id: i64, args: &Args) -> anyhow::Result<Option<String>> {
+    use crate::metrics::cap::thousands;
+    use crate::metrics::cap_store;
+    let own = cap_store::project(c, id)?;
+    let wanted = if args.clear {
+        Some(None)
+    } else {
+        args.metric_series.map(|s| s.0)
+    };
+    if let Some(cap) = wanted.filter(|cap| *cap != own) {
+        cap_store::set(c, id, cap)?;
+    }
+    if own.is_none() && args.metric_series.is_none() {
+        return Ok(None);
+    }
+    let line = match wanted.unwrap_or(own) {
+        Some(n) => format!("metric series: {} new a day\n", thousands(n.into())),
+        None => format!(
+            "metric series: default, {} new a day\n",
+            thousands(cap_store::default(c)?.into())
+        ),
+    };
+    Ok(Some(line))
+}
+
+/// New series a day from 100 to 100,000, or `default`.
+pub fn metric_series(s: &str) -> Result<SeriesCap, String> {
+    match s {
+        "default" => Ok(SeriesCap(None)),
+        _ => crate::metrics::cap::parse_series(s)
+            .map(|n| SeriesCap(Some(n)))
+            .map_err(|e| format!("{e}, or default")),
+    }
 }
 
 /// A positive whole number, or `off`.

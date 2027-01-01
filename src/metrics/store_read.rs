@@ -248,6 +248,50 @@ pub fn last_ended_mark(root: &std::path::Path, day: jiff::civil::Date) -> Result
     read().with_context(|| format!("reading {}", dir.display()))
 }
 
+/// Feeds `each` the project and the canonical key of each series
+/// document of `day` under the metric directory `root`, segment by
+/// segment in the order they were written, read without a writer: what a
+/// start rebuilds the series book from. A segment that does not read is
+/// left out and the next read; the errors of those, or of a day whose
+/// segments do not list, are returned.
+pub fn day_series(
+    root: &std::path::Path,
+    day: jiff::civil::Date,
+    mut each: impl FnMut(i64, &[u8]),
+) -> Vec<anyhow::Error> {
+    let key = super::schema().1.key;
+    let segments = match super::segments(root, day) {
+        Ok(segments) => segments,
+        Err(e) => return vec![e],
+    };
+    let mut errors = Vec::new();
+    for (number, _) in segments {
+        let dir = super::segment_dir(root, day, number);
+        let mut read = || -> Result<()> {
+            let searcher = index_searcher(&tantivy::Index::open_in_dir(&dir)?)?;
+            for (ord, reader) in searcher.segment_readers().iter().enumerate() {
+                let c = Columns::of(reader)?;
+                for (d, kind) in docs(reader)? {
+                    if kind != Some(Doc::Series.code()) {
+                        continue;
+                    }
+                    let stored: TantivyDocument =
+                        searcher.doc(DocAddress::new(u32::try_from(ord)?, d))?;
+                    let bytes = (stored.get_first(key).and_then(|v| v.as_bytes()))
+                        .context("a series document without its key")?;
+                    let project = Columns::u64(c.project.as_ref(), d).unwrap_or(0);
+                    each(project.cast_signed(), bytes);
+                }
+            }
+            Ok(())
+        };
+        if let Err(e) = read().with_context(|| format!("reading {}", dir.display())) {
+            errors.push(e);
+        }
+    }
+    errors
+}
+
 /// The columns a row is read from.
 struct Columns {
     project: Option<Column<u64>>,

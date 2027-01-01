@@ -8,7 +8,7 @@ use super::{
     identity,
     limits::{self, Invalid},
 };
-use crate::logs::store::cold::format::put_varint;
+use crate::logs::store::cold::format::{Reader, put_varint};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -27,12 +27,29 @@ impl HashKey {
         Self(key)
     }
 
+    /// The key, for the series book to save with the ids it hashed.
+    pub(crate) fn raw(&self) -> [u8; 32] {
+        self.0
+    }
+
     /// The first 128 bits of the keyed blake3 of `bytes`.
     pub(crate) fn hash(&self, bytes: &[u8]) -> u128 {
         let hash = blake3::keyed_hash(&self.0, bytes);
         let mut first = [0; 16];
         first.copy_from_slice(&hash.as_bytes()[..16]);
         u128::from_le_bytes(first)
+    }
+
+    /// The first 128 bits of the keyed blake3 of `bytes`, and the next
+    /// 64, which the cap's book compares on a hit of the first.
+    pub(crate) fn hash_checked(&self, bytes: &[u8]) -> (u128, u64) {
+        let hash = blake3::keyed_hash(&self.0, bytes);
+        let (first, rest) = hash.as_bytes().split_at(16);
+        let mut id = [0; 16];
+        id.copy_from_slice(first);
+        let mut check = [0; 8];
+        check.copy_from_slice(&rest[..8]);
+        (u128::from_le_bytes(id), u64::from_le_bytes(check))
     }
 
     /// The key itself, for `streams.bin`, which saves the stream state's
@@ -341,6 +358,10 @@ fn text(d: f64) -> String {
     }
 }
 
+/// The one attribute of an overflow series, the convention OpenTelemetry
+/// SDKs use for their own cardinality limit.
+pub const OVERFLOW: &str = "otel.metric.overflow";
+
 /// The key of a series without its project: name, kind, unit and
 /// attributes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -398,6 +419,35 @@ impl SeriesKey {
         out
     }
 
+    /// The metric of the series: its kind, name and unit, as the
+    /// canonical encoding begins. The cap counts names by it, and keeps
+    /// one overflow series of each.
+    pub fn metric(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(3 + self.name.len() + self.unit.len());
+        out.push(self.kind.code());
+        put_str(&mut out, &self.name);
+        put_str(&mut out, &self.unit);
+        out
+    }
+
+    /// The overflow series of this key's name, kind and unit: the series
+    /// a new series past the cap folds into, with one attribute,
+    /// [`OVERFLOW`] `true`.
+    #[must_use]
+    pub fn overflow(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            kind: self.kind,
+            unit: self.unit.clone(),
+            attrs: Attrs(vec![(OVERFLOW.to_owned(), AttrValue::Bool(true))]),
+        }
+    }
+
+    /// Whether this is an overflow series.
+    pub fn is_overflow(&self) -> bool {
+        matches!(self.attrs.0.as_slice(), [(k, AttrValue::Bool(true))] if k == OVERFLOW)
+    }
+
     /// The series' id in memory: the keyed hash of the project, 8 bytes
     /// little endian, and the canonical encoding. The project is put
     /// before the encoding for the hash only, outside the 4 KiB limit.
@@ -406,6 +456,47 @@ impl SeriesKey {
         bytes.extend_from_slice(&self.encode());
         key.hash(&bytes)
     }
+
+    /// [`SeriesKey::id`] and 64 more bits of the same hash, for the cap's
+    /// book.
+    pub fn ident(&self, project_id: i64, key: &HashKey) -> (u128, u64) {
+        ident(project_id, &self.encode(), key)
+    }
+}
+
+/// The id and the check of the series of `project_id` whose canonical
+/// encoding is `encoded`, as a series document stores it.
+pub fn ident(project_id: i64, encoded: &[u8], key: &HashKey) -> (u128, u64) {
+    let mut bytes = project_id.to_le_bytes().to_vec();
+    bytes.extend_from_slice(encoded);
+    key.hash_checked(&bytes)
+}
+
+/// The metric of the series whose canonical encoding is `encoded`, as
+/// [`SeriesKey::metric`] gives it, and whether it is an overflow series.
+/// None for bytes that do not read.
+pub fn metric_of(encoded: &[u8]) -> Option<(&[u8], bool)> {
+    let mut r = Reader::new(encoded);
+    r.u8().ok()?;
+    let len = usize::try_from(r.varint().ok()?).ok()?;
+    std::str::from_utf8(r.take(len).ok()?).ok()?;
+    let unit = usize::try_from(r.varint().ok()?).ok()?;
+    r.take(unit).ok()?;
+    let (metric, rest) = encoded.split_at(encoded.len() - r.left());
+    let mut overflow = Vec::new();
+    put_varint(&mut overflow, 1);
+    put_str(&mut overflow, OVERFLOW);
+    AttrValue::Bool(true).encode(&mut overflow);
+    Some((metric, rest == overflow.as_slice()))
+}
+
+/// The name in `metric`, as [`SeriesKey::metric`] gives it. None for
+/// bytes that do not read.
+pub fn metric_name(metric: &[u8]) -> Option<&str> {
+    let mut r = Reader::new(metric);
+    r.u8().ok()?;
+    let len = usize::try_from(r.varint().ok()?).ok()?;
+    std::str::from_utf8(r.take(len).ok()?).ok()
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {

@@ -230,11 +230,13 @@ pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
 }
 
 /// What the log writer and the trace writer stored and cut, until the
-/// flusher sends it, as `log_days` and `trace_days`.
+/// flusher sends it, as `log_days` and `trace_days`, and the series book
+/// of metrics, whose days go to `metric_days`, with `--unstable-metrics`.
 #[derive(Clone, Default)]
 pub struct IndexDays {
     pub logs: LogDays,
     pub traces: LogDays,
+    pub metrics: Option<Arc<crate::metrics::cap::Book>>,
 }
 
 impl From<LogDays> for IndexDays {
@@ -243,6 +245,7 @@ impl From<LogDays> for IndexDays {
         Self {
             logs,
             traces: LogDays::default(),
+            metrics: None,
         }
     }
 }
@@ -306,9 +309,10 @@ pub fn warn(what: &str, e: &Refused) {
 }
 
 /// Hands the counts, then what the log writer stored and cut, then what
-/// the trace writer did, then what the quota gate refused, to the writer, at most [`MAX_ROWS`] in one job, and waits until each job is
-/// committed. A job the writer did not commit goes back where it came
-/// from, before what was not sent yet.
+/// the trace writer did, then the days of the series book, then what the
+/// quota gate refused, to the writer, at most [`MAX_ROWS`] in one job,
+/// and waits until each job is committed. A job the writer did not
+/// commit goes back where it came from, before what was not sent yet.
 async fn send(
     counter: &Counter,
     log_days: &IndexDays,
@@ -334,6 +338,18 @@ async fn send(
         if let Err(e) = store::submit(sender, Job::TraceDays(flush.clone())).await {
             log_days.traces.put_back(flush);
             return Err(e);
+        }
+    }
+    if let Some(book) = &log_days.metrics {
+        let mut days = book.take_days();
+        while !days.is_empty() {
+            let rest = days.split_off(days.len().min(MAX_ROWS));
+            if let Err(e) = store::submit(sender, Job::MetricDays(days.clone())).await {
+                days.extend(rest);
+                book.put_back(days);
+                return Err(e);
+            }
+            days = rest;
         }
     }
     crate::quota::send(&counter.gate, sender).await
@@ -431,6 +447,10 @@ pub fn between(
 #[cfg(test)]
 #[path = "usage/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "usage/metric_days_tests.rs"]
+mod metric_days_tests;
 
 #[cfg(test)]
 #[path = "usage/prune_plans_tests.rs"]
