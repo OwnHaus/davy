@@ -3,7 +3,8 @@
 //! head and its tail from the dictionary on, so the footer stays on the
 //! local disk and opening a remote file costs no request. See "Object
 //! storage" in docs/design.md. A cold span file's stub, `<project>.dsr`,
-//! is the same with the span file's head and its tail from the footer on.
+//! is the same with the span file's head and its tail from the footer on,
+//! and a cold metric file's, `<project>.dmr`, with the metric file's.
 //!
 //! ```text
 //! "DAVYSTUB"  version u32  size u64  tail_at u64  head [12]
@@ -19,7 +20,10 @@ use super::{
     format::{HEAD, HEAD_LEN, MAX_DICT, MAX_FOOTER, TRAILER, TRAILER_LEN, check_head, checksum},
     layout::Kind,
 };
-use crate::traces::store::cold::{SpanFile, format as span};
+use crate::{
+    metrics::cold::{MetricFile, format as metric},
+    traces::store::cold::{SpanFile, format as span},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
@@ -37,11 +41,14 @@ const FIXED: usize = 8 + 4 + 8 + 8 + HEAD_LEN + 4;
 const MAX_TAIL: u64 = MAX_DICT as u64 + MAX_FOOTER + TRAILER;
 /// The longest tail of a span file: the largest footer and the trailer.
 const MAX_SPAN_TAIL: u64 = span::MAX_FOOTER + span::TRAILER;
+/// The longest tail of a metric file: the largest footer and the trailer.
+const MAX_METRIC_TAIL: u64 = metric::MAX_FOOTER + metric::TRAILER;
 /// The longest tail of a file of `kind`.
 const fn max_tail(kind: Kind) -> u64 {
     match kind {
         Kind::Logs => MAX_TAIL,
         Kind::Spans => MAX_SPAN_TAIL,
+        Kind::MetricHours | Kind::MetricMinutes => MAX_METRIC_TAIL,
     }
 }
 
@@ -55,6 +62,7 @@ fn head_of(kind: Kind, head: &[u8]) -> bool {
     match kind {
         Kind::Logs => check_head(head).is_ok(),
         Kind::Spans => span::check_head(head).is_ok(),
+        Kind::MetricHours | Kind::MetricMinutes => metric::check_head(head).is_ok(),
     }
 }
 
@@ -79,6 +87,10 @@ impl Stub {
             Kind::Logs => Some(ColdFile::open(path)?.footer.dict),
             Kind::Spans => {
                 SpanFile::open(path)?;
+                None
+            }
+            Kind::MetricHours | Kind::MetricMinutes => {
+                MetricFile::open(path)?;
                 None
             }
         };

@@ -196,13 +196,17 @@ impl Days {
     }
 
     /// The number of `day`'s hot segment, its last one not ended or a new
-    /// one, and whether it is on disk.
+    /// one, and whether it is on disk. A new one comes after every
+    /// segment of the day, hot or cold, as late points of a cold day make
+    /// the next segment.
     fn hot(&self, day: Date) -> Result<(u32, bool)> {
         let found = store::segments(&self.root, day)?;
-        Ok(match found.iter().rev().find(|(_, ended)| !ended) {
-            Some((n, _)) => (*n, true),
-            None => (found.last().map_or(1, |(n, _)| n + 1), false),
-        })
+        if let Some((n, _)) = found.iter().rev().find(|(_, ended)| !ended) {
+            return Ok((*n, true));
+        }
+        let cold = super::cold::read::segments(&self.root, day)?;
+        let last = found.last().map(|(n, _)| *n).max(cold.last().copied());
+        Ok((last.map_or(1, |n| n + 1), false))
     }
 
     /// Opens segment `number` of `day` and keeps it open.

@@ -113,7 +113,7 @@ fn minute_rows_and_marks_go_after_minute_days() {
     let (mut r, root, _) = retention("metric-retention-minutes", 400, &[]);
     let old = write_day(&root, 31, true);
     let young = write_day(&root, 29, true);
-    assert!(r.pass(&root, &[], NOW_NS, BUDGET).unwrap());
+    assert!(r.pass(&root, NOW_NS, BUDGET).unwrap());
     assert_eq!(count(&root, old, Doc::Minute, None), 0);
     assert_eq!(count(&root, old, Doc::Mark, None), 0);
     assert_eq!(count(&root, old, Doc::Hour, None), 2);
@@ -133,7 +133,7 @@ fn minute_rows_and_marks_go_after_minute_days() {
 fn an_unended_segment_keeps_its_minutes() {
     let (mut r, root, _) = retention("metric-retention-unended", 400, &[]);
     let old = write_day(&root, 31, false);
-    assert!(r.pass(&root, &[], NOW_NS, BUDGET).unwrap());
+    assert!(r.pass(&root, NOW_NS, BUDGET).unwrap());
     assert_eq!(count(&root, old, Doc::Minute, None), 2);
 }
 
@@ -142,7 +142,7 @@ fn a_day_past_the_retention_goes_whole() {
     let (mut r, root, _) = retention("metric-retention-whole", 20, &[]);
     let old = write_day(&root, 21, true);
     let young = write_day(&root, 19, true);
-    assert!(r.pass(&root, &[], NOW_NS, BUDGET).unwrap());
+    assert!(r.pass(&root, NOW_NS, BUDGET).unwrap());
     assert!(!root.join(old.to_string()).exists());
     assert_eq!(count(&root, young, Doc::Hour, None), 2);
     let got = marks(r.marks().take_up_to(10));
@@ -153,7 +153,7 @@ fn a_day_past_the_retention_goes_whole() {
 fn a_project_of_a_shorter_retention_loses_only_its_own() {
     let (mut r, root, _) = retention("metric-retention-project", 400, &[(2, 10)]);
     let old = write_day(&root, 11, true);
-    assert!(r.pass(&root, &[], NOW_NS, BUDGET).unwrap());
+    assert!(r.pass(&root, NOW_NS, BUDGET).unwrap());
     for doc in [Doc::Series, Doc::Minute, Doc::Hour, Doc::Mark] {
         assert_eq!(count(&root, old, doc, Some(2)), 0, "{doc:?}");
     }
@@ -170,7 +170,7 @@ fn a_project_of_a_shorter_retention_loses_only_its_own() {
 fn every_project_past_its_retention_but_one_keeps_the_markers() {
     let (mut r, root, _) = retention("metric-retention-all-but", 10, &[(1, 400)]);
     let old = write_day(&root, 11, true);
-    assert!(r.pass(&root, &[], NOW_NS, BUDGET).unwrap());
+    assert!(r.pass(&root, NOW_NS, BUDGET).unwrap());
     assert_eq!(count(&root, old, Doc::Hour, Some(2)), 0);
     assert_eq!(count(&root, old, Doc::Hour, Some(1)), 1);
     assert_eq!(count(&root, old, Doc::HourBuilt, None), 1);
@@ -181,7 +181,7 @@ fn every_project_past_its_retention_but_one_keeps_the_markers() {
 fn the_writers_window_is_never_cut() {
     let (mut r, root, _) = retention("metric-retention-window", 1, &[]);
     let yesterday = write_day(&root, 1, true);
-    assert!(r.pass(&root, &[], NOW_NS, BUDGET).unwrap());
+    assert!(r.pass(&root, NOW_NS, BUDGET).unwrap());
     assert_eq!(count(&root, yesterday, Doc::Hour, None), 2);
 }
 
@@ -189,7 +189,7 @@ fn the_writers_window_is_never_cut() {
 fn a_removed_project_is_vouched_for_after_a_clean_pass() {
     let (mut r, root, _) = retention("metric-retention-removed", 400, &[(2, 0)]);
     let old = write_day(&root, 5, true);
-    assert!(r.pass(&root, &[], NOW_NS, BUDGET).unwrap());
+    assert!(r.pass(&root, NOW_NS, BUDGET).unwrap());
     r.vouch(NOW_NS);
     assert_eq!(count(&root, old, Doc::Hour, Some(2)), 0);
     assert_eq!(count(&root, old, Doc::Hour, Some(1)), 1);
@@ -211,10 +211,21 @@ fn a_symlink_or_a_file_named_like_a_day_is_left_alone() {
     let file = day(DAY0 - 12 * DAY);
     std::fs::write(root.join(file.to_string()), b"").unwrap();
     assert!(
-        r.pass(&root, &[], NOW_NS, BUDGET).unwrap(),
+        r.pass(&root, NOW_NS, BUDGET).unwrap(),
         "a stray fails no pass, so a removal is vouched for"
     );
     assert_eq!(count(&outside, linked, Doc::Hour, Some(2)), 1, "not cut");
     assert!(root.join(linked.to_string()).is_symlink());
     assert!(root.join(file.to_string()).is_file());
+}
+
+#[test]
+fn a_day_tried_again_waits_with_its_mark_once() {
+    let (mut r, _, _) = retention("metric-retention-wait-once", 400, &[]);
+    let d = day(DAY0 - 20 * DAY);
+    for _ in 0..3 {
+        r.wait(d, Mark::AllBut(d, vec![2]));
+    }
+    r.wait(d, Mark::AllBut(d, vec![]));
+    assert_eq!(r.waiting.len(), 2, "each mark once");
 }

@@ -346,7 +346,7 @@ fn read_segment(
 ) -> Result<(bool, u64)> {
     let kind = fold.kind();
     let (bounds, mut skipped) = if kind == Kind::Histogram && q.agg.quantile().is_some() {
-        let (bounds, all, skipped) = seg.bounds(budget)?;
+        let (bounds, all, skipped) = seg.bounds(q.project, budget)?;
         if !all {
             return Ok((false, skipped));
         }

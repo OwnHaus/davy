@@ -45,6 +45,12 @@ pub enum Kind {
     /// `<project>.dsc`, see `traces::store::cold::format`, and its stub
     /// `<project>.dsr`.
     Spans,
+    /// `<project>.dmh`, a metric day's hour rows, series and bounds, see
+    /// `metrics::cold::format`, and its stub `<project>.dmr`.
+    MetricHours,
+    /// `<project>.dmm`, a metric day's minute rows and marks, and its
+    /// stub `<project>.dmr`, in a root of its own.
+    MetricMinutes,
 }
 
 impl Kind {
@@ -53,6 +59,8 @@ impl Kind {
         match self {
             Self::Logs => "dlc",
             Self::Spans => "dsc",
+            Self::MetricHours => "dmh",
+            Self::MetricMinutes => "dmm",
         }
     }
 
@@ -61,6 +69,7 @@ impl Kind {
         match self {
             Self::Logs => "dlr",
             Self::Spans => "dsr",
+            Self::MetricHours | Self::MetricMinutes => "dmr",
         }
     }
 
@@ -69,6 +78,7 @@ impl Kind {
         match self {
             Self::Logs => "log writer",
             Self::Spans => "trace writer",
+            Self::MetricHours | Self::MetricMinutes => "metric writer",
         }
     }
 }

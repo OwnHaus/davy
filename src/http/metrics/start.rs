@@ -196,27 +196,31 @@ pub struct Flags {
     pub days: crate::retention::Days,
 }
 
-/// Starts metrics on the data directory `data` of a server by its
-/// `flags`, with the projects' retention read under `lock`: with `--unstable-metrics`, the writer; without,
+/// Starts metrics on the data directory `data` of a server, with its
+/// retention `defaults` and `flags`, and the projects' retention read
+/// under `lock`: with `--unstable-metrics`, the writer; without,
 /// retention alone on a metric directory there is, and when there is
 /// none, the projects being removed have no metric to cut, see
 /// [`crate::removal::no_metrics_stored`].
 pub fn on_serve(
     data: &Path,
+    defaults: crate::retention::Defaults,
     lock: crate::retention::MetricLock,
     flags: Flags,
 ) -> Result<(Option<Metrics>, Running)> {
-    on_serve_at(data, lock, flags, Arc::new(crate::time::now_ns))
+    on_serve_at(data, defaults, lock, flags, Arc::new(crate::time::now_ns))
 }
 
 /// [`on_serve`], retention alone reading the time on `clock`.
 fn on_serve_at(
     data: &Path,
+    defaults: crate::retention::Defaults,
     lock: crate::retention::MetricLock,
     flags: Flags,
     clock: Clock,
 ) -> Result<(Option<Metrics>, Running)> {
     let root = writer::dir(data);
+    let hot_days = defaults.hot_days.get();
     if !flags.on {
         if !root.is_dir() {
             crate::removal::no_metrics_stored(&crate::store::open(data)?)?;
@@ -224,7 +228,7 @@ fn on_serve_at(
         }
         // The flag's days, not the default: Defaults.metrics is None here,
         // and a restart without the flag must not cut what it keeps.
-        let retention = retention(data, flags.days, lock)?;
+        let retention = retention(data, flags.days, hot_days, lock)?;
         let running = Running {
             stop: None,
             cut_only: Some(CutOnly::start(root, retention, clock)?),
@@ -232,7 +236,7 @@ fn on_serve_at(
         return Ok((None, running));
     }
     let caps = crate::metrics::cap_store::caps(&crate::store::open(data)?, Some(flags.series))?;
-    let retention = retention(data, flags.days, lock)?;
+    let retention = retention(data, flags.days, hot_days, lock)?;
     let (metrics, stop) = Metrics::start(data, caps, retention)?;
     let running = Running {
         stop: Some(stop),
@@ -242,20 +246,24 @@ fn on_serve_at(
 }
 
 /// The metric retention of `data`, `days` for a project without a
-/// setting of its own, and the projects' settings, read under `lock`.
+/// setting of its own, kept hot `hot_days`, and the projects' settings,
+/// read under `lock`.
 fn retention(
     data: &Path,
     days: crate::retention::Days,
+    hot_days: Option<u32>,
     lock: crate::retention::MetricLock,
 ) -> Result<Retention> {
     let lock_dir = crate::metrics::retention::lock_dir(&writer::dir(data));
     fs::create_dir_all(&lock_dir)?;
     let projects = crate::store::open(data)?;
-    Ok(Retention::new(
+    Retention::new(
         days.get(),
         move || crate::retention::metric_days(&projects),
         lock.with_dir(&lock_dir),
-    ))
+    )
+    .with_hot_days(hot_days)
+    .with_remotes(&writer::dir(data))
 }
 
 impl Stop {

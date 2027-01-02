@@ -2,14 +2,16 @@
 //! and runs without `--unstable-metrics` now still cuts them by their
 //! retention and cuts removed projects' days, so a removal does not wait
 //! for good. Nothing is written or taken in: the passes run every
-//! [`TICK_EVERY`] as the writer's would. See "Retention" under "Metrics"
+//! [`TICK_EVERY`] as the writer's would, after what a crashed cold turn
+//! left is cleared up. No day turns cold, and no hot segment a crash left
+//! unended is ended: that waits for the writer. See "Retention" under "Metrics"
 //! in docs/design.md.
 
 use super::{
     retention::Retention,
-    writer::{Clock, Schedule, TICK_EVERY},
+    writer::{Clock, Schedule, TICK_EVERY, gate, report},
 };
-use crate::logs::store::log_days::LogDays;
+use crate::logs::{LogLevel, store::log_days::LogDays};
 use anyhow::Result;
 use std::{
     path::PathBuf,
@@ -26,13 +28,19 @@ pub struct CutOnly {
 
 impl CutOnly {
     /// Starts passes of `retention` over the metric directory `root`, on
-    /// the time `clock` reads.
+    /// the time `clock` reads. It pauses for a backup between passes, as
+    /// the writer does, its gate entered before it starts.
     pub fn start(root: PathBuf, mut retention: Retention, clock: Clock) -> Result<Self> {
         let marks = retention.marks();
+        let mut gate = gate(&root);
         let (stop, stopped) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("metric retention".to_owned())
             .spawn(move || {
+                // First what a crashed cold turn left: a `.N.tmp` keeps the
+                // rows of a project removed since, which no pass cuts.
+                let recovered = retention.recover_files(&root);
+                report(LogLevel::Warn, "cold recovery", recovered);
                 let mut schedule = Schedule::new();
                 loop {
                     schedule.tick(&mut retention, &root, clock());
@@ -41,6 +49,9 @@ impl CutOnly {
                         Err(mpsc::RecvTimeoutError::Timeout)
                     ) {
                         break;
+                    }
+                    if let Some(gate) = &mut gate {
+                        report(LogLevel::Warn, "backup pause", gate.check());
                     }
                 }
             })?;

@@ -5,11 +5,11 @@
 #[path = "cold_block.rs"]
 mod block;
 #[path = "cold_bloom.rs"]
-mod bloom;
+pub(crate) mod bloom;
 #[path = "cold_convert.rs"]
 mod convert;
 #[path = "cold_file.rs"]
-mod file;
+pub(crate) mod file;
 #[path = "cold_format.rs"]
 pub(crate) mod format;
 #[path = "cold_read.rs"]

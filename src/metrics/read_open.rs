@@ -5,6 +5,7 @@
 use super::Budget;
 use crate::metrics::{
     Kind, SeriesKey,
+    cold::{self, read::ColdSegment},
     row::Row,
     store::{self, Columns, Doc, Fields},
 };
@@ -51,22 +52,36 @@ pub struct RowQuery<'a> {
     pub to: i64,
 }
 
-/// One segment opened to read, without a writer, beside one.
+/// One segment opened to read, without a writer, beside one: a hot
+/// index or the cold files it became.
 pub struct Opened {
     pub day: Date,
     pub number: u32,
+    source: Source,
+}
+
+enum Source {
+    Hot(Hot),
+    Cold(ColdSegment),
+}
+
+/// A hot segment's index opened to read.
+struct Hot {
     searcher: Searcher,
     fields: Fields,
 }
 
-/// The segments of `day` under `root` with a commit, oldest first: one
-/// without a commit yet holds nothing.
+/// The segments of `day` under `root` with a commit, hot or cold, oldest
+/// first: one without a commit yet holds nothing.
 pub fn segments(root: &Path, day: Date) -> Result<Vec<u32>> {
-    Ok(store::segments(root, day)?
-        .into_iter()
-        .map(|(number, _)| number)
-        .filter(|n| store::segment_dir(root, day, *n).join("meta.json").exists())
-        .collect())
+    let mut all = cold::read::segments(root, day)?;
+    all.extend(
+        store::segments(root, day)?
+            .into_iter()
+            .map(|(number, _)| number)
+            .filter(|n| store::segment_dir(root, day, *n).join("meta.json").exists()),
+    );
+    Ok(all.into_iter().collect())
 }
 
 fn term_u64(field: tantivy::schema::Field, v: u64) -> Box<dyn Query> {
@@ -77,11 +92,102 @@ fn term_u64(field: tantivy::schema::Field, v: u64) -> Box<dyn Query> {
 }
 
 impl Opened {
-    /// Segment `number` of `day` under `root`, opened to read.
+    /// Segment `number` of `day` under `root`, opened to read: its cold
+    /// files once the cold turn committed, its hot index before. The
+    /// commit is looked at first, and again when the hot index does not
+    /// open, as the turn may commit and remove it in between.
     pub fn open(root: &Path, day: Date, number: u32) -> Result<Self> {
-        let dir = store::segment_dir(root, day, number);
+        let cold = || Source::Cold(ColdSegment::open(root, day, number));
+        let source = if cold::read::is_cold(root, day, number) {
+            cold()
+        } else {
+            match Hot::open(&store::segment_dir(root, day, number)) {
+                Ok(hot) => Source::Hot(hot),
+                Err(_) if cold::read::is_cold(root, day, number) => cold(),
+                Err(e) => return Err(e),
+            }
+        };
+        Ok(Self {
+            day,
+            number,
+            source,
+        })
+    }
+
+    /// Whether the read opened the segment's cold files.
+    #[cfg(test)]
+    pub(crate) fn is_cold(&self) -> bool {
+        matches!(self.source, Source::Cold(_))
+    }
+
+    /// Gives `f` each series document of `project`, of `name` when given,
+    /// until `f` breaks. Whether it read them all before `budget` passed
+    /// and without a break, and the documents skipped: without a dense
+    /// id, or with a key that does not read.
+    pub fn series(
+        &self,
+        project: i64,
+        name: Option<&str>,
+        budget: &Budget,
+        f: impl FnMut(SeriesDoc) -> ControlFlow<()>,
+    ) -> Result<(bool, u64)> {
+        match &self.source {
+            Source::Hot(hot) => hot.series(project, name, budget, f),
+            Source::Cold(cold) => Ok(cold.series(project, name, budget, f)),
+        }
+    }
+
+    /// The explicit bounds of `project`'s rows by dense id, whether it
+    /// read them all before `budget` passed, and the documents skipped:
+    /// without an id, or with bounds that are not finite and strictly
+    /// increasing. A row of a skipped id counts as a row without buckets.
+    /// A hot segment's bounds documents are the segment's, not a
+    /// project's, so a hot read has them all; a cold segment keeps those
+    /// each project's rows use in its hour file.
+    pub fn bounds(
+        &self,
+        project: i64,
+        budget: &Budget,
+    ) -> Result<(HashMap<u64, Vec<f64>>, bool, u64)> {
+        match &self.source {
+            Source::Hot(hot) => hot.bounds(budget),
+            Source::Cold(cold) => Ok(cold.bounds(project, budget)),
+        }
+    }
+
+    /// The hours in `[from, to)` with their marker: their hour rows are
+    /// built, so their minute rows are not read. Every hour of a cold
+    /// segment is built.
+    pub fn marked(&self, from: i64, to: i64) -> Result<BTreeSet<i64>> {
+        match &self.source {
+            Source::Hot(hot) => hot.marked(from, to),
+            Source::Cold(_) => Ok(ColdSegment::marked(from, to)),
+        }
+    }
+
+    /// Gives `f` each row `q` asks for that `keep` keeps, given its dense
+    /// series id and minute, with the kind it gives: only rows in the
+    /// range are matched, and a row is decoded only once kept. Whether it
+    /// read them all before `budget` passed, and the rows skipped: without
+    /// `at` or a series id, or whose row does not decode.
+    pub fn rows(
+        &self,
+        q: &RowQuery<'_>,
+        budget: &Budget,
+        keep: impl Fn(u64, i64) -> Option<Kind>,
+        f: impl FnMut(Matched) -> Result<()>,
+    ) -> Result<(bool, u64)> {
+        match &self.source {
+            Source::Hot(hot) => hot.rows(q, budget, keep, f),
+            Source::Cold(cold) => cold.rows(q, budget, keep, f),
+        }
+    }
+}
+
+impl Hot {
+    fn open(dir: &Path) -> Result<Self> {
         let open = || -> Result<Searcher> {
-            let index = tantivy::Index::open_in_dir(&dir)?;
+            let index = tantivy::Index::open_in_dir(dir)?;
             let reader = index
                 .reader_builder()
                 .reload_policy(ReloadPolicy::Manual)
@@ -90,8 +196,6 @@ impl Opened {
         };
         let searcher = open().with_context(|| format!("reading {}", dir.display()))?;
         Ok(Self {
-            day,
-            number,
             searcher,
             fields: store::schema().1,
         })
@@ -160,7 +264,7 @@ impl Opened {
     /// until `f` breaks. Whether it read them all before `budget` passed
     /// and without a break, and the documents skipped: without a dense
     /// id, or with a key that does not read.
-    pub fn series(
+    fn series(
         &self,
         project: i64,
         name: Option<&str>,
@@ -193,7 +297,7 @@ impl Opened {
     /// Bounds documents are the segment's, not a project's: their id is a
     /// fast field only, and which ids a read needs is known only once its
     /// rows are read, so the budget is what bounds this.
-    pub fn bounds(&self, budget: &Budget) -> Result<(HashMap<u64, Vec<f64>>, bool, u64)> {
+    fn bounds(&self, budget: &Budget) -> Result<(HashMap<u64, Vec<f64>>, bool, u64)> {
         let query = self.query(Doc::Bounds, None, None);
         let mut out = HashMap::new();
         let mut skipped = 0;
@@ -213,7 +317,7 @@ impl Opened {
 
     /// The hours in `[from, to)` with their marker: their hour rows are
     /// built, so their minute rows are not read.
-    pub fn marked(&self, from: i64, to: i64) -> Result<BTreeSet<i64>> {
+    fn marked(&self, from: i64, to: i64) -> Result<BTreeSet<i64>> {
         let query = self.query(Doc::HourBuilt, None, None);
         let mut out = BTreeSet::new();
         self.each(query, &Budget::unbounded(), |_, c, d| {
@@ -232,7 +336,7 @@ impl Opened {
     /// range are matched, and a row is decoded only once kept. Whether it
     /// read them all before `budget` passed, and the rows skipped: without
     /// `at` or a series id, or whose row does not decode.
-    pub fn rows(
+    fn rows(
         &self,
         q: &RowQuery<'_>,
         budget: &Budget,
@@ -277,7 +381,7 @@ impl Opened {
 /// Bounds as a bounds document stores them: 8 bytes each, little
 /// endian, finite and strictly increasing, at most the limit, or none at
 /// all, as an OTLP histogram of one bucket has. None otherwise.
-fn bounds_of(bytes: &[u8]) -> Option<Vec<f64>> {
+pub(crate) fn bounds_of(bytes: &[u8]) -> Option<Vec<f64>> {
     let (chunks, rest) = bytes.as_chunks::<8>();
     if !rest.is_empty() || chunks.len() > crate::metrics::limits::MAX_BOUNDS {
         return None;

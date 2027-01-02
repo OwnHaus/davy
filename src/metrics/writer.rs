@@ -12,6 +12,7 @@ use super::{
     retention::Retention,
 };
 use crate::{
+    backup::pause::{Gate, METRIC_WRITER},
     beat::Beat,
     logs::LogLevel,
     logs::store::{RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY},
@@ -42,9 +43,12 @@ pub const TICK_EVERY: Duration = Duration::from_secs(10);
 /// Davy's clock as metrics read it, unix nanoseconds.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The metric directory's name in the data directory.
+pub const DIR: &str = "metrics";
+
 /// The metric directory of the data directory `data`.
 pub fn dir(data: &Path) -> PathBuf {
-    data.join("metrics")
+    data.join(DIR)
 }
 
 impl Weighed for Batch {
@@ -240,6 +244,10 @@ impl MetricWriter {
         std::fs::create_dir_all(&root)?;
         let floor = Floor::default();
         check_floor(&floor, volume, &root);
+        // Entered and checked before the state reads a file, as the trace
+        // writer's gate, so a backup that follows the start finds this
+        // writer, and one already pausing it is waited for.
+        let gate = gate(&root);
         let mut state = State::start(&root, key, Limits::default(), clock())?;
         state.not_serving();
         state.taking(!floor.low(), clock());
@@ -259,7 +267,7 @@ impl MetricWriter {
                 beat: &shared,
                 serving: &told,
             };
-            turn.run(state, retention)
+            turn.run(state, retention, gate)
         });
         Ok(Self {
             queue,
@@ -282,9 +290,16 @@ struct Turn<'a> {
 
 impl Turn<'_> {
     /// Until the queue closes: reads the free space, takes batches, and
-    /// writes what closed. Then stops cleanly, and says whether its last
-    /// commit landed.
-    fn run(&self, mut state: State, mut retention: Option<Retention>) -> bool {
+    /// writes what closed, pausing for a backup between turns at `gate`,
+    /// which the start checked first. Then stops cleanly, and says
+    /// whether its last commit landed.
+    fn run(&self, mut state: State, mut retention: Option<Retention>, gate: Option<Gate>) -> bool {
+        let mut gate = gate;
+        let mut check = || {
+            if let Some(gate) = &mut gate {
+                report(LogLevel::Warn, "backup pause", gate.check());
+            }
+        };
         let (floor, volume, root) = self.floor;
         let mut schedule = Schedule::new();
         let mut next_tick = Instant::now() + TICK_EVERY;
@@ -323,8 +338,14 @@ impl Turn<'_> {
                 next_tick = Instant::now() + TICK_EVERY;
                 if let Some(retention) = &mut retention {
                     schedule.tick(retention, root, (self.clock)());
+                    let cold = retention.cold_tick(&mut state, root, (self.clock)());
+                    report(LogLevel::Warn, "cold tier", cold);
                 }
             }
+            check();
+        }
+        if let Some(retention) = &mut retention {
+            retention.stop_cold(root);
         }
         let stopped = state.stop(self.refusals, (self.clock)());
         let clean = stopped.is_ok();
@@ -338,6 +359,23 @@ impl Turn<'_> {
             Err(_) => self.beat.failed_write(),
         }
         report(LogLevel::Error, what, r);
+    }
+}
+
+/// The backup gate of the metric directory `root`. A gate that cannot be
+/// opened is reported, and the writer runs without one: a backup then
+/// links the metrics while they may change. Checked once at once, so a
+/// backup already pausing the directory is waited for.
+pub(super) fn gate(root: &Path) -> Option<Gate> {
+    match Gate::open(root, METRIC_WRITER) {
+        Ok(mut gate) => {
+            report(LogLevel::Warn, "backup pause", gate.check());
+            Some(gate)
+        }
+        Err(e) => {
+            report(LogLevel::Warn, "backup pause", Err(e));
+            None
+        }
     }
 }
 
@@ -363,7 +401,7 @@ impl Schedule {
         if Instant::now() < self.next {
             return;
         }
-        let pass = retention.pass(root, &[], now, RETENTION_BUDGET);
+        let pass = retention.pass(root, now, RETENTION_BUDGET);
         // A pass cut short by its budget, or by a day that failed, goes
         // on soon; one that could not read the settings backs off.
         let wait = if let Ok(clean) = &pass {

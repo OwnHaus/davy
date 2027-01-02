@@ -4,7 +4,9 @@
 use super::{Doc, Info, Segment, hour_of};
 use crate::logs::store::cold::format::Reader;
 use crate::metrics::{
-    Bounds, HashKey, Kind, hist,
+    Bounds, HashKey, Kind,
+    cold::format::ColdRow,
+    hist,
     row::{Picked, Row, decode_exemplar},
 };
 use anyhow::{Context as _, Result};
@@ -354,21 +356,50 @@ impl Columns {
     }
 
     pub(crate) fn row(&self, kind: Kind, d: u32, at: i64) -> Result<Row> {
+        self.cold(d, at)?.row(kind)
+    }
+
+    /// Document `d` at `at` as a cold file keeps it: what each field
+    /// stores, each only when it has one.
+    pub(crate) fn cold(&self, d: u32, at: i64) -> Result<ColdRow> {
+        Ok(ColdRow {
+            doc: 0,
+            series: Self::u64(self.series.as_ref(), d).unwrap_or(0),
+            bounds: Self::u64(self.bounds_id.as_ref(), d).unwrap_or(0),
+            at,
+            count: Self::u64(self.count.as_ref(), d),
+            sum: Self::f64(self.sum.as_ref(), d),
+            min: Self::f64(self.min.as_ref(), d),
+            max: Self::f64(self.max.as_ref(), d),
+            last: Self::f64(self.last.as_ref(), d),
+            last_at: self.last_at.as_ref().and_then(|c| c.first(d)),
+            writers: Self::u64(self.writers.as_ref(), d),
+            refused: Self::u64(self.refused.as_ref(), d),
+            buckets: Self::bytes(self.buckets.as_ref(), d)?,
+            exemplar: Self::bytes(self.exemplar.as_ref(), d)?,
+        })
+    }
+}
+
+impl ColdRow {
+    /// The row of kind `kind` these fields hold, read the same from a hot
+    /// segment and a cold file.
+    pub(crate) fn row(&self, kind: Kind) -> Result<Row> {
         let mut row = Row::empty(kind);
-        row.count = Self::u64(self.count.as_ref(), d).unwrap_or(0);
-        row.sum = Self::f64(self.sum.as_ref(), d);
-        row.min = Self::f64(self.min.as_ref(), d);
-        row.max = Self::f64(self.max.as_ref(), d);
-        row.last = Self::f64(self.last.as_ref(), d);
-        row.last_at = self.last_at.as_ref().and_then(|c| c.first(d));
-        row.writers = Self::u64(self.writers.as_ref(), d).unwrap_or(0);
-        if let Some(b) = Self::bytes(self.buckets.as_ref(), d)? {
-            row.buckets = hist::decode(&b)?;
+        row.count = self.count.unwrap_or(0);
+        row.sum = self.sum;
+        row.min = self.min;
+        row.max = self.max;
+        row.last = self.last;
+        row.last_at = self.last_at;
+        row.writers = self.writers.unwrap_or(0);
+        if let Some(b) = &self.buckets {
+            row.buckets = hist::decode(b)?;
         }
-        row.exemplar = Self::bytes(self.exemplar.as_ref(), d)?
-            .and_then(|b| decode_exemplar(&b))
+        row.exemplar = (self.exemplar.as_deref())
+            .and_then(decode_exemplar)
             .map(|exemplar| Picked {
-                at: at.saturating_mul(1_000_000_000),
+                at: self.at.saturating_mul(1_000_000_000),
                 exemplar,
             });
         Ok(row)

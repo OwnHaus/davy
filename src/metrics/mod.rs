@@ -7,6 +7,7 @@
 pub mod cap;
 pub mod cap_store;
 pub mod cli;
+pub mod cold;
 pub mod cumulative;
 pub mod cut_only;
 pub mod days;

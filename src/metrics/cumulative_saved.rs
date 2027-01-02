@@ -62,21 +62,7 @@ impl Streams {
     /// The state `bytes` saved, at most `budget` of it, when it reads
     /// whole and was saved at most [`FRESH`] before `now`.
     pub fn load(bytes: &[u8], budget: usize, now: i64) -> Result<(Self, Keys)> {
-        let Some((body, hash)) = bytes.split_at_checked(bytes.len().saturating_sub(HASH)) else {
-            bail!("shorter than its checksum");
-        };
-        ensure!(
-            hash.len() == HASH && blake3::hash(body).as_bytes() == hash,
-            "the checksum does not match"
-        );
-        let mut r = Reader::new(body);
-        ensure!(r.take(MAGIC.len())? == MAGIC, "not a stream state");
-        let version = r.u8()?;
-        ensure!(
-            version == VERSION,
-            "version {version}, this build reads {VERSION}"
-        );
-        let saved_at = r.i64()?;
+        let (mut r, saved_at) = head(bytes)?;
         let age = now.saturating_sub(saved_at);
         ensure!(
             (0..FRESH).contains(&age),
@@ -104,6 +90,35 @@ impl Streams {
         ensure!(r.left() == 0, "{} bytes past the state", r.left());
         Ok((streams, keys))
     }
+}
+
+/// A reader past the head of `bytes`, whose checksum, magic and version
+/// match, and when they were saved.
+fn head(bytes: &[u8]) -> Result<(Reader<'_>, i64)> {
+    let Some((body, hash)) = bytes.split_at_checked(bytes.len().saturating_sub(HASH)) else {
+        bail!("shorter than its checksum");
+    };
+    ensure!(
+        hash.len() == HASH && blake3::hash(body).as_bytes() == hash,
+        "the checksum does not match"
+    );
+    let mut r = Reader::new(body);
+    ensure!(r.take(MAGIC.len())? == MAGIC, "not a stream state");
+    let version = r.u8()?;
+    ensure!(
+        version == VERSION,
+        "version {version}, this build reads {VERSION}"
+    );
+    let saved_at = r.i64()?;
+    Ok((r, saved_at))
+}
+
+/// When `bytes`, a `streams.bin`, were saved, unix nanoseconds, if they
+/// read whole, however old they are: `davy doctor` checks the file so.
+pub fn saved_at(bytes: &[u8]) -> Result<i64> {
+    let (_, saved_at) = head(bytes)?;
+    Streams::load(bytes, super::BUDGET, saved_at)?;
+    Ok(saved_at)
 }
 
 fn put_entry(out: &mut Vec<u8>, entry: &Entry) {

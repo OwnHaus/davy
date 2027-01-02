@@ -34,14 +34,22 @@ pub struct Remote {
 impl Remote {
     /// The store of `config` for the cold files of `kind`, signed with
     /// `key`. Span files go under a prefix of their own, `traces` below the
-    /// store's, so their marker, and the uploader that holds it, are apart
-    /// from the log files'. The record keeps the store's prefix.
+    /// store's, and metric files under `metrics/hours` and
+    /// `metrics/minutes`, so their markers, and the uploaders that hold
+    /// them, are apart from the log files'. The record keeps the store's
+    /// prefix.
     pub fn new(mut config: Config, key: Key, kind: Kind, store_id: String) -> Result<Self> {
-        if kind == Kind::Spans {
+        let own = match kind {
+            Kind::Logs => None,
+            Kind::Spans => Some("traces"),
+            Kind::MetricHours => Some("metrics/hours"),
+            Kind::MetricMinutes => Some("metrics/minutes"),
+        };
+        if let Some(own) = own {
             config.prefix = if config.prefix.is_empty() {
-                "traces".to_owned()
+                own.to_owned()
             } else {
-                format!("{}/traces", config.prefix)
+                format!("{}/{own}", config.prefix)
             };
         }
         Ok(Self {
@@ -212,7 +220,12 @@ pub fn of(root: &Path, kind: Kind) -> Result<Option<Arc<Remote>>> {
     let Some(record) = Record::read(root)? else {
         return Ok(None);
     };
-    let data = root.parent().unwrap_or(root);
+    // The minute files of metrics are one directory deeper.
+    let data = match kind {
+        Kind::MetricMinutes => root.parent().and_then(Path::parent),
+        _ => root.parent(),
+    };
+    let data = data.unwrap_or(root);
     let env = crate::serve::env(data, |k| std::env::var(k).ok());
     let Some(key) = crate::cold_store::key(env)? else {
         bail!(

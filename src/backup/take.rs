@@ -1,6 +1,6 @@
 //! `davy backup`: the database as of the pause, copied with SQLite's backup,
-//! the log and trace directories and the crash reports as of the pause,
-//! linked, and the other files of the data directory as they are, all
+//! the log, trace and metric directories and the crash reports as of the
+//! pause, linked, and the other files of the data directory as they are, all
 //! written as one archive.
 
 use super::{
@@ -31,7 +31,8 @@ pub struct Taken {
     /// The bytes of the files, before compression.
     pub bytes: u64,
     /// How long the writers were paused, from the first one paused: the
-    /// trace writer when there is a trace directory, else the log writer.
+    /// metric writer when there is a metric directory, else the trace
+    /// writer when there is a trace directory, else the log writer.
     pub pause: Duration,
     /// Entries left out because they are neither files nor directories,
     /// such as symbolic links.
@@ -57,12 +58,24 @@ pub const LEFT_OUT: [&str; 7] = [
 
 /// The directories of the data directory linked during the pause, not
 /// walked as they are.
-const STAGED: [&str; 3] = [crate::logs::DIR, crate::traces::store::DIR, crash::DIR];
+const STAGED: [&str; 4] = [
+    crate::logs::DIR,
+    crate::traces::store::DIR,
+    crate::metrics::writer::DIR,
+    crash::DIR,
+];
+
+/// Files of the metric directory a backup leaves out: the state of the
+/// cumulative streams and the series book, which a start reads only when
+/// they are minutes old, and which a restore would give a day they do not
+/// belong to.
+pub const METRICS_LEFT_OUT: [&str; 2] = ["streams.bin", "book.bin"];
 
 /// Where a backup stands, for tests that act at a given point.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Step {
-    /// The log and trace writers are paused; the snapshot is not open yet.
+    /// The log, trace and metric writers are paused; the snapshot is not
+    /// open yet.
     Paused,
     /// The snapshot is open and the writers paused; the logs and spans are
     /// not linked yet.
@@ -106,13 +119,14 @@ pub(super) fn take_with<W: Write>(
         skipped: moment.linked.skipped,
         long: Vec::new(),
     };
-    list.walk(data, Path::new(""), false, true)?;
-    if moment.spans_as_files {
-        let traces = crate::traces::store::DIR;
-        list.walk(&data.join(traces), Path::new(traces), false, false)?;
+    let top = |n: &str| STAGED.contains(&n) || LEFT_OUT.contains(&n);
+    list.walk(data, Path::new(""), false, &top)?;
+    for (dir, as_files) in moment.as_files {
+        let left_out = |n: &str| as_files.contains(&n);
+        list.walk(&data.join(dir), Path::new(dir), false, &left_out)?;
     }
     for staged in STAGED {
-        list.walk(&run.dir.join(staged), Path::new(staged), true, false)?;
+        list.walk(&run.dir.join(staged), Path::new(staged), true, &|_| false)?;
     }
     let (files, bytes) = list.sizes()?;
     // The copy of the database is staged too. A staged file missing at
@@ -150,27 +164,89 @@ struct Moment {
     linked: Linked,
     pause: Duration,
     at_ms: i64,
-    /// Whether the trace directory is copied as the other files of the
-    /// data directory are, not linked during the pause: see [`trace_pause`].
-    spans_as_files: bool,
+    /// The trace and metric directories copied as the other files of the
+    /// data directory are, not linked during the pause, with the files of
+    /// their top left out: see [`writer_pause`].
+    as_files: Vec<(&'static str, &'static [&'static str])>,
+}
+
+/// The pauses of the metric and trace writers, taken in that order, and
+/// the directories that have no writer to pause and may not be written.
+struct Pauses {
+    metrics: Option<Paused>,
+    traces: Option<Paused>,
+    as_files: Vec<(&'static str, &'static [&'static str])>,
+}
+
+impl Pauses {
+    fn take(data: &Path) -> Result<Self> {
+        let mut as_files = Vec::new();
+        let mut take = |dir: &Path, name, who, left_out| {
+            if !dir.is_dir() {
+                return Ok(None);
+            }
+            let pause = writer_pause(dir, who)?;
+            if pause.is_none() {
+                as_files.push((name, left_out));
+            }
+            Ok::<_, anyhow::Error>(pause)
+        };
+        let metrics = crate::metrics::writer::dir(data);
+        let (dir, who) = (crate::metrics::writer::DIR, pause::METRIC_WRITER);
+        let metrics = take(&metrics, dir, who, &METRICS_LEFT_OUT[..])?;
+        let traces = crate::traces::store::dir(data);
+        let (dir, who) = (crate::traces::store::DIR, pause::TRACE_WRITER);
+        let traces = take(&traces, dir, who, &[][..])?;
+        Ok(Self {
+            metrics,
+            traces,
+            as_files,
+        })
+    }
+
+    /// Links the directories of the pauses into the staging directory
+    /// `run`, spans then metrics.
+    fn link(&self, data: &Path, run: &Path, linked: &mut Linked) -> Result<()> {
+        let mut add = |l: Linked| {
+            linked.files += l.files;
+            linked.skipped.extend(l.skipped);
+        };
+        if self.traces.is_some() {
+            let (from, dir) = (crate::traces::store::dir(data), crate::traces::store::DIR);
+            add(link::logs(&from, &run.join(dir)).context("linking the spans")?);
+        }
+        if self.metrics.is_some() {
+            let (from, dir) = (
+                crate::metrics::writer::dir(data),
+                crate::metrics::writer::DIR,
+            );
+            let into = run.join(dir);
+            add(link::metrics(&from, &into, &METRICS_LEFT_OUT).context("linking the metrics")?);
+        }
+        Ok(())
+    }
+
+    /// Ends the pauses, the trace writer's first: the reverse order.
+    fn end(self) -> Result<()> {
+        for pause in [self.traces, self.metrics].into_iter().flatten() {
+            pause.end()?;
+        }
+        Ok(())
+    }
 }
 
 /// The pause: the database's snapshot, and the links of the crash reports
-/// and of the log and trace directories, taken while the log and trace
-/// writers write nothing. The trace writer is paused first, when there is a
-/// trace directory, then the log writer, always in that order: one turn of
-/// the trace writer can hold a merge of many seconds, and log ingest must
-/// not wait paused through it. The crash reports go first: one recorded
-/// and deleted after their links is in the snapshot. See docs/design.md.
+/// and of the log, trace and metric directories, taken while their
+/// writers write nothing. The metric writer is paused first, when there
+/// is a metric directory, then the trace writer, when there is a trace
+/// directory, then the log writer, always in that order: one turn of the
+/// metric or trace writer can hold a merge or a cold turn of many
+/// seconds, and log ingest must not wait paused through it. The crash
+/// reports go first: one recorded and deleted after their links is in
+/// the snapshot. See docs/design.md.
 fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Result<Moment> {
-    let traces = crate::traces::store::dir(data);
-    let trace_pause = if traces.is_dir() {
-        trace_pause(&traces)?
-    } else {
-        None
-    };
-    let spans_as_files = traces.is_dir() && trace_pause.is_none();
     let start = Instant::now();
+    let pauses = Pauses::take(data)?;
     let pause = Paused::take(root, pause::LOG_WRITER)?;
     if !pause.writer() && store::in_use(data)? {
         bail!(
@@ -179,7 +255,7 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
             env!("CARGO_PKG_VERSION")
         );
     }
-    if pause.writer() && trace_pause.as_ref().is_some_and(|t| !t.writer()) {
+    if pause.writer() && pauses.traces.as_ref().is_some_and(|t| !t.writer()) {
         bail!(
             "the server running on {} has no trace writer that pauses for backups, so its spans could change while they are linked: its backup gate could not be opened, which its log reports as \"backup pause\", or the server is older than {}. Restart davy serve and run davy backup again",
             data.display(),
@@ -195,35 +271,29 @@ fn paused(data: &Path, root: &Path, run: &Path, at: &mut dyn FnMut(Step)) -> Res
     let logs = link::logs(root, &run.join(crate::logs::DIR)).context("linking the logs")?;
     linked.files += logs.files;
     linked.skipped.extend(logs.skipped);
-    if trace_pause.is_some() {
-        let into = run.join(crate::traces::store::DIR);
-        let spans = link::logs(&traces, &into).context("linking the spans")?;
-        linked.files += spans.files;
-        linked.skipped.extend(spans.skipped);
-    }
+    pauses.link(data, run, &mut linked)?;
     let pause_took = start.elapsed();
     pause.end()?;
-    if let Some(trace_pause) = trace_pause {
-        trace_pause.end()?;
-    }
+    let as_files = pauses.as_files.clone();
+    pauses.end()?;
     Ok(Moment {
         snapshot,
         linked,
         pause: pause_took,
         at_ms,
-        spans_as_files,
+        as_files,
     })
 }
 
-/// The pause of the trace writer of the trace directory `traces`. None
-/// when no trace writer with a gate runs there and the gate cannot be made,
-/// as `traces` may not be written: a data directory left by a 0.5 server
-/// without `--unstable-traces` may hold such a directory, whose files are
+/// The pause of the writer `who` of the directory `dir`. None when no
+/// writer with a gate runs there and the gate cannot be made, as `dir` may
+/// not be written: a data directory left by a 0.5 server without
+/// `--unstable-traces` may hold such a trace directory, whose files are
 /// then copied as the other files of the data directory.
-fn trace_pause(traces: &Path) -> Result<Option<Paused>> {
-    match Paused::take(traces, pause::TRACE_WRITER) {
+fn writer_pause(dir: &Path, who: &'static str) -> Result<Option<Paused>> {
+    match Paused::take(dir, who) {
         Ok(p) => Ok(Some(p)),
-        Err(e) if not_writable(&e) && !pause::running(traces)? => Ok(None),
+        Err(e) if not_writable(&e) && !pause::running(dir)? => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -302,22 +372,28 @@ struct List {
 
 impl List {
     /// Adds the files under `dir`, `rel` being its path relative to the
-    /// data directory. At the top of the data directory it leaves out the
-    /// [`STAGED`] directories, linked during the pause, and [`LEFT_OUT`].
-    fn walk(&mut self, dir: &Path, rel: &Path, staged: bool, top: bool) -> Result<()> {
+    /// data directory, but the entries of `dir` itself that `left_out`
+    /// names: at the top of the data directory the [`STAGED`] directories,
+    /// linked during the pause, and [`LEFT_OUT`].
+    fn walk(
+        &mut self,
+        dir: &Path,
+        rel: &Path,
+        staged: bool,
+        left_out: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
         if staged && !dir.exists() && dir.parent().is_some_and(Path::is_dir) {
             // No crash report waited, or the directory was removed, which
             // the count of what was linked tells.
             return Ok(());
         }
         for (name, path, kind) in link::entries(dir)? {
-            let skip = STAGED.contains(&name.as_str()) || LEFT_OUT.contains(&name.as_str());
-            if top && skip {
+            if left_out(&name) {
                 continue;
             }
             let rel = rel.join(&name);
             if kind.is_dir() {
-                self.walk(&path, &rel, staged, false)?;
+                self.walk(&path, &rel, staged, &|_| false)?;
             } else if kind.is_file() && !staged && too_long(&rel) {
                 self.long.push(rel.display().to_string());
             } else if kind.is_file() {
@@ -420,6 +496,10 @@ impl Drop for Run {
 #[cfg(test)]
 #[path = "take_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "take_metrics_tests.rs"]
+mod metrics_tests;
 
 #[cfg(test)]
 #[path = "take_traces_tests.rs"]

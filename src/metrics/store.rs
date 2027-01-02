@@ -25,7 +25,7 @@ use tantivy::{
 
 #[path = "store_read.rs"]
 mod read;
-pub(crate) use read::Columns;
+pub(crate) use read::{Columns, docs, index_searcher};
 pub use read::{Stored, day_series, each, last_ended_mark, marks, rows};
 
 /// What a document is, its `doc` field.
@@ -42,6 +42,19 @@ pub enum Doc {
 impl Doc {
     pub fn code(self) -> u64 {
         self as u64
+    }
+
+    /// The kind of document of code `code`.
+    pub fn of(code: u64) -> Option<Self> {
+        Some(match code {
+            0 => Self::Series,
+            1 => Self::Minute,
+            2 => Self::Hour,
+            3 => Self::Bounds,
+            4 => Self::HourBuilt,
+            5 => Self::Mark,
+            _ => return None,
+        })
     }
 }
 

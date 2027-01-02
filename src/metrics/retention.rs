@@ -93,6 +93,12 @@ pub struct Retention {
     swept: HashMap<Date, DayCut>,
     /// Whether the metric directory was listed for [`Mark::Absent`].
     listed: bool,
+    /// The marks of days cut hot or cold that wait for the other tier of
+    /// the same day to be cut too: a day is marked cut only once neither
+    /// holds what went.
+    waiting: Vec<(Date, Mark)>,
+    /// The cold tier.
+    pub(super) cold: turn::Cold,
 }
 
 impl Retention {
@@ -112,6 +118,8 @@ impl Retention {
             marks: LogDays::default(),
             swept: HashMap::new(),
             listed: false,
+            waiting: Vec::new(),
+            cold: turn::Cold::default(),
         }
     }
 
@@ -148,19 +156,20 @@ impl Retention {
     }
 
     /// Deletes what expired at `now` from the metric directory `root`,
-    /// for at most about `budget` beyond the first day it deletes from;
-    /// the rest waits for the next pass. `cold` are the days the cold
-    /// tier holds, which it cuts itself. A day that fails is reported and
-    /// skipped. Settings that cannot be read stop the pass before it
-    /// deletes anything.
-    pub fn pass(&mut self, root: &Path, cold: &[Date], now: i64, budget: Duration) -> Result<bool> {
+    /// hot and cold, for at most about `budget` beyond the first hot day
+    /// it deletes from; the rest waits for the next pass. A day that fails
+    /// is reported and skipped, and so is a day turning cold. Settings
+    /// that cannot be read stop the pass before it deletes anything.
+    pub fn pass(&mut self, root: &Path, now: i64, budget: Duration) -> Result<bool> {
         let deadline = Instant::now().checked_add(budget);
         self.refresh()?;
         day_dirs::empty_trash(root, report_trash);
+        day_dirs::empty_trash(&super::cold::minutes_root(root), report_trash);
         let found = days::on_disk(root)?;
+        let cold = super::cold::read::days(root)?;
         if !self.listed {
             self.listed = true;
-            let present: BTreeSet<Date> = found.iter().chain(cold).copied().collect();
+            let present: BTreeSet<Date> = found.iter().chain(&cold).copied().collect();
             // As for logs: a directory that holds no day marks nothing,
             // since a restore that brought SQLite back first looks the same.
             if !present.is_empty() {
@@ -169,19 +178,50 @@ impl Retention {
         }
         self.swept.retain(|day, _| found.contains(day));
         let first = window_first(now);
-        let mut clean = true;
+        let mut failed = BTreeSet::new();
         for day in found.into_iter().filter(|d| *d < first) {
+            if self.cold.busy(day) {
+                failed.insert(day);
+                continue;
+            }
             match self.sweep_day(root, day, now) {
-                Ok(Ok(true)) if deadline.is_some_and(|d| Instant::now() >= d) => return Ok(false),
+                Ok(Ok(true)) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                    // The cold days are not cut yet: their marks wait.
+                    self.release(|day| failed.contains(&day) || cold.contains(&day));
+                    return Ok(false);
+                }
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => {
-                    clean = false;
+                    failed.insert(day);
                     report(day, &e);
                 }
                 Err(e) => return Err(e),
             }
         }
-        Ok(clean)
+        self.cold_pass(root, now, &mut failed)?;
+        self.release(|day| failed.contains(&day));
+        Ok(failed.is_empty())
+    }
+
+    /// Holds `mark` of `day` back until the other tier of the day is cut
+    /// too, once: a day tried again each pass, as one whose compaction
+    /// keeps failing, adds none again.
+    fn wait(&mut self, day: Date, mark: Mark) {
+        let mark = (day, mark);
+        if !self.waiting.contains(&mark) {
+            self.waiting.push(mark);
+        }
+    }
+
+    /// Marks the days waiting that `hold` does not hold back.
+    fn release(&mut self, hold: impl Fn(Date) -> bool) {
+        for (day, mark) in std::mem::take(&mut self.waiting) {
+            if hold(day) {
+                self.waiting.push((day, mark));
+            } else {
+                self.marks.mark(mark);
+            }
+        }
     }
 
     /// Vouches that each project removed before the day a clean pass at
@@ -224,7 +264,7 @@ impl Retention {
         // cut of minutes alone is no project's.
         let projects = self.policy.cut(day, now);
         if deleted.is_ok() && !matches!(&projects, Cut::Only(gone) if gone.is_empty()) {
-            self.marks.mark(Mark::of(day, &projects));
+            self.wait(day, Mark::of(day, &projects));
         }
         drop(held);
         let wrote = match deleted {
@@ -367,6 +407,11 @@ fn report(day: Date, e: &anyhow::Error) {
 fn report_trash(e: &anyhow::Error) {
     self_report::warn("metric writer", format_args!("emptying the trash: {e:#}"));
 }
+
+#[path = "cold_retention.rs"]
+mod cold_cut;
+#[path = "cold_turn.rs"]
+pub mod turn;
 
 #[cfg(test)]
 #[path = "retention_tests.rs"]

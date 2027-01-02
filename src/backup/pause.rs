@@ -47,6 +47,8 @@ const RUNNING: &str = "running";
 pub const LOG_WRITER: &str = "log writer";
 /// The writer a gate of the trace directory pauses.
 pub const TRACE_WRITER: &str = "trace writer";
+/// The writer a gate of the metric directory pauses.
+pub const METRIC_WRITER: &str = "metric writer";
 const LOOSE: &str = "loose";
 /// How long the log writer waits for a backup's pause to end before it
 /// writes again, until that backup ends. A pause took 0.4 to 2.5 s on a
@@ -74,7 +76,7 @@ pub struct Gate {
     loose: bool,
     /// [`WRITER_WAIT`], shorter in tests.
     patience: Duration,
-    /// [`LOG_WRITER`] or [`TRACE_WRITER`].
+    /// [`LOG_WRITER`], [`TRACE_WRITER`] or [`METRIC_WRITER`].
     who: &'static str,
 }
 

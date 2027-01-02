@@ -32,17 +32,26 @@ pub struct Linked {
 /// Tantivy's lock files, all of which recovery removes or ignores.
 pub fn logs(root: &Path, into: &Path) -> Result<Linked> {
     let mut linked = Linked::default();
+    tree(root, into, Path::new(""), &mut linked)?;
+    Ok(linked)
+}
+
+/// Links the metric directory `root` into `into` as [`logs`] links the
+/// log directory, each segment's index as a day index, but for the files
+/// named in `left_out` at its top: `streams.bin` and `book.bin`, which a
+/// start reads only when they are minutes old.
+pub fn metrics(root: &Path, into: &Path, left_out: &[&str]) -> Result<Linked> {
+    let mut linked = Linked::default();
     mkdir(into)?;
     for (name, path, kind) in entries(root)? {
-        let to = into.join(&name);
-        if kind.is_dir() && path.join(META).exists() {
-            day(&path, &to, &mut linked, &mut || ())?;
-        } else if kind.is_dir() {
-            tree(&path, &to, Path::new(&name), &mut linked)?;
-        } else if kind.is_file() {
-            link(&path, &to, &mut linked)?;
-        } else {
-            linked.skipped.push(name);
+        if !left_out.contains(&name.as_str()) {
+            entry(
+                &path,
+                &into.join(&name),
+                Path::new(&name),
+                kind,
+                &mut linked,
+            )?;
         }
     }
     Ok(linked)
@@ -106,20 +115,34 @@ fn segment_of(name: &str) -> Option<&str> {
     (stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit())).then_some(stem)
 }
 
-/// Links every file under `dir`, the cold tier or anything else that is not
-/// a day index.
+/// Links every file under `dir`, each directory with a `meta.json` as a
+/// day index and the rest, such as the cold tier, file by file.
 fn tree(dir: &Path, into: &Path, shown: &Path, linked: &mut Linked) -> Result<()> {
     mkdir(into)?;
     for (name, path, kind) in entries(dir)? {
-        if kind.is_dir() {
-            tree(&path, &into.join(&name), &shown.join(&name), linked)?;
-        } else if kind.is_file() {
-            link(&path, &into.join(&name), linked)?;
-        } else {
-            linked.skipped.push(shown.join(&name).display().to_string());
-        }
+        entry(&path, &into.join(&name), &shown.join(&name), kind, linked)?;
     }
     Ok(())
+}
+
+/// Links the entry `path` of kind `kind` to `to`, `shown` naming it.
+fn entry(
+    path: &Path,
+    to: &Path,
+    shown: &Path,
+    kind: fs::FileType,
+    linked: &mut Linked,
+) -> Result<()> {
+    if kind.is_dir() && path.join(META).exists() {
+        day(path, to, linked, &mut || ())
+    } else if kind.is_dir() {
+        tree(path, to, shown, linked)
+    } else if kind.is_file() {
+        link(path, to, linked)
+    } else {
+        linked.skipped.push(shown.display().to_string());
+        Ok(())
+    }
 }
 
 /// Links every file under `dir` into `into`, which it makes: the crash

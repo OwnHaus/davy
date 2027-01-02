@@ -367,12 +367,14 @@ fn a_server_started_without_a_metric_directory_ends_the_wait_for_metrics() {
     let cut = || -> i64 { s.c.query_row(cut, [], |r| r.get(0)).unwrap() };
     assert_eq!(cut(), 0);
     let lock = crate::retention::MetricLock::default();
+    let defaults = crate::retention::Defaults::default();
     let flags = crate::http::metrics::start::Flags {
         on: false,
         series: 0,
         days: crate::retention::Days::new(400).unwrap(),
     };
-    let (none, running) = crate::http::metrics::start::on_serve(&s.root, lock, flags).unwrap();
+    let (none, running) =
+        crate::http::metrics::start::on_serve(&s.root, defaults, lock, flags).unwrap();
     assert!(none.is_none());
     running.finish().unwrap();
     assert_eq!(cut(), 1);

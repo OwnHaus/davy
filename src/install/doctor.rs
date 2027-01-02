@@ -49,7 +49,8 @@ pub struct Args {
     pub traces: crate::traces::flags::Flags,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// Ordered from the best to the worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,
@@ -184,6 +185,7 @@ pub async fn checks(
     let today = crate::time::day_of(crate::time::now_ns());
     checks.push(cold::cold(data, &d, today));
     checks.push(traces::traces(data, &d, today));
+    checks.push(metrics::metrics(data, &d, today));
     let (dir, shown) = (data.to_path_buf(), d.clone());
     match tokio::task::spawn_blocking(move || store::store(&dir, &shown)).await {
         Ok(check) => checks.extend(check),
@@ -651,12 +653,7 @@ fn by_estimate(f: &Forecast) -> String {
 }
 
 fn worse(a: Status, b: Status) -> Status {
-    let rank = |s| match s {
-        Status::Ok => 0,
-        Status::Warn => 1,
-        Status::Fail => 2,
-    };
-    if rank(b) > rank(a) { b } else { a }
+    a.max(b)
 }
 
 #[path = "doctor_backup.rs"]
@@ -671,6 +668,8 @@ mod davy;
 mod expiry;
 #[path = "doctor_maintenance.rs"]
 mod maintenance;
+#[path = "doctor_metrics.rs"]
+mod metrics;
 #[path = "doctor_oidc.rs"]
 mod oidc;
 #[path = "doctor_owner.rs"]

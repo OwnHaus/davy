@@ -475,7 +475,7 @@ pub async fn serve(
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let trace_writer = trace_writer(data, retention, writer.traces.clone())?;
     let mut app = app(data, &writer, &log_writer, &trace_writer)?;
-    let (metrics, metrics_stop, book) = metrics(data, writer.metrics.clone(), &options)?;
+    let (metrics, metrics_stop, book) = metrics(data, retention, writer.metrics.clone(), &options)?;
     // Metric rules come from the set the log writer's judge reads, so a
     // reload reaches both at once.
     app.metrics = metrics.map(|m| m.with_drops(log_writer.drops.clone()));
@@ -621,6 +621,7 @@ fn trace_writer(
 /// with retention reading the projects' metric retention under `lock`.
 fn metrics(
     data: &std::path::Path,
+    defaults: crate::retention::Defaults,
     lock: crate::retention::MetricLock,
     options: &Options,
 ) -> anyhow::Result<(Option<super::Metrics>, super::metrics::start::Running, Book)> {
@@ -629,7 +630,7 @@ fn metrics(
         series: options.metric_series,
         days: options.metric_days,
     };
-    let (metrics, running) = super::metrics::start::on_serve(data, lock, flags)?;
+    let (metrics, running) = super::metrics::start::on_serve(data, defaults, lock, flags)?;
     let book = running.book(options.metric_series);
     Ok((metrics, running, book))
 }

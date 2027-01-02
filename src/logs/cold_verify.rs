@@ -64,6 +64,11 @@ pub(crate) trait Checked: Sized {
     fn blocks(&self) -> usize;
     /// Fails unless the file is of `day` and `project`.
     fn belongs(&self, day: Date, project: u64) -> Result<()>;
+    /// Fails unless the file is of the cold root of `kind` and of segment
+    /// `seq`, when the file says. A log or span file does not.
+    fn fits(&self, _kind: Kind, _seq: u32) -> Result<()> {
+        Ok(())
+    }
     /// Fails unless block `i`'s header and checksums match the footer.
     fn check(&self, i: usize) -> Result<()>;
 }
@@ -106,7 +111,7 @@ pub(crate) fn verify_with<F: Checked>(root: &Path, kind: Kind) -> Result<Verifie
                 let checked = if layout::is_stub(kind, &path) {
                     check_stub::<F>(&path, kind, (day, seq, project), &mut found)
                 } else {
-                    check::<F>(&path, (day, project), &mut found)
+                    check::<F>(&path, kind, (day, seq, project), &mut found)
                 };
                 if let Err(e) = checked {
                     found.fail(&path, &e);
@@ -118,11 +123,18 @@ pub(crate) fn verify_with<F: Checked>(root: &Path, kind: Kind) -> Result<Verifie
     Ok(found)
 }
 
-/// Checks the file at `path`, of the day and project its path gives, each
-/// block that fails noted in `found`.
-fn check<F: Checked>(path: &Path, (day, project): (Date, u64), found: &mut Verified) -> Result<()> {
+/// Checks the file at `path`, of the cold root of `kind` and of the day,
+/// segment and project its path gives, each block that fails noted in
+/// `found`.
+fn check<F: Checked>(
+    path: &Path,
+    kind: Kind,
+    (day, seq, project): (Date, u32, u64),
+    found: &mut Verified,
+) -> Result<()> {
     let file = F::read(Seg::Local(open_regular(path)?))?;
     file.belongs(day, project)?;
+    file.fits(kind, seq)?;
     for i in 0..file.blocks() {
         found.blocks += 1;
         if let Err(e) = file.check(i) {
@@ -146,7 +158,9 @@ fn check_stub<F: Checked>(
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut path = path.to_path_buf();
     let at = (day, seq, project);
-    source::open_with(&mut path, kind, at, no_store, deadline, F::read)?.belongs(day, project)
+    let file = source::open_with(&mut path, kind, at, no_store, deadline, F::read)?;
+    file.belongs(day, project)?;
+    file.fits(kind, seq)
 }
 
 /// Writes `logs`, all of one day, under the log root `root` and turns

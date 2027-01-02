@@ -390,6 +390,10 @@ fn a_restart_without_the_flag_keeps_the_metric_days_of_the_flag() {
     let root = writer::dir(&data);
     let kept = old_day(&root, 500);
     let gone = old_day(&root, 900);
+    let defaults = crate::retention::Defaults {
+        hot_days: crate::retention::HotDays::OFF,
+        ..crate::retention::Defaults::default()
+    };
     let flags = Flags {
         on: false,
         series: cap::DEFAULT_SERIES,
@@ -397,7 +401,7 @@ fn a_restart_without_the_flag_keeps_the_metric_days_of_the_flag() {
     };
     let lock = crate::retention::MetricLock::default();
     let now = crate::metrics::stats::fixture::NOW * SECOND;
-    let (none, running) = on_serve_at(&data, lock, flags, clock(now)).unwrap();
+    let (none, running) = on_serve_at(&data, defaults, lock, flags, clock(now)).unwrap();
     assert!(none.is_none());
     running.finish().unwrap();
     assert!(root.join(kept.to_string()).is_dir(), "800 days keep it");

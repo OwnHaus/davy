@@ -14,6 +14,7 @@ use std::{
 
 #[path = "read_open.rs"]
 mod open;
+pub(crate) use open::bounds_of;
 pub use open::{Matched, Opened, RowQuery, SeriesDoc, segments};
 
 /// A read's budget, as `span_stats` has.
@@ -114,6 +115,12 @@ impl Budget {
         self.until.is_some_and(|until| Instant::now() >= until)
     }
 
+    /// When a request the read makes of an object store must end: the
+    /// budget's end, or [`BUDGET`] from now for a budget without one.
+    pub(crate) fn deadline(&self) -> Instant {
+        self.until.unwrap_or_else(|| Instant::now() + BUDGET)
+    }
+
     /// Runs `f` with half of what is left, then takes what it used from
     /// this one: the first pass of a read leaves the second its share.
     pub fn share<T>(&self, f: impl FnOnce(&Self) -> T) -> T {
@@ -192,7 +199,9 @@ pub fn days(root: &Path, from: i64, to: i64) -> Result<Vec<Date>> {
     if from >= to {
         return Ok(Vec::new());
     }
-    let mut days: Vec<Date> = super::days::on_disk(root)?
+    let mut all = super::cold::read::days(root)?;
+    all.extend(super::days::on_disk(root)?);
+    let mut days: Vec<Date> = all
         .into_iter()
         .filter(|d| day_start(*d) < to && day_start(*d) + DAY > from)
         .collect();

@@ -14,6 +14,9 @@ use std::{path::Path, time::Duration};
 const NAME: &str = "cold store";
 /// The check of the trace root's store.
 const SPANS: &str = "trace cold store";
+/// The checks of the metric roots' stores, of hour and of minute files.
+const METRIC_HOURS: &str = "metric cold store";
+const METRIC_MINUTES: &str = "metric minute cold store";
 /// A file that waited longer than this for its upload warns.
 const LATE: Duration = Duration::from_hours(24);
 /// The fix when the store ignores conditional PUTs or sends no `ETag`.
@@ -22,12 +25,19 @@ const CONDITIONS: &str = "use a store that sends ETags and honours If-Match and 
 const SKEWED: &str = "check this machine's clock, which `timedatectl` shows synced or not: a store refuses a request signed more than 15 min off its own clock; a refused signature can also mean a wrong secret or region";
 
 /// The checks for the data directory `data`, which `d` names for a
-/// shell: of the log root's store, and of the trace root's. A root that
-/// keeps its cold files on the disk only has none.
+/// shell: of the log root's store, the trace root's and the metric
+/// roots'. A root that keeps its cold files on the disk only has none.
 pub(super) fn store(data: &Path, d: &str) -> Vec<Check> {
+    let metrics = crate::metrics::writer::dir(data);
     [
         (crate::logs::dir(data), Kind::Logs, NAME),
         (crate::traces::store::dir(data), Kind::Spans, SPANS),
+        (metrics.clone(), Kind::MetricHours, METRIC_HOURS),
+        (
+            crate::metrics::cold::minutes_root(&metrics),
+            Kind::MetricMinutes,
+            METRIC_MINUTES,
+        ),
     ]
     .into_iter()
     .filter_map(|(root, kind, check)| store_of(&root, kind, check, d))

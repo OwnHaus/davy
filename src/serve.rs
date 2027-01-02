@@ -328,19 +328,29 @@ fn unusable(_: &Path) -> Option<String> {
     None
 }
 
-/// Settles the cold store of the flags and registers it for the log
-/// writer, or refuses a data directory whose cold files are in a store
+/// Settles the cold store of the flags and registers it for the log,
+/// trace and metric writers, or refuses a data directory whose cold files are in a store
 /// the flags do not name.
 fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
     use crate::{
         cold_store,
         logs::store::cold::{Kind, remote},
     };
-    let root = crate::logs::dir(&args.data);
-    let traces = crate::traces::store::dir(&args.data);
+    let metrics = crate::metrics::writer::dir(&args.data);
+    let mut roots = vec![
+        (crate::logs::dir(&args.data), Kind::Logs),
+        (crate::traces::store::dir(&args.data), Kind::Spans),
+        (metrics.clone(), Kind::MetricHours),
+        (
+            crate::metrics::cold::minutes_root(&metrics),
+            Kind::MetricMinutes,
+        ),
+    ];
     let Some(store) = &args.cold_store else {
-        remote::refuse_without(&root)?;
-        return remote::refuse(&traces, remote::Record::read(&traces)?.as_ref());
+        for (root, _) in &roots {
+            remote::refuse(root, remote::Record::read(root)?.as_ref())?;
+        }
+        return Ok(());
     };
     let config = cold_store::Config::new(
         store,
@@ -355,7 +365,10 @@ fn cold_store(args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Resu
             args.data.join(cold_store::KEY_FILE).display()
         );
     };
-    for (root, kind) in [(root, Kind::Logs), (traces, Kind::Spans)] {
+    if !args.unstable_metrics && !metrics.is_dir() {
+        roots.truncate(2);
+    }
+    for (root, kind) in roots {
         let store_id = remote::settle(&root, &config)?;
         let remote = remote::Remote::new(config.clone(), key.clone(), kind, store_id)?;
         remote::register(&root, std::sync::Arc::new(remote));
