@@ -82,10 +82,15 @@ pub fn invisible(c: char) -> bool {
 }
 
 /// `value` as JSON, on one line or with `pretty` indented, safe to print in
-/// a terminal and still exact: serde escapes C0 controls, and this writes
-/// DEL, C1 controls and every mark [`printable`] replaces as `\uXXXX`
-/// escapes too, which JSON reads back as the same characters. Each of them
-/// can only stand inside a string, as JSON's own syntax is ASCII.
+/// a terminal or paste into a script and still exact: serde escapes C0
+/// controls, and this writes DEL, C1 controls, every mark [`printable`]
+/// replaces (the line and paragraph separators, which JavaScript before
+/// ES2019 reads as a line end, and the bidirectional marks), the zero-width
+/// characters U+200B to U+200F, the word joiner U+2060, the byte order mark
+/// U+FEFF and the tag characters U+E0000 to U+E007F as `\uXXXX` escapes too,
+/// a tag character as its UTF-16 surrogate pair. JSON reads each back as the
+/// same character, and each can only stand inside a string, as JSON's own
+/// syntax is ASCII.
 pub fn json(value: &impl serde::Serialize, pretty: bool) -> serde_json::Result<String> {
     let s = if pretty {
         serde_json::to_string_pretty(value)?
@@ -98,10 +103,12 @@ pub fn json(value: &impl serde::Serialize, pretty: bool) -> serde_json::Result<S
     let mut out = String::with_capacity(s.len() + 16);
     for c in s.chars() {
         if escaped(c) {
-            out.push_str("\\u");
-            let n = u32::from(c);
-            for shift in [12, 8, 4, 0] {
-                out.extend(char::from_digit((n >> shift) & 0xf, 16));
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str("\\u");
+                let n = u32::from(*unit);
+                for shift in [12, 8, 4, 0] {
+                    out.extend(char::from_digit((n >> shift) & 0xf, 16));
+                }
             }
         } else {
             out.push(c);
@@ -112,7 +119,17 @@ pub fn json(value: &impl serde::Serialize, pretty: bool) -> serde_json::Result<S
 
 /// What [`json`] escapes that serde leaves raw.
 fn escaped(c: char) -> bool {
-    ('\u{7f}'..='\u{9f}').contains(&c) || reorders(c)
+    ('\u{7f}'..='\u{9f}').contains(&c)
+        || reorders(c)
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{2060}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
 }
 
 /// `bytes` for a person: `74 B`, `1.2 KB`, `56 MB`, in powers of 1000.

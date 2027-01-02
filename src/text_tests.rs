@@ -66,3 +66,29 @@ fn blank_letters_and_spaces_of_other_widths_are_invisible() {
         assert!(!invisible(c), "U+{:04X}", u32::from(c));
     }
 }
+
+#[test]
+fn json_escapes_line_separators_and_invisible_marks_and_reads_back_the_same() {
+    let title = "a\u{2028}b\u{2029}c\u{200B}d\u{200C}e\u{200D}f\u{2060}g\u{FEFF}h\u{E0000}i\u{E0041}j\u{E007F}k";
+    let value = serde_json::json!({ "title": title });
+    let line = json(&value, false).unwrap();
+    assert_eq!(
+        line,
+        r#"{"title":"a\u2028b\u2029c\u200bd\u200ce\u200df\u2060g\ufeffh\udb40\udc00i\udb40\udc41j\udb40\udc7fk"}"#
+    );
+    assert!(line.is_ascii(), "{line}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn json_leaves_characters_next_to_the_escaped_ones_as_they_are() {
+    let title = "\u{200A}\u{2010}\u{2027}\u{202F}\u{205F}\u{2061}\u{FEFE}\u{FF00}\u{DFFFF}\u{E0080}👨\u{200D}👩";
+    let line = json(&serde_json::json!(title), false).unwrap();
+    assert_eq!(
+        line,
+        "\"\u{200A}\u{2010}\u{2027}\u{202F}\u{205F}\u{2061}\u{FEFE}\u{FF00}\u{DFFFF}\u{E0080}👨\\u200d👩\""
+    );
+}
