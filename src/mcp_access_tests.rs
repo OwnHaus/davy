@@ -1,6 +1,6 @@
 //! The levels of agent tokens on `/mcp`, against a real store writer.
 
-use super::super::{Tools, router};
+use super::super::{router, tool_router};
 use crate::status::cache::StatusCache;
 use crate::{
     access::{Level, need},
@@ -77,6 +77,11 @@ pub(in crate::mcp) struct Server {
 /// A store with project `api` and a writer, and `/mcp` with the admin
 /// token `admin`.
 pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
+    server_taking(admin, false)
+}
+
+/// [`server`], taking metrics with `metrics`.
+pub(in crate::mcp) fn server_taking(admin: Option<&str>, metrics: bool) -> Server {
     let data = crate::test_support::scratch("mcp-access");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -91,7 +96,7 @@ pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
         &public,
         Defaults::default(),
         (usage::Shared::default(), status.clone()),
-        false,
+        metrics,
     )
     .unwrap();
     Server {
@@ -206,25 +211,20 @@ pub(in crate::mcp) fn sorted(names: &[&[&str]]) -> Vec<String> {
 
 #[test]
 fn the_table_classifies_every_tool_and_no_other_name() {
-    let mut names: Vec<String> = (Tools::tool_router()
-        + Tools::drop_router()
-        + Tools::ledger_router()
-        + Tools::trace_router()
-        + Tools::status_router()
-        + Tools::monitor_router()
-        + Tools::compare_router()
-        + Tools::rule_router())
-    .list_all()
-    .into_iter()
-    .map(|t| t.name.to_string())
-    .collect();
+    let mut names: Vec<String> = tool_router(true)
+        .list_all()
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
     names.sort();
     let all = sorted(&[
         &READ_TOOLS,
+        &["metric_names", "metric_stats"],
         &TRIAGE_TOOLS,
         &["set_retention", "drop_rule_live"],
         &STATUS_TOOLS,
     ]);
+    assert_eq!(names.len(), 33, "the design's count of tools");
     assert_eq!(names, all);
     for name in &names {
         assert!(need(name).is_some(), "{name} has no need");

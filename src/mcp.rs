@@ -106,10 +106,10 @@ pub fn router(
         writes,
         retention,
         usage,
-        tool_router: tool_router(),
+        tool_router: tool_router(metrics),
         status,
         rule_tests: Arc::new(tokio::sync::Semaphore::new(rule_tools::TESTS)),
-        metrics,
+        metrics: metrics.then(Arc::default),
     };
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -131,12 +131,14 @@ pub fn router(
         .nest_service("/mcp", service)
         .layer(middleware::from_fn_with_state(seen, first_agent))
         .layer(middleware::from_fn_with_state(gate, access::require))
-        .merge(llms::routes(public_url)))
+        .merge(llms::routes(public_url, metrics)))
 }
 
-/// Every tool.
-fn tool_router() -> ToolRouter<Tools> {
+/// Every tool, the metric tools only with `metrics`.
+fn tool_router(metrics: bool) -> ToolRouter<Tools> {
+    let metric = metrics.then(Tools::metric_router).unwrap_or_default();
     Tools::tool_router()
+        + metric
         + Tools::drop_router()
         + Tools::ledger_router()
         + Tools::trace_router()
@@ -181,9 +183,10 @@ struct Tools {
     status: Arc<StatusCache>,
     /// The slots of `rule_test`.
     rule_tests: Arc<tokio::sync::Semaphore>,
-    /// Whether the server runs with `--unstable-metrics`: without it
-    /// `drop_rule_shadow` refuses `metric`.
-    metrics: bool,
+    /// The metric reads running, when the server runs with
+    /// `--unstable-metrics`: without it `drop_rule_shadow` refuses
+    /// `metric` and the metric tools are not there.
+    metrics: Option<Arc<metric_tools::Reads>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -457,13 +460,15 @@ impl Tools {
         description = "The SQL tables (projects, issues, events, releases, issue_hourly, event_hourly, release_sessions, client_reports, user_feedback), what their columns mean, and how to search logs and spans. Read it before writing SQL or a span query."
     )]
     async fn schema(&self) -> Reply {
+        let metrics = metric_tools::schema_note(self.metrics.as_ref());
         self.blocking(move |data| {
             let notes = query::schema(&query::open(data)?)? + monitor_tools::SCHEMA_NOTE;
             Ok(notes
                 + LOG_NOTES
                 + trace_tools::SPAN_NOTES
                 + compare_tools::SCHEMA_NOTE
-                + rule_tools::SCHEMA_NOTE)
+                + rule_tools::SCHEMA_NOTE
+                + metrics)
         })
         .await
     }
@@ -667,28 +672,22 @@ fn json(v: &impl Serialize) -> anyhow::Result<String> {
 
 #[path = "mcp_access.rs"]
 mod access;
-
 #[path = "mcp_compare.rs"]
 mod compare_tools;
-
 #[path = "mcp_drops.rs"]
 mod drop_tools;
-
 #[path = "mcp_ledger.rs"]
 mod ledger_rows;
-
 #[path = "mcp_llms.rs"]
 mod llms;
-
+#[path = "mcp_metrics.rs"]
+mod metric_tools;
 #[path = "mcp_monitors.rs"]
 mod monitor_tools;
-
 #[path = "mcp_rules.rs"]
 mod rule_tools;
-
 #[path = "mcp_status.rs"]
 mod status_tools;
-
 #[path = "mcp_traces.rs"]
 mod trace_tools;
 

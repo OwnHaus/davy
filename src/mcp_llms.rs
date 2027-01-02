@@ -14,9 +14,10 @@ use rmcp::model::Tool;
 /// and `tools/list` stays the full reference.
 const SUMMARY_CHARS: usize = 200;
 
-/// `/llms.txt`, built once for `public_url`.
-pub(super) fn routes(public_url: &url::Url) -> Router {
-    let page = text(&tool_router().list_all(), public_url);
+/// `/llms.txt`, built once for `public_url`, with the metric tools when
+/// the server takes metrics.
+pub(super) fn routes(public_url: &url::Url, metrics: bool) -> Router {
+    let page = text(&tool_router(metrics).list_all(), public_url);
     let handler = move || {
         let page = page.clone();
         async move { ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], page) }

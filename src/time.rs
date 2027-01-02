@@ -25,6 +25,14 @@ pub fn parse(s: &str) -> Option<Timestamp> {
     })
 }
 
+/// Whether `s` is a date and time, with or without an offset, that
+/// [`instant`] cannot hold: past the years 1677 to 2262, or past the
+/// years a timestamp holds at all, such as `9999-12-31T23:59:59Z`.
+pub fn out_of_range(s: &str) -> bool {
+    let read = jiff::fmt::temporal::Pieces::parse(s);
+    read.is_ok_and(|p| p.time().is_some()) && parse(s).and_then(nanos).is_none()
+}
+
 /// `None` outside the years 1677 to 2262, which `i64` nanoseconds cannot hold.
 pub fn nanos(t: Timestamp) -> Option<i64> {
     i64::try_from(t.as_nanosecond()).ok()

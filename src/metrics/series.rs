@@ -481,7 +481,7 @@ fn ended(mut m: String, split: bool) -> String {
 /// int 1 and the string `"1"` are, while the string `"1.0"` stays apart)
 /// and with one past them (`1e21`, `1.5e-8`), so no double fills the
 /// limit; -0 is `0`, NaN `NaN` and an infinity `inf` or `-inf`.
-fn text(d: f64) -> String {
+pub(super) fn text(d: f64) -> String {
     let d = d + 0.0;
     let size = d.abs();
     if size == 0.0 || !size.is_finite() || (1e-7..1e21).contains(&size) {

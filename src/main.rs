@@ -9,7 +9,7 @@ use davy::{
             group, histogram, search_for, top_patterns,
         },
     },
-    monitor, query, retention, store, text,
+    metrics, monitor, query, retention, store, text,
     time::{self, now_ns},
     traces,
 };
@@ -129,6 +129,9 @@ enum Command {
     Trace(traces::cli::Trace),
     /// Searches spans, or counts them per group.
     Traces(traces::cli::Traces),
+    /// Lists metric names and reads one metric over time. Unstable.
+    #[command(hide = true)]
+    Metrics(metrics::cli::Metrics),
     /// Compares 2 to 6 cohorts over one window: errors, sessions, users and
     /// spans. Opens the database read-only, so it runs next to `davy serve`.
     Compare(compare::cli::Args),
@@ -193,7 +196,7 @@ struct Logs {
     #[arg(long, value_parser = instant)]
     until: Option<i64>,
     /// Minimum level: trace, debug, info, warn, error, fatal.
-    #[arg(long, value_parser = level)]
+    #[arg(long, value_parser = LogLevel::named)]
     level: Option<LogLevel>,
     /// Only the logs of this pattern: an id `--patterns` prints, or `other`.
     #[arg(long, value_parser = logs::patterns::parse)]
@@ -224,9 +227,6 @@ struct Logs {
 }
 fn instant(s: &str) -> Result<i64, String> {
     time::instant(s, now_ns())
-}
-fn level(s: &str) -> Result<LogLevel, String> {
-    LogLevel::named(s)
 }
 #[derive(Subcommand)]
 enum Project {
@@ -328,9 +328,8 @@ fn main() -> anyhow::Result<()> {
         .build()?
         .block_on(run(parsed.command, inherited))
 }
-
 async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyhow::Result<()> {
-    let mut out = std::io::stdout();
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     match command {
         Command::Connect(args) => davy::connect::run(&mut out.lock(), &args)?,
         Command::Project { command } => run_project(&mut out.lock(), command)?,
@@ -348,16 +347,14 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
         Command::User { command } => davy::accounts::cli::run(&mut out.lock(), command)?,
         Command::Oidc { command } => davy::oidc::cli::run(&mut out.lock(), command)?,
         Command::Token { command } => davy::tokens::cli::run(&mut out.lock(), command)?,
-        Command::Issue { command } => {
-            davy::discard::run(&mut out.lock(), &mut std::io::stderr(), command)?;
-        }
+        Command::Issue { command } => davy::discard::run(&mut out.lock(), &mut err, command)?,
         Command::Status(args) => davy::status::cli::main(&mut out.lock(), args)?,
         Command::Rule(args) => davy::rules::cli::main(&mut out.lock(), args)?,
         Command::Drop { command } => {
             let stdin = std::io::stdin();
             let mut terminal = std::io::IsTerminal::is_terminal(&stdin).then(|| stdin.lock());
             let answer = terminal.as_mut().map(|t| t as &mut dyn std::io::BufRead);
-            davy::drops::run(&mut out.lock(), &mut std::io::stderr(), answer, command)?;
+            davy::drops::run(&mut out.lock(), &mut err, answer, command)?;
         }
         Command::Issues {
             data,
@@ -374,9 +371,10 @@ async fn run(command: Command, inherited: Option<std::net::TcpListener>) -> anyh
             writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
         }
         Command::Logs(args) => logs(&mut out.lock(), args)?,
-        Command::Trace(a) => traces::cli::trace(&mut out.lock(), &mut std::io::stderr(), &a)?,
-        Command::Traces(a) => traces::cli::traces(&mut out.lock(), &mut std::io::stderr(), &a)?,
-        Command::Compare(a) => compare::cli::run(&mut out.lock(), &mut std::io::stderr(), &a)?,
+        Command::Trace(a) => traces::cli::trace(&mut out.lock(), &mut err, &a)?,
+        Command::Traces(a) => traces::cli::traces(&mut out.lock(), &mut err, &a)?,
+        Command::Metrics(a) => metrics::cli::run(&mut out.lock(), &mut err, &a)?,
+        Command::Compare(a) => compare::cli::run(&mut out.lock(), &mut err, &a)?,
         Command::Crash { data } => davy::self_report::crash::test_panic(&data),
         Command::Usage(args) => davy::usage::run(&mut out.lock(), &args)?,
         Command::Backup(args) => davy::backup::cli::backup(&mut out.lock(), args)?,

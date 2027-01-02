@@ -697,6 +697,21 @@ done
 node "$ROOT/e2e/mcp.mjs" "$URL" "$TOKEN" "" rules "$PERSON"
 "$BIN" rule remove "$PERSON" --data "$SCRATCH/data" > /dev/null
 kill "$PID"; wait "$PID" || true; PID=''
+# Metrics behind --unstable-metrics: points sent over OTLP JSON come back
+# through metric_names and metric_stats, and davy metrics stats prints what
+# the tool answers. Without the flag the commands refuse.
+METRICS_DSN=$("$BIN" project create metrics --data "$SCRATCH/data" --public-url "$URL")
+CODE=0
+"$BIN" metrics names --project metrics --data "$SCRATCH/data" >"$SCRATCH/metrics-off.out" 2>"$SCRATCH/metrics-off.err" || CODE=$?
+[ "$CODE" != 0 ] && [ ! -s "$SCRATCH/metrics-off.out" ] && grep -q "pass --unstable-metrics" "$SCRATCH/metrics-off.err" || { echo "davy metrics names without the flag exited $CODE"; cat "$SCRATCH/metrics-off.err"; exit 1; }
+DAVY_TOKEN="$TOKEN" "$BIN" serve --data "$SCRATCH/data" --listen "127.0.0.1:$PORT" --public-url "$URL" --no-self-report --unstable-metrics >>"$SCRATCH/server.log" 2>&1 &
+PID=$!
+for i in {1..100}; do
+  if curl -s -o /dev/null "$URL/"; then break; fi
+  sleep 0.1
+done
+node "$ROOT/e2e/mcp.mjs" "$URL" "$TOKEN" "" metrics "$METRICS_DSN" "$BIN" "$SCRATCH/data"
+kill "$PID"; wait "$PID" || true; PID=''
 QUIET="$SCRATCH/quiet"
 (cd "$SCRATCH" && "$BIN" crash --data "$QUIET") 2>/dev/null || true
 (umask 077; mkdir -p "$QUIET/logs"; : > "$QUIET/logs/2020-01-01")

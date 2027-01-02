@@ -93,7 +93,7 @@ impl Tools {
         description = "Add a shadow drop rule to a project to see what dropping some of its logs would save, without dropping anything. Give exactly one of pattern, level, message and metric (on a server that takes metrics; a metric rule counts the points it would drop and takes no keep), and optionally service and keep. From within 5 s Davy counts, per day, the lines and bytes the rule would drop among those no live rule drops; drop_rules shows it, and the usage savings view shows a log rule (a metric rule's points are in the metrics_filtered of usage once live). A rule that matches like one the project has answers that rule. Refused on Davy's own project and for a level rule of warn or above, which only a person adds. The rule expires after 14 days, and an agent holds at most 10 per project. Returns the rule as drop_rules shows it, with make_live: pass that command to a person, with what the rule would drop, unless a person unlocked destructive changes for your token and drop_rule_live is listed."
     )]
     async fn drop_rule_shadow(&self, Parameters(req): Parameters<DropRuleShadow>) -> Reply {
-        let spec = shadow_spec(&req, self.metrics)?;
+        let spec = shadow_spec(&req, self.metrics.is_some())?;
         let change = AgentChange::Shadow {
             project: req.project.clone(),
             spec: spec.clone(),

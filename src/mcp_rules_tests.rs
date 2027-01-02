@@ -471,7 +471,7 @@ async fn a_third_test_at_once_is_refused() {
         tool_router: Tools::rule_router(),
         status: s.status.clone(),
         rule_tests: Arc::clone(&gate),
-        metrics: false,
+        metrics: None,
     };
     let args = || {
         Parameters(serde_json::from_value(json!({"project": "api", "kind": "issue.new"})).unwrap())

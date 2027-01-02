@@ -6,6 +6,7 @@
 
 pub mod cap;
 pub mod cap_store;
+pub mod cli;
 pub mod cumulative;
 pub mod days;
 mod held;
@@ -25,6 +26,7 @@ pub mod sentry;
 mod series;
 pub mod stats;
 pub mod store;
+pub mod view;
 pub mod writer;
 
 pub use limits::Invalid;
