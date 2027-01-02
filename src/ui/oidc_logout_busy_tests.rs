@@ -117,7 +117,15 @@ async fn a_logout_the_busy_writer_cannot_take_is_logged_and_can_be_sent_again() 
             at: 0,
         })
     };
-    let mut queued = Vec::new();
+    // The writer takes a first job and waits on the lock with it, so it
+    // takes no job from the queue until the rollback. Filled before, the
+    // writer could take a batch out of the full queue and make room for
+    // the logout, which would then wait out the lock and fail.
+    let mut queued = vec![crate::store::queue(&s.writer.ui, touch()).unwrap()];
+    while !(s.writer.ui.is_empty() && matches!(s.writer.beat.state(), crate::beat::State::Busy(_)))
+    {
+        tokio::task::yield_now().await;
+    }
     while let Ok(job) = crate::store::queue(&s.writer.ui, touch()) {
         queued.push(job);
     }
