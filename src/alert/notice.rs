@@ -65,9 +65,10 @@ impl Released {
 /// A project's use of a daily quota, as an alert shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Quota {
-    /// `errors`, `logs` or `spans`.
+    /// `errors`, `logs`, `spans` or `metrics`.
     pub signal: &'static str,
-    /// Error events, log bytes or spans today, and the quota.
+    /// Error events, log bytes, spans or metric points today, and the
+    /// quota.
     pub used: u64,
     pub quota: u64,
     pub percent: u64,
@@ -77,7 +78,8 @@ pub struct Quota {
 }
 
 impl Quota {
-    /// `1.6 GB of 2.0 GB`, `4000 of 5000 events` or `4000 of 5000 spans`.
+    /// `1.6 GB of 2.0 GB`, `4000 of 5000 events`, `4000 of 5000 spans` or
+    /// `4000 of 5000 points`.
     fn amounts(&self) -> (String, String) {
         match self.signal {
             "logs" => (
@@ -85,15 +87,17 @@ impl Quota {
                 crate::usage::human(self.quota),
             ),
             "spans" => (self.used.to_string(), format!("{} spans", self.quota)),
+            "metrics" => (self.used.to_string(), format!("{} points", self.quota)),
             _ => (self.used.to_string(), format!("{} events", self.quota)),
         }
     }
 
-    /// `Logs`, `Spans` or `Errors`.
+    /// `Logs`, `Spans`, `Metrics` or `Errors`.
     fn title(&self) -> &'static str {
         match self.signal {
             "logs" => "Logs",
             "spans" => "Spans",
+            "metrics" => "Metrics",
             _ => "Errors",
         }
     }

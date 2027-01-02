@@ -73,6 +73,34 @@ impl Policy {
         self.attribute(key, value, &mut Meter::unmetered());
     }
 
+    /// Scrubs the value of a metric attribute the identity rule keeps as
+    /// sent, such as a release or a host: by the key classes and extra
+    /// keys, and of the secrets no release or host looks like, see
+    /// `patterns::identity`; not by the e-mail, IP address and card
+    /// patterns a release such as `shop@1.2.3` or a host id can look
+    /// like, a bare `sk-` key a host such as `sk-prod-database-01` does,
+    /// or `key: value` a release such as `auth-service:1.4.2` does.
+    /// Unmetered, as [`Policy::unmetered`] is.
+    pub fn structural(&self, key: &str, value: &mut AttrValue) {
+        let meter = &mut Meter::unmetered();
+        match self.span_class(key) {
+            Some(marker) => {
+                self.mark(value, marker, meter);
+            }
+            None => {
+                if let AttrValue::Str(text) = value {
+                    patterns::identity(self, text, meter);
+                }
+            }
+        }
+    }
+
+    /// The marker an attribute's key becomes when it holds a value the
+    /// patterns remove, as a span's keys are renamed, or None.
+    pub fn key_marker(&self, key: &str) -> Option<&'static str> {
+        patterns::key_marker(self, key)
+    }
+
     /// The marker every string of the attribute under `key` becomes.
     fn span_class(&self, key: &str) -> Option<&'static str> {
         if let Some(field) = USER.iter().find_map(|p| key.strip_prefix(p)) {

@@ -40,6 +40,7 @@ impl Fixture {
             streams: &self.streams,
             keys: &self.keys,
             now: NOW,
+            policy: None,
         }
     }
 

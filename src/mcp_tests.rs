@@ -38,6 +38,11 @@ fn server_with(usage: usage::Shared) -> Server {
 
 /// [`server_with`] on the public URL `public`.
 fn server_at(public: &str, usage: usage::Shared) -> Server {
+    server_full(public, usage, false)
+}
+
+/// [`server_at`], with `--unstable-metrics` when `metrics`.
+fn server_full(public: &str, usage: usage::Shared, metrics: bool) -> Server {
     let data = crate::test_support::scratch("mcp");
     let c = store::open(&data).unwrap();
     store::create_project(&c, "api").unwrap();
@@ -53,6 +58,7 @@ fn server_at(public: &str, usage: usage::Shared) -> Server {
             &public,
             Defaults::default(),
             (usage, status),
+            metrics,
         )
         .unwrap(),
         writes,

@@ -26,4 +26,7 @@ pub mod writer;
 
 pub use limits::Invalid;
 pub use point::{Bounds, Buckets, Exemplar, Point, Value};
-pub use series::{AttrValue, Attrs, HashKey, Kind, SeriesKey, otlp_attributes, sentry_attributes};
+pub use series::{
+    AttrValue, Attrs, HashKey, Kind, SeriesKey, otlp_attributes, otlp_scrubbed, sentry_attributes,
+    sentry_scrubbed,
+};

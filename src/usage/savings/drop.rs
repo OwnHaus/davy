@@ -130,7 +130,7 @@ pub fn shadows(
     let window = time::midnight(since) / 1_000_000;
     let mut out: Vec<Shadow> = rules
         .into_iter()
-        .filter(|r| !r.live)
+        .filter(|r| !r.live && !matches!(r.spec.matches, Match::Metric(_)))
         .map(|rule| {
             let n = counted.get(&rule.id).copied().unwrap_or_default();
             let first = n.first.map_or(window, |d| time::midnight(d) / 1_000_000);
@@ -181,6 +181,7 @@ pub fn hides(s: &Shadow) -> Option<String> {
         Match::Pattern(_) => Some("every line of the pattern, warnings and errors included"),
         Match::Level(_) => Some("every line at or below the level, warnings included"),
         Match::Message(_) => Some("every line that holds the text, warnings and errors included"),
+        Match::Metric(_) => None,
     };
     let own = s
         .own
@@ -267,6 +268,7 @@ impl Savings {
             Match::Pattern(id) => (Some(patterns::show(*id)), None, None),
             Match::Level(l) => (None, Some(l.as_str()), None),
             Match::Message(m) => (None, None, Some(m.as_str())),
+            Match::Metric(_) => (None, None, None),
         };
         json!({
             "kind": "shadow",

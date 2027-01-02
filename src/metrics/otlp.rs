@@ -14,10 +14,10 @@ use super::{
     cumulative::{AHEAD, Cumulative, Draft},
     keys::KeyMap,
     limits::{self, Invalid},
-    otlp_attributes,
+    otlp_scrubbed,
     series::{AttrValue, HashKey, Kind},
 };
-use crate::{logs::otlp::Encoding, time::HOUR_NS};
+use crate::{logs::otlp::Encoding, scrub::Policy, time::HOUR_NS};
 use opentelemetry_proto::tonic::{
     collector::metrics::v1::ExportMetricsServiceRequest,
     common::v1::KeyValue,
@@ -87,6 +87,10 @@ pub struct Reader<'a> {
     pub keys: &'a KeyMap,
     /// Davy's clock, unix nanoseconds.
     pub now: i64,
+    /// The project's scrubbing policy, which runs on attribute values
+    /// before the key is made, and its version, which joins the key
+    /// map's key so a changed policy makes its keys anew.
+    pub policy: Option<(&'a Policy, u64)>,
 }
 
 /// What a request was read into.
@@ -104,6 +108,11 @@ pub struct Read {
 }
 
 impl Read {
+    /// The points the request sent, `drafts` of them read into drafts.
+    pub fn sent(&self, drafts: usize) -> u64 {
+        drafts as u64 + self.invalid + self.unsupported + self.out_of_window + self.skipped
+    }
+
     fn refuse(&mut self, why: Why, n: u64, reason: impl FnOnce() -> String) {
         if n == 0 {
             return;
@@ -391,6 +400,7 @@ impl Reader<'_> {
             .ok()
             .ok_or_else(|| Invalid(format!("time {at} is out of range")))?;
         let mut key = cx.prefix.to_vec();
+        key.extend_from_slice(&self.policy.map_or(0, |(_, v)| v).to_le_bytes());
         raw::put_attrs(&mut key, attrs);
         // The key map is found by the attributes as received, and holds
         // the digest of their canonical order, so a point whose list was
@@ -399,7 +409,8 @@ impl Reader<'_> {
             let mut canonical = Vec::new();
             raw::put_canonical(&mut canonical, attrs);
             let digest = self.streams.hash(&canonical);
-            let attrs = otlp_attributes(cx.resource.to_vec(), raw::point(attrs))?;
+            let policy = self.policy.map(|(p, _)| p);
+            let attrs = otlp_scrubbed(cx.resource.to_vec(), raw::point(attrs), policy)?;
             Ok((
                 SeriesKey::new(cx.name, cx.shape.kind(), cx.unit, attrs)?,
                 digest,

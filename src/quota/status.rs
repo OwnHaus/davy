@@ -7,9 +7,11 @@
 //! today, as every project has the default span quota: the one the last
 //! `davy serve` recorded in `server_defaults`, see
 //! [`settings::span_default`]. A project with a keep rate, or with spans
-//! refused today, shows them too.
+//! refused today, shows them too. Metrics show the same way: only for a
+//! project with a metric setting of its own, or metric points sent or
+//! refused today, so nothing shows of them while they are hidden.
 
-use super::{BUSY, DEFAULT_SPAN_QUOTA, QUOTA, SPIKE, Settings, Spike, TRACES_OFF, settings};
+use super::{BUSY, Defaults, QUOTA, SPIKE, Settings, Spike, TRACES_OFF, settings};
 use crate::{time, usage};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -23,21 +25,22 @@ pub const REASONS: [&str; 2] = [QUOTA, SPIKE];
 const WHY: [&str; 2] = ["past a quota", "past a spike rate"];
 
 /// One project's quotas and its use today.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub settings: Settings,
-    /// The span quota of a project with the default, `None` for none: the
-    /// server's, see [`settings::span_default`].
-    pub span_default: Option<u64>,
-    /// Error events, log bytes and spans stored today, in the order of
-    /// [`super::capped`].
-    pub today: [u64; 3],
+    /// The span and metric quotas of a project with the default: the
+    /// server's, see [`settings::defaults`].
+    pub defaults: Defaults,
+    /// Error events, log bytes, spans and metric points stored today, in
+    /// the order of [`super::capped`].
+    pub today: [u64; 4],
     /// Items refused today, in the order of [`REASONS`], each per signal
-    /// in the order of [`super::capped`]: error events, log records and
-    /// spans, a refused transaction counted as its spans alone.
-    pub refused: [[u64; 3]; 2],
-    /// Log and OTLP trace requests refused today before their body was
-    /// read, in the order of [`REASONS`].
+    /// in the order of [`super::capped`]: error events, log records,
+    /// spans and metric points, a refused transaction counted as its
+    /// spans alone.
+    pub refused: [[u64; 4]; 2],
+    /// Log, OTLP trace and OTLP metric requests refused today before their
+    /// body was read, in the order of [`REASONS`].
     pub requests: [u64; 2],
     /// Spans and OTLP trace requests refused today because the project's
     /// traces are off.
@@ -47,25 +50,11 @@ pub struct Status {
     pub busy: u64,
 }
 
-impl Default for Status {
-    fn default() -> Self {
-        Self {
-            settings: Settings::default(),
-            span_default: Some(DEFAULT_SPAN_QUOTA),
-            today: [0; 3],
-            refused: [[0; 3]; 2],
-            requests: [0; 2],
-            traces_off: [0; 2],
-            busy: 0,
-        }
-    }
-}
-
 impl Status {
     /// The quota of the signal in place `i` of [`super::capped`], `None`
     /// for none.
     pub fn cap(&self, i: usize) -> Option<u64> {
-        self.settings.cap(i, self.span_default)
+        self.settings.cap(i, self.defaults)
     }
 
     /// The status as JSON at `now_ns`, numbers only: events for errors,
@@ -112,7 +101,22 @@ impl Status {
             let [spans, requests] = self.traces_off;
             out["traces_off_refused_today"] = json!({"spans": spans, "requests": requests});
         }
+        if self.shows_metrics() {
+            let mut metrics = signal(3).unwrap_or(Value::Null);
+            if let Some(o) = metrics.as_object_mut() {
+                o.insert("setting".to_owned(), json!(self.settings.metrics.name()));
+            }
+            out["metrics"] = metrics;
+            out["spike"]["metrics"] = spike(self.settings.spike_metrics, self.settings.rate(3));
+            out["refused_metrics_today"] = json!(by_reason(self.refused.map(|r| r[3])));
+        }
         out
+    }
+
+    /// Whether the status shows metrics: with a metric setting of the
+    /// project's own, or metric points stored or refused today.
+    pub fn shows_metrics(&self) -> bool {
+        self.settings.sets_metrics() || self.today[3] > 0 || self.refused.iter().any(|r| r[3] > 0)
     }
 
     /// Whether the status shows spans: with a span setting or a keep rate
@@ -135,6 +139,9 @@ impl Status {
         let mut shown = vec![(0, "errors"), (1, "logs")];
         if self.shows_spans() {
             shown.push((2, "spans"));
+        }
+        if self.shows_metrics() {
+            shown.push((3, "metrics"));
         }
         shown
     }
@@ -169,11 +176,7 @@ impl Status {
         }
         lines.push(format!("warn at: {}%", self.settings.warn));
         for (i, name) in self.shown() {
-            let setting = [
-                self.settings.spike,
-                self.settings.spike_logs,
-                self.settings.spike_spans,
-            ][i];
+            let setting = self.settings.spike_of(i);
             lines.push(match (self.settings.rate(i), setting) {
                 (None, _) => format!("spike {name}: off"),
                 (Some(n), Spike::Default) => format!("spike {name}: {n} a second, the default"),
@@ -185,14 +188,19 @@ impl Status {
             time::rfc3339(time::next_midnight(now_ns))
         ));
         for (i, why) in WHY.iter().enumerate() {
-            let [errors, logs, spans] = self.refused[i];
+            let [errors, logs, spans, points] = self.refused[i];
             let spans = if self.shows_spans() {
                 format!(", {spans} spans")
             } else {
                 String::new()
             };
+            let points = if self.shows_metrics() {
+                format!(", {points} metric points")
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "refused today {why}: {errors} error events, {logs} log records{spans}, {} requests",
+                "refused today {why}: {errors} error events, {logs} log records{spans}{points}, {} requests",
                 self.requests[i]
             ));
         }
@@ -211,11 +219,14 @@ impl Status {
 /// Sets `refusing` in `json`, a status as [`Status::json`] gives it, to
 /// what the running server's gate says now: past a quota by the stored
 /// counts or those still in memory, and per signal past its spike rate,
-/// which only the server knows. Spans count only where `json` shows them,
-/// and only by the gate, as only the server is sure of its default span
-/// quota.
+/// which only the server knows. Spans and metrics count only where `json`
+/// shows them, and only by the gate, as only the server is sure of its
+/// default span and metric quotas.
 pub fn live(json: &mut Value, gate: &super::Limits) {
-    for (i, name) in ["errors", "logs", "spans"].into_iter().enumerate() {
+    for (i, name) in ["errors", "logs", "spans", "metrics"]
+        .into_iter()
+        .enumerate()
+    {
         if let Some(quota) = json.get_mut(name).and_then(Value::as_object_mut) {
             let stored = quota.get("refusing").and_then(Value::as_bool);
             let refusing = (i < 2 && stored.unwrap_or(false)) || gate.quota[i];
@@ -248,7 +259,7 @@ pub fn percent(used: u64, quota: u64) -> u64 {
 /// refusal or spans today, keyed by project. A project not in it has the
 /// defaults, refused nothing and sent no spans.
 pub fn all(c: &Connection, now_ns: i64) -> Result<HashMap<i64, Status>> {
-    let span_default = settings::span_default(c)?;
+    let defaults = settings::defaults(c)?;
     let mut out: HashMap<i64, Status> = settings::all(c)?
         .into_iter()
         .map(|(id, settings)| {
@@ -264,7 +275,8 @@ pub fn all(c: &Connection, now_ns: i64) -> Result<HashMap<i64, Status>> {
     // Every project is under the default span quota, so one that sent
     // spans today shows, as one with a quota of its own does.
     for ((project, signal), count) in &used {
-        if *signal == usage::Signal::Spans && count.records > 0 {
+        let defaulted = matches!(signal, usage::Signal::Spans | usage::Signal::Metrics);
+        if defaulted && count.records > 0 {
             out.entry(*project).or_default();
         }
     }
@@ -276,7 +288,7 @@ pub fn all(c: &Connection, now_ns: i64) -> Result<HashMap<i64, Status>> {
     refused(c, now_ns, &mut out)?;
     requests(c, now_ns, &mut out)?;
     for status in out.values_mut() {
-        status.span_default = span_default;
+        status.defaults = defaults;
     }
     Ok(out)
 }
@@ -285,7 +297,7 @@ pub fn all(c: &Connection, now_ns: i64) -> Result<HashMap<i64, Status>> {
 pub fn of(c: &Connection, project: i64, now_ns: i64) -> Result<Status> {
     let mut status = all(c, now_ns)?.remove(&project).unwrap_or_default();
     status.settings = settings::of(c, project)?;
-    status.span_default = settings::span_default(c)?;
+    status.defaults = settings::defaults(c)?;
     Ok(status)
 }
 
@@ -312,8 +324,8 @@ fn refused(c: &Connection, now_ns: i64, out: &mut HashMap<i64, Status>) -> Resul
     for row in rows {
         let (project, reason, category, n) = row?;
         let n = u64::try_from(n).unwrap_or(0);
-        // Logs and spans have their own category; any other counts as
-        // errors, as before spans were counted apart.
+        // Logs, spans and metrics have their own category; any other
+        // counts as errors, as before spans were counted apart.
         let signal = super::CAPPED[1..]
             .iter()
             .position(|s| super::category(*s) == category)

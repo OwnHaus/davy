@@ -80,7 +80,7 @@ impl Limited {
     /// [`Self::of`] for a request of `signal` alone, which waits and is
     /// told why for that signal, or `None` when `limits` takes it.
     pub(super) fn of_signal(limits: &Limits, signal: Signal) -> Option<Self> {
-        let mut held = [false; 3];
+        let mut held = [false; quota::CAPPED.len()];
         if let Some(i) = quota::CAPPED.iter().position(|s| *s == signal) {
             held[i] = true;
         }
@@ -92,7 +92,7 @@ impl Limited {
     /// `limits` refuses and is told why for them, as a wait of a signal it
     /// did not hold says nothing of when it may send again. `None` when
     /// `limits` refuses none of them.
-    pub(super) fn of_held(limits: &Limits, held: [bool; 3]) -> Option<Self> {
+    pub(super) fn of_held(limits: &Limits, held: [bool; quota::CAPPED.len()]) -> Option<Self> {
         let waits: Vec<(u64, &str)> = quota::CAPPED
             .into_iter()
             .zip(held)
@@ -117,7 +117,7 @@ impl Limited {
     /// `200` would hold back what the bucket takes again by then.
     pub(super) fn taken(limits: &Limits) -> Option<Self> {
         Self::of(&Limits {
-            spike: [None; 3],
+            spike: [None; quota::CAPPED.len()],
             ..*limits
         })
     }
@@ -167,13 +167,13 @@ pub(super) fn limits(app: &App, project: i64) -> Limits {
 /// When `limits` refuses `signal`, past a quota or its spike rate, counts
 /// the refused request and says why. For a route that carries one
 /// signal, before its body is read: a `/store/` request is one error
-/// event, counted as one item, and a log or OTLP trace request holds
-/// records nobody counted, so it counts as one request.
+/// event, counted as one item, and a log, OTLP trace or OTLP metric
+/// request holds records nobody counted, so it counts as one request.
 pub(super) fn refused(app: &App, project: i64, signal: Signal, limits: &Limits) -> Option<Limited> {
     let limited = Limited::of_signal(limits, signal)?;
     let gate = app.usage.gate();
     let (reason, now) = (limits.reason(signal), time::now_ns());
-    if matches!(signal, Signal::Logs | Signal::Spans) {
+    if matches!(signal, Signal::Logs | Signal::Spans | Signal::Metrics) {
         gate.refuse_request(project, reason, now);
     } else {
         gate.refuse(project, reason, quota::category(signal), 1, now);
@@ -182,22 +182,31 @@ pub(super) fn refused(app: &App, project: i64, signal: Signal, limits: &Limits) 
 }
 
 /// The `429` for an envelope ingest took nothing of, as a quota or a
-/// spike rate refused all it dropped: its error events and log records by
-/// `skipped`, and its spans when `spans` says a limit refused them.
-/// `Retry-After` is the soonest wait of those signals, and the entries
-/// name every signal the project may not send.
-pub(super) fn refuse_all(limits: &Limits, skipped: [u64; 2], spans: bool) -> Option<Response> {
-    let held = [skipped[0] > 0, skipped[1] > 0, spans];
+/// spike rate refused all it dropped: its error events, log records and
+/// metric points by `skipped`, and its spans when `spans` says a limit
+/// refused them. `Retry-After` is the soonest wait of those signals, and
+/// the entries name every signal the project may not send.
+pub(super) fn refuse_all(limits: &Limits, skipped: Skipped, spans: bool) -> Option<Response> {
+    let held = [skipped[0] > 0, skipped[1] > 0, spans, skipped[2] > 0];
     Limited::of_held(limits, held).map(|l| l.refuse(l.message()))
 }
 
+/// What an envelope skipped unparsed past a quota or a spike rate: its
+/// error event, its log records and its metric points. Its spans are
+/// counted where they are split from it, as [`super::traces`] counts them.
+pub(super) type Skipped = [u64; 3];
+
+/// The signals of [`Skipped`], in its order.
+const SKIPPED: [Signal; 3] = [Signal::Errors, Signal::Logs, Signal::Metrics];
+
 /// Counts what an envelope sent of each signal `limits` refused, past a
-/// quota or a spike rate: its first event, and the log records of each
+/// quota or a spike rate: its first event and the log records of each
 /// skipped log item. Its spans are counted where they are split from it,
-/// as [`super::traces`] counts them.
-pub(super) fn count_skipped(app: &App, project: i64, skipped: [u64; 2], limits: &Limits) {
+/// as [`super::traces`] counts them, and its metric points where they are
+/// read, on the metrics' clock, by [`super::metrics::Reader`].
+pub(super) fn count_skipped(app: &App, project: i64, skipped: Skipped, limits: &Limits) {
     let now = time::now_ns();
-    for (signal, n) in quota::CAPPED.into_iter().zip(skipped) {
+    for (signal, n) in SKIPPED.into_iter().zip(skipped).take(2) {
         let (reason, category) = (limits.reason(signal), quota::category(signal));
         app.usage.gate().refuse(project, reason, category, n, now);
     }
@@ -229,6 +238,17 @@ pub(super) fn busy_of<T>(
     result
 }
 
+/// Adds the rate limit entry `entry` after those `h` has.
+pub(super) fn append(h: &mut HeaderMap, entry: &str) {
+    let entries = match h.get(RATE_LIMITS).and_then(|v| v.to_str().ok()) {
+        Some(own) => format!("{own}, {entry}"),
+        None => entry.to_owned(),
+    };
+    if let Ok(v) = HeaderValue::from_str(&entries) {
+        h.insert(RATE_LIMITS, v);
+    }
+}
+
 /// The handler's rate limit entries after Davy's fixed ones, `rate`, and
 /// `Retry-After: 1` on a `429` that did not set its own.
 pub(super) fn merge(h: &mut HeaderMap, throttled: bool, rate: &'static str) {
@@ -245,8 +265,9 @@ pub(super) fn merge(h: &mut HeaderMap, throttled: bool, rate: &'static str) {
     }
 }
 
-/// The place in [`crate::quota::capped`] of an item `limits` refuses, which
-/// is skipped before it is parsed.
+/// The place in [`Skipped`] of an item `limits` refuses, which is skipped
+/// before it is parsed. `trace_metric` items are skipped where they are
+/// read, by [`super::metrics::Reader`].
 pub(super) fn blocked(d: &Disposition, limits: &Limits) -> Option<usize> {
     let signal = match d {
         Disposition::StoreError => Signal::Errors,
@@ -257,10 +278,8 @@ pub(super) fn blocked(d: &Disposition, limits: &Limits) -> Option<usize> {
         | Disposition::StoreMetrics
         | Disposition::Drop => return None,
     };
-    limits
-        .refuses(signal)
-        .then(|| quota::capped(signal))
-        .flatten()
+    let place = SKIPPED.iter().position(|s| *s == signal);
+    limits.refuses(signal).then_some(place).flatten()
 }
 
 #[cfg(test)]

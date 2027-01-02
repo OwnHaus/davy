@@ -232,3 +232,51 @@ fn lines_live_drop_rules_dropped_show_as_logs_filtered() {
     assert!(text.contains(&row), "{text}");
     std::fs::remove_dir_all(&data).unwrap();
 }
+
+#[test]
+fn points_live_drop_rules_dropped_show_as_metrics_filtered() {
+    let data = data_with_counts("usage-metrics-filtered");
+    let c = crate::store::open(&data).unwrap();
+    let today = time::day_of(time::now_ns()).to_string();
+    let mut args = Args {
+        data: data.clone(),
+        project: Some("shop".into()),
+        since: "7d".into(),
+        logs_days: None,
+        logs_bytes_per_day: None,
+        log_retention_days: 30,
+        max_error_retention_days: None,
+        hot_days: HotDays::default(),
+        traces: crate::traces::flags::Flags::default(),
+        view: View::Summary,
+        top: 3,
+        json: true,
+    };
+    // Without metric points nothing shows of metrics while they are hidden.
+    let mut out = Vec::new();
+    run(&mut out, &args).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["projects"][0]["signals"]["metrics"], json!(null));
+    assert_eq!(v["projects"][0]["metrics_filtered"], json!(null));
+    c.execute(
+        "INSERT INTO metric_days(day, project_id, points, bytes, rows, series, names,
+           overflow, skipped, baselines, refused, filtered, cut)
+         VALUES (?1, 2, 50, 5000, 0, 3, 2, 0, 0, 0, 0, 7, 0)",
+        [&today],
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    run(&mut out, &args).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["projects"][0]["metrics_filtered"], json!(7));
+    assert_eq!(v["projects"][0]["logs_filtered"]["records"], json!(0));
+    args.json = false;
+    let mut out = Vec::new();
+    run(&mut out, &args).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains(", drop rules dropped 7 metric points received\n"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&data).unwrap();
+}

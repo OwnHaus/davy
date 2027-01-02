@@ -115,6 +115,7 @@ impl Metrics {
             taken: Arc::default(),
             otlp: Arc::clone(&state),
             book: Arc::new(book),
+            drops: Arc::new(crate::drops::MetricJudge::new(crate::drops::Live::default())),
             #[cfg(test)]
             kept: Arc::new(std::sync::Mutex::new((None, Vec::new()))),
         };

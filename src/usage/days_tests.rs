@@ -350,3 +350,44 @@ fn spans_count_as_stored_weight_and_accepted_records() {
     assert_eq!(shop.stored, [5_100, 1_200, 242]);
     assert_eq!(shop.accepted, [12, 30, 0]);
 }
+
+#[test]
+fn metrics_are_left_off_the_page() {
+    let c = memory();
+    // A live metric rule, with an id apart from the log rules' counts.
+    let rule = 99;
+    c.execute(
+        "INSERT INTO drop_rules(id, project_id, position, live, by, metric, keep_percent, created_at, changed_at)
+         VALUES (?1, 1, 1, 1, 'person', 'checkout.*', 0, 0, 0)",
+        [rule],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO drop_daily(day, rule_id, live, project_id, records, bytes) VALUES ('2026-11-25', ?1, 1, 1, 500, 9000)",
+        [rule],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO usage_daily(day, project_id, signal, records, bytes) VALUES ('2026-11-24', 1, 'metrics', 800, 64000)",
+        [],
+    )
+    .unwrap();
+    let day_ms = at("2026-11-24T00:00:00Z") / 1_000_000;
+    for (reason, category, quantity) in [
+        ("davy_quota", "trace_metric", 40),
+        ("ratelimit_backoff", "trace_metric", 12),
+        ("ratelimit_backoff", "trace_metric_byte", 3_400),
+    ] {
+        c.execute(
+            "INSERT INTO client_reports(day, project_id, reason, category, quantity) VALUES (?1, 1, ?2, ?3, ?4)",
+            (day_ms, reason, category, quantity),
+        )
+        .unwrap();
+    }
+    let without = memory();
+    let window = (at("2026-11-23T08:00:00Z"), at("2026-11-25T12:00:00Z"));
+    let got = days(&c, Some("shop"), window).unwrap();
+    let want = days(&without, Some("shop"), window).unwrap();
+    assert_eq!(got.projects[0].counts, want.projects[0].counts);
+    assert_eq!(got.projects[0].counts.filtered, [0, 0, 6]);
+}

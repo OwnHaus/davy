@@ -132,7 +132,8 @@ fn a_name_past_a_cap_of_10_folds_into_its_overflow_series_with_right_totals() {
                 series: 10,
                 names: 1,
                 overflow: 10,
-                refused: 0
+                refused: 0,
+                ..Day::default()
             }
         )]
     );
@@ -319,7 +320,8 @@ fn counts_not_stored_go_back_under_the_later_ones() {
                 series: 10,
                 names: 1,
                 overflow: 2,
-                refused: 0
+                refused: 0,
+                ..Day::default()
             }
         )]
     );
@@ -334,7 +336,8 @@ fn counts_not_stored_go_back_under_the_later_ones() {
                 series: 10,
                 names: 1,
                 overflow: 3,
-                refused: 0
+                refused: 0,
+                ..Day::default()
             }
         )]
     );

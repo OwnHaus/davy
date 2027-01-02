@@ -16,7 +16,7 @@ fn project(
     };
     let s = status::Status {
         settings,
-        today: [today[0], today[1], 0],
+        today: [today[0], today[1], 0, 0],
         ..status::Status::default()
     };
     (slug.to_owned(), s)
@@ -151,6 +151,43 @@ fn the_check_reads_the_default_span_quota_the_server_recorded() {
     );
     assert_eq!(
         with(None, 6_000_000),
+        ok("quotas", "no project has a quota")
+    );
+}
+
+#[test]
+fn the_check_reads_the_default_metric_quota_the_server_recorded() {
+    let now = crate::time::now_ns();
+    let with = |recorded: Option<u64>, points: usize| {
+        let dir = crate::test_support::scratch("doctor-metrics");
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::store::open(&dir).unwrap();
+        crate::store::create_project(&c, "web").unwrap();
+        quota::settings::record_metric_default(&c, recorded).unwrap();
+        let row = usage::Row {
+            day: crate::time::day_of(now),
+            project: 1,
+            signal: usage::Signal::Metrics,
+            count: usage::Count::new(points, points * 40),
+        };
+        usage::write(&c, &[row]).unwrap();
+        drop(c);
+        let got = quotas(&dir, D, now);
+        std::fs::remove_dir_all(&dir).unwrap();
+        got
+    };
+    let lowered = with(Some(3), 4);
+    assert_eq!(lowered.status, Status::Warn);
+    assert_eq!(
+        lowered.detail,
+        "web used 4 of its 3 metrics quota today (133%); ingest refuses it until midnight UTC"
+    );
+    assert_eq!(
+        with(Some(30_000_000), 25_000_000),
+        ok("quotas", "no project has a quota")
+    );
+    assert_eq!(
+        with(None, 25_000_000),
         ok("quotas", "no project has a quota")
     );
 }

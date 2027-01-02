@@ -31,6 +31,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         span_quota_default: None,
         unstable_metrics: false,
         metric_series: crate::metrics::cap::DEFAULT_SERIES,
+        metric_quota_default: None,
     }
 }
 

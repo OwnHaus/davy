@@ -68,7 +68,13 @@ fn paid(n: i64, memory: usize) -> (usize, Result<Response, Failure>) {
     let mut held = budget.hold();
     held.take(body.len()).unwrap();
     let usage = Counter::default();
-    let answer = metrics.otlp(1, &body, Encoding::Protobuf, &mut held, &usage);
+    let answer = metrics.otlp(
+        &Sender::of(1, &Policy::default()),
+        &body,
+        Encoding::Protobuf,
+        &mut held,
+        &usage,
+    );
     (held.paid(), answer)
 }
 
@@ -175,7 +181,13 @@ fn names(n: usize) -> Vec<u8> {
 async fn pushed(metrics: &Metrics, body: &[u8]) -> (ExportMetricsServiceResponse, Counter) {
     let usage = Counter::default();
     let mut held = Budget::new(MEMORY).hold();
-    let answer = metrics.otlp(1, body, Encoding::Protobuf, &mut held, &usage);
+    let answer = metrics.otlp(
+        &Sender::of(1, &Policy::default()),
+        body,
+        Encoding::Protobuf,
+        &mut held,
+        &usage,
+    );
     let bytes = axum::body::to_bytes(answer.unwrap().into_body(), usize::MAX)
         .await
         .unwrap();
@@ -237,7 +249,13 @@ async fn a_request_the_queue_refuses_leaves_the_book_as_it_was() {
     let usage = Counter::default();
     let mut held = Budget::new(MEMORY).hold();
     let body = small_points(25);
-    let answer = metrics.otlp(1, &body, Encoding::Protobuf, &mut held, &usage);
+    let answer = metrics.otlp(
+        &Sender::of(1, &Policy::default()),
+        &body,
+        Encoding::Protobuf,
+        &mut held,
+        &usage,
+    );
     assert_eq!(answer.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(book.kept(1), (0, 0));
     assert_eq!(book.take_days(), []);

@@ -3,6 +3,7 @@
 //! go first, in order, and the first that matches decides; each shadow
 //! rule then counts on its own the lines no live rule matched.
 
+use super::metric::{MetricRule, MetricRules};
 use super::{Key, MAX_RULES, Match, Stored};
 use crate::{
     logs::{LogLevel, LogRecord, patterns},
@@ -83,7 +84,8 @@ struct Rule {
 }
 
 impl Rule {
-    fn new(s: &Stored) -> Self {
+    /// The log rule of `s`, none for a metric rule.
+    fn new(s: &Stored) -> Option<Self> {
         let matcher = match &s.spec.matches {
             Match::Pattern(id) => Matcher::Pattern(*id, s.spec.any_level),
             Match::Level(l) => Matcher::Level(*l),
@@ -91,14 +93,15 @@ impl Rule {
             Match::Message(m) => {
                 Matcher::Contains(Box::new(Finder::new(m.as_bytes()).into_owned()))
             }
+            Match::Metric(_) => return None,
         };
-        Self {
+        Some(Self {
             id: s.id,
             changed: s.changed_at,
             service: s.spec.service.as_deref().map(Into::into),
             keep: s.spec.keep,
             matcher,
-        }
+        })
     }
 
     fn matches(&self, r: &LogRecord, seen: &mut Seen) -> bool {
@@ -126,10 +129,12 @@ struct ProjectRules {
     shadow: Vec<Rule>,
 }
 
-/// The rules of every project, compiled.
+/// The rules of every project, compiled: the log rules, and apart from
+/// them the metric rules, which only the metric judge sees.
 #[derive(Default)]
 pub struct Set {
     projects: HashMap<i64, ProjectRules>,
+    pub(super) metrics: HashMap<i64, MetricRules>,
 }
 
 impl Set {
@@ -137,15 +142,30 @@ impl Set {
     /// given.
     pub fn compile(rules: &[Stored]) -> Self {
         let mut projects: HashMap<i64, ProjectRules> = HashMap::new();
+        let mut metrics: HashMap<i64, MetricRules> = HashMap::new();
+        let mut held: HashMap<i64, usize> = HashMap::new();
         for s in rules {
-            let p = projects.entry(s.project).or_default();
-            if p.live.len() + p.shadow.len() >= MAX_RULES {
+            let n = held.entry(s.project).or_default();
+            if *n >= MAX_RULES {
                 continue;
             }
-            let side = if s.live { &mut p.live } else { &mut p.shadow };
-            side.push(Rule::new(s));
+            *n += 1;
+            match Rule::new(s) {
+                Some(rule) => {
+                    let p = projects.entry(s.project).or_default();
+                    let side = if s.live { &mut p.live } else { &mut p.shadow };
+                    side.push(rule);
+                }
+                None => {
+                    if let Some(rule) = MetricRule::new(s) {
+                        let p = metrics.entry(s.project).or_default();
+                        let side = if s.live { &mut p.live } else { &mut p.shadow };
+                        side.push(rule);
+                    }
+                }
+            }
         }
-        Self { projects }
+        Self { projects, metrics }
     }
 
     /// The first live rule of `r`'s project that matches `r`, the one that
@@ -200,6 +220,15 @@ impl Live {
     pub fn set(&self, set: Set) {
         *self.0.set.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(set);
         self.0.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// The set in force and its generation, unless it is still `have`'s.
+    pub(super) fn newer(&self, have: u64) -> Option<(u64, Arc<Set>)> {
+        let now = self.0.generation.load(Ordering::Acquire);
+        (now != have).then(|| {
+            let set = self.0.set.lock().unwrap_or_else(PoisonError::into_inner);
+            (now, Arc::clone(&set))
+        })
     }
 }
 

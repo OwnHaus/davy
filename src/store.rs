@@ -395,6 +395,9 @@ pub enum Job {
     /// The series, names, folds and refusals of the series cap per day
     /// and project, see src/metrics/cap_store.rs.
     MetricDays(Vec<(jiff::civil::Date, i64, crate::metrics::cap::Day)>),
+    /// The points metric drop rules dropped, or would drop, per day,
+    /// rule and project, see [`crate::drops::counts::write_metric`].
+    MetricDrops(Vec<(crate::drops::Key, crate::usage::Count)>),
     /// A log search a person or an agent ran at `at`, which the savings
     /// view reads, see src/usage/savings/searches.rs.
     Search {
@@ -598,6 +601,7 @@ fn run<'a>(
         Job::LogDays(flush) => Ok(Ok(crate::usage::stored::write(c, flush)?)),
         Job::TraceDays(flush) => Ok(Ok(crate::usage::stored::write_traces(c, flush)?)),
         Job::MetricDays(days) => Ok(Ok(crate::metrics::cap_store::write_days(c, days)?)),
+        Job::MetricDrops(rows) => Ok(Ok(crate::drops::counts::write_metric(c, rows)?)),
         Job::Search { at, search } => Ok(Ok(crate::usage::savings::searches::add(c, *at, search)?)),
         Job::Drop(change) => crate::drops::apply(c, change),
         Job::Quota(flush) => Ok(Ok(crate::quota::write(c, flush)?)),

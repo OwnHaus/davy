@@ -48,13 +48,22 @@ pub struct Args {
     /// until metrics are done.
     #[arg(long, hide = true, value_name = "N", value_parser = metric_series)]
     pub metric_series: Option<SeriesCap>,
+    /// Metric points a UTC day, `off` for no quota, or `default`, the
+    /// server's `--metric-quota-default`. Hidden until metrics are done.
+    #[arg(long, hide = true, value_name = "N", value_parser = metric_quota)]
+    pub metrics: Option<SpanQuota>,
+    /// Metric points a second the project may send, with a burst of 10
+    /// seconds of them: a rate, `off` for no limit, or `default` (10000).
+    /// Hidden until metrics are done.
+    #[arg(long, hide = true, value_name = "RATE", value_parser = spike)]
+    pub spike_metrics: Option<Spike>,
     /// Removes the project's own quotas and sets the warning percent and
     /// the spike rates back to their defaults.
     #[arg(
         long,
         conflicts_with_all = [
             "errors", "logs", "warn", "spike", "spike_logs", "spans", "spike_spans",
-            "metric_series",
+            "metric_series", "metrics", "spike_metrics",
         ]
     )]
     pub clear: bool,
@@ -102,6 +111,12 @@ pub fn run(out: &mut impl Write, args: &Args) -> anyhow::Result<()> {
     }
     if let Some(spike) = args.spike_spans {
         s.spike_spans = spike;
+    }
+    if let Some(metrics) = args.metrics {
+        s.metrics = metrics;
+    }
+    if let Some(spike) = args.spike_metrics {
+        s.spike_metrics = spike;
     }
     if s != settings::of(&c, id)? {
         settings::store(&c, id, &s)?;
@@ -185,6 +200,12 @@ pub fn span_quota(s: &str) -> Result<SpanQuota, String> {
             )),
         },
     }
+}
+
+/// Metric points a day over 0, `off` or `default`.
+pub fn metric_quota(s: &str) -> Result<SpanQuota, String> {
+    span_quota(s)
+        .map_err(|_spans| format!("expected points a day over 0, off or default, got {s:?}"))
 }
 
 /// Items a second over 0, `off` or `default`.

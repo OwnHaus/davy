@@ -10,11 +10,13 @@ mod agent;
 mod cli;
 pub mod counts;
 mod judge;
+mod metric;
 
 pub use agent::{AgentChange, apply};
 pub use cli::{Drop, Listed, describe, list, run};
 pub use counts::{Key, filtered_between, write};
 pub use judge::{Judge, Live, Seen, Set, reload, reload_every};
+pub use metric::{MetricJudge, ProjectMetricRules};
 
 use crate::logs::{LogLevel, patterns};
 use anyhow::Result;
@@ -55,6 +57,10 @@ pub enum Match {
     /// Lines whose message holds this text, or with a `*` matches it as a
     /// glob over the whole message.
     Message(String),
+    /// Metric points of this name, or with a `*` at its end of every name
+    /// it begins. Only the metric judge tries such a rule, with
+    /// `--unstable-metrics`.
+    Metric(String),
 }
 
 /// Who holds a rule.
@@ -118,6 +124,36 @@ impl Spec {
         })
     }
 
+    /// A metric rule a person or an agent typed: the points of metric
+    /// `name`, or of the names `name` begins up to its `*` at the end.
+    /// A metric rule drops every point it names: `keep` is refused.
+    pub fn metric(name: &str, service: Option<&str>, keep: Option<&str>) -> Result<Self, String> {
+        if keep.is_some() {
+            return Err(
+                "keep is for log lines: a metric rule drops every point it names, which a kept share would make a wrong sum".into(),
+            );
+        }
+        let bare = name.trim();
+        if !bare.is_empty() && bare.bytes().all(|b| b == b'*') {
+            return Err(
+                "metric is only *, which names every metric: name one, or what the names begin with before the *".into(),
+            );
+        }
+        let name = text("metric", name)?;
+        if name.trim_end_matches('*').contains('*') || name.ends_with("**") {
+            return Err(format!(
+                "metric {name:?} holds a * before its end: a metric rule names one metric, or with one * at the end the metrics its name begins"
+            ));
+        }
+        let service = service.map(|s| text("service", s)).transpose()?;
+        Ok(Self {
+            matches: Match::Metric(name),
+            service,
+            keep: 0,
+            any_level: false,
+        })
+    }
+
     /// Whether the rule can match a warning or worse: a level rule of warn
     /// or above, a message rule, or a pattern rule at any level.
     pub fn hides_warnings(&self) -> bool {
@@ -125,6 +161,7 @@ impl Spec {
             Match::Pattern(_) => self.any_level,
             Match::Level(l) => *l >= LogLevel::Warn,
             Match::Message(_) => true,
+            Match::Metric(_) => false,
         }
     }
 
@@ -134,6 +171,7 @@ impl Spec {
             Match::Pattern(id) => format!("--pattern {}", patterns::show(*id)),
             Match::Level(l) => format!("--level {}", l.as_str()),
             Match::Message(m) => format!("--message {}", crate::install::sh(m)),
+            Match::Metric(m) => format!("--metric {}", crate::install::sh(m)),
         };
         let service = self
             .service
@@ -200,13 +238,16 @@ pub struct Stored {
     pub expires_at: Option<i64>,
 }
 
-const COLUMNS: &str = "id, project_id, position, live, by, pattern, level, message, service, keep_percent, created_at, changed_at, expires_at, any_level";
+const COLUMNS: &str = "id, project_id, position, live, by, pattern, level, message, service, keep_percent, created_at, changed_at, expires_at, any_level, metric";
 
 fn stored(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     let matches = match (r.get::<_, Option<i64>>(5)?, r.get::<_, Option<i64>>(6)?) {
         (Some(p), _) => Match::Pattern(p.cast_unsigned()),
         (None, Some(l)) => Match::Level(LogLevel::from_code(l.cast_unsigned())),
-        (None, None) => Match::Message(r.get(7)?),
+        (None, None) => match r.get::<_, Option<String>>(14)? {
+            Some(m) => Match::Metric(m),
+            None => Match::Message(r.get(7)?),
+        },
     };
     Ok(Stored {
         id: r.get(0)?,
@@ -324,12 +365,12 @@ pub fn add(
             "an agent holds {MAX_AGENT_SHADOW} shadow rules in this project, the most it may: remove one first"
         )));
     }
-    let (pattern, level, message) = columns(&spec.matches);
+    let (pattern, level, message, metric) = columns(&spec.matches);
     let expires = (by == By::Agent).then(|| now_ms.saturating_add(AGENT_DAYS * DAY_MS));
     c.execute(
-        "INSERT INTO drop_rules(project_id, position, live, by, pattern, level, message, service, keep_percent, any_level, created_at, changed_at, expires_at)
-         VALUES (?1, (SELECT coalesce(max(position), 0)+1 FROM drop_rules WHERE project_id=?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
-        params![project, live, by.as_str(), pattern, level, message, spec.service, spec.keep, spec.any_level, now_ms, expires],
+        "INSERT INTO drop_rules(project_id, position, live, by, pattern, level, message, service, keep_percent, any_level, created_at, changed_at, expires_at, metric)
+         VALUES (?1, (SELECT coalesce(max(position), 0)+1 FROM drop_rules WHERE project_id=?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12)",
+        params![project, live, by.as_str(), pattern, level, message, spec.service, spec.keep, spec.any_level, now_ms, expires, metric],
     )?;
     Ok(Ok(Added {
         id: c.last_insert_rowid(),
@@ -338,23 +379,25 @@ pub fn add(
     }))
 }
 
-/// The pattern, level and message columns of `m`.
-fn columns(m: &Match) -> (Option<i64>, Option<i64>, Option<&str>) {
+/// The pattern, level, message and metric columns of `m`.
+fn columns(m: &Match) -> (Option<i64>, Option<i64>, Option<&str>, Option<&str>) {
     match m {
-        Match::Pattern(id) => (Some(id.cast_signed()), None, None),
-        Match::Level(l) => (None, Some(*l as i64), None),
-        Match::Message(s) => (None, None, Some(s.as_str())),
+        Match::Pattern(id) => (Some(id.cast_signed()), None, None, None),
+        Match::Level(l) => (None, Some(*l as i64), None, None),
+        Match::Message(s) => (None, None, Some(s.as_str()), None),
+        Match::Metric(s) => (None, None, None, Some(s.as_str())),
     }
 }
 
 /// The rule of `project` that matches as `spec` does, and whether it is
 /// live.
 pub fn same(c: &Connection, project: i64, spec: &Spec) -> Result<Option<(i64, bool)>> {
-    let (pattern, level, message) = columns(&spec.matches);
+    let (pattern, level, message, metric) = columns(&spec.matches);
     Ok(c.query_row(
         "SELECT id, live FROM drop_rules WHERE project_id=?1 AND coalesce(pattern,-1)=coalesce(?2,-1)
          AND coalesce(level,-1)=coalesce(?3,-1) AND coalesce(message,'')=coalesce(?4,'')
-         AND coalesce(service,'')=coalesce(?5,'') AND keep_percent=?6 AND any_level=?7",
+         AND coalesce(service,'')=coalesce(?5,'') AND keep_percent=?6 AND any_level=?7
+         AND coalesce(metric,'')=coalesce(?8,'')",
         params![
             project,
             pattern,
@@ -362,7 +405,8 @@ pub fn same(c: &Connection, project: i64, spec: &Spec) -> Result<Option<(i64, bo
             message,
             spec.service,
             spec.keep,
-            spec.any_level
+            spec.any_level,
+            metric
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
@@ -384,9 +428,33 @@ pub fn set_live(c: &Connection, id: i64, live: bool, now_ms: i64) -> Result<bool
     )? == 1)
 }
 
-/// Removes rule `id`. Its counts stay until they are pruned, so the lines
-/// it dropped stay in `davy usage`. False when there is no such rule.
+/// Removes rule `id`. The counts of a log rule stay until they are
+/// pruned, so the lines it dropped stay in `davy usage`. A metric rule's
+/// go with it: `davy usage` counts the points it dropped from
+/// `metric_days`, and a count without its rule would pass for a log
+/// rule's. False when there is no such rule. Both deletes go in one
+/// savepoint, so a failure leaves neither, inside a caller's transaction
+/// or outside one.
 pub fn remove(c: &Connection, id: i64) -> Result<bool> {
+    c.execute_batch("SAVEPOINT drop_remove")?;
+    let gone = remove_rows(c, id).and_then(|gone| {
+        c.execute_batch("RELEASE drop_remove")?;
+        Ok(gone)
+    });
+    if gone.is_err() {
+        // The first error is the one to report; a failed rollback leaves
+        // the caller's transaction to roll back.
+        let _cleanup = c.execute_batch("ROLLBACK TO drop_remove; RELEASE drop_remove");
+    }
+    gone
+}
+
+fn remove_rows(c: &Connection, id: i64) -> Result<bool> {
+    c.execute(
+        "DELETE FROM drop_daily WHERE rule_id=?1
+         AND rule_id IN (SELECT id FROM drop_rules WHERE metric IS NOT NULL)",
+        [id],
+    )?;
     Ok(c.execute("DELETE FROM drop_rules WHERE id=?1", [id])? == 1)
 }
 

@@ -286,3 +286,38 @@ fn an_envelope_reads_the_item_type_and_count() {
         crate::envelope::Disposition::StoreMetrics
     );
 }
+
+#[test]
+fn a_huge_value_is_not_copied_whole() {
+    let mut map = Map::new();
+    map.insert("note".to_owned(), Json::String("b".repeat(1 << 20)));
+    map.insert(
+        "list".to_owned(),
+        Json::Array(vec![Json::String("c".repeat(1 << 20))]),
+    );
+    for (key, value) in attributes(map) {
+        let AttrValue::Str(text) = value else {
+            panic!("{key} is a string");
+        };
+        assert!(
+            text.len() <= super::super::identity::WINDOW + 4,
+            "{key} keeps {} bytes",
+            text.len()
+        );
+        assert!(text.len() > super::super::identity::WINDOW, "{key}");
+    }
+}
+
+/// An array is written only up to the head, cut on a character boundary,
+/// and a small one whole.
+#[test]
+fn an_array_is_written_only_up_to_the_head() {
+    let small = serde_json::json!(["a", 1, {"b": true}]);
+    assert_eq!(json_head(&small), small.to_string());
+    // Each `é` is two bytes after the opening `["x`, so the head of an
+    // even HEAD bytes ends inside one.
+    let huge = Json::Array(vec![Json::String(format!("x{}", "é".repeat(1 << 19)))]);
+    let text = json_head(&huge);
+    assert_eq!(text.len(), HEAD - 1);
+    assert!(text.starts_with("[\"xé"));
+}

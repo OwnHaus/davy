@@ -60,6 +60,7 @@ fn server_with(name: &str, more: impl FnOnce(i64) -> Vec<Span>) -> Server {
         &public,
         defaults,
         (usage::Shared::default(), status),
+        false,
     )
     .unwrap();
     Server {

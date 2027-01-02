@@ -227,6 +227,32 @@ pub fn spans_between(
     between_in(c, &TRACES, (from, to), project)
 }
 
+/// Metric points live drop rules dropped per project from the day `from`
+/// to the day `to`, both included, of one project or of all, from
+/// `metric_days.filtered`: `metrics_filtered` in usage. Received, never
+/// stored; points only, as a dropped point's bytes are not counted apart.
+pub fn metrics_filtered_between(
+    c: &Connection,
+    from: Date,
+    to: Date,
+    project: Option<i64>,
+) -> Result<HashMap<i64, u64>> {
+    let mut q = c.prepare(
+        "SELECT project_id, SUM(filtered) FROM metric_days
+         WHERE day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)
+         GROUP BY project_id",
+    )?;
+    let rows = q.query_map((from.to_string(), to.to_string(), project), |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (project, points) = row?;
+        out.insert(project, u64::try_from(points).unwrap_or(0));
+    }
+    Ok(out)
+}
+
 fn between_in(
     c: &Connection,
     t: &Table,

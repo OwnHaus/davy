@@ -77,6 +77,7 @@ fn admin_routes(
         public_url,
         retention,
         (shared, status),
+        app.metrics.is_some(),
     )?;
     let admin = match token {
         Some(token) => mcp
@@ -427,6 +428,9 @@ pub struct Options {
     /// The series cap of a project without its own, see
     /// `--metric-series`.
     pub metric_series: u32,
+    /// The metric quota of a project without one of its own, `None` for
+    /// none, see `--metric-quota-default`.
+    pub metric_quota_default: Option<u64>,
 }
 
 /// Serves ingest, and with a token `/mcp` and the source map upload.
@@ -446,6 +450,7 @@ fn record_defaults(
     crate::retention::recorded::record(&c, retention)?;
     if options.metrics {
         crate::metrics::cap_store::record_default(&c, options.metric_series)?;
+        crate::quota::settings::record_metric_default(&c, options.metric_quota_default)?;
     }
     Ok(())
 }
@@ -473,9 +478,13 @@ pub async fn serve(
     let book = metrics_stop
         .as_ref()
         .map(|s| (s.book(), options.metric_series));
-    app.metrics = metrics;
+    // Metric rules come from the set the log writer's judge reads, so a
+    // reload reaches both at once.
+    app.metrics = metrics.map(|m| m.with_drops(log_writer.drops.clone()));
     let usage = app.usage.clone();
-    usage.gate().set_span_default(options.span_quota_default);
+    let gate = usage.gate();
+    gate.set_span_default(options.span_quota_default);
+    gate.set_metric_default(options.metric_quota_default);
     crate::quota::start(&store::open(data)?, usage.gate(), crate::time::now_ns())?;
     let reporter = early.map(|early| early.start(data, &app));
     // One disk walk a minute and one limit on usage reads, for the MCP

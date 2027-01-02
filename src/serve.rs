@@ -120,6 +120,11 @@ pub struct Args {
         value_parser = crate::metrics::cap::parse_series,
     )]
     pub metric_series: u32,
+    /// Metric points a project without a quota of its own may send a UTC
+    /// day, or `off` for none; 20000000 when absent. With
+    /// `--unstable-metrics`.
+    #[arg(long, hide = true, value_name = "N", value_parser = crate::quota::cli::count)]
+    pub metric_quota_default: Option<crate::quota::cli::Limit>,
 }
 
 /// What the server listens on and where it is reached.
@@ -272,6 +277,9 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
         metrics: args.unstable_metrics,
         metric_series: args.metric_series,
+        metric_quota_default: args
+            .metric_quota_default
+            .map_or(Some(crate::quota::DEFAULT_METRIC_QUOTA), |l| l.0),
     }
 }
 

@@ -6,10 +6,13 @@
 //! request.
 
 use super::{
-    CATEGORY, Clock, INVALID, LOW_DISK, Metrics, OUT_OF_WINDOW, UNSUPPORTED, queue_reason,
+    CATEGORY, Clock, DOWN_WAIT, INVALID, LOW_DISK, Metrics, OUT_OF_WINDOW, UNSUPPORTED,
+    flow::{self, Judged, share},
+    queue_reason,
 };
-use crate::metrics::cap::{Capped, NAMES, thousands};
+use crate::metrics::cap::{Capped, Day, NAMES, thousands};
 use crate::{
+    drops::ProjectMetricRules,
     http::{
         App, Failure, bad, blocking,
         body::{self, Held},
@@ -23,8 +26,9 @@ use crate::{
         otlp::{self as wire, Read, Reader},
         writer::MetricQueueError,
     },
+    scrub::Policy,
     token::bearer,
-    usage::Counter,
+    usage::{Counter, Signal},
 };
 use axum::{
     body::Body,
@@ -150,14 +154,11 @@ fn too_large(
     result
 }
 
-/// How long, in seconds, an exporter is told to hold back metrics that
-/// found the disk below the metric floor.
-const DOWN_WAIT: u64 = 60;
-
-/// Reads a request under the metric budget and takes its points. On a
-/// disk below the metric floor it is drained unread and counted as one
-/// request refused as `davy_low_disk`, marked refused in its minute, and
-/// the next point of each of its project's streams is a baseline.
+/// Reads a request under the metric budget and takes its points. Past
+/// the project's metric quota or spike rate, or on a disk below the
+/// metric floor, it is drained unread and counted as one request refused
+/// with its reason, marked refused in its minute, and the next point of
+/// each of its project's streams is a baseline.
 async fn take(
     app: &App,
     metrics: Metrics,
@@ -166,6 +167,15 @@ async fn take(
     raw: Body,
     otlp_encoding: Encoding,
 ) -> Result<Response, Failure> {
+    let limits = limit::limits(app, project);
+    if let Some(l) = limit::refused(app, project, Signal::Metrics, &limits) {
+        metrics.refusals.count(project, (metrics.otlp.clock)());
+        metrics.otlp.refused(project);
+        let drained = body::drain(raw, headers, body::COMPRESSED).await;
+        let status = crate::logs::otlp::status(otlp_encoding, true, l.message());
+        let response = l.refuse((logs::typed(otlp_encoding), status));
+        return Ok(body::closing(response, &drained));
+    }
     let floor = metrics.queue.floor();
     if floor.low() {
         let now = (metrics.otlp.clock)();
@@ -185,11 +195,38 @@ async fn take(
     let mut held = metrics.budget.hold();
     let bytes = body::read(raw, &mut held).await?;
     let (content, usage) = (encoding(headers), app.usage.clone());
+    let policy = app.keys.policy(project)?;
+    let rules = metrics.drops.rules(project);
     blocking(move || {
         let body = body::decode(bytes, &content, &mut held)?;
-        metrics.otlp(project, &body, otlp_encoding, &mut held, &usage)
+        let by = Sender {
+            project,
+            policy: &policy,
+            rules: rules.as_ref(),
+        };
+        metrics.otlp(&by, &body, otlp_encoding, &mut held, &usage)
     })
     .await
+}
+
+/// Who sent an OTLP request, the policy its attributes are scrubbed with
+/// and the metric drop rules its points are judged by.
+struct Sender<'a> {
+    project: i64,
+    policy: &'a Policy,
+    rules: Option<&'a ProjectMetricRules>,
+}
+
+#[cfg(test)]
+impl<'a> Sender<'a> {
+    /// `project` under `policy`, with no drop rules.
+    fn of(project: i64, policy: &'a Policy) -> Self {
+        Self {
+            project,
+            policy,
+            rules: None,
+        }
+    }
 }
 
 impl Metrics {
@@ -199,7 +236,7 @@ impl Metrics {
     /// refusal.
     fn otlp(
         &self,
-        project: i64,
+        by: &Sender<'_>,
         body: &[u8],
         encoding: Encoding,
         held: &mut Held,
@@ -209,13 +246,14 @@ impl Metrics {
         // decodes into far more memory than it takes is refused unread.
         held.take(wire::cost(body, encoding).map_err(bad)?)?;
         let request = wire::decode(body, encoding).map_err(bad)?;
-        let state = &self.otlp;
+        let (state, project) = (&self.otlp, by.project);
         let now = (state.clock)();
         let reader = Reader {
             project,
             bounds: &state.bounds,
             streams: &state.streams_key,
             keys: &state.keys,
+            policy: Some((by.policy, by.policy.version())),
             now,
         };
         // Each point is paid as the bytes its draft holds: many small
@@ -226,10 +264,18 @@ impl Metrics {
             held.cover(used)
         })?;
         let drafts = std::mem::take(&mut read.drafts);
+        let sent = read.sent(drafts.len());
+        let day = crate::time::day_of(now);
+        let mut judged = Judged::new(by.rules, (project, day), share(body.len() as u64, 1, sent));
         let mut streams = state.streams.lock().unwrap_or_else(PoisonError::into_inner);
         let mut capped = Capped::default();
-        let taken = streams.take(project, drafts, now, |batch| {
-            capped = self.cap_and_take(usage, project, batch, now)?;
+        let taken = streams.take(project, drafts, now, |mut batch| {
+            // Dropped after the stream state, so a dropped point still
+            // moves its stream's baseline, and before the cap.
+            judged.judge(&mut batch);
+            let dropped = judged.dropped;
+            capped = (self.cap_and_take(usage, project, batch, now))
+                .map_err(|(e, n)| (e, n + dropped))?;
             Ok(())
         });
         drop(streams);
@@ -239,6 +285,16 @@ impl Metrics {
         };
         let refused = Refused::of(&read, &taken, capped.refused);
         refused.count(usage, project, now);
+        let points = sent.saturating_sub(refused.total());
+        let flow = Day {
+            points,
+            bytes: share(body.len() as u64, points, sent),
+            skipped: read.skipped + taken.skipped,
+            baselines: taken.baselines,
+            filtered: judged.dropped,
+            ..Day::default()
+        };
+        flow::settle(self, usage, project, judged, flow);
         Ok((logs::typed(encoding), refused.answer(encoding)).into_response())
     }
 
@@ -334,12 +390,17 @@ impl Refused {
         }
     }
 
+    /// The points refused.
+    fn total(&self) -> u64 {
+        self.invalid + self.unsupported + self.out_of_window + self.series_cap
+    }
+
     /// OTLP's answer: empty, or with the points refused as its
     /// `partial_success`. Staleness markers, points out of order and the
     /// baselines of cumulative streams are not in it: they are not a
     /// fault, and an exporter warns of every answer that has one.
     fn answer(&self, encoding: Encoding) -> Vec<u8> {
-        let rejected = self.invalid + self.unsupported + self.out_of_window + self.series_cap;
+        let rejected = self.total();
         if rejected == 0 {
             return crate::logs::otlp::success(encoding);
         }

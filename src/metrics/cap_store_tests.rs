@@ -16,6 +16,7 @@ fn day(series: u64, names: u64, overflow: u64, refused: u64) -> Day {
         names,
         overflow,
         refused,
+        ..Day::default()
     }
 }
 

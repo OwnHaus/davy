@@ -91,6 +91,7 @@ pub(in crate::mcp) fn server(admin: Option<&str>) -> Server {
         &public,
         Defaults::default(),
         (usage::Shared::default(), status.clone()),
+        false,
     )
     .unwrap();
     Server {

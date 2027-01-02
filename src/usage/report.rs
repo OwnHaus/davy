@@ -68,10 +68,22 @@ pub struct Project {
     /// Log lines live drop rules dropped, on the UTC days of receipt of
     /// the window, see src/drops.rs: in `logs`, never stored.
     pub filtered: Count,
+    /// Metric points live drop rules dropped, on the UTC days of receipt
+    /// of the window: in `metrics`, never stored.
+    pub metrics_filtered: u64,
     /// The project's daily quotas against what the writer stored today,
     /// its spike rate and today's refusals, as `davy project quota` shows
     /// them, whatever the window.
     pub limits: crate::quota::status::Status,
+}
+
+impl Project {
+    /// Whether the report shows the project's metrics: with metric points
+    /// received or dropped in the window, so nothing shows of them while
+    /// they are hidden, as in [`crate::quota::status::Status`].
+    pub fn shows_metrics(&self) -> bool {
+        self.counts[6].records > 0 || self.metrics_filtered > 0
+    }
 }
 
 /// The report on `data`, which walks the disk now.
@@ -147,6 +159,7 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
     let spans_stored = super::stored::spans_between(c, from, today.tomorrow()?, filter)?;
     let discarded = crate::discard::between(c, from, today, filter)?;
     let filtered = crate::drops::filtered_between(c, from, today, filter)?;
+    let metrics_filtered = super::stored::metrics_filtered_between(c, from, today, filter)?;
     let limits = crate::quota::status::all(c, now_ns)?;
     let projects = kept
         .iter()
@@ -162,6 +175,7 @@ pub fn prepare(c: &Connection, req: &Request, now_ns: i64) -> Result<Prepared> {
             spans_stored: spans_stored.get(id).copied().unwrap_or_default(),
             discarded: discarded.get(id).copied().unwrap_or_default(),
             filtered: filtered.get(id).copied().unwrap_or_default(),
+            metrics_filtered: metrics_filtered.get(id).copied().unwrap_or_default(),
             limits: limits.get(id).copied().unwrap_or_default(),
         })
         .collect();

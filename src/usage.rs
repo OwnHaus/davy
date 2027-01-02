@@ -57,16 +57,19 @@ pub enum Signal {
     Checkins,
     /// Counted per span, the root of a transaction included.
     Spans,
+    /// Counted per metric point received, a folded point included.
+    Metrics,
 }
 
 impl Signal {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Errors,
         Self::Logs,
         Self::Sessions,
         Self::Feedback,
         Self::Checkins,
         Self::Spans,
+        Self::Metrics,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -76,6 +79,7 @@ impl Signal {
             Self::Feedback => "feedback",
             Self::Checkins => "checkins",
             Self::Spans => "spans",
+            Self::Metrics => "metrics",
         }
     }
     fn parse(s: &str) -> Option<Self> {
@@ -350,6 +354,16 @@ async fn send(
                 return Err(e);
             }
             days = rest;
+        }
+        let mut drops = book.take_drops();
+        while !drops.is_empty() {
+            let rest = drops.split_off(drops.len().min(MAX_ROWS));
+            if let Err(e) = store::submit(sender, Job::MetricDrops(drops.clone())).await {
+                drops.extend(rest);
+                book.add_drops(drops.into_iter().collect());
+                return Err(e);
+            }
+            drops = rest;
         }
     }
     crate::quota::send(&counter.gate, sender).await

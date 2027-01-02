@@ -48,7 +48,7 @@ impl Reading {
                 });
         }
         let parsed = match &self.metrics {
-            Some(metrics) => metrics.read(&body, &mut held, parsed)?,
+            Some(metrics) => metrics.read(&body, &mut held, parsed, (&self.limits, policy))?,
             None => parsed?,
         };
         let on = self.metrics.is_some();

@@ -27,7 +27,8 @@ mod spike;
 pub mod status;
 pub use gate::{Alert, Crossed, Flush, Gate, Limits, Refusal, Requests};
 pub use settings::{
-    DEFAULT_SPAN_QUOTA, DEFAULT_SPIKE, DEFAULT_SPIKE_SPANS, Settings, SpanQuota, Spike,
+    DEFAULT_METRIC_QUOTA, DEFAULT_SPAN_QUOTA, DEFAULT_SPIKE, DEFAULT_SPIKE_METRICS,
+    DEFAULT_SPIKE_SPANS, Defaults, Settings, SpanQuota, Spike,
 };
 pub use spike::BURST_SECS;
 
@@ -66,19 +67,20 @@ CREATE TABLE refused_requests(day INTEGER NOT NULL, project_id INTEGER NOT NULL,
 pub const UNDO: &str = "DROP TABLE refused_requests; DROP TABLE quota_alerts; ALTER TABLE projects DROP COLUMN spike_logs; ALTER TABLE projects DROP COLUMN spike; ALTER TABLE projects DROP COLUMN quota_warn; ALTER TABLE projects DROP COLUMN quota_logs; ALTER TABLE projects DROP COLUMN quota_errors;";
 
 /// The place of a signal a quota can cap: error events, counted in
-/// events, logs, counted in bytes as received, and spans, counted in
-/// spans.
+/// events, logs, counted in bytes as received, spans, counted in spans,
+/// and metrics, counted in points.
 pub fn capped(signal: Signal) -> Option<usize> {
     match signal {
         Signal::Errors => Some(0),
         Signal::Logs => Some(1),
         Signal::Spans => Some(2),
+        Signal::Metrics => Some(3),
         Signal::Sessions | Signal::Feedback | Signal::Checkins => None,
     }
 }
 
 /// The signals a quota can cap, in the order of [`capped`].
-pub const CAPPED: [Signal; 3] = [Signal::Errors, Signal::Logs, Signal::Spans];
+pub const CAPPED: [Signal; 4] = [Signal::Errors, Signal::Logs, Signal::Spans, Signal::Metrics];
 
 /// The name of a capped signal in `quota_alerts`, alerts and status.
 pub fn name(signal: Signal) -> &'static str {
@@ -89,6 +91,7 @@ pub fn name(signal: Signal) -> &'static str {
         Signal::Feedback => "feedback",
         Signal::Checkins => "checkins",
         Signal::Spans => "spans",
+        Signal::Metrics => "metrics",
     }
 }
 
@@ -101,6 +104,7 @@ pub fn category(signal: Signal) -> &'static str {
         Signal::Feedback => "feedback",
         Signal::Checkins => "monitor",
         Signal::Spans => "span",
+        Signal::Metrics => "trace_metric",
     }
 }
 
@@ -262,3 +266,7 @@ mod spike_tests;
 #[cfg(test)]
 #[path = "quota/span_tests.rs"]
 mod span_tests;
+
+#[cfg(test)]
+#[path = "quota/metric_tests.rs"]
+mod metric_tests;

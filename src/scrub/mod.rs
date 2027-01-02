@@ -161,6 +161,18 @@ impl Scope {
 }
 
 impl Policy {
+    /// The version of the policy, the same for two equal policies and
+    /// another for any change: the first 64 bits of the blake3 of its
+    /// JSON, whose extra keys are sorted. The metrics key map joins it to
+    /// its key, so a changed policy makes its series keys anew.
+    pub fn version(&self) -> u64 {
+        let json = serde_json::to_vec(self).unwrap_or_default();
+        let hash = blake3::hash(&json);
+        let mut first = [0; 8];
+        first.copy_from_slice(&hash.as_bytes()[..8]);
+        u64::from_le_bytes(first)
+    }
+
     /// What `new` turns off or removes that `self` has, in words.
     pub fn weakened(&self, new: &Self) -> Vec<String> {
         let classes = [

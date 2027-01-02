@@ -26,10 +26,10 @@ fn spans(quota: SpanQuota) -> Settings {
 fn the_default_span_quota_holds_for_a_project_without_its_own() {
     let g = Gate::default();
     g.used(1, Signal::Spans, Count::new(4_999_999, 1), NOON);
-    assert_eq!(g.limits(1, NOON).quota, [false, false, false]);
+    assert_eq!(g.limits(1, NOON).quota, [false, false, false, false]);
     g.used(1, Signal::Spans, Count::new(1, 1), NOON);
     let l = g.limits(1, NOON);
-    assert_eq!(l.quota, [false, false, true]);
+    assert_eq!(l.quota, [false, false, true, false]);
     assert_eq!(l.reason(Signal::Spans), "davy_quota");
     assert!(!l.blocks(Signal::Errors) && !l.blocks(Signal::Logs));
 }
@@ -74,7 +74,7 @@ fn spans_count_spans_not_bytes() {
     let g = Gate::default();
     g.set_span_default(Some(3));
     g.used(1, Signal::Spans, Count::new(2, 1_000_000_000), NOON);
-    assert_eq!(g.limits(1, NOON).quota, [false, false, false]);
+    assert_eq!(g.limits(1, NOON).quota, [false, false, false, false]);
 }
 
 #[test]
@@ -82,10 +82,10 @@ fn the_default_span_spike_rate_takes_a_burst_of_50000() {
     let g = Gate::default();
     g.set_span_default(None);
     g.used(1, Signal::Spans, Count::new(49_999, 1), NOON);
-    assert_eq!(g.limits(1, NOON).spike, [None, None, None]);
+    assert_eq!(g.limits(1, NOON).spike, [None, None, None, None]);
     g.used(1, Signal::Spans, Count::new(1, 1), NOON);
     let l = g.limits(1, NOON);
-    assert_eq!(l.spike, [None, None, Some(1)]);
+    assert_eq!(l.spike, [None, None, Some(1), None]);
     assert_eq!(l.reason(Signal::Spans), "davy_spike");
     let off = Settings {
         spike_spans: Spike::Off,
@@ -93,7 +93,7 @@ fn the_default_span_spike_rate_takes_a_burst_of_50000() {
     };
     g.load(HashMap::from([(2, off)]), NOON);
     g.used(2, Signal::Spans, Count::new(1_000_000, 1), NOON);
-    assert_eq!(g.limits(2, NOON).spike, [None, None, None]);
+    assert_eq!(g.limits(2, NOON).spike, [None, None, None, None]);
 }
 
 #[test]
@@ -121,17 +121,50 @@ fn span_settings_are_stored_and_read_back() {
         settings::all(&c).unwrap(),
         HashMap::from([(1, s), (2, spans(SpanQuota::Off))])
     );
-    assert_eq!((s.cap(2, Some(7)), s.rate(2)), (Some(1_000), Some(50)));
+    assert_eq!(
+        (
+            s.cap(
+                2,
+                Defaults {
+                    spans: Some(7),
+                    ..Defaults::default()
+                }
+            ),
+            s.rate(2)
+        ),
+        (Some(1_000), Some(50))
+    );
     let defaults = Settings::default();
     assert_eq!(
         (
-            defaults.cap(2, Some(7)),
-            defaults.cap(2, None),
+            defaults.cap(
+                2,
+                Defaults {
+                    spans: Some(7),
+                    ..Defaults::default()
+                }
+            ),
+            defaults.cap(
+                2,
+                Defaults {
+                    spans: None,
+                    ..Defaults::default()
+                }
+            ),
             defaults.rate(2)
         ),
         (Some(7), None, Some(5_000))
     );
-    assert_eq!(spans(SpanQuota::Off).cap(2, Some(7)), None);
+    assert_eq!(
+        spans(SpanQuota::Off).cap(
+            2,
+            Defaults {
+                spans: Some(7),
+                ..Defaults::default()
+            }
+        ),
+        None
+    );
 }
 
 #[test]
@@ -162,7 +195,7 @@ fn the_status_shows_spans_sent_today_and_counts_a_refused_transaction_once() {
     let all = status::all(&c, NOON).unwrap();
     assert!(!all.contains_key(&2), "a project with no spans shows none");
     let s = all[&1];
-    assert_eq!(s.refused, [[0, 0, 4], [0, 0, 0]]);
+    assert_eq!(s.refused, [[0, 0, 4, 0], [0, 0, 0, 0]]);
     let json = s.json(NOON);
     assert_eq!(
         (
@@ -313,7 +346,7 @@ fn the_status_shows_what_a_project_with_traces_off_refused_today() {
     )
     .unwrap();
     let s = status::of(&c, 1, NOON).unwrap();
-    assert_eq!((s.traces_off, s.refused), ([5, 2], [[0; 3]; 2]));
+    assert_eq!((s.traces_off, s.refused), ([5, 2], [[0; 4]; 2]));
     assert_eq!(
         s.json(NOON)["traces_off_refused_today"],
         serde_json::json!({"spans": 5, "requests": 2})

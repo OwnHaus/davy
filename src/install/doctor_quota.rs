@@ -32,8 +32,8 @@ pub(super) fn quotas(data: &Path, d: &str, now_ns: i64) -> Check {
     }
 }
 
-/// Each project with a quota of its own, past the default span quota or
-/// with its traces off, by slug.
+/// Each project with a quota of its own, past the default span or metric
+/// quota or with its traces off, by slug.
 fn read(c: &Connection, now_ns: i64) -> Result<Vec<(String, status::Status)>> {
     let mut all = status::all(c, now_ns)?;
     let mut q = c.prepare("SELECT id, slug FROM projects ORDER BY slug")?;
@@ -43,7 +43,7 @@ fn read(c: &Connection, now_ns: i64) -> Result<Vec<(String, status::Status)>> {
         let (id, slug) = row?;
         if let Some(s) = all
             .remove(&id)
-            .filter(|s| s.settings.has_quota() || s.refusing(2) || s.traces_off())
+            .filter(|s| s.settings.has_quota() || s.refusing(2) || s.refusing(3) || s.traces_off())
         {
             out.push((slug, s));
         }
@@ -71,7 +71,7 @@ fn check(projects: &[(String, status::Status)], d: &str) -> Check {
     };
     let quotas = projects
         .iter()
-        .filter(|(_, s)| s.settings.has_quota() || s.refusing(2))
+        .filter(|(_, s)| s.settings.has_quota() || s.refusing(2) || s.refusing(3))
         .count();
     let mut reached = Vec::new();
     let mut fix = None;
@@ -84,6 +84,7 @@ fn check(projects: &[(String, status::Status)], d: &str) -> Check {
             let (flag, value) = match signal {
                 usage::Signal::Logs => ("logs", "SIZE"),
                 usage::Signal::Spans => ("spans", "N"),
+                usage::Signal::Metrics => ("metrics", "N"),
                 _ => ("errors", "N"),
             };
             let shown = |n: u64| if logs { usage::human(n) } else { n.to_string() };

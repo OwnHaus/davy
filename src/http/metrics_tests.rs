@@ -43,9 +43,9 @@ fn two() -> Vec<String> {
 fn an_item_past_one_requests_memory_is_too_large() {
     let usage = Counter::default();
     let body = envelope(CONTENT_TYPE, &two());
-    let (points, _) = parse(
+    let (points, ..) = parse(
         &body,
-        (1, &Refusals::default()),
+        (1, &Refusals::default(), &Policy::default()),
         &mut Budget::new(1024).hold(),
         &usage,
         NOW,
@@ -62,14 +62,20 @@ fn an_item_that_finds_the_budget_spent_is_busy() {
     others.take(1 << 20).expect("the whole budget");
     let body = envelope(CONTENT_TYPE, &two());
     let refusals = Refusals::default();
-    let (points, _) = parse(&body, (1, &refusals), &mut budget.hold(), &usage, NOW);
+    let (points, ..) = parse(
+        &body,
+        (1, &refusals, &Policy::default()),
+        &mut budget.hold(),
+        &usage,
+        NOW,
+    );
     assert_eq!(points, vec![]);
     assert_eq!(refused(&usage), vec![("davy_busy", "trace_metric", 2)]);
     assert_eq!(refusals.drain(i64::MAX).len(), 1, "marked refused");
     drop(others);
-    let (points, _) = parse(
+    let (points, ..) = parse(
         &body,
-        (1, &Refusals::default()),
+        (1, &Refusals::default(), &Policy::default()),
         &mut budget.hold(),
         &usage,
         NOW,
@@ -82,9 +88,9 @@ fn an_item_past_max_item_is_too_large_unread() {
     let usage = Counter::default();
     let long = metric(&"a".repeat(MAX_ITEM));
     let body = envelope(CONTENT_TYPE, &[long]);
-    let (points, _) = parse(
+    let (points, ..) = parse(
         &body,
-        (1, &Refusals::default()),
+        (1, &Refusals::default(), &Policy::default()),
         &mut Budget::new(64 << 20).hold(),
         &usage,
         NOW,
@@ -99,9 +105,9 @@ fn a_wrong_content_type_is_invalid_before_it_is_paid_for() {
     // Too little budget for the item: had it been paid for first, it
     // would be too large.
     let body = envelope("application/json", &two());
-    let (points, _) = parse(
+    let (points, ..) = parse(
         &body,
-        (1, &Refusals::default()),
+        (1, &Refusals::default(), &Policy::default()),
         &mut Budget::new(1024).hold(),
         &usage,
         NOW,
@@ -117,9 +123,9 @@ fn a_number_out_of_range_refuses_its_whole_item() {
     let usage = Counter::default();
     let huge = metric("jobs").replace(r#""value":1"#, r#""value":1e999"#);
     let body = envelope(CONTENT_TYPE, &[metric("mails"), huge, metric("runs")]);
-    let (points, _) = parse(
+    let (points, ..) = parse(
         &body,
-        (1, &Refusals::default()),
+        (1, &Refusals::default(), &Policy::default()),
         &mut Budget::new(1 << 20).hold(),
         &usage,
         NOW,
@@ -138,9 +144,9 @@ fn each_point_is_paid_for_beside_the_tree() {
     let body = envelope(CONTENT_TYPE, &metrics);
     for (budget, taken) in [(tree + 4096, 0), (priced + 4096, 200)] {
         let usage = Counter::default();
-        let (points, _) = parse(
+        let (points, ..) = parse(
             &body,
-            (1, &Refusals::default()),
+            (1, &Refusals::default(), &Policy::default()),
             &mut Budget::new(budget).hold(),
             &usage,
             NOW,
@@ -155,7 +161,7 @@ fn a_refusal_counts_on_the_day_of_the_servers_clock() {
     let body = envelope(CONTENT_TYPE, &two());
     let _ = parse(
         &body,
-        (1, &Refusals::default()),
+        (1, &Refusals::default(), &Policy::default()),
         &mut Budget::new(1024).hold(),
         &usage,
         NOW,
@@ -178,7 +184,8 @@ fn an_envelope_refused_busy_counts_its_metrics_and_marks_its_minute() {
     };
     let body = envelope(CONTENT_TYPE, &two());
     let spent = Err((StatusCode::TOO_MANY_REQUESTS, "spent by a sibling".into()));
-    let read = reader.read(&body, &mut Budget::new(1 << 20).hold(), spent);
+    let allowed = (&Limits::default(), &Policy::default());
+    let read = reader.read(&body, &mut Budget::new(1 << 20).hold(), spent, allowed);
     assert!(read.is_err());
     assert_eq!(refused(&usage), vec![("davy_busy", "trace_metric", 2)]);
     assert_eq!(refusals.drain(i64::MAX).len(), 1, "marked refused");
@@ -194,7 +201,13 @@ fn a_sentry_name_past_the_name_cap_is_refused_as_series_cap() {
     let items: Vec<String> = (0..1_001).map(|i| metric(&format!("m{i}"))).collect();
     let body = envelope(CONTENT_TYPE, &items);
     let mut held = Budget::new(1 << 30).hold();
-    let (points, _) = parse(&body, (1, &Refusals::default()), &mut held, &usage, NOW);
+    let (points, ..) = parse(
+        &body,
+        (1, &Refusals::default(), &Policy::default()),
+        &mut held,
+        &usage,
+        NOW,
+    );
     let batch = Batch {
         points,
         noisy: Vec::new(),
@@ -222,7 +235,13 @@ fn a_batch_the_queue_refuses_leaves_the_book_untouched() {
     let items: Vec<String> = (0..1_001).map(|i| metric(&format!("m{i}"))).collect();
     let body = envelope(CONTENT_TYPE, &items);
     let mut held = Budget::new(1 << 30).hold();
-    let (points, _) = parse(&body, (1, &Refusals::default()), &mut held, &usage, NOW);
+    let (points, ..) = parse(
+        &body,
+        (1, &Refusals::default(), &Policy::default()),
+        &mut held,
+        &usage,
+        NOW,
+    );
     assert_eq!(metrics.floor().read(0, 1 << 40), Some(true));
     let app_points = points.clone();
     let batch = |points| Batch {

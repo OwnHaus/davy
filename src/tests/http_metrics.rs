@@ -302,5 +302,40 @@ async fn a_request_refused_twice_is_marked_once() {
     );
 }
 
+/// An item that finds the body budget spent marks the request refused;
+/// the metric floor refusing the points of its other item after marks it
+/// no second time.
+#[tokio::test]
+async fn a_request_busy_and_below_the_floor_is_marked_once() {
+    let m = metered();
+    assert_eq!(m.metrics.floor().read(0, 1 << 40), Some(true));
+    let many: Vec<String> = (0..2_000).map(|i| metric(&format!("m{i}"))).collect();
+    let body = envelope(&[
+        item(1, CONTENT_TYPE, &[metric("jobs")]),
+        item(many.len(), CONTENT_TYPE, &many),
+    ]);
+    // Room for the body and the small item, not for the large one.
+    let mut others = m.s.budget.hold();
+    others
+        .take(BUDGET - 2 * body.len() - (256 << 10))
+        .expect("most of the budget");
+    let r = m.s.send(post(ENVELOPE, &[], body)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(m.metrics.taken(), 0);
+    assert_eq!(
+        refused(&m.s),
+        vec![
+            ("davy_busy", "trace_metric", 2_000),
+            ("davy_low_disk", "trace_metric", 1)
+        ]
+    );
+    let minutes = m.metrics.refusals().drain(i64::MAX);
+    assert_eq!(
+        minutes.iter().map(|(_, n)| n).sum::<u64>(),
+        1,
+        "{minutes:?}"
+    );
+}
+
 #[path = "http_metrics_otlp.rs"]
 mod otlp;

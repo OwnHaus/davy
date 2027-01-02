@@ -37,6 +37,11 @@ fn person_adds_live(s: &Server, message: &str) {
         .unwrap();
 }
 
+/// [`server`] with `--unstable-metrics`.
+fn server_metrics() -> Server {
+    server_full("https://davy.example/", usage::Shared::default(), true)
+}
+
 async fn listed_tools(app: &Router) -> Vec<Value> {
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
     let (_, body) = post(app, "localhost", Some(SECRET), list).await;
@@ -97,7 +102,9 @@ async fn no_tool_makes_a_drop_rule_live_or_turns_one_live() {
     fields.sort_unstable();
     assert_eq!(
         fields,
-        ["keep", "level", "message", "pattern", "project", "service"]
+        [
+            "keep", "level", "message", "metric", "pattern", "project", "service"
+        ]
     );
     assert_eq!(shadow["inputSchema"]["additionalProperties"], false);
 
@@ -262,4 +269,71 @@ fn without_the_proof_drop_rule_live_makes_no_change() {
         refused.err().as_deref(),
         Some("drop_rule_live needs a token of level full with destructive changes unlocked")
     );
+}
+
+#[tokio::test]
+async fn an_agents_metric_shadow_rule_over_mcp() {
+    // Without --unstable-metrics the field is refused before the writer.
+    let off = server();
+    let add = json!({"project": "api", "metric": "queue.*", "service": "worker"});
+    let (text, is_error) = tool(&off.app, "drop_rule_shadow", add.clone()).await;
+    assert_eq!(
+        (text.as_str(), is_error),
+        ("metric: this server does not take metrics", true)
+    );
+    off.settled().await;
+    assert!(
+        off.writes
+            .try_iter()
+            .all(|w| !matches!(w.job, Job::Drop(_)))
+    );
+
+    let s = server_metrics();
+    for (wrong, says) in [
+        (
+            json!({"project": "api", "metric": "queue.*", "message": "poll"}),
+            "name exactly one of pattern, level, message and metric",
+        ),
+        (
+            json!({"project": "api", "metric": "queue.*", "keep": "1%"}),
+            "keep is for log lines: a metric rule drops every point it names, which a kept share would make a wrong sum",
+        ),
+    ] {
+        let (text, is_error) = tool(&s.app, "drop_rule_shadow", wrong).await;
+        assert_eq!((text.as_str(), is_error), (says, true));
+    }
+    let writer = drop_writer(&s, 1);
+    let (text, is_error) = tool(&s.app, "drop_rule_shadow", add).await;
+    assert!(!is_error, "{text}");
+    writer.join().unwrap();
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    let rule = &answer["rule"];
+    assert_eq!(
+        (
+            &rule["id"],
+            &rule["state"],
+            &rule["by"],
+            &rule["metric"],
+            &rule["message"],
+            &rule["service"],
+            &rule["keep_percent"],
+        ),
+        (
+            &json!(1),
+            &json!("shadow"),
+            &json!("agent"),
+            &json!("queue.*"),
+            &Value::Null,
+            &json!("worker"),
+            &json!(0),
+        )
+    );
+    assert_eq!(rules(&s), [(1, false, "agent".to_owned())]);
+    let c = store::open(&s.data).unwrap();
+    let stored: Option<String> = c
+        .query_row("SELECT metric FROM drop_rules WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("queue.*"));
 }

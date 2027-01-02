@@ -11,20 +11,24 @@ use super::{
 #[cfg(test)]
 use crate::queue::Inbox;
 use crate::{
+    drops::{Live, MetricJudge},
     envelope::{Disposition, Envelope, Item, disposition},
     heap,
     metrics::{
         Point,
-        cap::{Book, Capped},
+        cap::{Book, Capped, Day},
         cumulative::{AHEAD, Batch},
         minutes::Refusals,
         otlp::BEHIND,
         sentry::{self, Parsed as Points},
         writer::{MetricQueue, MetricQueueError},
     },
-    usage::Counter,
+    quota::Limits,
+    scrub::Policy,
+    usage::{Counter, Signal},
 };
 use axum::http::StatusCode;
+use flow::Judged;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -47,6 +51,7 @@ const SERIES_CAP: &str = "davy_series_cap";
 /// without its name and attributes. Paid for each object of an item.
 const POINT: usize = 3 * size_of::<Point>();
 
+mod flow;
 mod otlp;
 pub(super) use otlp::otlp_ingest;
 mod start;
@@ -72,6 +77,8 @@ pub struct Metrics {
     otlp: Arc<otlp::State>,
     /// The series book the cap is kept in.
     book: Arc<Book>,
+    /// The metric drop rules, read from the set the log writer reloads.
+    drops: Arc<MetricJudge>,
     /// The test side of the queue, and the points it gave so far.
     #[cfg(test)]
     kept: Arc<std::sync::Mutex<Kept>>,
@@ -101,7 +108,18 @@ impl Metrics {
             book: Arc::new(Book::new(crate::metrics::HashKey::new(
                 keys[2].map(|b| b ^ 0x5c),
             ))),
+            drops: Arc::new(MetricJudge::new(Live::default())),
             kept: Arc::new(std::sync::Mutex::new((Some(inbox), Vec::new()))),
+        }
+    }
+
+    /// These metrics with the drop rules of `live`, the set the log
+    /// writer's judge reads, so a reload reaches both.
+    #[must_use]
+    pub fn with_drops(self, live: Live) -> Self {
+        Self {
+            drops: Arc::new(MetricJudge::new(live)),
+            ..self
         }
     }
 
@@ -206,18 +224,47 @@ impl Reader {
     }
 
     /// The points of the envelope `body` once the rest of it was read as
-    /// `rest`. An envelope refused whole counts its metrics refused.
+    /// `rest`, their attributes scrubbed with `policy`. An envelope
+    /// refused whole counts its metrics refused, and one whose project
+    /// `limits` refuses metrics, past its quota or spike rate, skips them
+    /// unparsed.
     pub(super) fn read(
         &self,
         body: &[u8],
         held: &mut Held,
         rest: Result<Parsed, Failure>,
+        (limits, policy): (&Limits, &Policy),
     ) -> Result<Parsed, Failure> {
         let now = (self.clock)();
         let mut parsed = rest.inspect_err(|f| self.refuse_envelope(now, body, f))?;
-        let by = (self.project, &self.refusals);
-        (parsed.metrics, parsed.metrics_marked) = parse(body, by, held, &self.usage, now);
+        if limits.refuses(Signal::Metrics) {
+            parsed.skipped[2] = self.skip(body, limits.reason(Signal::Metrics), now);
+            return Ok(parsed);
+        }
+        let by = (self.project, &self.refusals, policy);
+        let read = parse(body, by, held, &self.usage, now);
+        (parsed.metrics, parsed.metrics_marked, parsed.metrics_bytes) = read;
         Ok(parsed)
+    }
+
+    /// Counts the metrics of `body` refused unparsed with `reason`, past
+    /// the project's quota or spike rate, and marks the request refused
+    /// in its minute when it had any. How many.
+    fn skip(&self, body: &[u8], reason: &'static str, now: i64) -> u64 {
+        let Ok(envelope) = Envelope::parse(body) else {
+            return 0;
+        };
+        let n = envelope
+            .items
+            .iter()
+            .filter(|i| is_metrics(i))
+            .map(unparsed)
+            .sum();
+        if n > 0 {
+            refuse(&self.usage, self.project, now, reason, n);
+            self.refusals.count(self.project, now);
+        }
+        n
     }
 
     /// Counts the metrics of an envelope refused whole with `failure`,
@@ -261,36 +308,109 @@ fn busy(status: StatusCode) -> bool {
 }
 
 /// Hands the points a request carried to `app`, once the rest of it is
-/// queued, so a request that answers an error has taken none. Points out
-/// of the window are refused as `davy_out_of_window`; points the metric
-/// queue refuses are counted refused with its reason, and the request is
+/// queued, so a request that answers an error has taken none. `bytes` is
+/// the raw bytes the points were sent in. Points out of the window are
+/// refused as `davy_out_of_window`; live metric drop rules drop the rest
+/// before the cap, and shadow ones count them; points the metric queue
+/// refuses are counted refused with its reason, and the request is
 /// marked refused in the minute it came, unless it is larger than the
-/// queue, a fault of its own. Its answer stays the envelope's: the rate
-/// limit headers of metrics come with their quotas.
-pub(super) fn accept(app: &App, project: i64, points: Vec<Point>) {
-    let Some(metrics) = &app.metrics else {
-        return;
-    };
+/// queue, a fault of its own, or `marked` says reading it marked it
+/// already, so a request is marked once. Its answer stays the
+/// envelope's, with the rate limit entry of a queue's refusal in the
+/// [`Backoff`] it gives.
+pub(super) fn accept(
+    app: &App,
+    project: i64,
+    (points, bytes): (Vec<Point>, u64),
+    marked: bool,
+) -> Option<Backoff> {
+    let metrics = app.metrics.as_ref()?;
     if points.is_empty() {
-        return;
+        return None;
     }
     let now = (metrics.otlp.clock())();
+    let sent = points.len() as u64;
     let (points, late): (Vec<_>, Vec<_>) = points
         .into_iter()
         .partition(|p| p.at >= now.saturating_sub(BEHIND) && p.at <= now.saturating_add(AHEAD));
     refuse(&app.usage, project, now, OUT_OF_WINDOW, late.len() as u64);
     if points.is_empty() {
-        return;
+        return None;
     }
-    let batch = Batch {
+    let rules = metrics.drops.rules(project);
+    let day = crate::time::day_of(now);
+    let mut judged = Judged::new(rules.as_ref(), (project, day), flow::share(bytes, 1, sent));
+    let in_window = points.len() as u64;
+    let mut batch = Batch {
         points,
         noisy: Vec::new(),
     };
-    if let Err((e, n)) = metrics.cap_and_take(&app.usage, project, batch, now) {
-        refuse(&app.usage, project, now, queue_reason(&e), n);
-        if !matches!(e, MetricQueueError::TooLarge) {
-            metrics.refusals.count(project, now);
+    judged.judge(&mut batch);
+    match metrics.cap_and_take(&app.usage, project, batch, now) {
+        Ok(capped) => {
+            let points = in_window.saturating_sub(capped.refused);
+            let flow = Day {
+                points,
+                bytes: flow::share(bytes, points, sent),
+                filtered: judged.dropped,
+                ..Day::default()
+            };
+            flow::settle(metrics, &app.usage, project, judged, flow);
+            None
         }
+        Err((e, n)) => {
+            refuse(
+                &app.usage,
+                project,
+                now,
+                queue_reason(&e),
+                n + judged.dropped,
+            );
+            if matches!(e, MetricQueueError::TooLarge) {
+                return None;
+            }
+            if !marked {
+                metrics.refusals.count(project, now);
+            }
+            Some(Backoff::of(&e))
+        }
+    }
+}
+
+/// How long, in seconds, a sender is told to hold back metrics that
+/// found the disk below the metric floor.
+const DOWN_WAIT: u64 = 60;
+
+/// The rate limit entry of `trace_metric` items the server refused, for
+/// want of room or of disk, in the answer of an envelope that was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Backoff {
+    secs: u64,
+    reason: &'static str,
+}
+
+impl Backoff {
+    /// The entry of a busy request, whose items found the body budget or
+    /// the metric queue full.
+    pub(super) const BUSY: Self = Self {
+        secs: 1,
+        reason: BUSY,
+    };
+
+    fn of(e: &MetricQueueError) -> Self {
+        match e {
+            MetricQueueError::LowDisk => Self {
+                secs: DOWN_WAIT,
+                reason: LOW_DISK,
+            },
+            _ => Self::BUSY,
+        }
+    }
+
+    /// Adds the entry after those `h` has.
+    pub(super) fn set(self, h: &mut axum::http::HeaderMap) {
+        let entry = format!("{}:{CATEGORY}:project:{}", self.secs, self.reason);
+        super::limit::append(h, &entry);
     }
 }
 
@@ -328,19 +448,21 @@ fn queue_reason(e: &MetricQueueError) -> &'static str {
 /// refused in its minute in `refusals`, once, and says so.
 fn parse(
     body: &[u8],
-    (project, refusals): (i64, &Refusals),
+    (project, refusals, policy): (i64, &Refusals, &Policy),
     held: &mut Held,
     usage: &Counter,
     now: i64,
-) -> (Vec<Point>, bool) {
+) -> (Vec<Point>, bool, u64) {
     let Ok(envelope) = Envelope::parse(body) else {
-        return (Vec::new(), false);
+        return (Vec::new(), false, 0);
     };
-    let (mut points, mut busy) = (Vec::new(), false);
+    let (mut points, mut busy, mut bytes) = (Vec::new(), false, 0);
     for item in envelope.items.iter().filter(|i| is_metrics(i)) {
-        match item_points(item, project, held) {
+        match item_points(item, (project, policy), held) {
             Ok(parsed) => {
                 refuse(usage, project, now, INVALID, parsed.invalid);
+                let n = parsed.points.len() as u64;
+                bytes += flow::share(item.payload.len() as u64, n, n + parsed.invalid);
                 points.extend(parsed.points);
             }
             Err(reason) => {
@@ -352,12 +474,16 @@ fn parse(
     if busy {
         refusals.count(project, now);
     }
-    (points, busy)
+    (points, busy, bytes)
 }
 
 /// The points of one item, or the reason it is refused whole. The content
 /// type is checked before anything is paid.
-fn item_points(item: &Item<'_>, project: i64, held: &mut Held) -> Result<Points, &'static str> {
+fn item_points(
+    item: &Item<'_>,
+    (project, policy): (i64, &Policy),
+    held: &mut Held,
+) -> Result<Points, &'static str> {
     if item.payload.len() > MAX_ITEM {
         return Err(TOO_LARGE);
     }
@@ -373,7 +499,7 @@ fn item_points(item: &Item<'_>, project: i64, held: &mut Held) -> Result<Points,
         StatusCode::TOO_MANY_REQUESTS => BUSY,
         _ => TOO_LARGE,
     })?;
-    sentry::parse(item, project).or(Err(INVALID))
+    sentry::parse_scrubbed(item, project, Some(policy)).or(Err(INVALID))
 }
 
 fn is_metrics(item: &Item<'_>) -> bool {

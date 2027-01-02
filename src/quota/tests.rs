@@ -38,11 +38,11 @@ fn errors_count_events_and_logs_count_bytes() {
     let g = gate(1, quota(Some(3), Some(1000)));
     g.used(1, Signal::Errors, Count::new(2, 5000), NOON);
     g.used(1, Signal::Logs, Count::new(500, 999), NOON);
-    assert_eq!(g.limits(1, NOON).quota, [false, false, false]);
+    assert_eq!(g.limits(1, NOON).quota, [false, false, false, false]);
     g.used(1, Signal::Errors, Count::new(1, 1), NOON);
     g.used(1, Signal::Logs, Count::new(1, 1), NOON);
     let l = g.limits(1, NOON);
-    assert_eq!(l.quota, [true, true, false]);
+    assert_eq!(l.quota, [true, true, false, false]);
     assert!(l.blocks(Signal::Errors) && l.blocks(Signal::Logs));
     assert!(!l.blocks(Signal::Sessions));
     assert_eq!(l.midnight, 43_200);
@@ -53,8 +53,8 @@ fn a_project_without_a_quota_is_never_refused() {
     let g = gate(1, quota(Some(1), None));
     g.used(2, Signal::Errors, Count::new(1_000_000, 1), NOON);
     g.used(1, Signal::Logs, Count::new(1, usize::MAX), NOON);
-    assert_eq!(g.limits(2, NOON).quota, [false, false, false]);
-    assert_eq!(g.limits(1, NOON).quota, [false, false, false]);
+    assert_eq!(g.limits(2, NOON).quota, [false, false, false, false]);
+    assert_eq!(g.limits(1, NOON).quota, [false, false, false, false]);
 }
 
 #[test]
@@ -62,10 +62,10 @@ fn the_counts_start_again_at_midnight_utc() {
     let g = gate(1, quota(Some(1), None));
     g.used(1, Signal::Errors, Count::new(1, 1), NOON);
     let last = MIDNIGHT + 24 * HOUR - 1;
-    assert_eq!(g.limits(1, last).quota, [true, false, false]);
+    assert_eq!(g.limits(1, last).quota, [true, false, false, false]);
     assert_eq!(g.limits(1, last).midnight, 1);
     let next = MIDNIGHT + 24 * HOUR;
-    assert_eq!(g.limits(1, next).quota, [false, false, false]);
+    assert_eq!(g.limits(1, next).quota, [false, false, false, false]);
     assert_eq!(g.limits(1, next).midnight, 86_400);
 }
 
@@ -78,9 +78,9 @@ fn a_restart_restores_todays_counts_and_skips_other_days() {
         ((1, Signal::Sessions), Count::new(5, 5)),
     ]);
     g.restore(date(2026, 11, 25), &counted, NOON);
-    assert_eq!(g.limits(1, NOON).quota, [false, false, false]);
+    assert_eq!(g.limits(1, NOON).quota, [false, false, false, false]);
     g.restore(date(2026, 11, 26), &counted, NOON);
-    assert_eq!(g.limits(1, NOON).quota, [true, false, false]);
+    assert_eq!(g.limits(1, NOON).quota, [true, false, false, false]);
 }
 
 #[test]
@@ -97,8 +97,8 @@ fn start_reads_the_settings_and_todays_stored_counts() {
     crate::usage::write(&c, &[row(today, 2), row(date(2026, 11, 25), 50)]).unwrap();
     let g = Gate::default();
     start(&c, &g, NOON).unwrap();
-    assert_eq!(g.limits(1, NOON).quota, [true, false, false]);
-    assert_eq!(g.limits(2, NOON).quota, [false, false, false]);
+    assert_eq!(g.limits(1, NOON).quota, [true, false, false, false]);
+    assert_eq!(g.limits(2, NOON).quota, [false, false, false, false]);
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn the_status_shows_the_quota_todays_use_and_refusals() {
         (all[&NO_PROJECT].busy, all[&NO_PROJECT].requests),
         (5, [0, 0])
     );
-    assert_eq!(all[&2].refused, [[4, 0, 0], [0, 0, 0]]);
+    assert_eq!(all[&2].refused, [[4, 0, 0, 0], [0, 0, 0, 0]]);
     assert_eq!(all[&2].settings, Settings::default());
     assert_eq!(status::percent(1, 3), 33);
     assert_eq!(status::percent(5, 0), 500);

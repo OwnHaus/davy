@@ -8,7 +8,10 @@ use super::{
     identity,
     limits::{self, Invalid},
 };
-use crate::logs::store::cold::format::{Reader, put_varint};
+use crate::{
+    logs::store::cold::format::{Reader, put_varint},
+    scrub::Policy,
+};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -213,14 +216,23 @@ enum Level {
     Resource,
 }
 
-/// The attributes of a Sentry `trace_metric` item's series.
+/// The attributes of a Sentry `trace_metric` item's series, unscrubbed.
 pub fn sentry_attributes(attributes: Vec<(String, AttrValue)>) -> Result<Attrs, Invalid> {
+    sentry_scrubbed(attributes, None)
+}
+
+/// The attributes of a Sentry `trace_metric` item's series, scrubbed by
+/// `policy`, the project's, before the identity rule, see [`scrubbed`].
+pub fn sentry_scrubbed(
+    attributes: Vec<(String, AttrValue)>,
+    policy: Option<&Policy>,
+) -> Result<Attrs, Invalid> {
     let kept = attributes.into_iter().filter(|(k, _)| {
         !(SENTRY_DROPPED.contains(&k.as_str())
             || k.starts_with("sentry._internal.")
             || k.starts_with("user."))
     });
-    finish(kept.map(|(k, v)| (Level::Point, k, v)))
+    finish(kept.map(|(k, v)| (Level::Point, k, v)), policy)
 }
 
 /// The attributes of an OTLP point's series: all of the point's, and of
@@ -233,6 +245,16 @@ pub fn otlp_attributes(
     resource: Vec<(String, AttrValue)>,
     point: Vec<(String, AttrValue)>,
 ) -> Result<Attrs, Invalid> {
+    otlp_scrubbed(resource, point, None)
+}
+
+/// [`otlp_attributes`] scrubbed by `policy`, the project's, before the
+/// identity rule, see [`scrubbed`].
+pub fn otlp_scrubbed(
+    resource: Vec<(String, AttrValue)>,
+    point: Vec<(String, AttrValue)>,
+    policy: Option<&Policy>,
+) -> Result<Attrs, Invalid> {
     let cluster = resource.iter().any(|(k, _)| k.starts_with("k8s."));
     let resource = resource
         .into_iter()
@@ -243,6 +265,7 @@ pub fn otlp_attributes(
             .into_iter()
             .map(|(k, v)| (Level::Point, k, v))
             .chain(resource),
+        policy,
     )
 }
 
@@ -268,7 +291,10 @@ fn renamed(key: &str, level: Level) -> (&str, u8) {
     }
 }
 
-fn finish(attributes: impl Iterator<Item = (Level, String, AttrValue)>) -> Result<Attrs, Invalid> {
+fn finish(
+    attributes: impl Iterator<Item = (Level, String, AttrValue)>,
+    policy: Option<&Policy>,
+) -> Result<Attrs, Invalid> {
     let mut kept: BTreeMap<String, ((Level, u8), AttrValue)> = BTreeMap::new();
     for (level, key, value) in attributes {
         limits::key(&key)?;
@@ -280,14 +306,112 @@ fn finish(attributes: impl Iterator<Item = (Level, String, AttrValue)>) -> Resul
         kept.insert(key.to_owned(), (rank, value));
     }
     limits::attributes(kept.len())?;
-    let attrs = kept
+    let scrubbed = kept.into_iter().map(|(k, (_, v))| {
+        let v = scrubbed(policy, &k, v);
+        (k, v)
+    });
+    let attrs = renamed_keys(policy, scrubbed)
         .into_iter()
-        .map(|(k, (_, v))| {
-            let v = clean(&k, v);
+        .map(|(k, (v, long))| {
+            let v = clean(&k, v, long);
             (k, v)
         })
         .collect();
     Ok(Attrs(attrs))
+}
+
+/// `value` of the attribute `key` scrubbed by `policy` as a span's own
+/// attribute is, after it is cut to [`head`]'s bytes, so scrubbing costs
+/// the same for a value of 4 KiB and of 1 MiB. A key the identity rule
+/// exempts, a release or a host, is scrubbed as a structural field: by
+/// the key classes, the extra keys, sensitive assignments and
+/// credentials, not by the e-mail, IP and card patterns a release such as
+/// `shop@1.2.3` can look like, so it stays as sent unless it holds a
+/// secret. A scrubbed value is one marker for every value it replaces, so
+/// a token in an attribute folds into one series. With it comes whether
+/// the string was longer than [`identity::window`] reads before it was
+/// scrubbed: scrubbing can shrink a cut value below the window, and it
+/// must still end as a cut one, see [`masked`].
+fn scrubbed(policy: Option<&Policy>, key: &str, value: AttrValue) -> (AttrValue, bool) {
+    use crate::traces::AttrValue as Span;
+    let (value, long) = match value {
+        AttrValue::Str(mut s) => {
+            let long = s.len() > identity::WINDOW;
+            s.truncate(s.floor_char_boundary(HEAD));
+            (AttrValue::Str(s), long)
+        }
+        other => (other, false),
+    };
+    let Some(policy) = policy else {
+        return (value, long);
+    };
+    let mut span = match value {
+        AttrValue::Str(s) => Span::Str(s),
+        AttrValue::Bool(b) => Span::Bool(b),
+        AttrValue::Int(i) => Span::Int(i),
+        AttrValue::Double(d) => Span::Float(d),
+    };
+    if identity::exempt(key) {
+        policy.structural(key, &mut span);
+    } else {
+        policy.unmetered(key, &mut span);
+    }
+    let value = match span {
+        Span::Str(s) => AttrValue::Str(s),
+        Span::Bool(b) => AttrValue::Bool(b),
+        Span::Int(i) => AttrValue::Int(i),
+        Span::Float(d) => AttrValue::Double(d),
+        // Scrubbing never makes an array of a scalar; were it to, one
+        // marker stands for it.
+        Span::Array(_) => AttrValue::Str("[Filtered]".to_owned()),
+    };
+    (value, long)
+}
+
+/// The bytes of a string value kept before it is scrubbed and masked:
+/// the identity rule's window and one character more, so a value past
+/// the window still reads as one, as an OTLP value is read.
+pub(crate) const HEAD: usize = identity::WINDOW + 4;
+
+/// The first bytes of `s` a value keeps, see [`HEAD`], copied without
+/// the rest, so a huge value is never copied whole.
+pub(crate) fn head(s: &str) -> String {
+    s[..s.floor_char_boundary(HEAD)].to_owned()
+}
+
+/// `attributes`, sorted by key, with each key that holds a value `policy`
+/// removes from text, such as an address or a token, renamed to its
+/// marker, as a span's keys are. A key taken already gets a counter,
+/// `[Filtered: email] 2`, in the order of the keys, so one set of
+/// attributes always makes one key. A key the identity rule exempts is
+/// never renamed.
+fn renamed_keys<V>(
+    policy: Option<&Policy>,
+    attributes: impl Iterator<Item = (String, V)>,
+) -> BTreeMap<String, V> {
+    let mut out = BTreeMap::new();
+    let mut renamed = Vec::new();
+    for (key, value) in attributes {
+        match policy
+            .filter(|_| !identity::exempt(&key))
+            .and_then(|p| p.key_marker(&key))
+        {
+            Some(marker) => renamed.push((marker, value)),
+            None => {
+                out.insert(key, value);
+            }
+        }
+    }
+    for (marker, value) in renamed {
+        let mut n = 1;
+        let mut key = marker.to_owned();
+        while out.contains_key(&key) {
+            n += 1;
+            key = format!("{marker} {n}");
+        }
+        out.insert(key, value);
+    }
+    out
 }
 
 /// `value` masked by the identity rule unless `key` is exempt, cut to the
@@ -296,8 +420,9 @@ fn finish(attributes: impl Iterator<Item = (Level, String, AttrValue)>) -> Resul
 /// is. An int is masked by its digits, so `-1234567` and `1234567` are
 /// both `<number>`. A release or an environment is always a string, so
 /// `42` sent as an int and as a string is one series; a double as its
-/// [`text`].
-fn clean(key: &str, value: AttrValue) -> AttrValue {
+/// [`text`]. `long` says the string was longer than the window before
+/// it was scrubbed, so it ends as a cut one, exempt or not.
+fn clean(key: &str, value: AttrValue, long: bool) -> AttrValue {
     let exempt = identity::exempt(key);
     let value = match value {
         AttrValue::Str(_) => value,
@@ -310,8 +435,9 @@ fn clean(key: &str, value: AttrValue) -> AttrValue {
         other => other,
     };
     match value {
+        AttrValue::Str(s) if exempt && long => AttrValue::Str(ended(s, true)),
         AttrValue::Str(s) if exempt => AttrValue::Str(limits::cut(s)),
-        AttrValue::Str(s) => AttrValue::Str(masked(s)),
+        AttrValue::Str(s) => AttrValue::Str(masked(s, long)),
         AttrValue::Int(i) if !exempt => match identity::mask(&i.unsigned_abs().to_string()) {
             Cow::Borrowed(_) => AttrValue::Int(i),
             Cow::Owned(masked) => AttrValue::Str(masked),
@@ -326,17 +452,24 @@ fn clean(key: &str, value: AttrValue) -> AttrValue {
 /// A window shorter than the value ends in the ellipsis, and one cut
 /// inside a token that would show, as the window masks to the limit or
 /// less, loses that token first, so a part of an address split at the
-/// cut never shows. A longer one is cut far before its end.
-fn masked(s: String) -> String {
+/// cut never shows. A longer one is cut far before its end. A `long`
+/// value was cut before it was scrubbed, so it is a head however short
+/// scrubbing left it, and its last token may be split.
+fn masked(s: String, long: bool) -> String {
     let head = identity::window(&s);
-    if head.len() == s.len() {
+    if !long && head.len() == s.len() {
         return match identity::mask(&s) {
             Cow::Borrowed(_) => limits::cut(s),
             Cow::Owned(m) => limits::cut(m),
         };
     }
-    let split = !s[head.len()..].starts_with(char::is_whitespace);
-    let mut m = identity::mask(head).into_owned();
+    let split = head.len() == s.len() || !s[head.len()..].starts_with(char::is_whitespace);
+    ended(identity::mask(head).into_owned(), split)
+}
+
+/// `m`, the head of a longer value, ended in the ellipsis: without its
+/// last token when that token is `split` at the cut and would show.
+fn ended(mut m: String, split: bool) -> String {
     if split && m.len() <= limits::MAX_VALUE {
         m.truncate(m.rfind(char::is_whitespace).unwrap_or(0));
     }
@@ -504,6 +637,9 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
+#[cfg(test)]
+#[path = "series_scrub_tests.rs"]
+mod scrub_tests;
 #[cfg(test)]
 #[path = "series_tests.rs"]
 mod tests;

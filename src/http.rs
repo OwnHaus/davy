@@ -360,11 +360,13 @@ struct Parsed {
     metrics: Vec<crate::metrics::Point>,
     /// Whether reading the metrics marked the request refused.
     metrics_marked: bool,
+    /// The raw bytes `metrics` were sent in.
+    metrics_bytes: u64,
     /// Records and bytes of what was parsed, counted once it is queued.
     tally: usage::Tally,
     /// Events and log records skipped unparsed past a daily quota or a
-    /// spike rate, in the order of [`crate::quota::capped`].
-    skipped: [u64; 2],
+    /// spike rate, in the order of [`limit::Skipped`].
+    skipped: limit::Skipped,
 }
 impl Parsed {
     fn new(id: Option<EventId>) -> Self {
@@ -376,8 +378,9 @@ impl Parsed {
             check_in: None,
             metrics: Vec::new(),
             metrics_marked: false,
+            metrics_bytes: 0,
             tally: usage::Tally::default(),
-            skipped: [0; 2],
+            skipped: [0; 3],
         }
     }
     /// Whether nothing is left to queue.
@@ -530,7 +533,7 @@ async fn ingest(
         .clone()
         .or_else(|| parsed.event.as_ref().map(|e| e.event_id.clone()))
         .unwrap_or_else(EventId::fresh);
-    let refused = accept(app, project, parsed, held, spans).await?;
+    let (refused, backoff) = accept(app, project, parsed, held, spans).await?;
     if let Some(answer) = refused.as_ref().and_then(traces::Refused::answer) {
         return Ok(answer);
     }
@@ -548,6 +551,9 @@ async fn ingest(
     }
     if let Some(refused) = refused {
         refused.back_off(response.headers_mut());
+    }
+    if let Some(backoff) = backoff {
+        backoff.set(response.headers_mut());
     }
     Ok(response)
 }
@@ -590,22 +596,27 @@ async fn receive(
 }
 /// Queues what a Sentry request carried, and counts each part once it is
 /// queued. Spans go last, so a full trace queue costs only spans. A
-/// refusal of the spans comes back. Metric points count as taken only
-/// once nothing before them failed, and as refused when something did.
+/// refusal of the spans comes back, and the rate limit entry of metric
+/// points the server refused, for want of room or disk. Metric points
+/// count as taken only once nothing before them failed, and as refused
+/// when something did.
 async fn accept(
     app: &App,
     project: i64,
     mut parsed: Parsed,
     held: Held,
     spans: Option<traces::EnvelopeSpans>,
-) -> Result<Option<traces::Refused>, Failure> {
+) -> Result<(Option<traces::Refused>, Option<metrics::Backoff>), Failure> {
     let (points, marked) = (std::mem::take(&mut parsed.metrics), parsed.metrics_marked);
+    let bytes = parsed.metrics_bytes;
     if let Err(failure) = queue(app, project, parsed, held).await {
         metrics::unqueued(app, project, (&points, marked), &failure);
         return Err(failure);
     }
-    metrics::accept(app, project, points);
-    Ok(spans.and_then(|spans| traces::accept(app, &app.traces, project, spans)))
+    let backoff = metrics::accept(app, project, (points, bytes), marked);
+    let backoff = backoff.or(marked.then_some(metrics::Backoff::BUSY));
+    let refused = spans.and_then(|spans| traces::accept(app, &app.traces, project, spans));
+    Ok((refused, backoff))
 }
 
 /// Queues the logs, the event, the items and the check-in of a Sentry

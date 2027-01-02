@@ -16,9 +16,10 @@ impl Report {
         let signals: Map<String, Value> = Signal::ALL
             .iter()
             .zip(p.counts)
+            .filter(|(s, _)| **s != Signal::Metrics || p.shows_metrics())
             .map(|(s, n)| (s.name().to_owned(), count(n)))
             .collect();
-        json!({
+        let mut out = json!({
             "project": p.slug,
             "logs_days": p.logs_days,
             "errors_days": p.errors_days,
@@ -29,7 +30,11 @@ impl Report {
             "spans_stored": count(p.spans_stored),
             "errors_discarded": p.discarded,
             "limits": self.limits(p, size),
-        })
+        });
+        if p.shows_metrics() {
+            out["metrics_filtered"] = json!(p.metrics_filtered);
+        }
+        out
     }
 
     /// `p`'s limits as [`crate::quota::status::Status::json`] has them,

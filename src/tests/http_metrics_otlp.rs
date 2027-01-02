@@ -472,3 +472,6 @@ async fn a_spent_metric_budget_answers_429_marked_refused() {
     assert_eq!(requests, [("davy_busy", 1)]);
     assert_eq!(m.metrics.refusals().drain(i64::MAX).len(), 1);
 }
+
+#[path = "http_metrics_quota.rs"]
+mod quota;

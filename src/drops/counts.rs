@@ -36,12 +36,28 @@ fn count(records: i64, bytes: i64) -> Count {
 /// Adds `rows` to `drop_daily`. A row of a project being removed or gone is
 /// left out.
 pub fn write(c: &Connection, rows: &[(Key, Count)]) -> rusqlite::Result<()> {
-    let mut add = c.prepare_cached(
+    add(c, rows, "")
+}
+
+/// Adds the counts of metric drop rules to `drop_daily`, as [`write`]
+/// does, leaving out a rule removed since: removing a metric rule deletes
+/// its counts, and a count written after would live on without its rule,
+/// told apart from a log rule's by nothing.
+pub fn write_metric(c: &Connection, rows: &[(Key, Count)]) -> rusqlite::Result<()> {
+    add(
+        c,
+        rows,
+        " AND EXISTS (SELECT 1 FROM drop_rules WHERE id=?2 AND metric IS NOT NULL)",
+    )
+}
+
+fn add(c: &Connection, rows: &[(Key, Count)], only: &str) -> rusqlite::Result<()> {
+    let mut add = c.prepare_cached(&format!(
         "INSERT INTO drop_daily(day, rule_id, live, project_id, records, bytes)
-         SELECT ?1, ?2, ?3, id, ?5, ?6 FROM projects WHERE id=?4 AND id NOT IN (SELECT id FROM removed_projects)
+         SELECT ?1, ?2, ?3, id, ?5, ?6 FROM projects WHERE id=?4 AND id NOT IN (SELECT id FROM removed_projects){only}
          ON CONFLICT(day, rule_id, live) DO UPDATE
          SET records=records+excluded.records, bytes=bytes+excluded.bytes",
-    )?;
+    ))?;
     for (k, n) in rows {
         add.execute(params![
             k.day.to_string(),
@@ -75,6 +91,8 @@ pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
 
 /// Lines live rules dropped per project from the day `from` to the day
 /// `to`, both included, of one project or of all: `filtered` in usage.
+/// Points metric rules dropped are not lines: usage counts them from
+/// `metric_days.filtered`.
 pub fn filtered_between(
     c: &Connection,
     from: Date,
@@ -84,6 +102,7 @@ pub fn filtered_between(
     let mut q = c.prepare(
         "SELECT project_id, sum(records), sum(bytes) FROM drop_daily
          WHERE live=1 AND day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)
+           AND rule_id NOT IN (SELECT id FROM drop_rules WHERE metric IS NOT NULL)
          GROUP BY project_id",
     )?;
     let rows = q.query_map(params![from.to_string(), to.to_string(), project], |r| {

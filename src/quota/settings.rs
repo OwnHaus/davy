@@ -23,6 +23,34 @@ pub const DEFAULT_SPIKE_SPANS: u64 = 5_000;
 /// bytes a span measured in `docs/design.md` ("Disk").
 pub const DEFAULT_SPAN_QUOTA: u64 = 5_000_000;
 
+/// Metric points a second a project may send when its metric spike rate
+/// is the default, twice the span rate: a point costs a parse and an
+/// update in memory, and no row of its own (`docs/design.md`, "Quotas,
+/// spike protection and refusals" of "Metrics").
+pub const DEFAULT_SPIKE_METRICS: u64 = 10_000;
+
+/// Metric points a project may send a UTC day when neither it nor `davy
+/// serve --metric-quota-default` says otherwise, four times the span
+/// quota.
+pub const DEFAULT_METRIC_QUOTA: u64 = 20_000_000;
+
+/// The quotas of a project with the default: the server's span and
+/// metric quotas, `None` for none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Defaults {
+    pub spans: Option<u64>,
+    pub metrics: Option<u64>,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            spans: Some(DEFAULT_SPAN_QUOTA),
+            metrics: Some(DEFAULT_METRIC_QUOTA),
+        }
+    }
+}
+
 /// A project's spike rate of one signal, in the column `spike` or
 /// `spike_logs`: `NULL` for the default, `0` for off, or the rate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,8 +96,9 @@ impl Spike {
     }
 }
 
-/// A project's daily span quota, in the column `quota_spans`: `NULL` for
-/// the server's default, `0` for none, or the spans a day.
+/// A project's daily span or metric quota, in the column `quota_spans` or
+/// `quota_metrics`: `NULL` for the server's default, `0` for none, or the
+/// spans or points a day.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpanQuota {
     #[default]
@@ -130,6 +159,10 @@ pub struct Settings {
     pub spans: SpanQuota,
     /// Spans a second, by default [`DEFAULT_SPIKE_SPANS`].
     pub spike_spans: Spike,
+    /// Metric points a UTC day, by default the server's.
+    pub metrics: SpanQuota,
+    /// Metric points a second, by default [`DEFAULT_SPIKE_METRICS`].
+    pub spike_metrics: Spike,
     /// The share of traces kept, `None` for every span. Read with the
     /// quotas, so ingest has it in its [`super::Limits`], and set only by
     /// `davy project traces`: [`store`] leaves it as it is.
@@ -146,6 +179,8 @@ impl Default for Settings {
             spike_logs: Spike::Default,
             spans: SpanQuota::Default,
             spike_spans: Spike::Default,
+            metrics: SpanQuota::Default,
+            spike_metrics: Spike::Default,
             keep: None,
         }
     }
@@ -153,39 +188,59 @@ impl Default for Settings {
 
 impl Settings {
     /// The quota of the signal in place `i` of [`super::capped`], with
-    /// `span_default` the span quota of a project with the default: the
-    /// server's, which [`span_default`] reads outside it.
-    pub fn cap(&self, i: usize, span_default: Option<u64>) -> Option<u64> {
+    /// `defaults` the span and metric quotas of a project with the
+    /// default: the server's, which [`defaults`] reads outside it.
+    pub fn cap(&self, i: usize, defaults: Defaults) -> Option<u64> {
         match i {
             0 => self.errors,
             1 => self.logs,
-            2 => self.spans.quota(span_default),
+            2 => self.spans.quota(defaults.spans),
+            3 => self.metrics.quota(defaults.metrics),
             _ => None,
         }
     }
     /// The spike rate of the signal in place `i` of [`super::capped`]:
-    /// error events, log records or spans a second, `None` for none.
+    /// error events, log records, spans or metric points a second, `None`
+    /// for none.
     pub fn rate(&self, i: usize) -> Option<u64> {
         match i {
             0 => self.spike.rate(Some(DEFAULT_SPIKE)),
             1 => self.spike_logs.rate(None),
-            _ => self.spike_spans.rate(Some(DEFAULT_SPIKE_SPANS)),
+            2 => self.spike_spans.rate(Some(DEFAULT_SPIKE_SPANS)),
+            _ => self.spike_metrics.rate(Some(DEFAULT_SPIKE_METRICS)),
         }
     }
+    /// The spike setting of the signal in place `i` of [`super::capped`].
+    pub fn spike_of(&self, i: usize) -> Spike {
+        [
+            self.spike,
+            self.spike_logs,
+            self.spike_spans,
+            self.spike_metrics,
+        ][i]
+    }
     /// Whether a person set the project a daily quota. The default span
-    /// quota every project has is not one.
+    /// and metric quotas every project has are not one.
     pub fn has_quota(&self) -> bool {
-        self.errors.is_some() || self.logs.is_some() || matches!(self.spans, SpanQuota::Count(_))
+        self.errors.is_some()
+            || self.logs.is_some()
+            || matches!(self.spans, SpanQuota::Count(_))
+            || matches!(self.metrics, SpanQuota::Count(_))
     }
     /// Whether a person set the project a span setting other than the
     /// default.
     pub fn sets_spans(&self) -> bool {
         self.spans != SpanQuota::Default || self.spike_spans != Spike::Default
     }
+    /// Whether a person set the project a metric setting other than the
+    /// default.
+    pub fn sets_metrics(&self) -> bool {
+        self.metrics != SpanQuota::Default || self.spike_metrics != Spike::Default
+    }
 }
 
 const COLUMNS: &str = "id, quota_errors, quota_logs, quota_warn, spike, spike_logs, quota_spans,
-    spike_spans, traces_keep";
+    spike_spans, traces_keep, quota_metrics, spike_metrics";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Settings)> {
     let count = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok());
@@ -200,6 +255,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Settings)> {
             spans: SpanQuota::of_column(r.get(6)?),
             spike_spans: Spike::of_column(r.get(7)?),
             keep: Keep::of_column(r.get(8)?),
+            metrics: SpanQuota::of_column(r.get(9)?),
+            spike_metrics: Spike::of_column(r.get(10)?),
         },
     ))
 }
@@ -210,7 +267,8 @@ pub fn all(c: &Connection) -> Result<HashMap<i64, Settings>> {
         "SELECT {COLUMNS} FROM projects
          WHERE quota_errors IS NOT NULL OR quota_logs IS NOT NULL OR quota_warn<>80
             OR spike IS NOT NULL OR spike_logs IS NOT NULL
-            OR quota_spans IS NOT NULL OR spike_spans IS NOT NULL OR traces_keep IS NOT NULL"
+            OR quota_spans IS NOT NULL OR spike_spans IS NOT NULL OR traces_keep IS NOT NULL
+            OR quota_metrics IS NOT NULL OR spike_metrics IS NOT NULL"
     ))?;
     let rows = q.query_map([], row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -228,7 +286,8 @@ pub fn store(c: &Connection, project: i64, s: &Settings) -> Result<()> {
     let narrow = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     c.execute(
         "UPDATE projects SET quota_errors=?2, quota_logs=?3, quota_warn=?4, spike=?5,
-         spike_logs=?6, quota_spans=?7, spike_spans=?8 WHERE id=?1",
+         spike_logs=?6, quota_spans=?7, spike_spans=?8, quota_metrics=?9, spike_metrics=?10
+         WHERE id=?1",
         params![
             project,
             narrow(s.errors),
@@ -237,7 +296,9 @@ pub fn store(c: &Connection, project: i64, s: &Settings) -> Result<()> {
             s.spike.column(),
             s.spike_logs.column(),
             s.spans.column(),
-            s.spike_spans.column()
+            s.spike_spans.column(),
+            s.metrics.column(),
+            s.spike_metrics.column()
         ],
     )?;
     Ok(())
@@ -245,16 +306,29 @@ pub fn store(c: &Connection, project: i64, s: &Settings) -> Result<()> {
 
 /// The row of `server_defaults` that holds the default span quota.
 const SPAN_DEFAULT: &str = "span_quota";
+/// The row of `server_defaults` that holds the default metric quota.
+const METRIC_DEFAULT: &str = "metric_quota";
 
 /// Records `quota`, the default span quota `davy serve` started with,
 /// `None` for none, so [`span_default`] reads it in another process.
 /// `davy serve` calls it before its writers start.
 pub fn record_span_default(c: &Connection, quota: Option<u64>) -> Result<()> {
+    record(c, SPAN_DEFAULT, quota)
+}
+
+/// Records `quota`, the default metric quota `davy serve` started with,
+/// as [`record_span_default`] does. `davy serve` records it only with
+/// `--unstable-metrics`.
+pub fn record_metric_default(c: &Connection, quota: Option<u64>) -> Result<()> {
+    record(c, METRIC_DEFAULT, quota)
+}
+
+fn record(c: &Connection, name: &str, quota: Option<u64>) -> Result<()> {
     let quota = quota.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     c.execute(
         "INSERT INTO server_defaults(name, value) VALUES (?1, ?2)
          ON CONFLICT(name) DO UPDATE SET value=excluded.value",
-        params![SPAN_DEFAULT, quota],
+        params![name, quota],
     )?;
     Ok(())
 }
@@ -262,10 +336,23 @@ pub fn record_span_default(c: &Connection, quota: Option<u64>) -> Result<()> {
 /// The default span quota the last `davy serve` started with, `None` for
 /// none, and [`DEFAULT_SPAN_QUOTA`] before any server recorded one.
 pub fn span_default(c: &Connection) -> Result<Option<u64>> {
+    recorded(c, SPAN_DEFAULT, DEFAULT_SPAN_QUOTA)
+}
+
+/// The default span and metric quotas the last `davy serve` recorded,
+/// each its default before any server recorded one.
+pub fn defaults(c: &Connection) -> Result<Defaults> {
+    Ok(Defaults {
+        spans: span_default(c)?,
+        metrics: recorded(c, METRIC_DEFAULT, DEFAULT_METRIC_QUOTA)?,
+    })
+}
+
+fn recorded(c: &Connection, name: &str, default: u64) -> Result<Option<u64>> {
     let mut q = c.prepare_cached("SELECT value FROM server_defaults WHERE name=?1")?;
-    let mut rows = q.query([SPAN_DEFAULT])?;
+    let mut rows = q.query([name])?;
     Ok(match rows.next()? {
-        None => Some(DEFAULT_SPAN_QUOTA),
+        None => Some(default),
         Some(r) => r
             .get::<_, Option<i64>>(0)?
             .and_then(|n| u64::try_from(n).ok()),

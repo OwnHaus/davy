@@ -179,6 +179,7 @@ impl Report {
             let signals = Signal::ALL
                 .iter()
                 .zip(&p.counts)
+                .filter(|(s, _)| **s != Signal::Metrics || p.shows_metrics())
                 .map(|(s, n)| (s.name(), n));
             let rows = signals.chain([
                 ("logs_stored", &p.stored),
@@ -199,6 +200,10 @@ impl Report {
             let discarded = match p.discarded {
                 0 => String::new(),
                 n => format!(", discarded {n} error events received"),
+            };
+            let discarded = match p.metrics_filtered {
+                0 => discarded,
+                n => format!("{discarded}, drop rules dropped {n} metric points received"),
             };
             writeln!(
                 out,
@@ -225,14 +230,23 @@ impl Report {
 /// refused nothing today.
 fn limits(s: &Status) -> Option<String> {
     let set = s.settings;
-    let quiet = s.refused == [[0; 3]; 2] && s.requests == [0, 0] && s.busy == 0;
-    let spikes = [set.spike, set.spike_logs, set.spike_spans];
-    if !set.has_quota() && spikes == [Spike::Default; 3] && quiet && !s.shows_spans() {
+    let quiet = s.refused == [[0; 4]; 2] && s.requests == [0, 0] && s.busy == 0;
+    let spikes = [
+        set.spike,
+        set.spike_logs,
+        set.spike_spans,
+        set.spike_metrics,
+    ];
+    let hidden = !s.shows_spans() && !s.shows_metrics();
+    if !set.has_quota() && spikes == [Spike::Default; 4] && quiet && hidden {
         return None;
     }
     let mut shown = vec![(0, "errors"), (1, "logs")];
     if s.shows_spans() {
         shown.push((2, "spans"));
+    }
+    if s.shows_metrics() {
+        shown.push((3, "metrics"));
     }
     let mut parts: Vec<String> = shown
         .into_iter()
@@ -256,6 +270,9 @@ fn limits(s: &Status) -> Option<String> {
     if s.shows_spans() {
         parts.push(format!("spans {}", spike(2)));
     }
+    if s.shows_metrics() {
+        parts.push(format!("metrics {}", spike(3)));
+    }
     let [quota, spike] = s.refused.map(|r| r[0] + r[1]);
     parts.push(format!(
         "refused today {quota} over quota, {spike} over spike"
@@ -264,6 +281,11 @@ fn limits(s: &Status) -> Option<String> {
         && quota + spike > 0
     {
         parts.push(format!("spans {quota} over quota, {spike} over spike"));
+    }
+    if let [quota, spike] = s.refused.map(|r| r[3])
+        && quota + spike > 0
+    {
+        parts.push(format!("metrics {quota} over quota, {spike} over spike"));
     }
     if let [quota, spike] = s.requests
         && quota + spike > 0

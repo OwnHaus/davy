@@ -263,6 +263,7 @@ fn a_live_add_and_a_remove_leave_a_row_naming_the_rule_and_no_change_leaves_none
         pattern: None,
         level: None,
         message: Some(message.into()),
+        metric: None,
         service: None,
         keep: None,
         shadow,
@@ -324,6 +325,83 @@ fn a_live_add_and_a_remove_leave_a_row_naming_the_rule_and_no_change_leaves_none
                 r#"added live rule 3 for message contains "poll", drop all"#.into()
             ),
         ]
+    );
+    drop(c);
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+/// `--metric` adds a metric rule, alone and never for `*`, and what it
+/// counted is points.
+#[test]
+fn a_metric_rule_is_added_alone_and_counts_points() {
+    let data = on_disk("drop-metric");
+    let add = |metric: &str, message: Option<&str>| Drop::Add {
+        pattern: None,
+        level: None,
+        message: message.map(Into::into),
+        metric: Some(metric.into()),
+        service: Some("api".into()),
+        keep: None,
+        shadow: true,
+        any_level: false,
+        data: data.clone(),
+        project: "shop".into(),
+    };
+    let ran = |command| {
+        run(&mut Vec::new(), &mut Vec::new(), None, command)
+            .map_err(|e| e.to_string())
+            .err()
+    };
+    assert_eq!(
+        ran(add("jobs", Some("boom"))).as_deref(),
+        Some("name exactly one of pattern, level, message and metric")
+    );
+    assert!(ran(add("*", None)).is_some(), "every metric is refused");
+    assert_eq!(ran(add("jobs.*", None)), None);
+    let c = store::open_current(&data).unwrap();
+    let day = time::day_of(time::now_ms() * 1_000_000);
+    let key = Key {
+        day,
+        rule: 2,
+        live: false,
+        project: 1,
+    };
+    crate::drops::counts::write_metric(
+        &c,
+        &[(
+            key,
+            Count {
+                records: 5,
+                bytes: 250,
+            },
+        )],
+    )
+    .unwrap();
+    let lines: Vec<String> = list(&c, None, &data, time::now_ms())
+        .unwrap()
+        .iter()
+        .map(Listed::line)
+        .collect();
+    assert!(
+        lines[0].contains(": would drop 9 lines (900 B)"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains(": would drop 5 points (250 B)"),
+        "{}",
+        lines[1]
+    );
+    let live = Drop::Live {
+        rule_id: 2,
+        yes: false,
+        data: data.clone(),
+    };
+    assert_eq!(
+        ran(live).as_deref(),
+        Some(
+            "davy drop live asks before a rule drops points, and there is no terminal to ask on: add --yes to make rule 2 live"
+        )
     );
     drop(c);
     std::fs::remove_dir_all(&data).unwrap();

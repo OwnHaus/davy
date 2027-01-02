@@ -27,12 +27,12 @@ pub const LIST_DAYS: i64 = 7;
 /// `davy drop`.
 #[derive(clap::Subcommand)]
 pub enum Drop {
-    /// Adds a rule after the project's others. A live rule drops the lines
-    /// it names before they are stored, and the first live rule that
-    /// matches a line decides; `--shadow` drops nothing and counts what
-    /// the rule would drop. Name exactly one of --pattern, --level and
-    /// --message. Adding a rule that matches like one the project has
-    /// prints that one. Prints the rule as JSON.
+    /// Adds a rule after the project's others. A live rule drops what it
+    /// names before it is stored, and the first live rule that matches
+    /// decides; `--shadow` drops nothing and counts what the rule would
+    /// drop. Name exactly one of --pattern, --level and --message. Adding
+    /// a rule that matches like one the project has prints that one.
+    /// Prints the rule as JSON.
     Add {
         /// A pattern id from `davy usage --view savings` or `davy patterns`.
         #[arg(long)]
@@ -44,7 +44,14 @@ pub enum Drop {
         /// matches the whole message, each `*` any text.
         #[arg(long)]
         message: Option<String>,
-        /// Only lines of this service, exactly.
+        /// The points of this metric, or with one `*` at the end of the
+        /// metrics whose names begin so. `*` alone is refused, and so is
+        /// --keep. Hidden until metrics are open.
+        #[arg(long, hide = true)]
+        metric: Option<String>,
+        /// Only lines of this service, exactly. On a metric rule, points
+        /// whose `service.name` is this as `davy` stores it, scrubbed and
+        /// cut as the metric's attributes are.
         #[arg(long)]
         service: Option<String>,
         /// Keep this share of the lines, such as `1%`: the first, then one
@@ -93,7 +100,10 @@ pub enum Drop {
         #[arg(long)]
         data: PathBuf,
     },
-    /// Removes a rule. What it dropped stays counted in `davy usage`.
+    /// Removes a rule. The lines a log rule dropped stay counted in `davy
+    /// usage` until they are pruned; a metric rule's counts go with it,
+    /// and `davy usage` counts the points it dropped from the day's metric
+    /// counts.
     Remove {
         /// The ID that `davy drop list` prints.
         rule_id: i64,
@@ -132,6 +142,7 @@ impl Listed {
             Match::Pattern(id) => (Some(patterns::show(*id)), None, None),
             Match::Level(l) => (None, Some(l.as_str()), None),
             Match::Message(m) => (None, None, Some(m.as_str())),
+            Match::Metric(_) => (None, None, None),
         };
         let mut out = json!({
             "id": r.id,
@@ -152,6 +163,9 @@ impl Listed {
                 "would_drop": count(self.counted.would_drop),
             },
         });
+        if let Match::Metric(m) = &r.spec.matches {
+            out["metric"] = json!(m);
+        }
         if !r.live {
             out["make_live"] = json!(format!("a person can run: {}", self.live_command()));
         }
@@ -161,8 +175,9 @@ impl Listed {
     /// One line of `davy drop list`, the text from outside made printable.
     fn line(&self) -> String {
         let r = &self.rule;
+        let unit = unit(&r.spec);
         let counted =
-            |verb: &str, n: Count| format!("{verb} {} lines ({})", n.records, human(n.bytes));
+            |verb: &str, n: Count| format!("{verb} {} {unit} ({})", n.records, human(n.bytes));
         let counted = if r.live {
             counted("dropped", self.counted.dropped)
         } else {
@@ -200,6 +215,10 @@ pub fn describe(spec: &Spec) -> String {
         Match::Level(l) => format!("level {} and below", l.as_str()),
         Match::Message(m) if m.contains('*') => format!("message like {}", quoted(m)),
         Match::Message(m) => format!("message contains {}", quoted(m)),
+        Match::Metric(m) => match m.strip_suffix('*') {
+            Some(stem) => format!("metrics named {}*", quoted(stem)),
+            None => format!("metric {}", quoted(m)),
+        },
     };
     let service = spec
         .service
@@ -274,6 +293,7 @@ pub fn run(
             pattern,
             level,
             message,
+            metric,
             service,
             keep,
             shadow,
@@ -281,13 +301,19 @@ pub fn run(
             data,
             project,
         } => {
-            let mut spec = Spec::new(
-                pattern.as_deref(),
-                level.as_deref(),
-                message.as_deref(),
-                service.as_deref(),
-                keep.as_deref(),
-            )
+            let mut spec = match metric {
+                Some(_) if pattern.is_some() || level.is_some() || message.is_some() => {
+                    anyhow::bail!("name exactly one of pattern, level, message and metric")
+                }
+                Some(name) => Spec::metric(&name, service.as_deref(), keep.as_deref()),
+                None => Spec::new(
+                    pattern.as_deref(),
+                    level.as_deref(),
+                    message.as_deref(),
+                    service.as_deref(),
+                    keep.as_deref(),
+                ),
+            }
             .map_err(anyhow::Error::msg)?;
             if any_level && pattern.is_none() {
                 anyhow::bail!("--any-level is for a --pattern rule only");
@@ -415,8 +441,9 @@ fn confirm(err: &mut impl Write, answer: Option<&mut dyn BufRead>, rule: &Listed
     )?;
     writeln!(
         err,
-        "in the last {LIST_DAYS} days it would have dropped {} lines ({})",
+        "in the last {LIST_DAYS} days it would have dropped {} {} ({})",
         n.records,
+        unit(&r.spec),
         human(n.bytes)
     )?;
     if r.spec.hides_warnings() {
@@ -424,13 +451,15 @@ fn confirm(err: &mut impl Write, answer: Option<&mut dyn BufRead>, rule: &Listed
     }
     let Some(answer) = answer else {
         anyhow::bail!(
-            "davy drop live asks before a rule drops lines, and there is no terminal to ask on: add --yes to make rule {} live",
+            "davy drop live asks before a rule drops {}, and there is no terminal to ask on: add --yes to make rule {} live",
+            unit(&r.spec),
             r.id
         );
     };
     write!(
         err,
-        "make it live, so these lines are dropped from now on? [y/N] "
+        "make it live, so these {} are dropped from now on? [y/N] ",
+        unit(&r.spec)
     )?;
     err.flush()?;
     let mut line = String::new();
@@ -464,6 +493,15 @@ fn toggle(out: &mut impl Write, c: &Connection, id: i64, data: &Path, live: bool
         text::json(&one(c, id, data)?.json(false), false)?
     )?;
     Ok(())
+}
+
+/// What `spec` drops, counted: points for a metric rule, lines for the
+/// others.
+fn unit(spec: &Spec) -> &'static str {
+    match spec.matches {
+        Match::Metric(_) => "points",
+        _ => "lines",
+    }
 }
 
 fn print_list(out: &mut impl Write, rules: &[Listed], json: bool) -> Result<()> {

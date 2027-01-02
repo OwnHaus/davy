@@ -12,10 +12,10 @@ use std::{
 pub(super) const CREDENTIAL_MARKER: &str = "[Filtered: credential]";
 pub(super) const IP_MARKER: &str = "[Filtered: ip]";
 const PRIVATE_MARKER: &str = "[Filtered: private key]";
-/// What a string with more sensitive assignments than
-/// [`MAX_ASSIGNMENTS`] becomes, whole.
 /// What [`key_marker`] renames a key to.
 pub(super) const KEY_MARKERS: [&str; 4] = [CREDENTIAL_MARKER, super::EMAIL, IP_MARKER, super::CARD];
+/// What a string with more sensitive assignments than
+/// [`MAX_ASSIGNMENTS`] becomes, whole.
 pub(super) const TOO_MANY: &str = "[Filtered: too many assignments]";
 /// Sensitive assignments rewritten in one string. Past this a string is
 /// replaced whole, so its cost and growth stay bounded.
@@ -28,19 +28,25 @@ fn regex(pattern: &str) -> Regex {
         Err(error) => unreachable!("fixed scrub pattern: {error}"),
     }
 }
-static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
-    regex(concat!(
-        r"(?i)(?-u:\b)(?:[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|bearer\s+[a-z0-9._~+/=-]+|",
-        r"(?:gh[pousr]_|github_pat_)[a-z0-9_]+|",
-        r"sk-(?:ant-|proj-|svcacct-)?[a-z0-9_-]{16,}|",
-        r"(?:AKIA|ASIA)[A-Z0-9]{16}|(?:xox[baprs]|xapp)-[a-z0-9-]+|",
-        r"(?:sk|rk|pk)_(?:live|test)_[a-z0-9]+|",
-        r"(?-i:AIza)[0-9a-z_-]{35}|(?-i:glpat-)[0-9a-z_-]{20,}|(?-i:npm_)[a-z0-9]{36}|",
-        r"whsec_[a-z0-9+/=]{24,}|(?-i:SG)\.[a-z0-9_-]{16,}\.[a-z0-9_-]{16,}|",
-        r"eyJ[a-z0-9_-]+\.eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]*)?|",
-        r"eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+)"
-    ))
-});
+/// Credentials no release, version or host name looks like: a password in
+/// a URL, a bearer token, and tokens of a fixed prefix and shape.
+const SHAPED: &str = concat!(
+    r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|bearer\s+[a-z0-9._~+/=-]+|",
+    r"(?:gh[pousr]_|github_pat_)[a-z0-9_]+|",
+    r"sk-(?:ant-|proj-|svcacct-)[a-z0-9_-]{16,}|",
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}|(?:xox[baprs]|xapp)-[a-z0-9-]+|",
+    r"(?:sk|rk|pk)_(?:live|test)_[a-z0-9]+|",
+    r"(?-i:AIza)[0-9a-z_-]{35}|(?-i:glpat-)[0-9a-z_-]{20,}|(?-i:npm_)[a-z0-9]{36}|",
+    r"whsec_[a-z0-9+/=]{24,}|(?-i:SG)\.[a-z0-9_-]{16,}\.[a-z0-9_-]{16,}|",
+    r"eyJ[a-z0-9_-]+\.eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]*)?|",
+    r"eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+"
+);
+static CREDENTIAL: LazyLock<Regex> =
+    LazyLock::new(|| regex(&format!(r"(?i)(?-u:\b)(?:{SHAPED}|sk-[a-z0-9_-]{{16,}})")));
+/// [`CREDENTIAL`] without a bare `sk-` key, which a host such as
+/// `sk-prod-database-01` looks like.
+static SHAPED_CREDENTIAL: LazyLock<Regex> =
+    LazyLock::new(|| regex(&format!(r"(?i)(?-u:\b)(?:{SHAPED})")));
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)")
 });
@@ -68,9 +74,21 @@ fn assignment_key(matched: &str) -> &str {
     rest.strip_suffix('\\').unwrap_or(rest)
 }
 
+/// Whether an [`ASSIGN`] match ends in a colon, as in `key: value`.
+fn colon(matched: &str) -> bool {
+    let rest = matched.trim_end();
+    rest.ends_with(':')
+        || rest
+            .get(rest.len().saturating_sub(3)..)
+            .is_some_and(|end| end.eq_ignore_ascii_case("%3a"))
+}
+
 /// Rewrites `key=value` to `key=[Filtered: sensitive]` where the key is
-/// sensitive. False when the meter refused to pay.
-fn assignments(policy: &Policy, text: &mut String, meter: &mut Meter<'_>) -> bool {
+/// sensitive. A `strict` pass takes `key: value` only when the key is an
+/// operator's extra key, as `auth-service:1.4.2` is a release and
+/// `session:abc123` a host, not secrets. False when the meter refused to
+/// pay.
+fn assignments(policy: &Policy, text: &mut String, meter: &mut Meter<'_>, strict: bool) -> bool {
     if !text.contains(['=', ':']) && !text.contains("%3") {
         return true;
     }
@@ -81,7 +99,12 @@ fn assignments(policy: &Policy, text: &mut String, meter: &mut Meter<'_>) -> boo
             continue;
         }
         let key = assignment_key(found.as_str());
-        if !policy.sensitive_assignment(key) {
+        let sensitive = if strict && colon(found.as_str()) {
+            policy.extra_assignment(key)
+        } else {
+            policy.sensitive_assignment(key)
+        };
+        if !sensitive {
             continue;
         }
         count += 1;
@@ -150,12 +173,32 @@ pub(super) fn scrub(policy: &Policy, text: &mut String, meter: &mut Meter<'_>) -
 /// not the e-mail, IP address and card patterns that a release, an id or a
 /// slug can look like. False when the meter refused to pay.
 pub(super) fn field(policy: &Policy, text: &mut String, meter: &mut Meter<'_>) -> bool {
+    secrets(policy, text, meter, false)
+}
+
+/// Scrubs the value of a key the metric identity rule keeps as sent, a
+/// release or a host, of what no such value looks like: passwords in a
+/// URL, bearer tokens, private keys, tokens of a fixed prefix and shape,
+/// `key=value` under a sensitive key and `key: value` under an extra
+/// key. A host `sk-prod-database-01` and a release `auth-service:1.4.2`
+/// stay, so distinct ones stay distinct series. False when the meter
+/// refused to pay.
+pub(super) fn identity(policy: &Policy, text: &mut String, meter: &mut Meter<'_>) -> bool {
+    secrets(policy, text, meter, true)
+}
+
+fn secrets(policy: &Policy, text: &mut String, meter: &mut Meter<'_>, strict: bool) -> bool {
     let all = |_: &str, _: usize, _: usize| true;
     let keys = policy.keys || !policy.extra_keys.is_empty();
-    (!keys || assignments(policy, text, meter))
+    let credential = if strict {
+        &*SHAPED_CREDENTIAL
+    } else {
+        &*CREDENTIAL
+    };
+    (!keys || assignments(policy, text, meter, strict))
         && (!policy.credentials
             || (filtered(&PRIVATE, text, PRIVATE_MARKER, meter, all)
-                && filtered(&CREDENTIAL, text, CREDENTIAL_MARKER, meter, all)))
+                && filtered(credential, text, CREDENTIAL_MARKER, meter, all)))
 }
 
 fn ip_at(text: &str, start: usize, end: usize) -> bool {

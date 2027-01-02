@@ -99,19 +99,26 @@ pub async fn reload_every(c: Connection, book: Arc<Book>, default: u32, period: 
 }
 
 /// Adds what the book counted to `metric_days`: the series and names a
-/// project keeps are the most it kept, folds and refusals add up. A
+/// project keeps are the most it kept, the other counts add up. A
 /// project being removed or deleted since is skipped, so a flush after
 /// the removal sweep puts back no row it took.
 pub fn write_days(c: &Connection, days: &[(Date, i64, Day)]) -> Result<()> {
     let mut q = c.prepare_cached(
-        "INSERT INTO metric_days(day, project_id, series, names, overflow, refused)
-         SELECT ?1, id, ?3, ?4, ?5, ?6 FROM projects
+        "INSERT INTO metric_days(day, project_id, series, names, overflow, refused,
+           points, bytes, rows, skipped, baselines, filtered)
+         SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 FROM projects
          WHERE id=?2 AND id NOT IN (SELECT id FROM removed_projects)
          ON CONFLICT(day, project_id) DO UPDATE SET
            series=max(series, excluded.series),
            names=max(names, excluded.names),
            overflow=overflow + excluded.overflow,
-           refused=refused + excluded.refused",
+           refused=refused + excluded.refused,
+           points=points + excluded.points,
+           bytes=bytes + excluded.bytes,
+           rows=rows + excluded.rows,
+           skipped=skipped + excluded.skipped,
+           baselines=baselines + excluded.baselines,
+           filtered=filtered + excluded.filtered",
     )?;
     for (day, project, d) in days {
         let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
@@ -122,6 +129,12 @@ pub fn write_days(c: &Connection, days: &[(Date, i64, Day)]) -> Result<()> {
             n(d.names),
             n(d.overflow),
             n(d.refused),
+            n(d.points),
+            n(d.bytes),
+            n(d.rows),
+            n(d.skipped),
+            n(d.baselines),
+            n(d.filtered),
         ])?;
     }
     Ok(())

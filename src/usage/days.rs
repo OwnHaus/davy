@@ -310,14 +310,16 @@ fn stored(c: &Connection, grid: &mut Grid, table: &str, (first, last): (&str, &s
     Ok(())
 }
 
-/// Records of every signal, and the bytes of all but logs and spans, whose
-/// stored bytes `log_days` and `trace_days` count.
+/// Records of every signal but metrics, and the bytes of all but logs and
+/// spans, whose stored bytes `log_days` and `trace_days` count. Metrics
+/// are not on the page yet: a point's bytes are what it was sent as, not
+/// what it stores.
 fn accepted(c: &Connection, grid: &mut Grid, (first, last): (&str, &str)) -> Result<()> {
     let mut q = c.prepare(
         "SELECT day, project_id, signal, records, bytes FROM usage_daily
-         WHERE day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)",
+         WHERE day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3) AND signal<>?4",
     )?;
-    let mut rows = q.query((first, last, grid.only))?;
+    let mut rows = q.query((first, last, grid.only, Signal::Metrics.name()))?;
     while let Some(r) = rows.next()? {
         let (day, id, signal): (String, i64, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
         let spans = signal == Signal::Spans.name();
@@ -329,11 +331,13 @@ fn accepted(c: &Connection, grid: &mut Grid, (first, last): (&str, &str)) -> Res
     Ok(())
 }
 
-/// Lines live drop rules dropped, and error events of discarded issues.
+/// Lines live drop rules dropped, not points, and error events of
+/// discarded issues.
 fn lost(c: &Connection, grid: &mut Grid, first: &str, last: &str) -> Result<()> {
     let mut q = c.prepare(
         "SELECT day, project_id, records FROM drop_daily
-         WHERE live=1 AND day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)",
+         WHERE live=1 AND day>=?1 AND day<=?2 AND (?3 IS NULL OR project_id=?3)
+           AND rule_id NOT IN (SELECT id FROM drop_rules WHERE metric IS NOT NULL)",
     )?;
     let mut rows = q.query((first, last, grid.only))?;
     while let Some(r) = rows.next()? {
@@ -365,7 +369,10 @@ fn client_reports(c: &Connection, grid: &mut Grid, first_ms: i64, last_ms: i64) 
     while let Some(r) = rows.next()? {
         let (reason, category): (String, String) = (r.get(2)?, r.get(3)?);
         let own_transaction = category == "transaction" && reason.starts_with(OWN_PREFIX);
-        if NOT_ITEMS.contains(&category.as_str()) || own_transaction {
+        // Metrics are not on the page yet, so neither are the points Davy
+        // refused nor the points and bytes an SDK dropped.
+        let metric = category.starts_with("trace_metric");
+        if NOT_ITEMS.contains(&category.as_str()) || own_transaction || metric {
             continue;
         }
         let day = time::day_of(r.get::<_, i64>(0)?.saturating_mul(1_000_000)).to_string();

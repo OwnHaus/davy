@@ -2,10 +2,9 @@
 //! store. See "Wire protocol" and "What is taken" under "Metrics" in
 //! docs/design.md.
 
-use super::{
-    AttrValue, Exemplar, Invalid, Kind, Point, SeriesKey, Value, limits, sentry_attributes,
-};
-use crate::{envelope::Item, time};
+use super::series::HEAD;
+use super::{AttrValue, Exemplar, Invalid, Kind, Point, SeriesKey, Value, limits, sentry_scrubbed};
+use crate::{envelope::Item, scrub::Policy, time};
 use serde_json::{Map, Value as Json};
 
 /// The content type a `trace_metric` item must carry.
@@ -24,6 +23,16 @@ pub struct Parsed {
 /// not the length of `items`, or its payload is not an object with an
 /// `items` array. A bad metric inside a good item drops alone.
 pub fn parse(item: &Item<'_>, project_id: i64) -> Result<Parsed, Invalid> {
+    parse_scrubbed(item, project_id, None)
+}
+
+/// [`parse`] with the attribute values scrubbed by `policy`, the
+/// project's, before they become a series key.
+pub fn parse_scrubbed(
+    item: &Item<'_>,
+    project_id: i64,
+    policy: Option<&Policy>,
+) -> Result<Parsed, Invalid> {
     content_type(item)?;
     let items = match serde_json::from_slice(item.payload) {
         Ok(Json::Object(mut m)) => match m.remove("items") {
@@ -42,7 +51,7 @@ pub fn parse(item: &Item<'_>, project_id: i64) -> Result<Parsed, Invalid> {
     }
     let mut parsed = Parsed::default();
     for metric in items {
-        match point(metric, project_id) {
+        match point(metric, project_id, policy) {
             Ok(p) => parsed.points.push(p),
             Err(_) => parsed.invalid += 1,
         }
@@ -69,7 +78,7 @@ pub fn content_type(item: &Item<'_>) -> Result<(), Invalid> {
 /// limits. A span id that is not one is no span id. A trace id of 32
 /// zeros, which an SDK may send outside a trace, is taken with no
 /// exemplar.
-fn point(metric: Json, project_id: i64) -> Result<Point, Invalid> {
+fn point(metric: Json, project_id: i64, policy: Option<&Policy>) -> Result<Point, Invalid> {
     let Json::Object(mut m) = metric else {
         return Err(Invalid("metric is not an object".into()));
     };
@@ -106,7 +115,7 @@ fn point(metric: Json, project_id: i64) -> Result<Point, Invalid> {
         Some(Json::String(unit)) => unit,
         Some(_) => return Err(Invalid("metric unit is not a string".into())),
     };
-    let series = SeriesKey::new(name, kind, unit, sentry_attributes(attributes)?)?;
+    let series = SeriesKey::new(name, kind, unit, sentry_scrubbed(attributes, policy)?)?;
     Ok(Point {
         project_id,
         series,
@@ -164,8 +173,45 @@ fn attribute(value: &Json, kind: Option<&str>) -> Option<AttrValue> {
             Some(i) => AttrValue::Int(i),
             None => AttrValue::Double(n.as_f64()?),
         }),
-        (_, Json::String(s)) => Some(AttrValue::Str(s.clone())),
-        (_, Json::Array(_) | Json::Object(_)) => Some(AttrValue::Str(value.to_string())),
+        // Copied, and an array or an object written as text, only as far
+        // as scrubbing and masking read, so a value of 1 MiB is not
+        // copied whole.
+        (_, Json::String(s)) => Some(AttrValue::Str(super::series::head(s))),
+        (_, Json::Array(_) | Json::Object(_)) => Some(AttrValue::Str(json_head(value))),
+    }
+}
+
+/// The JSON text of `value` up to [`HEAD`] bytes, cut on a character
+/// boundary: the writer refuses what is past them, so writing stops
+/// there and a huge array is never written whole.
+fn json_head(value: &Json) -> String {
+    let mut out = Bounded(Vec::new());
+    // A refused write ends the text at the head, which is all it needs.
+    let _full = serde_json::to_writer(&mut out, value);
+    let bytes = out.0;
+    let valid = match std::str::from_utf8(&bytes) {
+        Ok(_) => bytes.len(),
+        Err(e) => e.valid_up_to(),
+    };
+    String::from_utf8_lossy(&bytes[..valid]).into_owned()
+}
+
+/// A writer of at most [`HEAD`] bytes, refusing a write once it is full.
+struct Bounded(Vec<u8>);
+
+impl std::io::Write for Bounded {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let room = HEAD.saturating_sub(self.0.len());
+        if room == 0 && !buf.is_empty() {
+            return Err(std::io::Error::other("the head is full"));
+        }
+        let n = buf.len().min(room);
+        self.0.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

@@ -274,6 +274,15 @@ impl Policy {
         self.sensitive_words(ascii, normalize(ascii, &mut out)) || self.sensitive_head(key, decode)
     }
 
+    /// Whether the key of an assignment in text is an operator's extra
+    /// key, which the identity rule's values lose in any form.
+    pub(super) fn extra_assignment(&self, key: &str) -> bool {
+        let decode = key.contains(['%', '+']);
+        let (mut folded, mut out) = ([0; FOLDED], [0; FOLDED]);
+        let ascii = ascii(key, decode, End::Tail, &mut folded);
+        self.extra_key(ascii, normalize(ascii, &mut out))
+    }
+
     /// Whether the start of a key longer than [`WINDOW`] bytes names a
     /// sensitive value. The start of a shorter key is in its tail.
     fn sensitive_head(&self, key: &str, decode: bool) -> bool {

@@ -13,6 +13,7 @@ use super::{
     AttrValue, Point, SeriesKey,
     series::{self, HashKey},
 };
+use crate::usage::Count;
 use inner::{Inner, Pending, Prepared};
 use jiff::civil::Date;
 pub use saved::{MAX_FILE, file};
@@ -141,15 +142,40 @@ pub fn parse_series(s: &str) -> Result<u32, String> {
         })
 }
 
-/// What the cap did to one project on one day, until the flusher stores
-/// it in `metric_days`: the series and names kept so far, and the points
-/// folded and refused since the last flush.
+/// What one project's metrics did on one day, until the flusher stores
+/// it in `metric_days`: the series and names kept so far, and since the
+/// last flush the points folded and refused by the cap, and the points
+/// and raw bytes received, the minute rows written, the points skipped
+/// and taken as baselines by the cumulative state, and the points live
+/// drop rules dropped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Day {
     pub series: u64,
     pub names: u64,
     pub overflow: u64,
     pub refused: u64,
+    pub points: u64,
+    pub bytes: u64,
+    pub rows: u64,
+    pub skipped: u64,
+    pub baselines: u64,
+    pub filtered: u64,
+}
+
+impl Day {
+    /// Adds the counts of `other`, and keeps the larger series and names.
+    fn add(&mut self, other: &Self) {
+        self.series = self.series.max(other.series);
+        self.names = self.names.max(other.names);
+        self.overflow += other.overflow;
+        self.refused += other.refused;
+        self.points += other.points;
+        self.bytes += other.bytes;
+        self.rows += other.rows;
+        self.skipped += other.skipped;
+        self.baselines += other.baselines;
+        self.filtered += other.filtered;
+    }
 }
 
 /// What a batch of one project met: the points folded and refused.
@@ -174,6 +200,9 @@ pub struct Book {
     /// The key of the sketches' bits, derived from `key`.
     sketch_key: [u8; 32],
     inner: Mutex<Inner>,
+    /// What metric drop rules dropped, or would drop, since the last
+    /// flush, which the usage flush brings to `drop_daily`.
+    drops: Mutex<HashMap<crate::drops::Key, Count>>,
 }
 
 /// The verdicts on a batch of one project, taken under the book's lock,
@@ -217,6 +246,7 @@ impl Book {
             sketch_key: blake3::derive_key("davy series book sketch", &key.raw()),
             key,
             inner: Mutex::new(inner),
+            drops: Mutex::default(),
         }
     }
 
@@ -405,12 +435,34 @@ impl Book {
     pub fn put_back(&self, days: Vec<(Date, i64, Day)>) {
         let mut inner = self.lock();
         for (day, project, d) in days {
-            let now = inner.days.entry((day, project)).or_default();
-            now.series = now.series.max(d.series);
-            now.names = now.names.max(d.names);
-            now.overflow += d.overflow;
-            now.refused += d.refused;
+            inner.days.entry((day, project)).or_default().add(&d);
         }
+    }
+
+    /// Adds `counts`, of points read, written or dropped rather than of
+    /// the cap, to `project` on `day`.
+    pub fn count(&self, day: Date, project: i64, counts: &Day) {
+        let mut inner = self.lock();
+        inner.days.entry((day, project)).or_default().add(counts);
+    }
+
+    /// Adds what metric drop rules counted in one request.
+    pub fn add_drops(&self, counts: HashMap<crate::drops::Key, Count>) {
+        if counts.is_empty() {
+            return;
+        }
+        let mut drops = self.drops.lock().unwrap_or_else(PoisonError::into_inner);
+        for (key, n) in counts {
+            drops.entry(key).or_default().add(n);
+        }
+    }
+
+    /// What metric drop rules counted since the last call, in order.
+    pub fn take_drops(&self) -> Vec<(crate::drops::Key, Count)> {
+        let taken = std::mem::take(&mut *self.drops.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut drops: Vec<_> = taken.into_iter().collect();
+        drops.sort_unstable_by_key(|(key, _)| *key);
+        drops
     }
 
     /// The series and the metrics `project` keeps today.
