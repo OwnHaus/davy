@@ -1,7 +1,7 @@
 //! Starts the writers, the background tasks and the HTTP server, and stops
 //! them in order on shutdown.
 
-use super::{App, Keys, body, router};
+use super::{App, Keys, body, metrics::start::SeriesBook as Book, router};
 use crate::status::cache::StatusCache;
 use crate::{
     alert,
@@ -195,7 +195,8 @@ fn tasks(
         crate::usage::IndexDays {
             logs: log_writer.log_days.clone(),
             traces: traces.days.clone(),
-            metrics: book.as_ref().map(|(book, _)| Arc::clone(book)),
+            metrics: book.0.as_ref().map(|(book, _)| Arc::clone(book)),
+            metric_marks: book.1.clone(),
         },
         sender.clone(),
         crate::usage::FLUSH_EVERY,
@@ -221,17 +222,13 @@ fn tasks(
     ))
 }
 
-/// The series book of metrics and the server's series cap, with
-/// `--unstable-metrics`.
-type Book = Option<(Arc<crate::metrics::cap::Book>, u32)>;
-
 /// The task that reads the series caps into the book, with
 /// `--unstable-metrics`, and one that ends at once without.
 fn metric_caps(
     data: &std::path::Path,
     book: Book,
 ) -> anyhow::Result<impl Future<Output = ()> + use<>> {
-    let task = match book {
+    let task = match book.0 {
         Some((book, default)) => Some(crate::metrics::cap_store::reload_every(
             store::open(data)?,
             book,
@@ -428,6 +425,10 @@ pub struct Options {
     /// The series cap of a project without its own, see
     /// `--metric-series`.
     pub metric_series: u32,
+    /// The metric retention of a project without one of its own, see
+    /// `--metric-retention-days`, kept also without `--unstable-metrics`
+    /// on a server that stored metrics once.
+    pub metric_days: crate::retention::Days,
     /// The metric quota of a project without one of its own, `None` for
     /// none, see `--metric-quota-default`.
     pub metric_quota_default: Option<u64>,
@@ -474,10 +475,7 @@ pub async fn serve(
     crate::drops::reload(&store::open(data)?, &log_writer.drops)?;
     let trace_writer = trace_writer(data, retention, writer.traces.clone())?;
     let mut app = app(data, &writer, &log_writer, &trace_writer)?;
-    let (metrics, metrics_stop) = metrics(data, &options)?;
-    let book = metrics_stop
-        .as_ref()
-        .map(|s| (s.book(), options.metric_series));
+    let (metrics, metrics_stop, book) = metrics(data, writer.metrics.clone(), &options)?;
     // Metric rules come from the set the log writer's judge reads, so a
     // reload reaches both at once.
     app.metrics = metrics.map(|m| m.with_drops(log_writer.drops.clone()));
@@ -525,7 +523,7 @@ pub async fn serve(
     // `--reach public` without the host's addresses, and systemd must not
     // hear READY from a server that then exits.
     crate::ready::notify()?;
-    if let Some(stop) = &metrics_stop {
+    if let Some(stop) = &metrics_stop.stop {
         stop.serving();
     }
     #[cfg(unix)]
@@ -619,17 +617,21 @@ fn trace_writer(
     TraceWriter::start(root, retention, remote)
 }
 
-/// Metrics and what stops them, with `--unstable-metrics`.
+/// Metrics on `data` by `options`, what stops them and their series book,
+/// with retention reading the projects' metric retention under `lock`.
 fn metrics(
     data: &std::path::Path,
+    lock: crate::retention::MetricLock,
     options: &Options,
-) -> anyhow::Result<(Option<super::Metrics>, Option<super::metrics::Stop>)> {
-    if !options.metrics {
-        return Ok((None, None));
-    }
-    let caps = crate::metrics::cap_store::caps(&store::open(data)?, Some(options.metric_series))?;
-    let (metrics, stop) = super::Metrics::start(data, caps)?;
-    Ok((Some(metrics), Some(stop)))
+) -> anyhow::Result<(Option<super::Metrics>, super::metrics::start::Running, Book)> {
+    let flags = super::metrics::start::Flags {
+        on: options.metrics,
+        series: options.metric_series,
+        days: options.metric_days,
+    };
+    let (metrics, running) = super::metrics::start::on_serve(data, lock, flags)?;
+    let book = running.book(options.metric_series);
+    Ok((metrics, running, book))
 }
 
 /// Stops the log and trace writers, then the writer, once the tasks and
@@ -641,14 +643,15 @@ fn metrics(
 async fn shut_down(
     log_writer: LogWriter,
     trace_writer: TraceWriter,
-    metrics: Option<super::metrics::Stop>,
+    metrics: super::metrics::start::Running,
     usage: &crate::usage::Counter,
     writer: store::Writer,
 ) -> anyhow::Result<()> {
     let log_days = crate::usage::IndexDays {
         logs: log_writer.log_days,
         traces: trace_writer.days,
-        metrics: metrics.as_ref().map(super::metrics::Stop::book),
+        metrics: metrics.stop.as_ref().map(super::metrics::Stop::book),
+        metric_marks: metrics.marks(),
     };
     if let Err(e) = crate::usage::flush(usage, &log_days, &writer.sender).await {
         crate::usage::warn_held(usage, "the counts since the last flush were not stored", &e);
@@ -656,7 +659,7 @@ async fn shut_down(
     drop(log_writer.queue);
     drop(trace_writer.queue);
     let traces_stopped = join([("trace writer", trace_writer.thread)]);
-    let metrics_stopped = metrics.map_or(Ok(()), super::metrics::Stop::finish);
+    let metrics_stopped = metrics.finish();
     let logs_stopped = join([("log writer", log_writer.thread)]);
     if let Err(e) = crate::usage::flush(usage, &log_days, &writer.sender).await {
         crate::usage::warn_held(usage, "the log writer's last counts were not stored", &e);

@@ -313,3 +313,68 @@ fn a_trace_pass_alone_does_not_forget_a_removed_project() {
     // No server stored spans here, so the state says nothing of them.
     assert_eq!(shown["left"].get("traces_cut"), None);
 }
+
+#[test]
+fn a_server_that_stored_metrics_waits_for_a_metric_pass() {
+    let s = Server::new("removal-metric-pass");
+    std::fs::create_dir_all(crate::metrics::writer::dir(&s.root)).unwrap();
+    s.remove("shop", true, None).unwrap();
+    s.sweep();
+    let tomorrow = time::day_of(time::now_ns()).tomorrow().unwrap();
+    testing::log_pass(&s.c, tomorrow);
+    testing::trace_pass(&s.c, tomorrow);
+    s.sweep();
+    let (shown, _) = s.remove("shop", true, None).unwrap();
+    assert_eq!(shown["state"], "removing");
+    assert_eq!(shown["left"]["metrics_cut"], false);
+    testing::metric_pass(&s.c, tomorrow);
+    s.sweep();
+    let (shown, _) = s.remove("shop", true, None).unwrap();
+    assert_eq!(
+        shown,
+        serde_json::json!({"id": 1, "project": "shop", "state": "removed"})
+    );
+}
+
+#[test]
+fn a_server_that_never_stored_metrics_has_none_to_cut() {
+    let s = Server::new("removal-no-metrics");
+    s.c.execute(
+        "INSERT INTO metric_days(day, project_id, refused) VALUES ('2026-12-01', 1, 4)",
+        [],
+    )
+    .unwrap();
+    s.remove("shop", true, None).unwrap();
+    let cut: (i64, i64) = s
+        .c
+        .query_row(
+            "SELECT r.metrics_cut, d.cut FROM removed_projects r, metric_days d WHERE r.id=1 AND d.project_id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(cut, (1, 1));
+}
+
+#[test]
+fn a_server_started_without_a_metric_directory_ends_the_wait_for_metrics() {
+    let s = Server::new("removal-metrics-gone");
+    let metrics = crate::metrics::writer::dir(&s.root);
+    std::fs::create_dir_all(&metrics).unwrap();
+    s.remove("shop", true, None).unwrap();
+    std::fs::remove_dir_all(&metrics).unwrap();
+    let cut = "SELECT metrics_cut FROM removed_projects WHERE id=1";
+    let cut = || -> i64 { s.c.query_row(cut, [], |r| r.get(0)).unwrap() };
+    assert_eq!(cut(), 0);
+    let lock = crate::retention::MetricLock::default();
+    let flags = crate::http::metrics::start::Flags {
+        on: false,
+        series: 0,
+        days: crate::retention::Days::new(400).unwrap(),
+    };
+    let (none, running) = crate::http::metrics::start::on_serve(&s.root, lock, flags).unwrap();
+    assert!(none.is_none());
+    running.finish().unwrap();
+    assert_eq!(cut(), 1);
+    assert!(!metrics.exists(), "a server without the flag makes none");
+}

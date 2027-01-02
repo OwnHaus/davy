@@ -267,28 +267,7 @@ enum Project {
     /// --trace-retention-days. With no setting it
     /// only prints them. A running server deletes what is older within a
     /// minute, and an issue goes with its last event.
-    Retention {
-        /// The project's slug.
-        slug: String,
-        #[arg(long)]
-        data: PathBuf,
-        /// Days of logs to keep, 1 to 36500, or `default` for the server's.
-        #[arg(long, value_parser = retention::Setting::parse)]
-        logs: Option<retention::Setting>,
-        /// Days of errors to keep, by when Davy received them: events,
-        /// their issues and user feedback. 1 to 36500, or `default`.
-        #[arg(long, value_parser = retention::Setting::parse)]
-        errors: Option<retention::Setting>,
-        /// Days of spans to keep, by when they ended, 1 to 36500, or
-        /// `default`.
-        #[arg(long, value_parser = retention::Setting::parse)]
-        traces: Option<retention::Setting>,
-        /// The server's --max-error-retention-days, if it has one. The
-        /// output then adds errors_kept_days: the days the server keeps
-        /// the project's errors, null where it follows the server default.
-        #[arg(long)]
-        max_error_retention_days: Option<retention::Days>,
-    },
+    Retention(retention::cli::Args),
     /// Removes a project with its events, issues, user feedback, logs,
     /// spans, monitors, channels and counts. It shows what goes and asks
     /// first, or takes --yes. The project's DSN stops working at once,
@@ -437,67 +416,7 @@ fn run_project(out: &mut impl Write, command: Project) -> anyhow::Result<()> {
             };
             writeln!(out, "{}", create_project(&data, &slug, &public_url)?)?;
         }
-        Project::Retention {
-            slug,
-            data,
-            logs,
-            errors,
-            traces,
-            max_error_retention_days,
-        } => {
-            let c = store::open(&data)?;
-            let change = retention::Change {
-                project: slug,
-                logs_days: logs,
-                errors_days: errors,
-                traces_days: traces,
-            };
-            let stored = if logs.is_none() && errors.is_none() && traces.is_none() {
-                retention::stored(&c, &change.project)?
-                    .ok_or_else(|| retention::unknown(&change.project))
-            } else {
-                // A server's log and trace writers may be deleting by the
-                // settings this replaces, so the change waits for them.
-                let lock = |dir: &Path| {
-                    retention::Lock::default()
-                        .with_dir(dir)
-                        .waiting(retention::CLI_WAIT)
-                };
-                let spans = traces::store::dir(&data);
-                let trace_dir = traces::store::lock_dir(&spans);
-                let data_lock = lock(&data);
-                let _held = data_lock.hold_all()?;
-                // Only the trace writer takes the trace retention lock, and
-                // only on a trace directory: without one no cut runs by the
-                // setting this replaces. One a 0.5.x server or a restore
-                // left has no lock directory yet, made here as the writer
-                // makes it.
-                let trace_lock = lock(&trace_dir);
-                let _traces = (traces.is_some() && spans.is_dir())
-                    .then(|| {
-                        std::fs::create_dir_all(&trace_dir)?;
-                        trace_lock.hold_all()
-                    })
-                    .transpose()?;
-                let what = ledger::describe::retention(&change);
-                let entry = ledger::Entry::of(ledger::Who::Cli, "set_retention", what);
-                ledger::recorded(&c, entry, |c| {
-                    retention::set(c, &change, retention::By::Person)
-                })?
-            };
-            let stored = stored.map_err(anyhow::Error::msg)?;
-            let mut shown = serde_json::json!({
-                "project": change.project,
-                "logs_days": stored.logs_days,
-                "errors_days": stored.errors_days,
-                "traces_days": stored.traces_days,
-            });
-            if let Some(max) = max_error_retention_days {
-                shown["errors_kept_days"] =
-                    serde_json::json!(stored.errors_days.map(|d| d.min(max)));
-            }
-            writeln!(out, "{shown}")?;
-        }
+        Project::Retention(args) => retention::cli::run(out, &args)?,
     }
     Ok(())
 }

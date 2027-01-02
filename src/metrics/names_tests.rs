@@ -1,5 +1,6 @@
 //! `metric_names` over literal series documents: the list, `match`,
-//! one name's keys, `until`, the 400-day reach, `shared` and the budget.
+//! one name's keys, `until`, the reach of the retention, `shared` and the
+//! budget.
 
 use super::*;
 use crate::metrics::{
@@ -14,6 +15,7 @@ const M: i64 = MINUTE;
 fn q() -> NamesQuery {
     NamesQuery {
         project: PROJECT,
+        reach_days: 400,
         ..NamesQuery::default()
     }
 }
@@ -127,6 +129,15 @@ fn names_reach_back_400_days_and_no_further() {
     assert_eq!(n.from, DAY0 - 399 * DAY);
     let found: Vec<_> = listed(&n).into_iter().map(|m| m.0).collect();
     assert_eq!(found, ["kept"]);
+    // A project that keeps 30 days reaches back 30 days, today's included.
+    let mut seg = segment(&dir, NOW - 29 * DAY, 1);
+    id(&mut seg, &key("month", Kind::Gauge, "", &[]));
+    done(seg);
+    q.reach_days = 30;
+    let n = names(&dir, &q, NOW);
+    assert_eq!(n.from, DAY0 - 29 * DAY);
+    let found: Vec<_> = listed(&n).into_iter().map(|m| m.0).collect();
+    assert_eq!(found, ["month"]);
 }
 
 #[test]

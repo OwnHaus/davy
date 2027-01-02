@@ -20,6 +20,7 @@ fn pruning_the_counts_of_old_days_searches_each_table_by_its_key() {
         super::savings::searches::PRUNE_DAYS.to_owned(),
         super::stored::prune_sql("log_days"),
         super::stored::prune_sql("trace_days"),
+        super::stored::prune_sql("metric_days"),
         super::stored::PRUNE_STORE_DAYS.to_owned(),
     ];
     let steps: Vec<String> = sqls.iter().map(|sql| first_step(&c, sql)).collect();
@@ -32,6 +33,7 @@ fn pruning_the_counts_of_old_days_searches_each_table_by_its_key() {
             "SEARCH search_days USING PRIMARY KEY (day=? AND project_id=?)",
             "SEARCH log_days USING PRIMARY KEY (day=? AND project_id=?)",
             "SEARCH trace_days USING PRIMARY KEY (day=? AND project_id=?)",
+            "SEARCH metric_days USING PRIMARY KEY (day=? AND project_id=?)",
             "SEARCH store_days USING PRIMARY KEY (day=?)",
         ]
     );

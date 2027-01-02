@@ -354,7 +354,7 @@ async fn a_resolve_pagerduty_refuses_fails_for_good_and_lets_the_project_go() {
     let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     removal::sweep(&c, AT).unwrap();
     assert_eq!(count("SELECT count(*) FROM channels"), 0);
-    c.execute_batch("UPDATE removed_projects SET logs_cut=1, traces_cut=1")
+    c.execute_batch("UPDATE removed_projects SET logs_cut=1, traces_cut=1, metrics_cut=1")
         .unwrap();
     assert!(removal::forget(&c, AT).unwrap());
     assert_eq!(count("SELECT count(*) FROM projects WHERE id=1"), 0);

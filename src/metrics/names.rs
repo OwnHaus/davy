@@ -31,6 +31,9 @@ pub struct NamesQuery {
     pub name: Option<String>,
     pub since: Option<i64>,
     pub until: Option<i64>,
+    /// The days of metrics the project keeps, which a read never reaches
+    /// past.
+    pub reach_days: i64,
 }
 
 /// One metric: a name with a kind and a unit.
@@ -107,7 +110,7 @@ struct Read {
 /// Answers `q` at `now`, unix seconds, from the metric directory `root`,
 /// until `budget` passes.
 pub fn metric_names(root: &Path, q: &NamesQuery, now: i64, budget: &Budget) -> Result<Names> {
-    let (from, to) = read::range(q.since, q.until, DAY, now)?;
+    let (from, to) = read::range((q.since, q.until), DAY, now, q.reach_days)?;
     let hour = to.saturating_sub(HOUR).max(from);
     let mut r = Read::default();
     for day in read::days(root, from, to)? {

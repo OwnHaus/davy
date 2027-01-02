@@ -38,7 +38,7 @@ mod heartbeat;
 mod host;
 mod limit;
 mod logs;
-mod metrics;
+pub(crate) mod metrics;
 mod reading;
 mod sdk;
 mod serve;

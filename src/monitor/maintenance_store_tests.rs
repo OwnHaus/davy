@@ -426,7 +426,7 @@ fn removing_a_project_deletes_its_windows_and_its_monitors_rows() {
         windows::add(&c, ms(NOW), &new).unwrap().unwrap();
     }
     c.execute(
-        "INSERT INTO removed_projects(id,slug,removed_at,logs_cut,traces_cut) VALUES(?1,'api',0,1,1)",
+        "INSERT INTO removed_projects(id,slug,removed_at,logs_cut,traces_cut,metrics_cut) VALUES(?1,'api',0,1,1,1)",
         [api],
     )
     .unwrap();

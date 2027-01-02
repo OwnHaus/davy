@@ -47,6 +47,12 @@ const TRACES: Table = Table {
     cut: "traces_cut",
 };
 
+const METRICS: Table = Table {
+    days: "metric_days",
+    records: "points",
+    cut: "metrics_cut",
+};
+
 /// Applies `flush` in its order: each segment's counts, then its marks. A
 /// project being removed keeps its counts: they are the logs still on the
 /// disk, and its row waits until retention cut them. A project gone since
@@ -66,10 +72,32 @@ pub fn write(c: &Connection, flush: &Flush) -> rusqlite::Result<()> {
 /// [`write`] for spans, into `trace_days` and `traces_cut`. The trace
 /// writer counts no start and no drops.
 pub fn write_traces(c: &Connection, flush: &Flush) -> rusqlite::Result<()> {
-    write_to(c, flush, &TRACES)
+    write_to(c, flush, &TRACES).map(drop)
 }
 
-fn write_to(c: &Connection, flush: &Flush, t: &Table) -> rusqlite::Result<()> {
+/// [`write`] for metrics: the marks of what metric retention cut, into
+/// `metric_days` and `metrics_cut`. Their counts come from the series
+/// book, see src/metrics/cap_store.rs, so a flush of them holds no row.
+/// A day a project only had refused or dropped points holds nothing on
+/// the disk for retention to cut, so a [`Mark::Pass`] also marks every
+/// row of the projects it vouches for cut.
+/// The update runs only when a pass vouched for a project it had not
+/// vouched for yet: a removed project stores no more points, so its rows
+/// are all there by then, and a pass every minute scans no table.
+pub fn write_metrics(c: &Connection, flush: &Flush) -> rusqlite::Result<()> {
+    if write_to(c, flush, &METRICS)? > 0 {
+        c.execute(
+            "UPDATE metric_days SET cut=1 WHERE cut=0
+             AND project_id IN (SELECT id FROM removed_projects WHERE metrics_cut=1)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Applies `flush` to `t`, and gives how many removed projects its
+/// [`Mark::Pass`] marks vouched for.
+fn write_to(c: &Connection, flush: &Flush, t: &Table) -> rusqlite::Result<usize> {
     let (days, records) = (t.days, t.records);
     let mut add = c.prepare_cached(&format!(
         "INSERT INTO {days}(day, project_id, {records}, bytes)
@@ -77,6 +105,7 @@ fn write_to(c: &Connection, flush: &Flush, t: &Table) -> rusqlite::Result<()> {
          ON CONFLICT(day, project_id) DO UPDATE
          SET {records}={records}+excluded.{records}, bytes=bytes+excluded.bytes"
     ))?;
+    let mut vouched = 0;
     for s in &flush.segments {
         for r in &s.rows {
             add.execute((
@@ -87,10 +116,13 @@ fn write_to(c: &Connection, flush: &Flush, t: &Table) -> rusqlite::Result<()> {
             ))?;
         }
         for m in &s.marks {
-            mark(c, m, t)?;
+            let marked = mark(c, m, t)?;
+            if let Mark::Pass(_) = m {
+                vouched += marked;
+            }
         }
     }
-    Ok(())
+    Ok(vouched)
 }
 
 /// Sets `cut` on the rows `m` names. A cut row stays cut.
@@ -191,14 +223,15 @@ pub(super) const PRUNE_STORE_DAYS: &str = "DELETE FROM store_days WHERE day IN
 
 /// Deletes the rows of `log_days`, `trace_days` and `store_days` of days
 /// other than the [`KEEP_DAYS`] that end on the day of `at_ms`, at most
-/// [`PRUNE_ROWS`] of each, as [`super::prune`] does for `usage_daily`. A
-/// row of `log_days` or `trace_days` goes only once it is cut: its logs or
-/// spans may be kept longer than that.
+/// [`PRUNE_ROWS`] of each, as [`super::prune`] does for `usage_daily`, and
+/// of `metric_days` too. A row of `log_days`, `trace_days` or
+/// `metric_days` goes only once it is cut: its logs, spans or metrics may
+/// be kept longer than that.
 pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
     let today = time::day_of(at_ms.saturating_mul(1_000_000));
     if let Ok(cutoff) = today.checked_sub(KEEP_DAYS.days()) {
         let cutoff = cutoff.to_string();
-        for days in [LOGS.days, TRACES.days] {
+        for days in [LOGS.days, TRACES.days, METRICS.days] {
             c.execute(&prune_sql(days), (&cutoff, PRUNE_ROWS))?;
         }
         c.execute(PRUNE_STORE_DAYS, (&cutoff, PRUNE_ROWS))?;

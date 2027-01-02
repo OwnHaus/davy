@@ -125,6 +125,12 @@ pub struct Args {
     /// `--unstable-metrics`.
     #[arg(long, hide = true, value_name = "N", value_parser = crate::quota::cli::count)]
     pub metric_quota_default: Option<crate::quota::cli::Limit>,
+    /// Days of metrics a project keeps unless it has a setting of its own,
+    /// 1 to 36,500, with `--unstable-metrics`, and kept without it on a
+    /// server that stored metrics once. Minute rows go after 30 days or
+    /// these, whichever is shorter.
+    #[arg(long, hide = true, value_name = "N", default_value_t = retention::DEFAULT_METRIC_DAYS)]
+    pub metric_retention_days: u32,
 }
 
 /// What the server listens on and where it is reached.
@@ -219,6 +225,10 @@ fn retention_defaults(args: &Args) -> anyhow::Result<retention::Defaults> {
         max_errors: args.max_error_retention_days,
         hot_days: args.hot_days,
         traces: days("trace-retention-days", args.trace_retention_days)?,
+        metrics: args
+            .unstable_metrics
+            .then(|| days("metric-retention-days", args.metric_retention_days))
+            .transpose()?,
     })
 }
 
@@ -259,14 +269,14 @@ pub async fn run(args: Args, inherited: Option<std::net::TcpListener>) -> anyhow
         &settings.public_url,
         retention,
         secrets,
-        options(&args, settings.trusted_proxies),
+        options(&args, settings.trusted_proxies)?,
     )
     .await
 }
 
 /// How the server runs, from the flags and the proxies `resolve` settled.
-fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
-    http::Options {
+fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> anyhow::Result<http::Options> {
+    Ok(http::Options {
         self_report: !args.no_self_report,
         new_issues_per_hour: args.max_new_issues_per_hour,
         confirm_email_recipients: args.confirm_email_recipients,
@@ -277,10 +287,11 @@ fn options(args: &Args, trusted_proxies: Vec<ipnet::IpNet>) -> http::Options {
             .map_or(Some(crate::quota::DEFAULT_SPAN_QUOTA), |l| l.0),
         metrics: args.unstable_metrics,
         metric_series: args.metric_series,
+        metric_days: days("metric-retention-days", args.metric_retention_days)?,
         metric_quota_default: args
             .metric_quota_default
             .map_or(Some(crate::quota::DEFAULT_METRIC_QUOTA), |l| l.0),
-    }
+    })
 }
 
 /// Refuses a trace directory the server could not use, by its name and with

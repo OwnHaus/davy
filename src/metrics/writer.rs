@@ -9,10 +9,12 @@ use super::{
     HashKey,
     cumulative::Batch,
     minutes::{Limits, Refusals, State},
+    retention::Retention,
 };
 use crate::{
     beat::Beat,
     logs::LogLevel,
+    logs::store::{RETENTION_BUDGET, RETENTION_EVERY, RETENTION_RETRY},
     queue::{Inbox, Queue, QueueError, Weighed},
     self_report,
     text::size,
@@ -215,13 +217,25 @@ impl MetricWriter {
     }
 
     /// A writer that reads the free space with `volume` and the time with
-    /// `clock`.
+    /// `clock`, with no retention.
     pub fn start_on(
         root: PathBuf,
         key: HashKey,
         refusals: Refusals,
         volume: Volume,
         clock: Clock,
+    ) -> Result<Self> {
+        Self::spawn(root, key, refusals, (volume, clock), None)
+    }
+
+    /// [`MetricWriter::start_on`], running a pass of `retention`, when
+    /// there is one, every [`RETENTION_EVERY`].
+    pub fn spawn(
+        root: PathBuf,
+        key: HashKey,
+        refusals: Refusals,
+        (volume, clock): (Volume, Clock),
+        retention: Option<Retention>,
     ) -> Result<Self> {
         std::fs::create_dir_all(&root)?;
         let floor = Floor::default();
@@ -245,7 +259,7 @@ impl MetricWriter {
                 beat: &shared,
                 serving: &told,
             };
-            turn.run(state)
+            turn.run(state, retention)
         });
         Ok(Self {
             queue,
@@ -270,8 +284,9 @@ impl Turn<'_> {
     /// Until the queue closes: reads the free space, takes batches, and
     /// writes what closed. Then stops cleanly, and says whether its last
     /// commit landed.
-    fn run(&self, mut state: State) -> bool {
+    fn run(&self, mut state: State, mut retention: Option<Retention>) -> bool {
         let (floor, volume, root) = self.floor;
+        let mut schedule = Schedule::new();
         let mut next_tick = Instant::now() + TICK_EVERY;
         let mut next_floor = Instant::now() + CHECK_EVERY;
         let mut serving = None;
@@ -306,6 +321,9 @@ impl Turn<'_> {
                 let ticked = state.tick_on(self.refusals, &**self.clock);
                 self.wrote(ticked, "commit");
                 next_tick = Instant::now() + TICK_EVERY;
+                if let Some(retention) = &mut retention {
+                    schedule.tick(retention, root, (self.clock)());
+                }
             }
         }
         let stopped = state.stop(self.refusals, (self.clock)());
@@ -320,6 +338,52 @@ impl Turn<'_> {
             Err(_) => self.beat.failed_write(),
         }
         report(LogLevel::Error, what, r);
+    }
+}
+
+/// When retention runs next, and how long it waits after a failure.
+pub(super) struct Schedule {
+    next: Instant,
+    retry: Duration,
+}
+
+impl Schedule {
+    /// A schedule whose first pass is due now.
+    pub(super) fn new() -> Self {
+        Self {
+            next: Instant::now(),
+            retry: RETENTION_RETRY,
+        }
+    }
+
+    /// Runs a pass of `retention` over `root` at `now` when one is due,
+    /// at a tick, so no minute is being written. A clean pass vouches for
+    /// the projects removed before it.
+    pub(super) fn tick(&mut self, retention: &mut Retention, root: &Path, now: i64) {
+        if Instant::now() < self.next {
+            return;
+        }
+        let pass = retention.pass(root, &[], now, RETENTION_BUDGET);
+        // A pass cut short by its budget, or by a day that failed, goes
+        // on soon; one that could not read the settings backs off.
+        let wait = if let Ok(clean) = &pass {
+            self.retry = RETENTION_RETRY;
+            if *clean {
+                RETENTION_EVERY
+            } else {
+                RETENTION_RETRY
+            }
+        } else {
+            let wait = self.retry;
+            self.retry = (self.retry * 2).min(RETENTION_EVERY);
+            wait
+        };
+        self.next = Instant::now() + wait;
+        match pass {
+            Ok(true) => retention.vouch(now),
+            Ok(false) => {}
+            Err(e) => report(LogLevel::Warn, "retention", Err(e)),
+        }
     }
 }
 

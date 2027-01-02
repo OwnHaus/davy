@@ -343,17 +343,18 @@ impl Drop for Alive {
 }
 
 /// The days with a directory under the metric directory `root`, in order.
+/// Only a directory counts, as for logs: a symlink or a file named like a
+/// day is a stray, which the doctor names and nothing reads or deletes.
 pub fn on_disk(root: &Path) -> Result<Vec<Date>> {
+    use crate::logs::store::day_dirs::{Entry, entry};
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", root.display())),
     };
     let mut days = Vec::new();
-    for entry in entries {
-        let name = entry?.file_name();
-        let day = name.to_str().and_then(|n| n.parse::<Date>().ok());
-        if let Some(day) = day.filter(|d| d.to_string() == name.to_string_lossy()) {
+    for e in entries {
+        if let Entry::Day(day) = entry(&e?) {
             days.push(day);
         }
     }

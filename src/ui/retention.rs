@@ -52,6 +52,12 @@ async fn change(
     let bytes = body::read_small(body, MAX_BODY, super::account::BODY_TIMEOUT).await?;
     let change: Change = serde_json::from_slice(&bytes).map_err(|e| Refusal::bad(e.to_string()))?;
     change.check().map_err(Refusal::bad)?;
+    // As the MCP tool refuses it: the setting would read as kept.
+    if change.metrics_days.is_some() && s.defaults.metrics.is_none() {
+        return Err(Refusal::bad(
+            "metrics_days: this server does not take metrics",
+        ));
+    }
     let slug = change.project.clone();
     let unknown = retention::unknown(&slug);
     let what = crate::ledger::describe::retention(&change);

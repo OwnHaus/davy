@@ -4,26 +4,32 @@ const NOW: i64 = 1_795_132_800 + 12 * HOUR;
 
 #[test]
 fn a_range_stays_within_the_reach_and_now() {
-    let reach = reach_start(NOW);
-    assert_eq!(range(None, None, HOUR, NOW).unwrap(), (NOW - HOUR, NOW));
+    let reach = reach_start(NOW, 400);
     assert_eq!(
-        range(Some(i64::MIN), Some(i64::MAX), HOUR, NOW).unwrap(),
+        range((None, None), HOUR, NOW, 400).unwrap(),
+        (NOW - HOUR, NOW)
+    );
+    assert_eq!(
+        range((Some(i64::MIN), Some(i64::MAX)), HOUR, NOW, 400).unwrap(),
         (reach, NOW)
     );
     assert_eq!(
-        range(None, Some(i64::MIN), DAY, NOW).unwrap(),
+        range((None, Some(i64::MIN)), DAY, NOW, 400).unwrap(),
         (reach, reach)
     );
-    assert_eq!(range(Some(i64::MAX), None, DAY, NOW).unwrap(), (NOW, NOW));
     assert_eq!(
-        range(Some(NOW + DAY), Some(NOW + 2 * DAY), HOUR, NOW).unwrap(),
+        range((Some(i64::MAX), None), DAY, NOW, 400).unwrap(),
+        (NOW, NOW)
+    );
+    assert_eq!(
+        range((Some(NOW + DAY), Some(NOW + 2 * DAY)), HOUR, NOW, 400).unwrap(),
         (NOW, NOW)
     );
 }
 
 #[test]
 fn an_inverted_range_is_refused() {
-    let e = range(Some(NOW), Some(NOW - 1), HOUR, NOW).unwrap_err();
+    let e = range((Some(NOW), Some(NOW - 1)), HOUR, NOW, 400).unwrap_err();
     let refused = e.downcast::<Refused>().unwrap();
     assert_eq!(
         refused.to_string(),

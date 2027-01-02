@@ -2,7 +2,11 @@
 //! batches, from two queues.
 
 use super::{Job, NewIssues, Outcome, Sender, UI_QUEUE, Write, apply, latest::Latest};
-use crate::{beat::Beat, retention::TraceLock, time};
+use crate::{
+    beat::Beat,
+    retention::{MetricLock, TraceLock},
+    time,
+};
 use anyhow::Result;
 use crossbeam_channel::{Receiver, TrySendError, select_biased};
 use rusqlite::{Connection, TransactionBehavior};
@@ -11,15 +15,14 @@ use tokio::sync::oneshot;
 
 const QUEUE_FULL_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 const BATCH: usize = 64;
-/// How soon the writer tries again a change of `traces_days` a trace
-/// retention cut held up: the writer's next tick.
+/// How soon the writer tries again a change of `traces_days` or
+/// `metrics_days` a retention cut held up: the writer's next tick.
 const DEFERRED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Runs `batch`: every job in one transaction, but each [`Job::Usage`],
-/// [`Job::LogDays`], [`Job::TraceDays`], [`Job::MetricDays`], [`Job::MetricDrops`], [`Job::Search`], [`Job::Quota`],
-/// [`Job::Rules`] and
-/// [`Job::Forget`] in
-/// one of its own, so counting and search history can neither roll back
+/// [`Job::LogDays`], [`Job::TraceDays`], [`Job::MetricDays`],
+/// [`Job::MetricDrops`], [`Job::MetricMarks`], [`Job::Search`],
+/// [`Job::Quota`], [`Job::Rules`] and [`Job::Forget`] in one of its own, so counting and search history can neither roll back
 /// ingest nor be rolled back with it, and the slow checks of deleting a
 /// project's row do not keep ingest uncommitted.
 /// A database failure fails every job of its transaction, a problem with
@@ -34,6 +37,7 @@ fn write(c: &mut Connection, batch: &[Write], issues: &mut NewIssues, beat: &Bea
                 | Job::TraceDays(_)
                 | Job::MetricDays(_)
                 | Job::MetricDrops(_)
+                | Job::MetricMarks(_)
                 | Job::Search { .. }
                 | Job::Quota(_)
                 | Job::Rules(_)
@@ -129,6 +133,9 @@ pub struct Writer {
     /// Held while a batch that changes `traces_days` is written, taken
     /// only when it is free.
     pub traces: TraceLock,
+    /// Held while a batch that changes `metrics_days` is written, taken
+    /// only when it is free.
+    pub metrics: MetricLock,
     /// Ends when every sender is dropped and gives the connection back.
     pub thread: thread::JoinHandle<Connection>,
     /// Whether the thread is alive, not stuck in a batch and its writes
@@ -148,13 +155,14 @@ impl Writer {
         let (ui, people) = crossbeam_channel::bounded::<Write>(UI_QUEUE);
         let retention = crate::retention::Lock::default();
         let traces = TraceLock::default();
-        let (settings, cuts) = (retention.clone(), traces.clone());
+        let metrics = MetricLock::default();
+        let (settings, cuts) = (retention.clone(), Cuts(traces.clone(), metrics.clone()));
         let beat = Beat::default();
         let shared = beat.clone();
         let thread = thread::spawn(move || {
             let _gone = shared.guard();
             let mut queues = Queues::new(people, ingest);
-            // Changes of `traces_days` a cut held up, with the retention
+            // Changes of `traces_days` or `metrics_days` a cut held up, with the retention
             // changes queued after them, oldest first.
             let mut deferred = Vec::new();
             let runner = Runner {
@@ -168,16 +176,17 @@ impl Writer {
                     .into_iter()
                     .chain(batch)
                     .collect();
-                // Held until the change is committed, so the trace writer
-                // reads either the old setting before it or the new one.
-                let (batch, cut) = take_traces(&cuts, batch, &mut deferred);
+                // Held until the change is committed, so the trace and the
+                // metric writers read either the old setting before it or
+                // the new one.
+                let (batch, cut) = cuts.take(batch, &mut deferred);
                 runner.run(&mut c, batch, &mut issues);
                 drop(cut);
             }
-            // The trace writer stops before this one, so this waits for
-            // no cut.
+            // The trace and metric writers stop before this one, so this
+            // waits for no cut.
             if !deferred.is_empty() {
-                let _cut = cuts.hold();
+                let _cut = (cuts.0.hold(), cuts.1.hold());
                 runner.run(&mut c, deferred, &mut issues);
             }
             c
@@ -187,6 +196,7 @@ impl Writer {
             ui,
             retention,
             traces,
+            metrics,
             thread,
             beat,
         })
@@ -223,33 +233,48 @@ impl Runner<'_> {
     }
 }
 
-/// Takes the trace writer's lock for a batch that changes `traces_days`,
-/// without waiting. While a cut holds it, each such change, and every
-/// retention change after the first of them, so the changes of a project
-/// keep their order, moves to `deferred`, and the rest of the batch goes
-/// on: error ingest never waits for a cut.
-fn take_traces<'a>(
-    traces: &'a TraceLock,
-    batch: Vec<Write>,
-    deferred: &mut Vec<Write>,
-) -> (Vec<Write>, Option<MutexGuard<'a, ()>>) {
-    if !batch.iter().any(|w| w.job.sets_trace_retention()) {
-        return (batch, None);
-    }
-    if let Some(held) = traces.try_hold() {
-        return (batch, Some(held));
-    }
-    let (mut go, mut waiting) = (Vec::new(), false);
-    for w in batch {
-        waiting |= w.job.sets_trace_retention();
-        if waiting && w.job.sets_retention() {
-            deferred.push(w);
-        } else {
-            go.push(w);
+/// The trace writer's lock and the metric writer's.
+struct Cuts(TraceLock, MetricLock);
+
+/// The locks [`Cuts::take`] took.
+type Taken<'a> = (Option<MutexGuard<'a, ()>>, Option<MutexGuard<'a, ()>>);
+
+impl Cuts {
+    /// Takes the trace writer's lock for a batch that changes
+    /// `traces_days`, and the metric writer's for one that changes
+    /// `metrics_days`, without waiting. While a cut holds one, each change
+    /// that needs it, and every retention change after the first of them,
+    /// so the changes of a project keep their order, moves to `deferred`,
+    /// and the rest of the batch goes on: error ingest never waits for a
+    /// cut.
+    fn take(&self, batch: Vec<Write>, deferred: &mut Vec<Write>) -> (Vec<Write>, Taken<'_>) {
+        let any = |f: fn(&Job) -> bool| batch.iter().any(|w| f(&w.job));
+        let traces = any(Job::sets_trace_retention)
+            .then(|| self.0.try_hold())
+            .flatten();
+        let metrics = any(Job::sets_metric_retention)
+            .then(|| self.1.try_hold())
+            .flatten();
+        let blocked = |job: &Job| {
+            (job.sets_trace_retention() && traces.is_none())
+                || (job.sets_metric_retention() && metrics.is_none())
+        };
+        if !batch.iter().any(|w| blocked(&w.job)) {
+            return (batch, (traces, metrics));
         }
+        let (mut go, mut waiting) = (Vec::new(), false);
+        for w in batch {
+            waiting |= blocked(&w.job);
+            if waiting && w.job.sets_retention() {
+                deferred.push(w);
+            } else {
+                go.push(w);
+            }
+        }
+        (go, (traces, metrics))
     }
-    (go, None)
 }
+
 /// The writer's two queues. A queue whose senders are all gone is replaced by
 /// one that never yields, and the writer stops when both are gone.
 struct Queues {

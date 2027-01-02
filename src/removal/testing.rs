@@ -184,7 +184,7 @@ pub fn seed(c: &Connection, id: i64) {
 /// Marks every log and span of project `id` cut, as retention does once
 /// their days passed, and full passes of both on a day after the removal.
 pub fn cut(c: &Connection, id: i64) {
-    for days in ["log_days", "trace_days"] {
+    for days in ["log_days", "trace_days", "metric_days"] {
         c.execute(
             &format!("UPDATE {days} SET cut=1 WHERE project_id=?1"),
             [id],
@@ -194,11 +194,12 @@ pub fn cut(c: &Connection, id: i64) {
     pass(c, time::day_of(time::now_ns()).tomorrow().unwrap());
 }
 
-/// Writes what the log and the trace writer queue after full retention
-/// passes that started on `day` and cut every day they had to.
+/// Writes what the log, the trace and the metric writer queue after full
+/// retention passes that started on `day` and cut every day they had to.
 pub fn pass(c: &Connection, day: jiff::civil::Date) {
     log_pass(c, day);
     trace_pass(c, day);
+    metric_pass(c, day);
 }
 
 /// [`pass`] of the log writer alone.
@@ -209,6 +210,11 @@ pub fn log_pass(c: &Connection, day: jiff::civil::Date) {
 /// [`pass`] of the trace writer alone.
 pub fn trace_pass(c: &Connection, day: jiff::civil::Date) {
     crate::usage::stored::write_traces(c, &passed(day)).unwrap();
+}
+
+/// [`pass`] of the metric writer alone.
+pub fn metric_pass(c: &Connection, day: jiff::civil::Date) {
+    crate::usage::stored::write_metrics(c, &passed(day)).unwrap();
 }
 
 fn passed(day: jiff::civil::Date) -> Flush {

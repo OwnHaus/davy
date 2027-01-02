@@ -1,7 +1,7 @@
 use super::*;
 use crate::{event::ErrorEvent, store};
 use serde_json::json;
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 #[test]
 fn a_lock_on_the_data_directory_waits_for_another_process_holding_it() {
@@ -87,6 +87,7 @@ fn change(project: &str, logs: Option<Setting>, errors: Option<Setting>) -> Chan
         logs_days: logs,
         errors_days: errors,
         traces_days: None,
+        metrics_days: None,
     }
 }
 
@@ -136,6 +137,7 @@ fn a_change_sets_only_the_settings_it_names() {
         logs_days,
         errors_days,
         traces_days: None,
+        metrics_days: None,
     };
     let set = |ch: Change| set(&c, &ch, By::Person).unwrap();
     assert_eq!(stored_of(&c, "api"), stored(None, None));
@@ -179,6 +181,7 @@ fn an_agent_may_only_keep_data_longer() {
         max_errors: None,
         hot_days: HotDays::default(),
         traces: Days::new(DEFAULT_TRACE_DAYS).unwrap(),
+        metrics: None,
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
     let days = |n| Some(Days::new(n).unwrap());
@@ -193,6 +196,7 @@ fn an_agent_may_only_keep_data_longer() {
             logs_days: days(90),
             errors_days: None,
             traces_days: None,
+            metrics_days: None,
         })
     );
     // Back to the default drops a setting of the project's own.
@@ -212,6 +216,7 @@ fn an_agent_may_only_keep_data_longer() {
             logs_days: days(90),
             errors_days: None,
             traces_days: None,
+            metrics_days: None,
         }
     );
     assert_eq!(
@@ -240,6 +245,7 @@ fn an_agent_cannot_return_a_projects_own_retention_to_the_default() {
         max_errors: None,
         hot_days: HotDays::default(),
         traces: Days::new(DEFAULT_TRACE_DAYS).unwrap(),
+        metrics: None,
     };
     let agent = |ch: Change| set(&c, &ch, By::Agent(defaults)).unwrap();
     let default = Setting::Default(ServerDefault::Default);
@@ -256,6 +262,7 @@ fn an_agent_cannot_return_a_projects_own_retention_to_the_default() {
         logs_days: days(7),
         errors_days: days(100),
         traces_days: None,
+        metrics_days: None,
     };
     assert_eq!(stored_of(&c, "api"), kept);
     // A project that follows the defaults may be told to follow them.
@@ -324,6 +331,7 @@ fn what_a_project_keeps_falls_back_to_the_server_default() {
         max_errors: None,
         hot_days: HotDays::default(),
         traces: Days::new(DEFAULT_TRACE_DAYS).unwrap(),
+        metrics: None,
     };
     let now = 1_000 * DAY_MS;
     let all = all(&c, defaults, now).unwrap();
@@ -527,4 +535,44 @@ fn a_trace_setting_is_kept_longer_only_by_an_agent() {
     assert_eq!(log_days(&c).unwrap(), HashMap::new());
     let shown = Retention::new("api".into(), stored_of(&c, "api"), with, 0).traces;
     assert_eq!((shown.days.get(), shown.server_default), (60, false));
+}
+
+#[test]
+fn a_metric_setting_is_kept_longer_only_by_an_agent() {
+    let c = memory();
+    store::create_project(&c, "api").unwrap();
+    let metrics = |n| Change {
+        metrics_days: Some(Setting::Days(n)),
+        ..change("api", None, None)
+    };
+    let with = Defaults {
+        metrics: Some(Days::new(90).unwrap()),
+        ..Defaults::default()
+    };
+    let agent = |ch: Change| set(&c, &ch, By::Agent(with)).unwrap();
+    assert_eq!(
+        agent(metrics(30)),
+        Err("an agent may only keep data longer: metrics are kept 90 days and 30 would delete what is older for good. A person shortens it with `davy project retention` or in the web UI".into())
+    );
+    assert_eq!(metric_days(&c).unwrap(), HashMap::new());
+    assert_eq!(
+        agent(metrics(120)),
+        Ok(Stored {
+            metrics_days: Some(Days::new(120).unwrap()),
+            ..Stored::default()
+        })
+    );
+    let api = store::project_by_slug(&c, "api").unwrap();
+    assert_eq!(
+        metric_days(&c).unwrap(),
+        HashMap::from([(api.cast_unsigned(), 120)])
+    );
+    // A person shortens it.
+    assert_eq!(
+        set(&c, &metrics(10), By::Person).unwrap(),
+        Ok(Stored {
+            metrics_days: Some(Days::new(10).unwrap()),
+            ..Stored::default()
+        })
+    );
 }

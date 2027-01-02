@@ -235,12 +235,14 @@ pub fn prune(c: &Connection, at_ms: i64) -> rusqlite::Result<()> {
 
 /// What the log writer and the trace writer stored and cut, until the
 /// flusher sends it, as `log_days` and `trace_days`, and the series book
-/// of metrics, whose days go to `metric_days`, with `--unstable-metrics`.
+/// of metrics, whose days go to `metric_days`, with the marks of what
+/// metric retention cut, with `--unstable-metrics`.
 #[derive(Clone, Default)]
 pub struct IndexDays {
     pub logs: LogDays,
     pub traces: LogDays,
     pub metrics: Option<Arc<crate::metrics::cap::Book>>,
+    pub metric_marks: LogDays,
 }
 
 impl From<LogDays> for IndexDays {
@@ -250,6 +252,7 @@ impl From<LogDays> for IndexDays {
             logs,
             traces: LogDays::default(),
             metrics: None,
+            metric_marks: LogDays::default(),
         }
     }
 }
@@ -364,6 +367,13 @@ async fn send(
                 return Err(e);
             }
             drops = rest;
+        }
+    }
+    // After the days, so a cut never lands before the count it cuts.
+    while let Some(flush) = log_days.metric_marks.take_up_to(MAX_ROWS) {
+        if let Err(e) = store::submit(sender, Job::MetricMarks(flush.clone())).await {
+            log_days.metric_marks.put_back(flush);
+            return Err(e);
         }
     }
     crate::quota::send(&counter.gate, sender).await

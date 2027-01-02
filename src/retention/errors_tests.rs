@@ -21,6 +21,7 @@ fn errors_of_api(errors: Setting) -> Change {
         logs_days: None,
         errors_days: Some(errors),
         traces_days: None,
+        metrics_days: None,
     }
 }
 

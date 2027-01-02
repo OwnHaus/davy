@@ -95,7 +95,7 @@ pub struct Size {
 /// retention has not cut yet, and why its row could not go, when it could
 /// not. `logs_cut` is set once the project is being removed: whether a full
 /// log retention pass cut every log of it, counted or not. `traces_cut` is
-/// the same for spans. `resolves` are the PagerDuty resolves that still
+/// the same for spans, and `metrics_cut` for metrics. `resolves` are the PagerDuty resolves that still
 /// wait on its channels, which keep them until then.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Left {
@@ -106,6 +106,8 @@ pub struct Left {
     pub logs_cut: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traces_cut: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics_cut: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stuck: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,7 +167,8 @@ pub fn run(
     )?;
     confirm(err, answer, args.yes, slug)?;
     let now = time::now_ms();
-    let lost = remove(&c, id, slug, now)?.map_err(anyhow::Error::msg)?;
+    let metrics = crate::metrics::writer::dir(&args.data).is_dir();
+    let lost = remove_as(&c, id, slug, now, metrics)?.map_err(anyhow::Error::msg)?;
     if let Some(line) = crate::alert::resolves::dropped(lost) {
         writeln!(err, "{line}")?;
     }
@@ -173,6 +176,37 @@ pub fn run(
         writeln!(err, "{}", resolves_line(&waiting))?;
     }
     print(out, id, slug, "removing", Some(&left))
+}
+
+/// Records that project `id` of a server that never stored a metric has
+/// none to cut: no metric retention runs there to say so, and its row
+/// would wait for one for good.
+fn no_metrics(c: &Connection, id: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE removed_projects SET metrics_cut=1 WHERE id=?1",
+        [id],
+    )?;
+    c.execute("UPDATE metric_days SET cut=1 WHERE project_id=?1", [id])?;
+    Ok(())
+}
+
+/// [`no_metrics`] for every project being removed, at the start of a
+/// server without a metric directory: one removed before this Davy kept
+/// metrics, or while another server's data directory held some, would
+/// wait for a metric retention pass that never runs.
+pub fn no_metrics_stored(c: &Connection) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE metric_days SET cut=1 WHERE cut=0
+         AND project_id IN (SELECT id FROM removed_projects WHERE metrics_cut=0)",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE removed_projects SET metrics_cut=1 WHERE metrics_cut=0",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// The slug for a terminal.
@@ -237,11 +271,11 @@ pub fn left(c: &Connection, data: &Path, id: i64, now: i64) -> Result<Left> {
             out.rows.insert(owned.table, n);
         }
     }
-    if let Some((stuck, cut, traces)) = c
+    if let Some((stuck, cut, traces, metrics)) = c
         .query_row(
-            "SELECT stuck, logs_cut, traces_cut FROM removed_projects WHERE id=?1",
+            "SELECT stuck, logs_cut, traces_cut, metrics_cut FROM removed_projects WHERE id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
     {
@@ -249,6 +283,9 @@ pub fn left(c: &Connection, data: &Path, id: i64, now: i64) -> Result<Left> {
         out.logs_cut = Some(cut);
         out.resolves = crate::alert::resolves::waiting(c, id, now)?;
         out.traces_cut = crate::traces::store::dir(data).is_dir().then_some(traces);
+        out.metrics_cut = crate::metrics::writer::dir(data)
+            .is_dir()
+            .then_some(metrics);
     }
     let cold: BTreeSet<Date> = crate::logs::store::cold::cold_days(&crate::logs::dir(data))?
         .into_iter()
@@ -312,6 +349,12 @@ fn show(err: &mut impl Write, head: &str, left: &Left) -> Result<()> {
         writeln!(
             err,
             "  spans: cut by the first full trace retention pass after the removal"
+        )?;
+    }
+    if left.metrics_cut == Some(false) {
+        writeln!(
+            err,
+            "  metrics: cut by a full metric retention pass three to four days after the removal"
         )?;
     }
     if let Some(waiting) = &left.resolves {
@@ -382,6 +425,19 @@ fn print(
 /// waits for [`sweep`], so the transaction stays small at any size. A project another run marked first leaves no
 /// row, and a project gone meanwhile is refused.
 pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<usize, String>> {
+    remove_as(c, id, slug, at_ms, true)
+}
+
+/// [`remove`] on a server whose data directory holds metrics when
+/// `metrics`. Without, the project has no metric to cut, which the same
+/// transaction records.
+pub fn remove_as(
+    c: &Connection,
+    id: i64,
+    slug: &str,
+    at_ms: i64,
+    metrics: bool,
+) -> Result<Result<usize, String>> {
     ledger::recorded_as(c, |tx| {
         let exists = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
@@ -398,6 +454,9 @@ pub fn remove(c: &Connection, id: i64, slug: &str, at_ms: i64) -> Result<Result<
             "INSERT INTO removed_projects(id, slug, removed_at) VALUES (?1, ?2, ?3)",
             params![id, slug, at_ms],
         )?;
+        if !metrics {
+            no_metrics(tx, id)?;
+        }
         // Its monitors' components show no data from now, and their times
         // leave the pages' `updated`.
         crate::status::store::project_changed(tx, id, at_ms)?;

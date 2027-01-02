@@ -185,3 +185,21 @@ async fn retention_shows_every_project_and_changes_one() {
         ]
     );
 }
+
+#[tokio::test]
+async fn retention_refuses_metrics_days_on_a_server_without_metrics() {
+    let s = ui();
+    store::create_project(&s.db, "shop").unwrap();
+    let cookie = s.person("ann@example.com", time::now_ms());
+    let body = json!({"project": "shop", "metrics_days": 30});
+    let r = s
+        .post("/ui/api/retention", &[("cookie", &cookie)], &body)
+        .await;
+    assert_eq!(
+        (r.status, r.body),
+        (
+            400,
+            json!({"error": "metrics_days: this server does not take metrics"})
+        )
+    );
+}

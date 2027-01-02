@@ -260,22 +260,29 @@ fn an_issue_left_without_events_goes_with_its_daily_counts() {
     assert_eq!(stuck, None);
 }
 
-/// Until metric retention marks `cut`, a removed project's metric days go
-/// with its other rows, whatever their `cut`, so the project is
-/// forgotten.
+/// A removed project's metric days wait for a full metric retention
+/// pass, which cuts them all, the days with nothing on the disk too, so
+/// the project is forgotten and no metric day of it is left.
 #[test]
-fn a_removed_project_with_metric_days_not_cut_is_forgotten() {
+fn a_removed_project_leaves_no_metric_day() {
     let c = store();
     c.execute_batch(
         "INSERT INTO metric_days(day, project_id, series, cut) VALUES ('2026-11-30', 1, 3, 0);
+         INSERT INTO metric_days(day, project_id, refused, cut) VALUES ('2026-12-01', 1, 9, 0);
          INSERT INTO metric_days(day, project_id, series, cut) VALUES ('2026-11-30', 2, 3, 0);",
     )
     .unwrap();
     super::super::remove(&c, 1, "shop", 1).unwrap().unwrap();
+    let tomorrow = time::day_of(0).tomorrow().unwrap();
+    crate::removal::testing::log_pass(&c, tomorrow);
+    crate::removal::testing::trace_pass(&c, tomorrow);
     sweep(&c, 1).unwrap();
-    pass(&c, time::day_of(0).tomorrow().unwrap());
-    assert!(forget(&c, 1).unwrap());
+    assert!(!forget(&c, 1).unwrap());
     let days = "SELECT count(*) FROM metric_days WHERE project_id=?1";
+    assert_eq!(number(&c, days, 1), 2);
+    crate::removal::testing::metric_pass(&c, tomorrow);
+    sweep(&c, 1).unwrap();
+    assert!(forget(&c, 1).unwrap());
     assert_eq!((number(&c, days, 1), number(&c, days, 2)), (0, 1));
     assert_eq!(
         number(&c, "SELECT count(*) FROM projects WHERE id=?1", 1),

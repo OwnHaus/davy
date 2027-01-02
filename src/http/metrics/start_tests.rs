@@ -367,3 +367,39 @@ fn a_save_replaces_the_file_whole_and_serving_removes_it() {
     drop(m);
     stop.finish().unwrap();
 }
+
+/// Writes an ended day of metrics `back` days before the fixture's day.
+fn old_day(root: &Path, back: i64) -> jiff::civil::Date {
+    use crate::metrics::{Kind, read::DAY, stats::fixture as f};
+    let at = f::DAY0 - back * DAY;
+    let mut seg = f::segment(root, at, 1);
+    f::hour(
+        &mut seg,
+        &f::key("old", Kind::Counter, "", &[]),
+        at,
+        &f::counter(1.0),
+    );
+    f::done(seg);
+    fs::write(store::ended_file(root, f::day(at), 1), b"").unwrap();
+    f::day(at)
+}
+
+#[test]
+fn a_restart_without_the_flag_keeps_the_metric_days_of_the_flag() {
+    let data = crate::test_support::scratch("metrics-cut-only-days");
+    let root = writer::dir(&data);
+    let kept = old_day(&root, 500);
+    let gone = old_day(&root, 900);
+    let flags = Flags {
+        on: false,
+        series: cap::DEFAULT_SERIES,
+        days: crate::retention::Days::new(800).unwrap(),
+    };
+    let lock = crate::retention::MetricLock::default();
+    let now = crate::metrics::stats::fixture::NOW * SECOND;
+    let (none, running) = on_serve_at(&data, lock, flags, clock(now)).unwrap();
+    assert!(none.is_none());
+    running.finish().unwrap();
+    assert!(root.join(kept.to_string()).is_dir(), "800 days keep it");
+    assert!(!root.join(gone.to_string()).exists(), "the pass ran");
+}

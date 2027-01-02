@@ -264,6 +264,7 @@ fn a_proof_from_before_a_lock_or_revoke_changes_nothing() {
             logs_days: Some(Setting::Days(1)),
             errors_days: None,
             traces_days: None,
+            metrics_days: None,
         };
         let refused = retention::set(&c, &shorter, By::Unlocked(proof, Defaults::default()));
         assert_eq!(

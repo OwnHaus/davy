@@ -160,6 +160,7 @@ pub fn query(name: &str, agg: Agg, since: i64, until: i64, step: Step) -> StatsQ
         until: Some(until),
         step,
         limit: None,
+        reach_days: 400,
     }
 }
 

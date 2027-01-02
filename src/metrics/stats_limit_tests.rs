@@ -82,7 +82,7 @@ fn an_inverted_range_is_refused_and_an_extreme_one_is_clamped() {
     for step in [Step::Whole, Step::Pick, Step::Every(DAY)] {
         let q = query("req", Agg::Sum, i64::MIN, i64::MAX, step);
         let s = stats(&dir, &q, AT);
-        assert!(s.from >= reach_start(AT) && s.to <= AT, "{step:?}");
+        assert!(s.from >= reach_start(AT, 400) && s.to <= AT, "{step:?}");
         let whole = (step == Step::Whole).then_some(5.0);
         assert_eq!(total(&s), whole, "a day step ends at midnight: {step:?}");
     }

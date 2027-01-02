@@ -79,6 +79,9 @@ pub struct StatsQuery {
     pub until: Option<i64>,
     pub step: Step,
     pub limit: Option<usize>,
+    /// The days of metrics the project keeps, which a read never reaches
+    /// past.
+    pub reach_days: i64,
 }
 
 /// A value of a step or of the whole range, and what it says when it is
@@ -159,11 +162,11 @@ type Picks = HashMap<u64, (u32, Pick)>;
 /// with [`read::Refused`].
 pub fn metric_stats(root: &Path, q: &StatsQuery, now: i64, budget: &Budget) -> Result<Stats> {
     check(q)?;
-    let (since, until) = read::range(q.since, q.until, HOUR, now)?;
+    let (since, until) = read::range((q.since, q.until), HOUR, now, q.reach_days)?;
     let end = closed_end(now);
     let carry = q.agg == Agg::Last && since < end && !hours_only(q, (since, until), now);
     let back = if carry { FRESH } else { 0 };
-    let lo = (since.div_euclid(MINUTE) * MINUTE - back).max(read::reach_start(now));
+    let lo = (since.div_euclid(MINUTE) * MINUTE - back).max(read::reach_start(now, q.reach_days));
     let hi = ceil(until, HOUR).min(end);
     let cat = budget.share(|b| Catalog::read(root, q, (lo, hi), b))?;
     let Some(metric) = cat.metric(q)? else {

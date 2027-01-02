@@ -48,11 +48,8 @@ const fn owned(table: &'static str, lead: Lead, key: &'static str) -> Owned {
 /// table with a `project_id` column, which a test checks. A row of
 /// `log_days` goes once retention cut its logs, so it stays while logs
 /// ingest counted for the project are on the disk, and a row of
-/// `trace_days` once retention cut its spans. A row of `metric_days`
-/// goes at once: until metric retention marks `cut` (step 9 of the
-/// metrics plan in docs/design.md, which puts back `AND t.cut=1` here and
-/// `r.metrics_cut=1` in `GONE`), none is ever cut, and waiting would keep
-/// a removed project forever. The triggers on `events`
+/// `trace_days` once retention cut its spans, and a row of `metric_days`
+/// once retention cut its metrics. The triggers on `events`
 /// empty `event_hourly` as the error sweep deletes the events, so its
 /// batches find nothing unless a row was left behind.
 pub(crate) const OWNED: [Owned; 21] = [
@@ -87,7 +84,10 @@ pub(crate) const OWNED: [Owned; 21] = [
         only: " AND t.cut=1",
         ..owned("trace_days", Lead::Day, "day, project_id")
     },
-    owned("metric_days", Lead::Day, "day, project_id"),
+    Owned {
+        only: " AND t.cut=1",
+        ..owned("metric_days", Lead::Day, "day, project_id")
+    },
     owned("discarded_daily", Lead::Day, "day, project_id"),
     owned("searches", Lead::Project, "rowid"),
     owned("search_days", Lead::Day, "day, project_id"),
@@ -179,10 +179,11 @@ const ISSUE: &str = "DELETE FROM issues WHERE id=?1";
 const FLOOR: &str = "INSERT INTO id_floor(name, id) VALUES ('issues', ?1)
      ON CONFLICT DO UPDATE SET id=max(id, excluded.id)";
 /// The projects being removed whose row may go: a full log retention pass
-/// cut their logs, a full trace retention pass cut their spans, and they
-/// did not get stuck since ?1.
+/// cut their logs, a full trace retention pass cut their spans, a full
+/// metric retention pass cut their metrics, and they did not get stuck
+/// since ?1.
 const GONE: &str = "SELECT r.id FROM removed_projects r JOIN projects p ON p.id=r.id
-     WHERE r.logs_cut=1 AND r.traces_cut=1 AND (r.stuck_at IS NULL OR r.stuck_at<=?1)
+     WHERE r.logs_cut=1 AND r.traces_cut=1 AND r.metrics_cut=1 AND (r.stuck_at IS NULL OR r.stuck_at<=?1)
      ORDER BY r.id";
 const FORGET: &str = "DELETE FROM projects WHERE id=?1";
 const UNSTUCK: &str = "UPDATE removed_projects SET stuck=NULL, stuck_at=NULL WHERE id=?1";

@@ -50,6 +50,7 @@ impl Server {
             max_errors: self.max_errors.or(r.max_errors),
             hot_days: self.hot_days,
             traces: self.traces.days(r.traces)?,
+            metrics: r.metrics,
         })
     }
 }

@@ -32,6 +32,7 @@ fn args(data: &Path, listen: Option<&str>, public_url: Option<&str>) -> Args {
         unstable_metrics: false,
         metric_series: crate::metrics::cap::DEFAULT_SERIES,
         metric_quota_default: None,
+        metric_retention_days: retention::DEFAULT_METRIC_DAYS,
     }
 }
 
@@ -318,7 +319,7 @@ fn reach_defaults_to_any_and_public_reaches_the_tasks() {
     let reach = |extra: &[&str]| {
         let base = ["serve", "--data", "/nowhere"];
         <Serve as clap::Parser>::try_parse_from(base.iter().chain(extra))
-            .map(|parsed| options(&parsed.args, vec![]).reach)
+            .map(|parsed| options(&parsed.args, vec![]).unwrap().reach)
     };
     assert_eq!(reach(&[]).unwrap(), crate::net::Reach::Any);
     assert_eq!(reach(&["--reach", "any"]).unwrap(), crate::net::Reach::Any);
@@ -341,7 +342,7 @@ fn options_carry_the_flags() {
     flags.confirm_email_recipients = true;
     flags.max_new_issues_per_hour = 7;
     flags.reach = crate::net::Reach::Public;
-    let options = options(&flags, vec![]);
+    let options = options(&flags, vec![]).unwrap();
     assert_eq!(
         (
             options.self_report,

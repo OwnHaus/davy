@@ -85,6 +85,7 @@ fn a_retention_change_waits_while_the_log_writer_deletes() {
         logs_days: Some(Setting::Days(2)),
         errors_days: None,
         traces_days: None,
+        metrics_days: None,
     };
     let (done, outcome) = oneshot::channel();
     let job = Job::SetRetention(change, By::Person);
@@ -127,6 +128,7 @@ fn errors_are_stored_while_a_trace_cut_holds_up_a_trace_retention_change() {
         logs_days: logs.map(Setting::Days),
         errors_days: None,
         traces_days: traces.map(Setting::Days),
+        metrics_days: None,
     };
     let traces = change(&writer, days(None, Some(3)));
     // Queued after it, so it waits too and the two keep their order.

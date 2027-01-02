@@ -98,6 +98,7 @@ async fn set_retention_refuses_an_agent_the_default_and_stores_none_of_the_chang
         logs_days: Some(Setting::Days(90)),
         errors_days: Some(Setting::Days(400)),
         traces_days: None,
+        metrics_days: None,
     };
     retention::set(&c, &own, By::Person).unwrap().unwrap();
     // Refused before the writer, so no job reaches it.

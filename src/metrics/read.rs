@@ -18,9 +18,6 @@ pub use open::{Matched, Opened, RowQuery, SeriesDoc, segments};
 
 /// A read's budget, as `span_stats` has.
 pub const BUDGET: Duration = Duration::from_secs(5);
-/// How far back a read reaches, in days: the hour rows' retention,
-/// which step 9 makes a setting.
-pub const REACH_DAYS: i64 = 400;
 /// The days of minute detail, today's included.
 pub const MINUTE_DAYS: i64 = 30;
 pub const MINUTE: i64 = 60;
@@ -145,9 +142,10 @@ pub fn closed_end(now: i64) -> i64 {
         .saturating_mul(MINUTE)
 }
 
-/// The first second a read reaches at `now`.
-pub fn reach_start(now: i64) -> i64 {
-    day_start(day_of(now)) - (REACH_DAYS - 1) * DAY
+/// The first second a read reaches at `now` of a project that keeps its
+/// metrics `days` days, today's included, as the retention cuts them.
+pub fn reach_start(now: i64, days: i64) -> i64 {
+    day_start(day_of(now)) - (days.max(1) - 1) * DAY
 }
 
 /// The first second of minute detail at `now`.
@@ -166,16 +164,21 @@ pub fn day_start(day: Date) -> i64 {
 }
 
 /// The range a call reads at `now`, `(since, until)`: `until` now when
-/// left out, `since` `back` seconds before it, both within the reach and
-/// not after now, so no later sum passes `i64`. Refused when `since` is
-/// after `until`.
-pub fn range(since: Option<i64>, until: Option<i64>, back: i64, now: i64) -> Result<(i64, i64)> {
+/// left out, `since` `back` seconds before it, both within the reach of
+/// `days` and not after now, so no later sum passes `i64`. Refused when
+/// `since` is after `until`.
+pub fn range(
+    (since, until): (Option<i64>, Option<i64>),
+    back: i64,
+    now: i64,
+    days: i64,
+) -> Result<(i64, i64)> {
     if let (Some(s), Some(u)) = (since, until)
         && s > u
     {
         return refuse(format!("since {s} is after until {u}"));
     }
-    let reach = reach_start(now);
+    let reach = reach_start(now, days);
     let until = until.unwrap_or(now).clamp(reach, now.max(reach));
     let since = since
         .unwrap_or(until.saturating_sub(back))

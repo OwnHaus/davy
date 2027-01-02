@@ -452,3 +452,52 @@ fn since_reads_from_its_first_day_on() {
         ]
     );
 }
+
+#[test]
+fn metric_days_are_pruned_after_400_days_once_cut() {
+    let c = memory();
+    c.execute_batch(
+        "INSERT INTO metric_days(day, project_id, series, cut) VALUES ('2025-10-19', 1, 3, 1);
+         INSERT INTO metric_days(day, project_id, series, cut) VALUES ('2025-10-19', 2, 3, 0);
+         INSERT INTO metric_days(day, project_id, series, cut) VALUES ('2025-10-20', 1, 3, 1);",
+    )
+    .unwrap();
+    prune(&c, NOV_23).unwrap();
+    let left = "SELECT group_concat(day || ':' || project_id) FROM metric_days";
+    let left: String = c.query_row(left, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, "2025-10-19:2,2025-10-20:1");
+}
+
+/// A flush of metric marks that holds only `marks`.
+fn marks(marks: Vec<Mark>) -> Flush {
+    Flush {
+        start: None,
+        drops: Vec::new(),
+        segments: vec![Segment {
+            rows: Vec::new(),
+            marks,
+        }],
+    }
+}
+
+#[test]
+fn a_metric_pass_cuts_the_days_of_the_projects_it_vouches_for_once() {
+    let c = memory();
+    removal::remove(&c, 2, "shop", NOV_23 - 5 * DAY_MS)
+        .unwrap()
+        .unwrap();
+    c.execute(
+        "INSERT INTO metric_days(day, project_id, refused) VALUES ('2026-11-17', 2, 4)",
+        [],
+    )
+    .unwrap();
+    let cut = "SELECT cut FROM metric_days WHERE project_id=2";
+    let pass = marks(vec![Mark::Pass(day("2026-11-23"))]);
+    write_metrics(&c, &pass).unwrap();
+    assert_eq!(number(&c, cut), 1);
+    // A pass that vouches for nobody new runs no update: it would scan
+    // the table every minute.
+    c.execute("UPDATE metric_days SET cut=0", []).unwrap();
+    write_metrics(&c, &pass).unwrap();
+    assert_eq!(number(&c, cut), 0);
+}

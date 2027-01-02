@@ -521,6 +521,7 @@ fn projects_start_where_the_one_that_keeps_errors_least_does() {
         logs_days: None,
         errors_days: Some(retention::Setting::Days(2)),
         traces_days: None,
+        metrics_days: None,
     };
     retention::set(&c, &change, retention::By::Person)
         .unwrap()

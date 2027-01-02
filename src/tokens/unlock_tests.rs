@@ -109,6 +109,7 @@ fn cut(c: &mut rusqlite::Connection, proof: Unlocked, days: u32) -> store::Outco
         logs_days: Some(Setting::Days(days)),
         errors_days: None,
         traces_days: None,
+        metrics_days: None,
     };
     let what = What {
         project: Some("api".into()),

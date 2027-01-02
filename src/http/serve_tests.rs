@@ -1,4 +1,5 @@
 use super::*;
+use crate::http::metrics::start::Running;
 use crate::logs::{LogLevel, LogRecord, LogSource};
 use crate::test_support::scratch;
 use crate::usage::{Count, Counter, Signal};
@@ -50,7 +51,7 @@ async fn counts_are_stored_while_a_writer_stops(name: &str, logs: bool) {
     usage.add(1, Signal::Logs, Count::new(1, 16));
     let stopping = tokio::spawn({
         let usage = usage.clone();
-        async move { shut_down(log_writer, trace_writer, None, &usage, writer).await }
+        async move { shut_down(log_writer, trace_writer, Running::default(), &usage, writer).await }
     });
     tokio::time::timeout(Duration::from_secs(30), async {
         while number(&c, "SELECT count(*) FROM usage_daily") == 0 {
@@ -348,6 +349,7 @@ fn a_server_without_spans_forgets_a_removed_project() {
         logs: logs::store::LogDays::default(),
         traces: trace_writer.days.clone(),
         metrics: None,
+        metric_marks: logs::store::LogDays::default(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -595,7 +597,7 @@ async fn every_server_evaluates_the_rules() {
             outbound,
             &public,
             &usage,
-            (&log_writer, &traces, status, None),
+            (&log_writer, &traces, status, Default::default()),
         )
         .unwrap();
         let (_, task) = tasks.iter().find(|(name, _)| *name == "rules").unwrap();
@@ -606,7 +608,7 @@ async fn every_server_evaluates_the_rules() {
         flusher.stop().await.unwrap();
         // The log and trace writers stop as `serve` stops them.
         let writer = store::Writer::start(store::open(&data).unwrap(), 8).unwrap();
-        shut_down(log_writer, traces, None, &usage, writer)
+        shut_down(log_writer, traces, Running::default(), &usage, writer)
             .await
             .unwrap();
         drop(c);

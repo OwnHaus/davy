@@ -398,6 +398,8 @@ pub enum Job {
     /// The points metric drop rules dropped, or would drop, per day,
     /// rule and project, see [`crate::drops::counts::write_metric`].
     MetricDrops(Vec<(crate::drops::Key, crate::usage::Count)>),
+    /// The pairs metric retention cut, as [`Job::TraceDays`] for spans.
+    MetricMarks(crate::logs::store::log_days::Flush),
     /// A log search a person or an agent ran at `at`, which the savings
     /// view reads, see src/usage/savings/searches.rs.
     Search {
@@ -456,6 +458,15 @@ impl Job {
         match self {
             Self::SetRetention(change, _) => change.traces_days.is_some(),
             Self::Recorded { job, .. } => job.sets_trace_retention(),
+            _ => false,
+        }
+    }
+    /// Whether the job changes `metrics_days`, so it waits for the metric
+    /// writer's lock, see [`crate::retention::MetricLock`].
+    pub fn sets_metric_retention(&self) -> bool {
+        match self {
+            Self::SetRetention(change, _) => change.metrics_days.is_some(),
+            Self::Recorded { job, .. } => job.sets_metric_retention(),
             _ => false,
         }
     }
@@ -602,6 +613,7 @@ fn run<'a>(
         Job::TraceDays(flush) => Ok(Ok(crate::usage::stored::write_traces(c, flush)?)),
         Job::MetricDays(days) => Ok(Ok(crate::metrics::cap_store::write_days(c, days)?)),
         Job::MetricDrops(rows) => Ok(Ok(crate::drops::counts::write_metric(c, rows)?)),
+        Job::MetricMarks(flush) => Ok(Ok(crate::usage::stored::write_metrics(c, flush)?)),
         Job::Search { at, search } => Ok(Ok(crate::usage::savings::searches::add(c, *at, search)?)),
         Job::Drop(change) => crate::drops::apply(c, change),
         Job::Quota(flush) => Ok(Ok(crate::quota::write(c, flush)?)),

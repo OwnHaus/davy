@@ -372,21 +372,21 @@ impl Tools {
     }
 
     #[tool(
-        description = "Keep a project's logs, errors or spans longer: each 1 to 36500 days, or \"default\" for the server's. A shorter retention deletes data for good, and \"default\" for a project with a retention of its own lets a lower default later delete what it keeps: either needs a token a person unlocked for destructive changes, and is refused otherwise and on Davy's own project; a person also makes either change with the CLI or the web UI. Returns, for logs, errors and traces, the days kept, whether they are the server default, and deletes_before: what is older goes within a minute and cannot be restored. When the server has a maximum for errors, errors also gives server_max, and the days kept never exceed it whatever the project set. Errors expire by when Davy received them; an issue whose events have all expired is deleted, and a later event of the same error opens a new issue. Spans expire by when they ended."
+        description = "Keep a project's logs, errors or spans longer: each 1 to 36500 days, or \"default\" for the server's. A shorter retention deletes data for good, and \"default\" for a project with a retention of its own lets a lower default later delete what it keeps: either needs a token a person unlocked for destructive changes, and is refused otherwise and on Davy's own project; a person also makes either change with the CLI or the web UI. Returns, for logs, errors and traces, the days kept, whether they are the server default, and deletes_before: what is older goes within a minute and cannot be restored. When the server has a maximum for errors, errors also gives server_max, and the days kept never exceed it whatever the project set. Errors expire by when Davy received them; an issue whose events have all expired is deleted, and a later event of the same error opens a new issue. Spans expire by when they ended. metrics_days, on a server that takes metrics, keeps hour rows that many days and minute rows 30 days at most, and adds metrics to the answer; metric retention never cuts the two days the writer may still write, so a metrics_days of 1 or 2 deletes only what is older than them."
     )]
     async fn set_retention(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(change): Parameters<Change>,
     ) -> Reply {
-        if change.logs_days.is_none()
-            && change.errors_days.is_none()
-            && change.traces_days.is_none()
-        {
+        if change.is_empty() {
             return Err(
                 "give logs_days, errors_days, traces_days or more; project_status shows the current settings"
                     .to_owned(),
             );
+        }
+        if change.metrics_days.is_some() && self.retention.metrics.is_none() {
+            return Err("metrics_days: this server does not take metrics".to_owned());
         }
         change.check()?;
         let slug = change.project.clone();

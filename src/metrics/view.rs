@@ -127,14 +127,35 @@ pub fn where_number(n: &serde_json::Number) -> String {
     }
 }
 
-/// The live project `slug`, refused when unknown or being removed.
-fn project(data: &Path, slug: &str) -> Result<i64> {
+/// The days of metrics the project `id` keeps: its own setting, else the
+/// default the last `davy serve` on the data started with.
+fn reach_days(c: &rusqlite::Connection, id: i64) -> Result<i64> {
+    use rusqlite::OptionalExtension;
+    let own: Option<u32> = c
+        .query_row(
+            "SELECT metric_retention_days FROM projects WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let server = crate::retention::recorded::read(c, crate::retention::Defaults::default())?;
+    let days = own
+        .or(server.metrics.map(crate::retention::Days::get))
+        .unwrap_or(crate::retention::DEFAULT_METRIC_DAYS);
+    Ok(i64::from(days))
+}
+
+/// The live project `slug` and the days of metrics it keeps, refused when
+/// unknown or being removed.
+fn project(data: &Path, slug: &str) -> Result<(i64, i64)> {
     let slug = capped("a project slug", slug, MAX_SLUG)?;
     if slug.is_empty() {
         return read::refuse("project is required: a project slug");
     }
-    match store::live_project(&crate::query::open(data)?, slug)? {
-        Ok(id) => Ok(id),
+    let c = crate::query::open(data)?;
+    match store::live_project(&c, slug)? {
+        Ok(id) => Ok((id, reach_days(&c, id)?)),
         Err(why) if why.starts_with("unknown") => {
             refused(vec![words("unknown project "), sent(slug)])
         }
@@ -349,12 +370,14 @@ pub fn names(data: &Path, call: &NamesCall, now_ns: i64, budget: &Budget) -> Res
     let name = call.name.as_deref().map(|n| name_text("name", n));
     let (matching, name) = (matching.transpose()?, name.transpose()?);
     let (since, until) = window(&call.window, now_ns)?;
+    let (project, reach_days) = project(data, &call.project)?;
     let q = NamesQuery {
-        project: project(data, &call.project)?,
+        project,
         matching: matching.map(str::to_owned),
         name: name.map(str::to_owned),
         since,
         until,
+        reach_days,
     };
     let root = super::writer::dir(data);
     let found = names::metric_names(&root, &q, now_ns.div_euclid(1_000_000_000), budget)?;
@@ -368,8 +391,9 @@ pub fn stats(data: &Path, call: &StatsCall, now_ns: i64, budget: &Budget) -> Res
     let unit = call.unit.as_deref().map(|u| capped("a unit", u, MAX_UNIT));
     let unit = unit.transpose()?.map(str::to_owned);
     let (since, until) = window(&call.window, now_ns)?;
+    let (project, reach_days) = project(data, &call.project)?;
     let q = StatsQuery {
-        project: project(data, &call.project)?,
+        project,
         name,
         kind,
         unit,
@@ -380,6 +404,7 @@ pub fn stats(data: &Path, call: &StatsCall, now_ns: i64, budget: &Budget) -> Res
         until,
         step: step(call.step.as_deref())?,
         limit: limit(call.limit)?,
+        reach_days,
     };
     let root = super::writer::dir(data);
     let found = stats::metric_stats(&root, &q, now_ns.div_euclid(1_000_000_000), budget)?;

@@ -54,7 +54,7 @@ const POINT: usize = 3 * size_of::<Point>();
 mod flow;
 mod otlp;
 pub(super) use otlp::otlp_ingest;
-mod start;
+pub(crate) mod start;
 pub use start::Stop;
 
 pub use crate::metrics::writer::Clock;

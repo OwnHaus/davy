@@ -1,4 +1,4 @@
-//! How long each project keeps its logs, errors and spans, and deleting
+//! How long each project keeps its logs, errors, spans and metrics, and deleting
 //! what is older in bounded steps.
 //!
 //! A project's own setting wins, and a project without one keeps what the
@@ -6,14 +6,18 @@
 //! `--error-retention-days`, and no project keeps errors longer than
 //! `--max-error-retention-days` when the server has one. The errors are swept by [`errors::sweep`] on
 //! the writer thread, the logs by the log writer, see `src/logs/retention.rs`,
-//! and the spans by the trace writer, see `src/traces/retention.rs`.
+//! the spans by the trace writer, see `src/traces/retention.rs`, and the
+//! metrics by the metric writer, see `src/metrics/retention.rs`.
 
+pub mod cli;
 pub mod errors;
 mod lock;
 pub mod recorded;
+mod turns;
 
 pub use errors::ErrorDays;
 pub use lock::{CLI_WAIT, Held, Lock, SERVER_WAIT};
+pub use turns::turns;
 
 /// The trace writer's own lock, apart from the log writer's [`Lock`]: a cut
 /// of one project from a span day can hold it for seconds, and the server's
@@ -22,14 +26,16 @@ pub use lock::{CLI_WAIT, Held, Lock, SERVER_WAIT};
 /// too, which `davy project retention --traces` locks.
 pub type TraceLock = Lock;
 
+/// The metric writer's own lock, as [`TraceLock`] is the trace writer's:
+/// the server's writer only tries it, for a change of `metrics_days`, and
+/// `davy project retention --metrics` takes it on the metric directory.
+pub type MetricLock = Lock;
+
 use anyhow::Result;
 use rmcp::schemars::JsonSchema;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
 
 /// 100 years. A longer window would overflow the nanosecond cutoff of logs.
 pub const MAX_DAYS: u32 = 36_500;
@@ -38,6 +44,10 @@ pub const DEFAULT_LOG_DAYS: u32 = 30;
 /// Spans a project keeps when neither it nor the server says otherwise,
 /// the same as logs.
 pub const DEFAULT_TRACE_DAYS: u32 = 30;
+/// Metrics a project keeps when neither it nor the server says otherwise:
+/// hour rows for over a year, so this month compares with the same month
+/// last year. Minute rows go sooner, see `crate::metrics::read::MINUTE_DAYS`.
+pub const DEFAULT_METRIC_DAYS: u32 = 400;
 /// Errors a project keeps when neither it nor the server says otherwise:
 /// the most there is, so agents can ask about any error ever seen.
 pub const DEFAULT_ERROR_DAYS: u32 = MAX_DAYS;
@@ -173,6 +183,9 @@ pub struct Defaults {
     pub hot_days: HotDays,
     /// `--trace-retention-days`.
     pub traces: Days,
+    /// `--metric-retention-days`, None on a server without
+    /// `--unstable-metrics`, which keeps no metrics.
+    pub metrics: Option<Days>,
 }
 
 impl Default for Defaults {
@@ -183,6 +196,7 @@ impl Default for Defaults {
             max_errors: None,
             hot_days: HotDays::default(),
             traces: Days(DEFAULT_TRACE_DAYS),
+            metrics: None,
         }
     }
 }
@@ -256,16 +270,32 @@ pub struct Change {
     /// Days of spans to keep, by when they ended, 1 to 36500, or "default". Leave out to keep it as it is.
     #[cfg_attr(test, ts(optional))]
     pub traces_days: Option<Setting>,
+    /// Days of metrics to keep, 1 to 36500, or "default", on a server that takes metrics. Minute detail goes after 30 days, hour rows after these days. Leave out to keep it as it is.
+    #[cfg_attr(test, ts(optional))]
+    pub metrics_days: Option<Setting>,
 }
 
 impl Change {
     /// Why the change cannot be stored, if it cannot.
     pub fn check(&self) -> Result<(), String> {
-        let settings = [self.logs_days, self.errors_days, self.traces_days];
-        for setting in settings.into_iter().flatten() {
+        for setting in self.settings().into_iter().flatten() {
             setting.stored()?;
         }
         Ok(())
+    }
+
+    /// Whether the change leaves every setting as it is.
+    pub fn is_empty(&self) -> bool {
+        self.settings().iter().all(Option::is_none)
+    }
+
+    fn settings(&self) -> [Option<Setting>; 4] {
+        [
+            self.logs_days,
+            self.errors_days,
+            self.traces_days,
+            self.metrics_days,
+        ]
     }
 }
 
@@ -275,6 +305,7 @@ pub struct Stored {
     pub logs_days: Option<Days>,
     pub errors_days: Option<Days>,
     pub traces_days: Option<Days>,
+    pub metrics_days: Option<Days>,
 }
 
 /// How long one kind of data is kept.
@@ -296,7 +327,8 @@ pub struct Kept {
     pub server_max: Option<Days>,
 }
 
-/// How long a project keeps its logs, errors and spans.
+/// How long a project keeps its logs, errors, spans and, on a server that
+/// takes them, metrics.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Retention {
@@ -304,6 +336,9 @@ pub struct Retention {
     pub logs: Kept,
     pub errors: Kept,
     pub traces: Kept,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub metrics: Option<Kept>,
 }
 
 impl Retention {
@@ -325,6 +360,9 @@ impl Retention {
                 stored.traces_days.unwrap_or(defaults.traces),
                 None,
             ),
+            metrics: defaults
+                .metrics
+                .map(|d| kept(stored.metrics_days, stored.metrics_days.unwrap_or(d), None)),
         }
     }
 }
@@ -334,18 +372,23 @@ fn days(n: Option<u32>) -> Option<Days> {
     n.and_then(|n| Days::new(n).ok())
 }
 
+/// The four settings of a row from column `i` on, in the order of [`Stored`].
+fn stored_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Stored> {
+    Ok(Stored {
+        logs_days: days(r.get(i)?),
+        errors_days: days(r.get(i + 1)?),
+        traces_days: days(r.get(i + 2)?),
+        metrics_days: days(r.get(i + 3)?),
+    })
+}
+
 /// The stored settings of the project `slug`, or None when there is none.
 pub fn stored(c: &Connection, slug: &str) -> Result<Option<Stored>> {
     Ok(c.query_row(
-        "SELECT log_retention_days, error_retention_days, trace_retention_days FROM projects WHERE slug=?1",
+        "SELECT log_retention_days, error_retention_days, trace_retention_days,
+         metric_retention_days FROM projects WHERE slug=?1",
         [slug],
-        |r| {
-            Ok(Stored {
-                logs_days: days(r.get(0)?),
-                errors_days: days(r.get(1)?),
-                traces_days: days(r.get(2)?),
-            })
-        },
+        |r| stored_at(r, 0),
     )
     .optional()?)
 }
@@ -362,15 +405,11 @@ pub fn all(c: &Connection, defaults: Defaults, now_ms: i64) -> Result<Vec<Retent
 /// meanwhile is in the list with its id or not at all.
 pub fn all_by_id(c: &Connection, defaults: Defaults, now_ms: i64) -> Result<Vec<(i64, Retention)>> {
     let mut q = c.prepare(
-        "SELECT id, slug, log_retention_days, error_retention_days, trace_retention_days
-         FROM projects ORDER BY slug",
+        "SELECT id, slug, log_retention_days, error_retention_days, trace_retention_days,
+         metric_retention_days FROM projects ORDER BY slug",
     )?;
     let rows = q.query_map([], |r| {
-        let stored = Stored {
-            logs_days: days(r.get(2)?),
-            errors_days: days(r.get(3)?),
-            traces_days: days(r.get(4)?),
-        };
+        let stored = stored_at(r, 2)?;
         Ok((
             r.get(0)?,
             Retention::new(r.get(1)?, stored, defaults, now_ms),
@@ -424,10 +463,12 @@ pub fn set(c: &Connection, change: &Change, by: By) -> Result<Result<Stored, Str
     let (logs_set, logs) = column(change.logs_days);
     let (errors_set, errors) = column(change.errors_days);
     let (traces_set, traces) = column(change.traces_days);
+    let (metrics_set, metrics) = column(change.metrics_days);
     c.execute(
         "UPDATE projects SET log_retention_days=CASE WHEN ?2 THEN ?3 ELSE log_retention_days END,
          error_retention_days=CASE WHEN ?4 THEN ?5 ELSE error_retention_days END,
-         trace_retention_days=CASE WHEN ?6 THEN ?7 ELSE trace_retention_days END WHERE slug=?1",
+         trace_retention_days=CASE WHEN ?6 THEN ?7 ELSE trace_retention_days END,
+         metric_retention_days=CASE WHEN ?8 THEN ?9 ELSE metric_retention_days END WHERE slug=?1",
         params![
             change.project,
             logs_set,
@@ -435,7 +476,9 @@ pub fn set(c: &Connection, change: &Change, by: By) -> Result<Result<Stored, Str
             errors_set,
             errors,
             traces_set,
-            traces
+            traces,
+            metrics_set,
+            metrics
         ],
     )?;
     let Some(after) = stored(c, &change.project)? else {
@@ -485,10 +528,15 @@ fn report(by: By, project: &str, now: Stored) {
         By::Agent(_) => "an agent",
         By::Unlocked(..) => "an agent with destructive changes unlocked",
     };
+    // Metrics are named only once set, so a server without them logs the
+    // line it always did.
+    let metrics = now.metrics_days.map_or(String::new(), |_| {
+        format!(", metrics {}", shown(now.metrics_days))
+    });
     crate::self_report::info(
         "retention",
         format_args!(
-            "{who} set project {project:?} to logs {}, errors {}, traces {}",
+            "{who} set project {project:?} to logs {}, errors {}, traces {}{metrics}",
             shown(now.logs_days),
             shown(now.errors_days),
             shown(now.traces_days),
@@ -521,6 +569,13 @@ fn refused(change: &Change, before: Stored, defaults: Defaults) -> Option<String
             change.traces_days,
             before.traces_days,
             defaults.traces,
+            None,
+        ),
+        (
+            "metrics",
+            change.metrics_days,
+            before.metrics_days,
+            defaults.metrics.unwrap_or(Days(DEFAULT_METRIC_DAYS)),
             None,
         ),
     ];
@@ -583,6 +638,12 @@ pub fn trace_days(c: &Connection) -> Result<HashMap<u64, u32>> {
     own_days(c, "trace_retention_days")
 }
 
+/// The projects whose metrics follow a setting of their own, by project
+/// id, as [`trace_days`] reads those of spans.
+pub fn metric_days(c: &Connection) -> Result<HashMap<u64, u32>> {
+    own_days(c, "metric_retention_days")
+}
+
 /// The projects with a setting of their own in `column`, and 0 days for
 /// each removed one.
 fn own_days(c: &Connection, column: &str) -> Result<HashMap<u64, u32>> {
@@ -598,31 +659,6 @@ fn own_days(c: &Connection, column: &str) -> Result<HashMap<u64, u32>> {
         days.insert(id.cast_unsigned(), n);
     }
     Ok(days)
-}
-
-/// Deletes in rounds of one batch per class, until no class has a full
-/// batch left or `budget` is spent. `batch(i)` deletes one batch of class
-/// `i` and returns whether the batch was full, so more may wait. The first
-/// round always runs, so no class gets less than one batch per call, and
-/// the rounds take turns, so a class with a backlog cannot use up the
-/// budget of the others.
-pub fn turns(
-    classes: usize,
-    budget: Duration,
-    mut batch: impl FnMut(usize) -> Result<bool>,
-) -> Result<()> {
-    let deadline = Instant::now().checked_add(budget);
-    let mut more = vec![true; classes];
-    loop {
-        for (class, more) in more.iter_mut().enumerate() {
-            if *more {
-                *more = batch(class)?;
-            }
-        }
-        if !more.contains(&true) || deadline.is_some_and(|d| Instant::now() >= d) {
-            return Ok(());
-        }
-    }
 }
 
 #[cfg(test)]

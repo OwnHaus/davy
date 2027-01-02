@@ -107,6 +107,7 @@ fn a_retention_change_says_both_settings() {
         logs_days: Some(retention::Setting::Days(3)),
         errors_days: None,
         traces_days: None,
+        metrics_days: None,
     };
     assert_eq!(
         retention(&change),

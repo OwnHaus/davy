@@ -490,7 +490,11 @@ errors_days?: Setting,
 /**
  * Days of spans to keep, by when they ended, 1 to 36500, or "default". Leave out to keep it as it is.
  */
-traces_days?: Setting, };
+traces_days?: Setting, 
+/**
+ * Days of metrics to keep, 1 to 36500, or "default", on a server that takes metrics. Minute detail goes after 30 days, hour rows after these days. Leave out to keep it as it is.
+ */
+metrics_days?: Setting, };
 
 export type Kept = { days: number, 
 /**
@@ -509,7 +513,7 @@ deletes_before: string,
  */
 server_max?: number, };
 
-export type Retention = { project: string, logs: Kept, errors: Kept, traces: Kept, };
+export type Retention = { project: string, logs: Kept, errors: Kept, traces: Kept, metrics?: Kept, };
 
 export type Counts = { 
 /**
