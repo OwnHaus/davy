@@ -542,3 +542,33 @@ fn a_value_read_over_its_window_never_looks_whole() {
     assert!(!cut.contains("john"), "{cut}");
     assert_eq!(cut, "<hex>…");
 }
+
+#[test]
+fn decode_refuses_bytes_no_key_encodes_to() {
+    let attrs = sentry_attributes(vec![
+        s("a", "x"),
+        s("b", "y"),
+        ("c".to_owned(), AttrValue::Bool(true)),
+        ("d".to_owned(), AttrValue::Double(1.5)),
+    ])
+    .expect("attrs");
+    let key = SeriesKey::new("m", Kind::Gauge, "", attrs).expect("key");
+    let good = key.encode();
+    assert_eq!(SeriesKey::decode(&good), Some(key));
+    let at = |b: u8| good.iter().rposition(|x| *x == b).expect("in it");
+    let mut swapped = good.clone();
+    swapped.swap(at(b'a'), at(b'b'));
+    assert_eq!(SeriesKey::decode(&swapped), None, "keys out of order");
+    let mut twice = good.clone();
+    twice[at(b'b')] = b'a';
+    assert_eq!(SeriesKey::decode(&twice), None, "a key twice");
+    let double = good.len() - 8;
+    let mut bool_byte = good.clone();
+    bool_byte[double - 4] = 2;
+    assert_eq!(SeriesKey::decode(&bool_byte), None, "a bool byte of 2");
+    for bits in [(-0.0f64).to_bits(), f64::NAN.to_bits() | 1] {
+        let mut d = good.clone();
+        d[double..].copy_from_slice(&bits.to_le_bytes());
+        assert_eq!(SeriesKey::decode(&d), None, "double bits {bits:x}");
+    }
+}

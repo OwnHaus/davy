@@ -263,7 +263,7 @@ pub fn add_buckets(left: &[(u32, u64)], right: &[(u32, u64)]) -> Vec<(u32, u64)>
 /// The exemplar a row keeps: the largest value of a histogram's, the
 /// latest of a counter's or a gauge's, then the larger value, then the
 /// larger trace id, so any order picks the same.
-fn pick(kind: Kind, a: Option<Picked>, b: Option<Picked>) -> Option<Picked> {
+pub fn pick(kind: Kind, a: Option<Picked>, b: Option<Picked>) -> Option<Picked> {
     let (Some(a), Some(b)) = (a, b) else {
         return a.or(b);
     };

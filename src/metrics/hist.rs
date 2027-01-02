@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 #[path = "hist_merge.rs"]
 mod merge;
-pub use merge::{Bound, Merge, Quantile};
+pub use merge::{Bound, Merge, PIECES, Quantile};
 
 /// The ratio of a log bucket's top edge to its bottom one.
 const BASE: f64 = 1.02;

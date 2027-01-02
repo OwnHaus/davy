@@ -30,7 +30,7 @@ fn searcher(segment: &Segment) -> Result<Searcher> {
     index_searcher(&segment.index)
 }
 
-fn index_searcher(index: &tantivy::Index) -> Result<Searcher> {
+pub(crate) fn index_searcher(index: &tantivy::Index) -> Result<Searcher> {
     let reader = index
         .reader_builder()
         .reload_policy(ReloadPolicy::Manual)
@@ -39,7 +39,9 @@ fn index_searcher(index: &tantivy::Index) -> Result<Searcher> {
 }
 
 /// The live documents of a segment reader with their `doc` code.
-fn docs(reader: &SegmentReader) -> Result<impl Iterator<Item = (u32, Option<u64>)> + '_> {
+pub(crate) fn docs(
+    reader: &SegmentReader,
+) -> Result<impl Iterator<Item = (u32, Option<u64>)> + '_> {
     let kinds: Column<u64> = reader
         .fast_fields()
         .column_opt("doc")?
@@ -293,31 +295,33 @@ pub fn day_series(
 }
 
 /// The columns a row is read from.
-struct Columns {
-    project: Option<Column<u64>>,
-    series: Option<Column<u64>>,
-    bounds_id: Option<Column<u64>>,
-    at: Option<Column<i64>>,
+pub(crate) struct Columns {
+    pub(crate) project: Option<Column<u64>>,
+    pub(crate) series: Option<Column<u64>>,
+    pub(crate) bounds_id: Option<Column<u64>>,
+    pub(crate) at: Option<Column<i64>>,
+    pub(crate) noisy: Option<Column<u64>>,
     count: Option<Column<u64>>,
     sum: Option<Column<f64>>,
     min: Option<Column<f64>>,
     max: Option<Column<f64>>,
     last: Option<Column<f64>>,
     last_at: Option<Column<i64>>,
-    writers: Option<Column<u64>>,
+    pub(crate) writers: Option<Column<u64>>,
     refused: Option<Column<u64>>,
     buckets: Option<BytesColumn>,
     exemplar: Option<BytesColumn>,
 }
 
 impl Columns {
-    fn of(reader: &SegmentReader) -> Result<Self> {
+    pub(crate) fn of(reader: &SegmentReader) -> Result<Self> {
         let ff = reader.fast_fields();
         Ok(Self {
             project: ff.column_opt("project")?,
             series: ff.column_opt("series")?,
             bounds_id: ff.column_opt("bounds_id")?,
             at: ff.column_opt("at")?,
+            noisy: ff.column_opt("noisy")?,
             count: ff.column_opt("count")?,
             sum: ff.column_opt("sum")?,
             min: ff.column_opt("min")?,
@@ -331,7 +335,7 @@ impl Columns {
         })
     }
 
-    fn u64(c: Option<&Column<u64>>, d: u32) -> Option<u64> {
+    pub(crate) fn u64(c: Option<&Column<u64>>, d: u32) -> Option<u64> {
         c.and_then(|c| c.first(d))
     }
 
@@ -349,7 +353,7 @@ impl Columns {
         Ok(Some(out))
     }
 
-    fn row(&self, kind: Kind, d: u32, at: i64) -> Result<Row> {
+    pub(crate) fn row(&self, kind: Kind, d: u32, at: i64) -> Result<Row> {
         let mut row = Row::empty(kind);
         row.count = Self::u64(self.count.as_ref(), d).unwrap_or(0);
         row.sum = Self::f64(self.sum.as_ref(), d);

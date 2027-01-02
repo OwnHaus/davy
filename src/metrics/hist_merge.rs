@@ -189,6 +189,28 @@ impl Merge {
         Ok(())
     }
 
+    /// Adds every row `other` holds, as if each had been added here, so
+    /// the merges of a read's groups add up to the merge of their rows.
+    /// Refused as a whole and counted in [`Merge::over_budget`], with the
+    /// rows `other` refused, when its pieces could take this one past its
+    /// budget.
+    pub fn absorb(&mut self, other: &Self) {
+        self.no_buckets += other.no_buckets;
+        self.over_budget += other.over_budget;
+        if self.pieces().saturating_add(other.pieces()) > self.budget {
+            self.over_budget += 1;
+            return;
+        }
+        self.explicit |= other.explicit;
+        self.total = self.total.saturating_add(other.total);
+        for (k, v) in &other.spreads {
+            *self.spreads.entry(*k).or_default() += v;
+        }
+        for (k, v) in &other.masses {
+            *self.masses.entry(*k).or_default() += v;
+        }
+    }
+
     /// Counts a row without buckets: it answers `count`, `sum` and `avg`
     /// but no percentile.
     pub fn add_no_buckets(&mut self) {

@@ -141,3 +141,40 @@ fn a_row_past_the_budget_is_refused_and_counted() {
     assert!(merge.percentile(0.5).is_some());
     assert_eq!(Merge::new().budget, PIECES);
 }
+
+/// The merges of two groups absorbed into one answer what one merge of
+/// all their rows answers, as `other` of a read does.
+#[test]
+fn absorbed_merges_answer_as_one_merge_of_their_rows() {
+    let a = Grid::Explicit(&[10.0, 20.0, 30.0]);
+    let b = Grid::Explicit(&[15.0, 25.0, 50.0]);
+    let mut all = Merge::new();
+    let mut first = Merge::new();
+    let mut second = Merge::new();
+    for merge in [&mut all, &mut first] {
+        merge
+            .add(a, 3, &[(0, 1), (1, 1), (2, 1)], Some(5.0), Some(25.0))
+            .expect("a");
+    }
+    for merge in [&mut all, &mut second] {
+        merge
+            .add(b, 3, &[(0, 1), (1, 1), (3, 1)], Some(12.0), Some(40.0))
+            .expect("b");
+    }
+    second.add_no_buckets();
+    first.absorb(&second);
+    assert_eq!(
+        (first.count(), first.no_buckets(), first.explicit()),
+        (6, 1, true)
+    );
+    for q in [0.5, 0.9, 0.99] {
+        assert_eq!(first.percentile(q), all.percentile(q), "{q}");
+    }
+    let mut small = Merge::with_budget(1);
+    small.absorb(&first);
+    assert_eq!(
+        (small.count(), small.over_budget()),
+        (0, 1),
+        "past its budget"
+    );
+}

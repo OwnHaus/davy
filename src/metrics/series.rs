@@ -69,7 +69,7 @@ impl fmt::Debug for HashKey {
 }
 
 /// What a series counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Counter,
     Gauge,
@@ -552,6 +552,46 @@ impl SeriesKey {
         out
     }
 
+    /// The key whose canonical encoding is `encoded`, as a series
+    /// document stores it. None for bytes that do not read, or that no
+    /// key encodes to: keys not strictly ascending, a bool byte past 1,
+    /// a double not in canonical form (one NaN, no negative zero).
+    pub fn decode(encoded: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(encoded);
+        let kind = Kind::from_code(r.u8().ok()?)?;
+        let name = read_str(&mut r)?;
+        let unit = read_str(&mut r)?;
+        let mut attrs: Vec<(String, AttrValue)> = Vec::new();
+        for _ in 0..r.varint().ok()? {
+            let key = read_str(&mut r)?;
+            if attrs.last().is_some_and(|(last, _)| *last >= key) {
+                return None;
+            }
+            let value = match r.u8().ok()? {
+                0 => AttrValue::Str(read_str(&mut r)?),
+                1 => AttrValue::Bool(match r.u8().ok()? {
+                    b @ (0 | 1) => b == 1,
+                    _ => return None,
+                }),
+                2 => AttrValue::Int(r.i64().ok()?),
+                3 => {
+                    let bits = r.u64().ok()?;
+                    let d = f64::from_bits(bits);
+                    let canonical = if d.is_nan() { f64::NAN } else { d + 0.0 };
+                    (canonical.to_bits() == bits).then_some(AttrValue::Double(d))?
+                }
+                _ => return None,
+            };
+            attrs.push((key, value));
+        }
+        (r.left() == 0).then_some(Self {
+            name,
+            kind,
+            unit,
+            attrs: Attrs(attrs),
+        })
+    }
+
     /// The metric of the series: its kind, name and unit, as the
     /// canonical encoding begins. The cap counts names by it, and keeps
     /// one overflow series of each.
@@ -630,6 +670,11 @@ pub fn metric_name(metric: &[u8]) -> Option<&str> {
     r.u8().ok()?;
     let len = usize::try_from(r.varint().ok()?).ok()?;
     std::str::from_utf8(r.take(len).ok()?).ok()
+}
+
+fn read_str(r: &mut Reader<'_>) -> Option<String> {
+    let len = usize::try_from(r.varint().ok()?).ok()?;
+    String::from_utf8(r.take(len).ok()?.to_vec()).ok()
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {

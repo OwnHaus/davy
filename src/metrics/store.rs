@@ -25,6 +25,7 @@ use tantivy::{
 
 #[path = "store_read.rs"]
 mod read;
+pub(crate) use read::Columns;
 pub use read::{Stored, day_series, each, last_ended_mark, marks, rows};
 
 /// What a document is, its `doc` field.
