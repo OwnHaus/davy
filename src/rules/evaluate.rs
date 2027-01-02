@@ -90,6 +90,16 @@ impl Class {
     }
 }
 
+/// The passes since one read a rule.
+#[derive(Default)]
+struct Cuts {
+    /// The cuts in a row, from the last error of its index on.
+    in_a_row: u32,
+    /// The log or span index gave an error in one of the passes, which is
+    /// reported.
+    failed: bool,
+}
+
 /// The evaluator's state between passes: its connection, where the logs
 /// and the spans are, for each [`Class`] the live rule and the draft its
 /// turns start after, and each rule's cuts in a row.
@@ -98,7 +108,7 @@ pub struct Evaluator {
     logs: PathBuf,
     traces: PathBuf,
     after: [Option<i64>; 6],
-    cuts: HashMap<i64, u32>,
+    cuts: HashMap<i64, Cuts>,
 }
 
 impl Evaluator {
@@ -202,7 +212,8 @@ impl Evaluator {
 
     /// Reads `rule` at `now` within `budgets`, of which the rules of its
     /// class read before it took `spent`. An error of the log or the span
-    /// index counts as a cut read, as it proves nothing either way.
+    /// index counts as a cut read, as it proves nothing either way, and is
+    /// reported.
     fn read(
         &mut self,
         rule: &Due,
@@ -236,7 +247,8 @@ impl Evaluator {
                 let left = budgets.logs.saturating_sub(spent);
                 match log_count::read(&self.logs, rule.project, &count, now, left) {
                     Ok(log_count::Read::Counted(n)) => Reading::Rule(n),
-                    Ok(log_count::Read::Cut { .. }) | Err(_) => Reading::Cut,
+                    Ok(log_count::Read::Cut { .. }) => Reading::Cut,
+                    Err(e) => self.failed(rule.id, "log", &e),
                 }
             }
             Condition::Spans { .. } => {
@@ -248,20 +260,41 @@ impl Evaluator {
                     Ok(read) if read.unscanned_to_ns.is_none() => {
                         Reading::Rule(asked.counted(&read))
                     }
-                    Ok(_) | Err(_) => Reading::Cut,
+                    Ok(_) => Reading::Cut,
+                    Err(e) => self.failed(rule.id, "span", &e),
                 }
             }
             Condition::IssueNew(_) | Condition::IssueRegressed(_) => Reading::Cut,
         })
     }
 
+    /// The cut read of rule `id`, whose read of the `index` gave `e`. The
+    /// first error is reported, and the next one only once a pass has read
+    /// the rule, so a broken index does not fill Davy's own project.
+    fn failed(&mut self, id: i64, index: &str, e: &anyhow::Error) -> Reading {
+        let cuts = self.cuts.entry(id).or_default();
+        cuts.in_a_row = 0;
+        if !cuts.failed {
+            cuts.failed = true;
+            crate::self_report::warn(
+                "rules",
+                format!(
+                    "rule {id} was not read, as the {index} index failed: {e:#}; \
+                     it opens and closes no firing until a pass reads it"
+                ),
+            );
+        }
+        Reading::Cut
+    }
+
     /// Counts a cut of rule `id`, and reports the rule the pass it reaches
-    /// [`CUTS_REPORTED`] cuts in a row. Returns whether it reported.
-    fn cut(&mut self, id: i64) -> bool {
-        let n = self.cuts.entry(id).or_default();
-        *n = n.saturating_add(1);
-        let report = *n == CUTS_REPORTED;
-        if report {
+    /// [`CUTS_REPORTED`] cuts in a row. An error of its index starts the
+    /// count again, so a rule whose index fails is not reported as out of
+    /// time.
+    fn cut(&mut self, id: i64) {
+        let cuts = self.cuts.entry(id).or_default();
+        cuts.in_a_row = cuts.in_a_row.saturating_add(1);
+        if cuts.in_a_row == CUTS_REPORTED {
             crate::self_report::warn(
                 "rules",
                 format!(
@@ -270,7 +303,6 @@ impl Evaluator {
                 ),
             );
         }
-        report
     }
 }
 

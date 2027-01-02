@@ -398,6 +398,64 @@ fn a_rule_cut_five_passes_in_a_row_is_reported_once() {
 }
 
 #[test]
+fn an_index_that_fails_is_reported_once_until_it_reads_again() {
+    let (dir, c) = data("rules-index-fails");
+    let counted = logs(&c);
+    let slow = rule(&c, "span.latency", spans(100, 20), &[1], State::Live);
+    let mut ev = evaluator(&dir);
+    let roots = [crate::logs::dir(&dir), crate::traces::store::dir(&dir)];
+    let _lock = self_report::install_lock();
+    let (sink, lines) = Sink::unlimited(64);
+    let installed = self_report::install(&sink);
+    let mut reported = Vec::new();
+    // A file where the index keeps its days, for 6 passes, then none, then
+    // the file again.
+    for (broken, passes) in [(true, 6), (false, 1), (true, 2)] {
+        for root in &roots {
+            if broken {
+                std::fs::write(root, "").unwrap();
+            } else {
+                std::fs::remove_file(root).unwrap();
+            }
+        }
+        for _ in 0..passes {
+            let found = ev.pass(NOW, &ample()).unwrap();
+            assert_eq!(order(&found), [(counted, broken), (slow, broken)]);
+        }
+        let of = |id: i64, index: &str| {
+            let text = format!("rule {id} was not read, as the {index} index failed: ");
+            move |l: &String| l.starts_with(&text)
+        };
+        let warned: Vec<String> = lines
+            .try_iter()
+            .filter(|l| l.component == "rules")
+            .map(|l| l.message)
+            .collect();
+        reported.push((
+            warned.len(),
+            warned.iter().filter(|l| of(counted, "log")(l)).count(),
+            warned.iter().filter(|l| of(slow, "span")(l)).count(),
+        ));
+    }
+    assert_eq!(reported, [(2, 1, 1), (0, 0, 0), (2, 1, 1)]);
+    // The index reads again, and then the time runs out: the error does not
+    // hide that.
+    for root in &roots {
+        std::fs::remove_file(root).unwrap();
+    }
+    for _ in 0..5 {
+        ev.pass(NOW, &spent()).unwrap();
+    }
+    drop(installed);
+    let out_of_time = lines
+        .try_iter()
+        .filter(|l| l.message.contains("as its reads ran out of time"))
+        .count();
+    assert_eq!(out_of_time, 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_rules_of_a_pass_are_read_without_a_sort() {
     let (dir, c) = data("rules-due-plan");
     let plan = plan(&c, DUE);

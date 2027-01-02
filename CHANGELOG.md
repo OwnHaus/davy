@@ -11,6 +11,7 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 ### Fixed
 
 - `rule_draft` no longer refuses an agent's draft in a project that holds 50 rules, or 10 `log.count` rules, of a person: agents' 10 drafts come on top of those, as documented.
+- A rule whose log index fails warns in Davy's own project with the error, once until it reads again. Before, the error was dropped and after 5 minutes the rule was reported as out of time.
 
 ## 0.12.1 (2027-01-01)
 
