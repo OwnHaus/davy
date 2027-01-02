@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use std::sync::{Arc, OnceLock};
 
 /// Drafts made over MCP that a project holds at most, of every token and
-/// the admin token together. Each counts among the project's rules too.
+/// the admin token together, on top of the rules a person may add.
 pub const MAX_DRAFTS: i64 = 10;
 /// Days a draft made over MCP lives, unless a person makes it live.
 pub const DRAFT_DAYS: i64 = 14;
@@ -80,8 +80,9 @@ pub fn apply(c: &Connection, job: &Job) -> Result<std::result::Result<(), String
 pub(super) const DRAFTS: &str = "SELECT count(*) FROM rules WHERE project_id=?1 AND expires_at>?2";
 
 /// Adds `rule` to `slug` as `by` at `at`, with the token that made it and
-/// an expiry, or why not: [`store::add`]'s reasons, a rule that is not a
-/// draft or names a target, and [`MAX_DRAFTS`].
+/// an expiry, or why not: no such project, a rule that is not a draft or
+/// names a target, and [`MAX_DRAFTS`]. How many rules the project holds is
+/// not asked, as a draft takes none of a person's room.
 fn draft(c: &Connection, by: &Actor, at: i64, slug: &str, rule: &Rule) -> Result<Applied> {
     if rule.state != State::Draft || !rule.targets.ids().is_empty() {
         return Ok(Err(
@@ -100,10 +101,7 @@ fn draft(c: &Connection, by: &Actor, at: i64, slug: &str, rule: &Rule) -> Result
             "{slug} holds {MAX_DRAFTS} drafts made over MCP, the most it may: remove one with rule_remove, or wait until one expires"
         )));
     }
-    let id = match store::add(c, slug, rule, by.name(), at)? {
-        Ok(id) => id,
-        Err(why) => return Ok(Err(why)),
-    };
+    let id = store::insert(c, project, rule, by.name(), at)?;
     let expires_at = at.saturating_add(DRAFT_DAYS.saturating_mul(DAY_MS));
     c.prepare_cached("UPDATE rules SET token_id=?2, expires_at=?3 WHERE id=?1")?
         .execute(params![id, token(by), expires_at])?;

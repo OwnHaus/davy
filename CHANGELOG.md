@@ -8,6 +8,10 @@ What changes for someone who runs Davy, per release. The format follows [Keep a 
 
 - Alert rules on spans. `davy rule add --when span.latency` fires when the p95 of the matching spans is at least `--threshold` milliseconds within `--window`, and `--when span.error_rate` when at least that percent of them failed, such as `--query segment:true --threshold 5 --window 10m` for requests. Fewer matching spans than `--min-spans`, 20 unless given, fire nothing. Agents test and draft them with `rule_test` and `rule_draft`. The notice gives the number, its threshold and a link to the rule's page; a webhook's `rule.kind` is `span.latency` or `span.error_rate`, with milliseconds or percent in `firing.value` and `firing.threshold`. A project holds 10 such rules, and agents may draft up to 10 rules of any kind on top. No migration. Remove them before a downgrade, agents' drafts too: 0.12.1 does not know these kinds, so it cannot list the rules of a project that holds one, nor remove it. Once there, upgrade again, remove them and downgrade.
 
+### Fixed
+
+- `rule_draft` no longer refuses an agent's draft in a project that holds 50 rules, or 10 `log.count` rules, of a person: agents' 10 drafts come on top of those, as documented.
+
 ## 0.12.1 (2027-01-01)
 
 ### Changed

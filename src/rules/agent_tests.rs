@@ -362,3 +362,14 @@ fn drafts_made_over_mcp_take_no_room_of_a_person() {
     let why = store::live_targets(&c, 1, None, AT).unwrap().unwrap_err();
     assert!(why.contains("50"), "{why}");
 }
+
+#[test]
+fn a_project_full_of_a_persons_rules_takes_an_agents_draft() {
+    let c = fixture::memory();
+    for n in 0..50 {
+        let p = rule(&format!("p{n}"), &[], State::Draft);
+        assert!(store::add(&c, "shop", &p, "ann", AT).unwrap().is_ok());
+    }
+    assert_eq!(drafted(&c, &agent(1), "d").unwrap().id, 51);
+    assert_eq!(rules(&c), 51);
+}

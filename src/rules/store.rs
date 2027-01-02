@@ -211,6 +211,12 @@ pub fn add(
     if let Err(why) = tellable(c, (project, slug), kind, rule.targets.ids())? {
         return Ok(Err(why));
     }
+    insert(c, project, rule, by, now).map(Ok)
+}
+
+/// Adds `rule` to `project` as `by` at `now`, and gives its id. It checks
+/// nothing: [`add`] does, and a draft made over MCP has a limit of its own.
+pub(super) fn insert(c: &Connection, project: i64, rule: &Rule, by: &str, now: i64) -> Result<i64> {
     c.prepare_cached(
         "INSERT INTO rules(project_id, name, state, kind, condition, severity, max_per_hour, created_at, created_by)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -219,7 +225,7 @@ pub fn add(
         project,
         rule.name.as_str(),
         rule.state.as_str(),
-        kind.as_str(),
+        rule.condition.kind().as_str(),
         serde_json::to_string(&rule.condition.params())?,
         rule.severity.as_str(),
         rule.max_per_hour,
@@ -228,7 +234,7 @@ pub fn add(
     ])?;
     let id = c.last_insert_rowid();
     set_targets(c, id, rule.targets.ids())?;
-    Ok(Ok(id))
+    Ok(id)
 }
 
 /// The rules of project ?1 that count toward its limits, and among them
